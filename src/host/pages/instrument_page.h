@@ -14,9 +14,6 @@
 // stays with the caller: draw() only reports what happened.
 // ============================================================================
 #include "instrument_loader.h"
-#ifdef CALIPER_SURFACE_SPIKE
-#include "instrument_process/session.h"
-#endif
 #include "frame_watchdog.h"
 #include "job_system.h"
 #include "ui/dock_layout.h"
@@ -42,7 +39,6 @@ CaliperHost instrument_host_proto();
 bool begin_page_bar();
 
 class JobsTray;
-class HostRenderer;
 
 class InstrumentPage {
 public:
@@ -51,8 +47,9 @@ public:
         bool alive = true;    // false: the instrument faulted this frame and is quarantined
     };
 
-    bool launch(InstrumentLoader& loader, int index, bool hidden, HostRenderer& renderer);
-    void close_surface();
+    bool captures_escape(const InstrumentLoader& loader, int index) const {
+        return index >= 0 && index < loader.count() && loader.at(index).process && loader.at(index).process->captures_escape();
+    }
 
     // A freshly launched instrument: the watchdog starts again.
     void enter() { watchdog_.reset(); }
@@ -72,9 +69,6 @@ public:
 private:
     bool draw_bars(const InstrumentLoader& loader, int instrument, const char* renderer_name);
 
-#ifdef CALIPER_SURFACE_SPIKE
-    std::unique_ptr<caliper_surface::Session> surface_;
-#endif
     DockLayout dock_layout_;
     FrameWatchdog watchdog_;
 };

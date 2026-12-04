@@ -4,6 +4,7 @@
 #include "core_lifecycle.h"
 #include "host_services.h"
 #include "host_version.h"
+#include "job_system.h"
 #include "instrument_loader.h"
 #include "ui/dock_layout.h"
 #include "ui/sternbild_fonts.h"
@@ -56,11 +57,55 @@ void input(const Request& r, ImGuiIO& io) {
     }
     case Kind::text: io.AddInputCharacter(r.code); break;
     case Kind::focus: io.AddFocusEvent(r.code != 0); break;
+    case Kind::accept_service:
     case Kind::frame: break;
     }
 }
 
+bool receive(Request& request) {
+    auto* data = reinterpret_cast<char*>(&request);
+    size_t remaining = sizeof(request);
+    while (remaining) {
+        const auto n = recv(STDIN_FILENO, data, remaining, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        remaining -= n;
+        data += n;
+    }
+    return true;
+}
+
+bool reply(const Reply& message) {
+    const auto* data = reinterpret_cast<const char*>(&message);
+    size_t remaining = sizeof(message);
+    while (remaining) {
+        const auto n = send(STDIN_FILENO, data, remaining, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        remaining -= n;
+        data += n;
+    }
+    return true;
+}
+
+void fault(const std::string& reason) {
+    Reply message{ReplyKind::fault};
+    std::snprintf(message.text, sizeof(message.text), "%s", reason.c_str());
+    reply(message);
+    // Instrument state can be corrupt. Do not run destructors in this image.
+    _exit(EXIT_FAILURE);
+}
+
+bool approve_service(const char* name) {
+    Reply message{ReplyKind::service};
+    std::snprintf(message.text, sizeof(message.text), "%s", name);
+    Request ack;
+    return reply(message) && receive(ack) && ack.kind == Kind::accept_service && serves(name);
+}
+
 int serve(char** argv) {
+    int one = 1;
+    if (setsockopt(STDIN_FILENO, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) return 1;
     if (!watch_parent(atoi(argv[1]))) return 1;
     mach_port_t receiver = MACH_PORT_NULL;
     if (bootstrap_look_up(bootstrap_port, argv[2], &receiver) != KERN_SUCCESS) return 2;
@@ -80,32 +125,28 @@ int serve(char** argv) {
         static_cast<DockLayout*>(ctx)->hint(title, role);
     }, &layout);
 
-    auto caps = host_caps();
-    caps.services = {CALIPER_UI_V1, CALIPER_UI_V1_1, CALIPER_LOG_V1};
-    InstrumentLoader loader(caps, argv[5]);
-    loader.scan(std::string(argv[3]));
+    InstrumentLoader loader(host_caps(), argv[5]);
+    loader.set_service_check(approve_service);
+    if (!loader.scan_selected(argv[3])) fault("Could not read the selected instrument manifest.");
     const int index = loader.find(argv[4]);
     CaliperHost host{};
     host.struct_size = sizeof(host);
     host.abi_epoch = CALIPER_ABI_EPOCH;
     host.host_version = kHostVersionU32;
     host.get_service = [](const CaliperHost*, const char* id) -> const void* {
-        if (!id || (strcmp(id, CALIPER_UI_V1) && strcmp(id, CALIPER_UI_V1_1) && strcmp(id, CALIPER_LOG_V1)))
-            return nullptr;
-        return services_get(id);
+        return id && serves(id) ? services_get(id) : nullptr;
     };
-    if (index < 0 || !loader.launch(index, host)) return 5;
+    if (index < 0) fault("The instrument manifest is missing.");
+    if (loader.at(index).manifest.kind != InstrumentKind::Library) fault("The selected instrument has no library.");
+    for (const auto& required : loader.at(index).manifest.required_services)
+        if (!serves(required) && !approve_service(required.c_str())) fault(missing_service_reason(required));
+    if (!loader.launch(index, host)) fault(loader.at(index).status_text);
+    const bool connected = reply({ReplyKind::started});
 
     id<MTLTexture> slots[2]{};
     Request r;
-#ifdef CALIPER_SURFACE_PROBE
-    const char* mode = getenv("CALIPER_S1_PROBE");
-    const bool trace_input = mode && !strcmp(mode, "events");
-#endif
-    for (;;) @autoreleasepool {
-        const auto bytes = recv(STDIN_FILENO, &r, sizeof(r), 0);
-        if (bytes < 0 && errno == EINTR) continue;
-        if (bytes != sizeof(r)) break;
+    while (connected) @autoreleasepool {
+        if (!receive(r)) break;
         if (r.kind != Kind::frame) {
             input(r, io);
             continue;
@@ -113,15 +154,15 @@ int serve(char** argv) {
         if (r.code >= 2 || r.x <= 0 || r.y <= 0 || r.scale_x <= 0 || r.scale_y <= 0) return 6;
         const size_t w = std::lround(r.x * r.scale_x), h = std::lround(r.y * r.scale_y);
         auto texture = slots[r.code];
-        Ready ready{r.code};
+        Reply ready{ReplyKind::ready, r.code};
         if (!texture || texture.width != w || texture.height != h) {
             IOSurfaceRef surface = create_surface(w, h);
             if (!surface) return 7;
             texture = make_texture(device, surface);
             ready.surface_id = IOSurfaceGetID(surface);
-            ready.new_surface = texture && send_surface(receiver, surface);
+            const bool sent = texture && send_surface(receiver, surface);
             CFRelease(surface);
-            if (!ready.new_surface) return 8;
+            if (!sent) return 8;
             slots[r.code] = texture;
         }
 
@@ -135,19 +176,9 @@ int serve(char** argv) {
         if (r.frame.delta_sec > 0) io.DeltaTime = r.frame.delta_sec;
         ImGui_ImplMetal_NewFrame(pass);
         ImGui::NewFrame();
-#ifdef CALIPER_SURFACE_PROBE
-        if (trace_input) {
-            for (const auto& event : ImGui::GetCurrentContext()->InputEventsTrail) {
-                if (event.Type == ImGuiInputEventType_Text)
-                    fprintf(stderr, "[input] text U+%04X\n", event.Text.Char);
-                if (event.Type == ImGuiInputEventType_Focus)
-                    fprintf(stderr, "[input] focus %d\n", event.AppFocused.Focused);
-            }
-        }
-#endif
         layout.apply(dock_space_over_work_area(0, ImGuiDockNodeFlags_PassthruCentralNode));
         layout.begin_instrument_frame();
-        if (!loader.frame(index, r.frame)) return 9;
+        if (!loader.frame(index, r.frame)) fault(loader.at(index).status_text);
         layout.end_instrument_frame();
         ImGui::Render();
         auto cmd = [queue commandBuffer];
@@ -157,14 +188,19 @@ int serve(char** argv) {
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
-        if (cmd.status != MTLCommandBufferStatusCompleted ||
-            send(STDIN_FILENO, &ready, sizeof(ready), 0) != sizeof(ready)) return 11;
+        if (cmd.status != MTLCommandBufferStatusCompleted) fault("Metal could not draw the instrument frame.");
+        ready.captures_escape = io.WantTextInput || ImGui::IsPopupOpen(nullptr,
+            ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+        if (!reply(ready)) break;
     }
+    host_job_system().cancel_all_and_join();
+    loader.teardown(index);
+    const bool cleaned = loader.at(index).status == InstrumentStatus::Ready;
     loader.close_all();
     ImGui_ImplMetal_Shutdown();
     core_destroy_ui_context();
     mach_port_deallocate(mach_task_self(), receiver);
-    return 0;
+    return cleaned ? 0 : EXIT_FAILURE;
 }
 } // namespace
 } // namespace caliper_surface

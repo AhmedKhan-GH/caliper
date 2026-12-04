@@ -239,6 +239,7 @@ public:
         // `origin` is the command origin of whoever asked ("ui", "api",
         // "mcp", "agent"), which an instrument's instrument.open is sent from.
         std::function<LaunchOutcome(const std::string& id, const std::string& origin)> launch;
+        std::function<bool(const std::string& id)> stop_instrument;
         // "" when the app can read its frame back; otherwise why it cannot,
         // which capture.frame answers as capture.unavailable.
         std::string capture_unavailable;

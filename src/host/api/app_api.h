@@ -126,6 +126,7 @@ private:
 };
 
 // The body of a launch that opened, or found open, instrument `id`.
+std::string library_launch_json(const InstrumentEntry& entry, bool already_open);
 std::string launched_json(const std::string& id, const std::string& version, bool already_open);
 // The body of a launch whose page is not open yet: `status` PENDING_APPROVAL
 // when its instrument.open waits for the person's approval, PENDING when the app

@@ -105,6 +105,8 @@ public:
     // MTLBuffers on it, because import_external_allocation refuses a buffer
     // whose device differs.
     virtual void* native_device() const { return nullptr; }
+    // Most recent submitted window frame. Metal retains this buffer until the next submission.
+    virtual void* last_frame_submission() const { return nullptr; }
     // The backend's command queue (id<MTLCommandQueue> on Metal) beside native_device, or
     // NULL. The graphics layer's Metal backend (src/host/gfx) runs on both, so its work is
     // ordered with the renderer's by commit order and no second device exists.

@@ -598,6 +598,7 @@ public:
             // calls that read or change the app run here, between frames, as
             // CALIPER_AUTOLAUNCH launches. A capture arms the read-back of the
             // frame drawn next (window_captures.h).
+            loader_->poll_processes();
             if (api_.running()) serve_api();
             session_->frame();
 #if CALIPER_WITH_BUILDER
@@ -661,6 +662,10 @@ public:
             });
             int dw, dh;
             glfwGetFramebufferSize(window_, &dw, &dh);
+#if CALIPER_WITH_BUILDER
+            agent_settings_.read_keys();
+            runs_panel_.read_keys();
+#endif
 
             // Jobs tray (§7.5), on every page while a job runs or a failure
             // is kept (pages/instrument_page.h): this frame's jobs and whether
@@ -800,7 +805,6 @@ public:
 #if CALIPER_WITH_BUILDER
             // The widget agent's settings, over whatever page is shown, in the
             // work area; ⌘, opens them anywhere.
-            agent_settings_.read_keys();
             agent_settings_.frame();
             if (agent_settings_.is_open()) {
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -815,7 +819,6 @@ public:
             // The managed runs (design/hosted-runs.md), over whatever page is
             // shown; ⌘⇧R opens them anywhere. A start or a fork shows the
             // session's card in the panel, the same card as the tray's.
-            runs_panel_.read_keys();
             runs_panel_.frame(session_->session(), runner_.get(), session_->worker_busy());
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
@@ -1108,6 +1111,7 @@ public:
     // Wires session_, runner_, blueprint_page_, approvals_, and chat_ for `so`.
     void configure_workspace_session(caliper_host::AppSession::Options so) {
         caliper_host::AppSession::Hooks h = caliper_host::app_session_hooks();
+        h.stop_instrument = [this](const std::string& id) { return loader_->stop_process(id); };
         h.instruments_json = [this] { return caliper_host::instruments_json(*loader_); };
         h.launch = [this](const std::string& id, const std::string& origin) { return launch_by_id(id, origin); };
         if (!renderer_->window_capture_supported())
@@ -1361,7 +1365,6 @@ public:
         // mid-teardown). Stores are still open here, so a finishing worker's
         // last metrics writes land safely.
         caliper_host::host_job_system().cancel_all_and_join();
-        page_view_.close_surface();
         loader_->close_all();
         caliper_host::set_dock_hint_sink(nullptr, nullptr);
         // An attached session's views go while the bridge still has the
@@ -1393,6 +1396,9 @@ private:
         save_prompt_.instruments.set_catalog(*loader_);
         refresh_external_demos();
 #endif
+        caliper_surface::configure(*loader_, *renderer_, landing_, [this] {
+            return agent_settings_open() || save_prompt_.is_open();
+        });
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
@@ -1727,7 +1733,6 @@ private:
         // failure since the tray last looked is recorded first.
         note_failed_jobs(caliper_host::host_job_system().views());
         caliper_host::host_job_system().cancel_all_and_join();
-        page_view_.close_surface();
         loader_->teardown(idx);
         active_instrument_ = -1;
         agent_blueprint_note_.clear();
@@ -2153,9 +2158,10 @@ private:
         if (i < 0)
             return {404, "no instrument with the id " + id + " in the search folders (GET /v0/instruments lists them)",
                     caliper_codes::kAppInstrumentNotFound};
-        if (page_ == AppPage::Instrument && active_instrument_ == i) {
+        if (page_ == AppPage::Instrument && active_instrument_ == i &&
+            loader_->at(i).status == caliper_host::InstrumentStatus::Active) {
             const auto& a = loader_->at(i);
-            return {200, caliper_host::launched_json(a.manifest.id, a.manifest.version, true), ""};
+            return {200, caliper_host::library_launch_json(a, true), ""};
         }
         if (loader_->at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint) {
             const auto& a = loader_->at(i);
@@ -2196,12 +2202,12 @@ private:
                         ""};
             return {200, caliper_host::launched_json(b.manifest.id, b.manifest.version, false), ""};
         }
-        if (loader_->at(i).status != caliper_host::InstrumentStatus::Ready) {
+        if (loader_->at(i).status != caliper_host::InstrumentStatus::Ready && !loader_->at(i).process_fault) {
             const auto& a = loader_->at(i);
             return {409,
                     id + " cannot be launched (" + caliper_host::instrument_status_word(a.status) + "): " +
                         a.status_text,
-                    caliper_codes::kAppLaunchRefused};
+                    a.refusal_code.empty() ? caliper_codes::kAppLaunchRefused : a.refusal_code};
         }
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         else if (page_ == AppPage::Live) leave_live_page();
@@ -2209,7 +2215,7 @@ private:
         launch_instrument(i);
         const auto& a = loader_->at(i);
         if (page_ == AppPage::Instrument && active_instrument_ == i)
-            return {200, caliper_host::launched_json(a.manifest.id, a.manifest.version, false), ""};
+            return {200, caliper_host::library_launch_json(a, false), ""};
         return {409, id + " failed to launch: " + a.status_text, caliper_codes::kAppLaunchFailed};
     }
 
@@ -2236,7 +2242,7 @@ private:
         // initialize() runs inside the landing's frame, after its windows
         // have ended: checkpointed like frame(), in case it throws mid-UI.
         const auto ui_checkpoint = caliper_host::UiCheckpoint::store();
-        if (page_view_.launch(*loader_, idx, hidden_, *renderer_)) {
+        if (loader_->launch(idx, caliper_host::instrument_host_proto())) {
             enter_instrument(idx);
         } else {
             ui_checkpoint.recover();
@@ -2289,7 +2295,8 @@ private:
 
     bool esc_home_pressed() const {
         const bool esc_free =
-            !ImGui::GetIO().WantTextInput && !popup_open_prev_ && !agent_settings_open() &&
+            !page_view_.captures_escape(*loader_, active_instrument_) && !ImGui::GetIO().WantTextInput &&
+            !popup_open_prev_ && !agent_settings_open() &&
             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId |
                                              ImGuiPopupFlags_AnyPopupLevel);
         return ImGui::IsKeyPressed(ImGuiKey_Escape, false) && esc_free;

@@ -1,233 +1,279 @@
 #include "session.h"
-#include "protocol.h"
+#include "input.h"
 #include "shared_surface.h"
 #include "app_paths.h"
+#include "caliper_codes.gen.h"
+#include "env_gen.h"
 #include "instrument_loader.h"
+#include "pages/landing_screen.h"
 #include "renderer/host_renderer.h"
 #include "runner/child_process.h"
 #include "ui/work_area.h"
+#if CALIPER_WITH_BUILDER
+#include "ui_piece/ui_imgui.h"
+#endif
+
+#include <chrono>
 #include <filesystem>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 
 namespace caliper_surface {
 using namespace caliper_host;
+namespace {
 
-struct Session::State {
-    Receiver receiver;
-    std::unique_ptr<caliper_runner::ChildProcess> child;
-    int socket = -1;
-    id<MTLDevice> device;
-    id<MTLCommandQueue> queue;
-    id<MTLCommandBuffer> fence;
-    id<MTLTexture> slots[2]{};
-    int front = -1;
-    int pending = -1;
-    double elapsed = 0;
-    bool exited = false;
-    std::string error;
-    caliper_runner::ChildSpec spec;
+using Clock = std::chrono::steady_clock;
+// Estimate for showing the Stop control. This delay never ends a process.
+constexpr std::chrono::milliseconds kShowStopDelay{500};
 
-    ~State() {
-        if (socket >= 0) close(socket);
-        if (child) {
-            child->kill();
-            int64_t status;
-            child->wait(10000, &status);  // teardown hang guard, outside the frame loop
+class MetalSession final : public Session {
+public:
+    MetalSession(HostRenderer& renderer, std::function<bool()> overlay)
+        : renderer_(renderer), overlay_(std::move(overlay)) {}
+
+    ~MetalSession() override {
+        if (socket_ >= 0) {
+            // EOF asks the child to join jobs, clean up the instance and exit.
+            shutdown(socket_, SHUT_WR);
+            close(socket_);
         }
-    }
-
-    void start() {
-        int pair[2];
-        if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair)) {
-            error = strerror(errno);
-            return;
-        }
-        socket = pair[0];
-        int one = 1;
-        if (setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) != 0) {
-            error = strerror(errno);
-            close(pair[1]);
-            return;
-        }
-        spec.input_fd = pair[1];
-        child = caliper_runner::start_child(spec, &error);
-        close(pair[1]);
-        if (child) std::fprintf(stderr, "[surface] started pid %lld\n", (long long)child->pid());
-    }
-
-    bool send_request(const Request& request) {
-        if (send(socket, &request, sizeof(request), MSG_DONTWAIT) == sizeof(request)) return true;
-        error = strerror(errno);
-        return false;
-    }
-
-    void forward(const ImRect& area) {
-        for (const auto& event : ImGui::GetCurrentContext()->InputEventsTrail) {
-            Request r;
-            switch (event.Type) {
-            case ImGuiInputEventType_MousePos:
-                r.kind = Kind::pointer;
-                r.x = event.MousePos.PosX - area.Min.x;
-                r.y = event.MousePos.PosY - area.Min.y;
-                break;
-            case ImGuiInputEventType_MouseButton:
-                r.kind = Kind::button;
-                r.code = event.MouseButton.Button;
-                r.x = event.MouseButton.Down;
-                break;
-            case ImGuiInputEventType_MouseWheel:
-                r.kind = Kind::wheel;
-                r.x = event.MouseWheel.WheelX;
-                r.y = event.MouseWheel.WheelY;
-                break;
-            case ImGuiInputEventType_Key:
-                r.kind = Kind::key;
-                r.code = event.Key.Key;
-                r.x = event.Key.Down;
-                r.y = event.Key.AnalogValue;
-                break;
-            case ImGuiInputEventType_Text:
-                r.kind = Kind::text;
-                r.code = event.Text.Char;
-                break;
-            case ImGuiInputEventType_Focus:
-                r.kind = Kind::focus;
-                r.code = event.AppFocused.Focused;
-                break;
-            default: continue;
-            }
-            if (!send_request(r)) return;
-        }
-    }
-
-    void poll_exit() {
+        if (!child_) return;
         int64_t status;
-        if (child && !exited && child->poll(&status)) {
-            exited = true;
-            error = "Instrument process exited (" + std::to_string(status) + ").";
-            std::fprintf(stderr, "[surface] %s\n", error.c_str());
+        if (!child_->poll(&status)) {
+            // A close never waits on instrument code on the app thread.
+            std::thread([child = std::move(child_)] {
+                int64_t status;
+                child->wait(-1, &status);
+            }).detach();
         }
     }
 
-    void advance(const CaliperFrameInfo& frame, const ImRect& area) {
-        elapsed += frame.delta_sec;
-        forward(area);
-        if (!error.empty()) return;
-        if (pending >= 0) {
-            Ready ready{};
-            const ssize_t n = recv(socket, &ready, sizeof(ready), MSG_DONTWAIT);
-            if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
-            if (n != sizeof(ready) || ready.slot != pending) {
-                error = "Invalid frame reply.";
-                return;
-            }
-            if (ready.new_surface) {
-                IOSurfaceRef surface = receiver.take(ready.surface_id);
-                if (surface) {
-                    slots[pending] = make_texture(device, surface);
-                    CFRelease(surface);
-                }
-                if (!surface || !slots[pending]) {
-                    error = "Could not import the Metal texture.";
-                    return;
-                }
-                std::fprintf(stderr, "[surface] slot %d surface %u size %lux%lu\n",
-                    pending, ready.surface_id, slots[pending].width, slots[pending].height);
-            }
-            // The former front may still be sampled by a committed app frame.
-            // The marker on that same queue retires every such read.
-            if (front >= 0) {
-                fence = [queue commandBuffer];
-                if (!fence) {
-                    error = "Could not track the last GPU read.";
-                    return;
-                }
-                [fence commit];
-            }
-            front = pending;
-            pending = -1;
+    void start(InstrumentEntry& entry) {
+        device_ = (__bridge id<MTLDevice>)renderer_.native_device();
+        if (!device_ || !receiver_.open()) return fail(entry, "Could not open the Metal surface receiver.");
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return fail(entry, strerror(errno));
+        socket_ = pair[0];
+        int one = 1;
+        if (setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) {
+            close(pair[1]);
+            return fail(entry, strerror(errno));
         }
-        if (fence && fence.status < MTLCommandBufferStatusCompleted) return;
-        if (fence.status == MTLCommandBufferStatusError) {
-            error = "The Metal command queue failed.";
+        caliper_runner::ChildSpec spec;
+        spec.program = (std::filesystem::path(caliper::executable_dir()) / "caliper-instrument-host").string();
+        spec.args = {std::to_string(getpid()), receiver_.name(), entry.manifest_path, entry.manifest.id,
+                     std::filesystem::path(entry.data_dir).parent_path().string()};
+        spec.env = caliper_runner::current_environment();
+        spec.input_fd = pair[1];
+        spec.inherit_stderr = true;
+        std::string error;
+        child_ = caliper_runner::start_child(spec, &error);
+        close(pair[1]);
+        if (!child_) fail(entry, error);
+    }
+
+    bool waiting() const override { return front_ < 0; }
+    bool captures_escape() const override { return input_.focused() && child_captures_escape_; }
+
+    void close_page() override {
+        shutdown(socket_, SHUT_WR);
+    }
+
+    void stop(InstrumentEntry& entry) override {
+        child_->kill();
+        fail(entry, "The instrument process was stopped.");
+    }
+
+    void poll(InstrumentEntry& entry) override {
+        if (entry.status == InstrumentStatus::Closing) {
+            int64_t status;
+            if (child_->poll(&status)) {
+                if (status == 0) {
+                    entry.status = InstrumentStatus::Ready;
+                    entry.status_text.clear();
+                } else {
+                    fail(entry, "Instrument process exited during cleanup (" + std::to_string(status) + ").");
+                }
+            }
             return;
         }
-        if (area.GetWidth() <= 0 || area.GetHeight() <= 0) return;
-        Request r{Kind::frame};
-        r.code = front == 0 ? 1 : 0;
-        r.x = area.GetWidth();
-        r.y = area.GetHeight();
-        const auto scale = ImGui::GetIO().DisplayFramebufferScale;
-        r.scale_x = scale.x;
-        r.scale_y = scale.y;
-        r.frame = frame;
-        r.frame.delta_sec = elapsed;
-        if (send_request(r)) {
-            pending = r.code;
-            elapsed = 0;
+        if (entry.status != InstrumentStatus::Active) return;
+        // Consume a final refusal or fault message before reaping the process.
+        for (;;) {
+            auto* bytes = reinterpret_cast<char*>(&reply_);
+            const auto n = recv(socket_, bytes + received_, sizeof(reply_) - received_, MSG_DONTWAIT);
+            if (n <= 0) {
+                if (n < 0 && errno == EINTR) continue;
+                break;
+            }
+            received_ += n;
+            if (received_ < sizeof(reply_)) continue;
+            received_ = 0;
+            on_reply(entry);
+            if (entry.status != InstrumentStatus::Active) return;
         }
+        int64_t status;
+        if (child_->poll(&status))
+            fail(entry, "Instrument process exited (" + std::to_string(status) + ").");
     }
-};
 
-Session::Session() = default;
-Session::~Session() = default;
-
-bool Session::requested(const InstrumentEntry& entry, bool hidden) {
-    const char* flag = getenv("CALIPER_S1_SURFACE");
-    return hidden && flag && !strcmp(flag, "1") && entry.status == InstrumentStatus::Ready
-        && entry.manifest.kind == InstrumentKind::Library && entry.manifest.id == "ai.caliperapp.hello-world";
-}
-
-void Session::open(const InstrumentEntry& entry, HostRenderer& renderer) {
-    state_ = std::make_unique<State>();
-    auto& s = *state_;
-    s.device = (__bridge id<MTLDevice>)renderer.native_device();
-    s.queue = (__bridge id<MTLCommandQueue>)renderer.native_queue();
-    if (!s.queue || !s.receiver.open()) {
-        s.error = "Could not open the surface receiver.";
-        return;
-    }
-    s.spec.program = (std::filesystem::path(caliper::executable_dir()) / "caliper-instrument-host").string();
-    s.spec.args = {std::to_string(getpid()), s.receiver.name(), entry.folder, entry.manifest.id,
-                   std::filesystem::path(entry.data_dir).parent_path().string()};
-    s.spec.env = caliper_runner::current_environment();
-#ifdef CALIPER_SURFACE_PROBE
-    if (const char* log = getenv("CALIPER_S1_CHILD_LOG")) s.spec.output = log;
-#endif
-    s.start();
-}
-
-void Session::draw(const CaliperFrameInfo& frame) {
-    @autoreleasepool {
-        auto& s = *state_;
+    void draw(InstrumentEntry& entry, const CaliperFrameInfo& frame) override {
         const auto area = work_area();
-        s.poll_exit();
-        if (s.error.empty()) s.advance(frame, area);
-        if (s.front >= 0 && s.error.empty()) {
-            ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)(__bridge void*)s.slots[s.front], area.Min, area.Max);
-            return;
+        elapsed_ += frame.delta_sec;
+        if (started_) {
+            if (!waiting()) input_.collect(area, overlay_(), requests_);
+            request_frame(entry, frame, area);
         }
-        ImGui::SetNextWindowPos(area.Min);
-        ImGui::SetNextWindowSize(area.GetSize());
-        ImGui::Begin("##instrument-process", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
-        if (s.error.empty()) {
-            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0}, "Loading instrument");
+        flush(entry);
+        if (entry.status != InstrumentStatus::Active) return;
+        if (!waiting())
+            ImGui::GetBackgroundDrawList()->AddImage((ImTextureID)(__bridge void*)slots_[front_], area.Min, area.Max);
+        const bool stalled = Clock::now() - last_frame_ >= kShowStopDelay;
+        if (!waiting() && !stalled) return;
+        if (waiting()) {
+            ImGui::SetNextWindowPos(area.Min);
+            ImGui::SetNextWindowSize(area.GetSize());
         } else {
-            ImGui::TextUnformatted(s.error.c_str());
-            if (s.child && ImGui::Button("Restart")) {
-                auto next = std::make_unique<State>();
-                next->spec = s.spec;
-                next->queue = s.queue;
-                next->device = s.device;
-                if (next->receiver.open()) {
-                    next->spec.args[1] = next->receiver.name();
-                    next->start();
-                } else next->error = "Could not open the surface receiver.";
-                state_ = std::move(next);
-            }
+            ImGui::SetNextWindowPos(area.Min);
+        }
+        ImGui::Begin("##instrument-process-state", nullptr, ImGuiWindowFlags_NoDecoration |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+        if (waiting()) {
+#if CALIPER_WITH_BUILDER
+            caliper::SourceGate first_frame;
+            first_frame.total = 1;
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, first_frame, caliper_ui::sternbild_ui_look());
+#else
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0}, "Loading instrument");
+#endif
+        }
+        if (stalled) {
+            ImGui::TextUnformatted("Waiting for an instrument frame.");
+            ImGui::SameLine();
+            if (ImGui::Button("Stop")) stop(entry);
         }
         ImGui::End();
     }
+
+private:
+    static void fail(InstrumentEntry& entry, std::string message) {
+        entry.status = InstrumentStatus::Quarantined;
+        entry.process_fault = true;
+        entry.status_text = std::move(message);
+    }
+
+    void flush(InstrumentEntry& entry) {
+        while (!requests_.empty()) {
+            const auto* bytes = reinterpret_cast<const char*>(&requests_.front());
+            const auto n = send(socket_, bytes + sent_, sizeof(Request) - sent_, MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EAGAIN) return;
+            if (n <= 0) return fail(entry, "The instrument process disconnected.");
+            sent_ += n;
+            if (sent_ == sizeof(Request)) {
+                requests_.pop_front();
+                sent_ = 0;
+            }
+        }
+    }
+
+    void on_reply(InstrumentEntry& entry) {
+        reply_.text[sizeof(reply_.text) - 1] = '\0';
+        switch (reply_.kind) {
+        case ReplyKind::service:
+            if (started_ || !serves(reply_.text)) {
+                entry.status = InstrumentStatus::Refused;
+                entry.refusal_code = caliper_codes::kAppInstrumentProcessService;
+                entry.status_text = entry.refusal_code + ": " + missing_service_reason(reply_.text);
+                shutdown(socket_, SHUT_WR);
+            } else {
+                requests_.push_back({Kind::accept_service});
+                flush(entry);
+            }
+            return;
+        case ReplyKind::started:
+            started_ = true;
+            return;
+        case ReplyKind::fault:
+            return fail(entry, reply_.text);
+        case ReplyKind::ready:
+            if (pending_ < 0 || reply_.slot != static_cast<uint32_t>(pending_))
+                return fail(entry, "Invalid frame reply from the instrument process.");
+            if (reply_.surface_id) {
+                auto surface = receiver_.take(reply_.surface_id);
+                if (!surface) return fail(entry, "Could not import the instrument surface.");
+                slots_[pending_] = make_texture(device_, surface);
+                CFRelease(surface);
+            }
+            if (!slots_[pending_]) return fail(entry, "Could not import the instrument texture.");
+            // All draws of the former front precede this submission on the app queue.
+            if (front_ >= 0) fence_ = (__bridge id<MTLCommandBuffer>)renderer_.last_frame_submission();
+            front_ = pending_;
+            pending_ = -1;
+            child_captures_escape_ = reply_.captures_escape != 0;
+            last_frame_ = Clock::now();
+            return;
+        }
+        fail(entry, "Unknown instrument process reply.");
+    }
+
+    void request_frame(InstrumentEntry& entry, const CaliperFrameInfo& frame, const ImRect& area) {
+        if (pending_ >= 0 || area.GetWidth() <= 0 || area.GetHeight() <= 0) return;
+        if (fence_ && fence_.status < MTLCommandBufferStatusCompleted) return;
+        if (fence_.status == MTLCommandBufferStatusError) return fail(entry, "The Metal command queue failed.");
+        const auto scale = ImGui::GetIO().DisplayFramebufferScale;
+        Request r{Kind::frame};
+        r.code = front_ == 0 ? 1 : 0;
+        r.x = area.GetWidth();
+        r.y = area.GetHeight();
+        r.scale_x = scale.x;
+        r.scale_y = scale.y;
+        r.frame = frame;
+        r.frame.delta_sec = elapsed_;
+        requests_.push_back(r);
+        pending_ = r.code;
+        elapsed_ = 0;
+    }
+
+    HostRenderer& renderer_;
+    std::function<bool()> overlay_;
+    Receiver receiver_;
+    std::unique_ptr<caliper_runner::ChildProcess> child_;
+    int socket_ = -1;
+    id<MTLDevice> device_;
+    id<MTLCommandBuffer> fence_;
+    id<MTLTexture> slots_[2]{};
+    int front_ = -1;
+    int pending_ = -1;
+    double elapsed_ = 0;
+    Input input_;
+    bool started_ = false;
+    bool child_captures_escape_ = false;
+    std::deque<Request> requests_;
+    size_t sent_ = 0;
+    Reply reply_{};
+    size_t received_ = 0;
+    Clock::time_point last_frame_ = Clock::now();
+};
+} // namespace
+
+void configure(InstrumentLoader& loader, HostRenderer& renderer, LandingScreen& landing,
+               std::function<bool()> overlay_open) {
+    const char* flag = std::getenv(caliper_env::kInstrumentProcess);
+    if (!flag || strcmp(flag, "1")) return;
+    loader.set_process_factory([&renderer, &landing, overlay_open = std::move(overlay_open)]
+                               (InstrumentEntry& entry) -> std::unique_ptr<Session> {
+        for (const auto& service : entry.manifest.required_services) {
+            if (!serves(service)) {
+                landing.log("in-process launch", entry.manifest.name, "The instrument process cannot serve " + service + ".");
+                return nullptr;
+            }
+        }
+        auto session = std::make_unique<MetalSession>(renderer, overlay_open);
+        session->start(entry);
+        return session;
+    });
 }
+
 } // namespace caliper_surface

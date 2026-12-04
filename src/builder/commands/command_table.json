@@ -200,7 +200,47 @@
         ],
         "type": "object"
       },
-      "summary": "Opens the page of one instrument, as a click on its row on the app's landing screen does; an attached live session stays attached. The id is an instrument's manifest id from app.instruments. An instrument with a library replaces the page shown at once. An instrument written as a blueprint in the workspace opens with an instrument.open from your origin, and the page changes only when that has run: when it would replace the open blueprint's unsaved changes it waits for the person's approval, the status is PENDING_APPROVAL rather than ACTIVE, its note says how to check whether it opened, and if the person denies it nothing changes."
+      "summary": "Opens the page of one instrument, as a click on its row on the app's landing screen does; an attached live session stays attached. The id is an instrument's manifest id from app.instruments. An instrument with a library replaces the page shown at once. A separate process reports PENDING until its first frame. After a process fault, this command starts a new process and loads the library again. An instrument written as a blueprint in the workspace opens with an instrument.open from your origin, and the page changes only when that has run: when it would replace the open blueprint's unsaved changes it waits for the person's approval, the status is PENDING_APPROVAL rather than ACTIVE, its note says how to check whether it opened, and if the person denies it nothing changes."
+    },
+    {
+      "agents": true,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The manifest id of the instrument to stop.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "destructive": false,
+      "effect": "run",
+      "examples": [
+        {
+          "id": "com.example.my-viewer"
+        }
+      ],
+      "frame_thread": true,
+      "mutates": false,
+      "name": "app.stop_instrument",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "stopped": {
+            "description": "Whether the app stopped the process.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stopped"
+        ],
+        "type": "object"
+      },
+      "summary": "Stops the named instrument process and returns to its fault card. Restart opens a fresh instance. The command cannot be undone."
     },
     {
       "agents": true,

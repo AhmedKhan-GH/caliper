@@ -208,6 +208,7 @@ enum Column { kName = 0, kId = 1, kVersion = 2, kTag = 3, kStatus = 4 };
 
 int status_rank(InstrumentStatus s) {
     switch (s) {
+        case InstrumentStatus::Closing:
         case InstrumentStatus::Active:      return 0;
         case InstrumentStatus::Ready:       return 1;
         case InstrumentStatus::Refused:     return 2;
@@ -222,6 +223,7 @@ const char* status_word(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:       return "READY";
         case InstrumentStatus::Active:      return "ACTIVE";
+        case InstrumentStatus::Closing:     return "CLOSING";
         case InstrumentStatus::Refused:     return "REFUSED";
         case InstrumentStatus::Failed:      return "FAILED";
         case InstrumentStatus::Quarantined: return "QUARANTINED";
@@ -1842,6 +1844,9 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         ImGui::SameLine(0.0f, metric::gap);
         if (sternbild::key_button(key(kKeyRestart), "Restart"))
             pending_restart_ = selected_;
+    } else if (e.status == InstrumentStatus::Closing) {
+        ImGui::SameLine(0.0f, metric::gap);
+        if (ImGui::Button("Stop")) ctx.loader->stop_process(e.manifest.id);
     } else if (!ready) {
         ImGui::SameLine(0.0f, metric::gap);
         const float text_h = ImGui::GetTextLineHeight();

@@ -31,8 +31,12 @@ CommandOutput SessionHost::check_blueprint(const blueprint::Blueprint& blueprint
     return check_blueprint(blueprint, panels, width, height);
 }
 
+CommandOutput SessionHost::app_stop_instrument(const std::string&) {
+    return fail(caliper_codes::kCommandNotAvailable, "This host has no instrument process.");
+}
+
 const std::vector<std::string>& session_host_commands() {
-    static const std::vector<std::string> names = {"app.info",      "app.instruments", "app.launch",   "panel.render",
+    static const std::vector<std::string> names = {"app.info",      "app.instruments", "app.launch", "app.stop_instrument", "panel.render",
                                                    "blueprint.check", "capture.frame", "camera.get",   "camera.set"};
     return names;
 }
@@ -746,6 +750,11 @@ void Session::set_host(std::shared_ptr<SessionHost> host) {
         auto h = raw->current_host();
         return h ? h->app_launch(str_arg(ctx.invocation.args, "id"), ctx.invocation.origin)
                  : fail(caliper_codes::kCommandNotBound, "app.launch needs the app.");
+    });
+    im.registry->bind("app.stop_instrument", [raw](const CommandContext& ctx) {
+        auto h = raw->current_host();
+        return h ? h->app_stop_instrument(str_arg(ctx.invocation.args, "id"))
+                 : fail(caliper_codes::kCommandNotBound, "The command needs the app.");
     });
     im.registry->bind("capture.frame", [raw](const CommandContext&) {
         auto h = raw->current_host();

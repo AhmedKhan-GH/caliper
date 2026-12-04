@@ -1237,7 +1237,8 @@ inline std::string instruments_json(const InstrumentLoader& L) {
     for (int i : cli_detail::list_order(L)) {
         const InstrumentEntry& a = L.at(i);
         Json e = Json::object();
-        e.set("status", instrument_status_word(a.status));
+        e.set("status", a.status == InstrumentStatus::Active && a.process && a.process->waiting()
+                            ? "PENDING" : instrument_status_word(a.status));
         e.set("id", cli_detail::list_id(a));
         e.set("version", a.manifest.version);
         e.set("kind", instrument_kind_word(a.manifest.kind));

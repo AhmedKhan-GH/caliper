@@ -480,6 +480,7 @@ const char* instrument_status_word(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:       return "READY";
         case InstrumentStatus::Active:      return "ACTIVE";
+        case InstrumentStatus::Closing:     return "CLOSING";
         case InstrumentStatus::Refused:     return "REFUSED";
         case InstrumentStatus::Failed:      return "FAILED";
         case InstrumentStatus::Quarantined: return "QUARANTINED";
@@ -760,6 +761,12 @@ int InstrumentLoader::scan(const std::string& dir) {
     return scan_at(dir, rank);
 }
 
+bool InstrumentLoader::scan_selected(const fs::path& manifest) {
+    if (!entries_.empty() || !is_manifest_name(manifest.filename().string())) return false;
+    add_manifest(manifest, next_rank_++, false, false, true);
+    return !entries_.empty();
+}
+
 int InstrumentLoader::rescan_workspace(int* library_index) {
     if (workspace_key_.empty()) return 0;
     if (!workspace_prepared_) {
@@ -827,11 +834,11 @@ int InstrumentLoader::scan_at(const std::string& dir, int rank) {
 }
 
 int InstrumentLoader::add_manifest(const fs::path& path, int rank, bool in_subfolder,
-                                   bool in_workspace) {
+                                   bool in_workspace, bool bounded) {
     const std::string fname = path.filename().string();
     // A manifest beside its library is read as it always was; one that may
     // be data from anyone is read with bounds first.
-    const ManifestResult parsed = in_subfolder || in_workspace
+    const ManifestResult parsed = bounded || in_subfolder || in_workspace
                                       ? read_bounded_manifest(fs::absolute(path).lexically_normal(),
                                               fs::absolute(in_workspace ? fs::path(workspace_dir_) : path.parent_path()).lexically_normal())
                                       : parse_manifest_file(path.string());
@@ -947,8 +954,8 @@ int InstrumentLoader::find(const std::string& id) const {
     for (int i = 0; i < count(); i++) {
         const InstrumentEntry& a = at(i);
         if (a.manifest.id != id) continue;
-        if (a.status == InstrumentStatus::Ready || a.status == InstrumentStatus::Active)
-            return i;
+        if (a.status == InstrumentStatus::Ready || a.status == InstrumentStatus::Active ||
+            a.status == InstrumentStatus::Closing) return i;
         if (fallback < 0 && a.status != InstrumentStatus::Shadowed) fallback = i;
     }
     return fallback;
@@ -1005,7 +1012,7 @@ bool InstrumentLoader::open_and_check(InstrumentEntry& a) {
     // post-dlopen failure (close_all never dlcloses).
     if (d->required_services)
         for (const char* const* s = d->required_services; *s; ++s)
-            if (!caps_.services.count(*s)) {
+            if ((service_check_ && !service_check_(*s)) || !caps_.services.count(*s)) {
                 a.status = InstrumentStatus::Refused;
                 a.status_text = missing_service_reason(*s);
                 return false;
@@ -1044,8 +1051,18 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
         a.status_text = kBlueprintPageUnavailable;
         return false;
     }
+    if (a.process_fault && restartable(idx)) return restart(idx, host_proto);
     if (a.status == InstrumentStatus::Active) teardown(idx);
     if (a.status != InstrumentStatus::Ready) return false;
+    if (process_factory_) {
+        a.process = process_factory_(a);
+        if (a.process) {
+            if (a.status != InstrumentStatus::Ready) return false;
+            a.status = InstrumentStatus::Active;
+            a.status_text.clear();
+            return true;
+        }
+    }
     if (!open_and_check(a)) return false;
     const auto* d = a.desc;
 
@@ -1154,9 +1171,36 @@ bool InstrumentLoader::quarantine_if_job_faulted(InstrumentEntry& a) {
     return true;
 }
 
+bool InstrumentLoader::stop_process(const std::string& id) {
+    const int index = find(id);
+    if (index < 0) return false;
+    auto& entry = at(index);
+    if (!entry.process) return false;
+    entry.process->poll(entry);
+    if (entry.status != InstrumentStatus::Active && entry.status != InstrumentStatus::Closing) return false;
+    entry.process->stop(entry);
+    return true;
+}
+
+void InstrumentLoader::poll_processes() {
+    if (!process_factory_) return;
+    for (const auto& item : entries_) {
+        auto& entry = *item;
+        if (!entry.process) continue;
+        entry.process->poll(entry);
+        if (entry.status != InstrumentStatus::Active && entry.status != InstrumentStatus::Closing)
+            entry.process.reset();
+    }
+}
+
 bool InstrumentLoader::frame(int idx, const CaliperFrameInfo& info) {
     if (idx < 0 || idx >= count()) return false;
     InstrumentEntry& a = at(idx);
+    if (a.process) {
+        a.process->poll(a);
+        if (a.status == InstrumentStatus::Active) a.process->draw(a, info);
+        return a.status == InstrumentStatus::Active;
+    }
     if (a.status != InstrumentStatus::Active || !a.instance) return false;
     if (quarantine_if_job_faulted(a)) return false;
 
@@ -1175,6 +1219,16 @@ bool InstrumentLoader::frame(int idx, const CaliperFrameInfo& info) {
 void InstrumentLoader::teardown(int idx) {
     if (idx < 0 || idx >= count()) return;
     InstrumentEntry& a = at(idx);
+    if (a.process) {
+        if (a.status == InstrumentStatus::Active) {
+            a.process->close_page();
+            a.status = InstrumentStatus::Closing;
+            a.status_text = "Waiting for instrument cleanup.";
+        } else if (a.status != InstrumentStatus::Closing) {
+            a.process.reset();
+        }
+        return;
+    }
     if (a.status != InstrumentStatus::Active || !a.instance) return;
     if (quarantine_if_job_faulted(a)) return;
 
@@ -1203,12 +1257,16 @@ bool InstrumentLoader::restartable(int idx) const {
     if (idx < 0 || idx >= count()) return false;
     const InstrumentEntry& a = at(idx);
     return a.status == InstrumentStatus::Quarantined &&
-           a.fault_kind == FaultKind::Exception;
+           (a.process_fault || a.fault_kind == FaultKind::Exception);
 }
 
 bool InstrumentLoader::restart(int idx, CaliperHost host_proto) {
     if (!restartable(idx)) return false;
     InstrumentEntry& a = at(idx);
+
+    a.process.reset();
+    a.process_fault = false;
+    a.refusal_code.clear();
 
     // Unload: release the old instance as teardown() would have, had the
     // exception not stopped it — cleanup() only if initialize() had

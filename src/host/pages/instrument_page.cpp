@@ -48,31 +48,10 @@ bool begin_page_bar() {
     return open;
 }
 
-bool InstrumentPage::launch(InstrumentLoader& loader, int index, bool hidden, HostRenderer& renderer) {
-#ifdef CALIPER_SURFACE_SPIKE
-    if (caliper_surface::Session::requested(loader.at(index), hidden)) {
-        surface_ = std::make_unique<caliper_surface::Session>();
-        surface_->open(loader.at(index), renderer);
-        return true;
-    }
-#endif
-    return loader.launch(index, instrument_host_proto());
-}
-
-void InstrumentPage::close_surface() {
-#ifdef CALIPER_SURFACE_SPIKE
-    surface_.reset();
-#endif
-}
-
 InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instrument,
-                                            const CaliperFrameInfo& supplied,
+                                            const CaliperFrameInfo& fi,
                                             const char* renderer_name, bool chromeless,
                                             JobsTray* tray) {
-    auto fi = supplied;
-#ifdef CALIPER_SURFACE_PROBE
-    if (std::getenv("CALIPER_S1_STILL")) fi.delta_sec = 0;  // match the sine phase in the two captures
-#endif
     Result r;
     // The page bar and the status bar, then the jobs tray's strip above the
     // status bar while it is open, unless the page is chromeless
@@ -82,12 +61,10 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
         if (tray) tray->draw();
     }
 
-#ifdef CALIPER_SURFACE_SPIKE
-    if (surface_) {
-        surface_->draw(fi);
+    if (loader.at(instrument).process) {
+        r.alive = loader.frame(instrument, fi);
         return r;
     }
-#endif
 
     // Docked desktop. A passthru dock space fills the work area the bars
     // leave this frame (work_area.h), so the instrument's windows can be docked

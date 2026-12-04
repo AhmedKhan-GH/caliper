@@ -564,6 +564,11 @@ struct AppSession::Impl {
         Impl* im;
         explicit HostBinding(Impl* i) : im(i) {}
         cb::CommandOutput app_info() override { return im->app_info(); }
+        cb::CommandOutput app_stop_instrument(const std::string& id) override {
+            if (!im->hooks.stop_instrument || !im->hooks.stop_instrument(id))
+                return failed(caliper_codes::kCommandNotAvailable, "This instrument has no active process.", "args.id");
+            return cb::CommandOutput::ok({{"stopped", true}});
+        }
         cb::CommandOutput app_instruments() override { return im->app_instruments(); }
         // The session always says who asked (app_launch(id, origin) below);
         // a launch with no origin is refused rather than taken as the person's.

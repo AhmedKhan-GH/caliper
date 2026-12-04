@@ -3,15 +3,15 @@ add_executable(caliper-instrument-host ${_surface_dir}/child.mm ${_surface_dir}/
 target_link_libraries(caliper-instrument-host PRIVATE libcaliper caliper_sternbild_ui "-framework IOSurface")
 target_sources(caliper PRIVATE ${_surface_dir}/session.mm ${_surface_dir}/shared_surface.mm)
 target_link_libraries(caliper PRIVATE "-framework IOSurface")
-target_compile_definitions(caliper PRIVATE CALIPER_SURFACE_SPIKE)
+target_compile_definitions(caliper PRIVATE CALIPER_INSTRUMENT_HOST)
 set_source_files_properties(${_surface_dir}/child.mm ${_surface_dir}/shared_surface.mm
     ${_surface_dir}/session.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 set_target_properties(caliper-instrument-host PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
-add_dependencies(caliper caliper-instrument-host)
-
-option(CALIPER_S1_PROBE "Build the hidden shared surface measurement driver" OFF)
-if(CALIPER_S1_PROBE)
-    target_compile_definitions(caliper_metal_backend PRIVATE CALIPER_SURFACE_PROBE)
-    target_compile_definitions(caliper-instrument-host PRIVATE CALIPER_SURFACE_PROBE)
-    target_compile_definitions(caliper PRIVATE CALIPER_SURFACE_PROBE)
+if(NOT TARGET caliper_runner)
+    target_sources(caliper PRIVATE src/host/runner/child_process_posix.cpp)
 endif()
+get_target_property(_host_build_rpath caliper BUILD_RPATH)
+get_target_property(_host_install_rpath caliper INSTALL_RPATH)
+set_target_properties(caliper-instrument-host PROPERTIES BUILD_RPATH "${_host_build_rpath}"
+    INSTALL_RPATH "${_host_install_rpath}")
+add_dependencies(caliper caliper-instrument-host)

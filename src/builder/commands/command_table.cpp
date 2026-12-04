@@ -695,7 +695,8 @@ const Row kRows[] = {
     {"app.launch", false, false, true,
      "Opens the page of one instrument, as a click on its row on the app's landing screen does; an attached live "
      "session stays attached. The id is an instrument's manifest id from app.instruments. An instrument with a library "
-     "replaces the page shown at once. An instrument written as a blueprint in the workspace opens with an instrument.open "
+     "replaces the page shown at once. A separate process reports PENDING until its first frame. After a process fault, "
+     "this command starts a new process and loads the library again. An instrument written as a blueprint in the workspace opens with an instrument.open "
      "from your origin, and the page changes only when that has run: when it would replace the open blueprint's unsaved "
      "changes it waits for the person's approval, the status is PENDING_APPROVAL rather than ACTIVE, its note says how "
      "to check whether it opened, and if the person denies it nothing changes.",
@@ -710,6 +711,15 @@ const Row kRows[] = {
         "version": {"type": "string", "description": "The instrument's version."},
         "note": {"type": "string", "description": "With PENDING_APPROVAL or PENDING: what the launch waits for, and that blueprint.get names the open blueprint once it has opened."}}})json",
      R"json({"id": "com.example.my-viewer"})json"},
+
+    {"app.stop_instrument", false, false, true,
+     "Stops the named instrument process and returns to its fault card. Restart opens a fresh instance. "
+     "The command cannot be undone.",
+     R"json({"type":"object","additionalProperties":false,"required":["id"],
+      "properties":{"id":{"type":"string","description":"The manifest id of the instrument to stop."}}})json",
+     R"json({"type":"object","additionalProperties":false,"required":["stopped"],
+      "properties":{"stopped":{"type":"boolean","description":"Whether the app stopped the process."}}})json",
+     R"json({"id":"com.example.my-viewer"})json"},
 
     // catalog
     {"catalog.list", false, false, false,
@@ -2463,6 +2473,7 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"app.info", E::read},
     {"app.instruments", E::read},
     {"app.launch", E::change},  // changes the page the app shows, and may replace the open blueprint
+    {"app.stop_instrument", E::run},
     {"catalog.list", E::read},
     {"catalog.describe", E::read},
     {"catalog.sample", E::read},
