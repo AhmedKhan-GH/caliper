@@ -454,3 +454,12 @@ features:
     depends_on: [COR-01]
     docs: docs/instruments/trust-model.md#fault-quarantine
     issue: null
+
+  - id: COR-54
+    title: Responsive App
+    status: planned
+    scope: core
+    summary: M27 keeps instrument runtimes ready and prepares instruments and pipelines in the background. A stage model shows progress during loads. The milestone also covers finished runs, scan jobs, start-up, and nightly latency records.
+    depends_on: [COR-22, SPC-55]
+    docs: docs/roadmap/milestones.md#later-milestones
+    issue: null
