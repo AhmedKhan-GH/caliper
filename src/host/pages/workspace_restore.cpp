@@ -3,6 +3,7 @@
 #include "builder/app_hooks.h"
 
 #if CALIPER_WITH_BUILDER
+#include "api/command_gateway.h"
 #include "builder/save_prompt.h"
 #include "builder/workspace_files.h"
 #include "demo_workspace.h"
@@ -49,9 +50,17 @@ void request_demo_workspace(SavePrompt& prompt, const std::string& current, cons
 }
 
 void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::string& requested,
-                        std::function<void(const std::string&)> open, std::function<void()> resume) {
+                        DemoNavigation navigation, std::function<std::string()> resume) {
     const auto part = requested.empty() ? demo.default_instrument : requested;
-    prompt.ask("open " + demo.title, [open, part] { open(part); }, part, std::move(resume), requested.empty());
+    prompt.ask("open " + demo.title, [navigation, part] {
+        navigation.pending_document = part;
+        navigation.source = {"ui"};
+        navigation.opening = true;
+        navigation.pending_run = part;
+    }, part, [navigation, resume = std::move(resume), fallback = demo.default_instrument] {
+        const std::string id = resume();
+        navigation.pending_run = id.empty() ? fallback : id;
+    }, requested.empty());
 }
 
 #endif

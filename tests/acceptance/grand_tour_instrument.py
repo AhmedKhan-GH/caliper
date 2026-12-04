@@ -55,6 +55,7 @@ from caliper._env_gen import (  # noqa: E402
     CALIPER_MNIST_DATA_DIR,
     CALIPER_RUN_PYTHON,
     CALIPER_TEST_APPROVALS,
+    CALIPER_TEST_BLUEPRINT_UI,
     CALIPER_USER_INSTRUMENTS_DIR,
     CALIPER_WINDOW_SIZE,
     CALIPER_WORKSPACE,
@@ -388,6 +389,10 @@ def drive(args) -> dict:
         CALIPER_RUN_PYTHON: args.python,
         CALIPER_MNIST_DATA_DIR: str(data_dir),
         CALIPER_TEST_APPROVALS: str(approvals),
+        CALIPER_TEST_BLUEPRINT_UI: (
+            f"patience 120;wait-file {work / 'switch'};key escape;page landing;setup dismiss;"
+            f"click demo:mnist;click demo-launch:mnist;page blueprint;cards 1;touch {work / 'switched'}"
+        ),
     })
 
     procs: list[subprocess.Popen] = []
@@ -599,6 +604,20 @@ def drive(args) -> dict:
                 lambda: s.runs().get(run_id, {}).get("state") in ("stopped", "exited"),
                 45.0,
             )
+
+        # The ended stream still serves its last data until the workspace changes.
+        if not s.call("catalog_list", {"kind": "live"})["entries"]:
+            raise Fail("the original workspace has no live catalog entries before the switch")
+        s.call("instrument_open", {"id": "grand_tour"})
+        (work / "switch").touch()
+        deadline = time.monotonic() + 90.0
+        while not (work / "switched").exists():
+            if app.poll() is not None or time.monotonic() > deadline:
+                raise Fail("the app did not open the built-in MNIST workspace")
+            time.sleep(0.05)
+        carried = s.call("catalog_list", {"kind": "live"})["entries"]
+        if carried:
+            raise Fail(f"the new workspace published the previous stream: {carried}")
 
         return {
             "run_id": run_id,

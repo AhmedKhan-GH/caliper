@@ -1464,6 +1464,7 @@ private:
         approvals_->close();
         blueprint_page_->leave();
         blueprint_page_->shutdown();
+        detach_live();
         session_->set_run_link(nullptr);
 #if CALIPER_WITH_BUILDER
         session_->set_program_host(nullptr);
@@ -1664,10 +1665,6 @@ private:
         });
     }
 
-    void start_demo_run_if_idle(const caliper_host::BuiltInDemo& demo, const std::string& instrument = {}) {
-        pending_demo_run_ = instrument.empty() ? demo.default_instrument : instrument;
-    }
-
     void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {}) {
         const auto* found = find_builtin_demo(demo_id);
         if (!found) return;
@@ -1697,15 +1694,9 @@ private:
             session_->ensure_open();
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
-        caliper_host::open_demo_document(save_prompt_, *active_demo_, instrument, [this](const std::string& part) {
-            pending_blueprint_open_ = part;
-            pending_blueprint_source_ = {"ui"};
-            demo_open_inflight_ = true;
-            start_demo_run_if_idle(*active_demo_, part);
-        }, [this] {
-            open_blueprint_page();
-            start_demo_run_if_idle(*active_demo_, blueprint_page_->instrument_id());
-        });
+        caliper_host::open_demo_document(save_prompt_, *active_demo_, instrument,
+            {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},
+            [this] { open_blueprint_page(); return blueprint_page_->instrument_id(); });
         landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));
     }
 

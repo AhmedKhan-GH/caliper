@@ -3,6 +3,8 @@
 #include <functional>
 #include <string>
 
+namespace caliper_api { struct CommandSource; }
+
 namespace caliper_host {
 
 struct CommandLine;
@@ -14,8 +16,15 @@ std::string landing_workspace(const CommandLine& cl);
 void remember_demo_workspace(const std::string& id);
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
                             std::function<void()> launch);
+struct DemoNavigation {
+    std::string& pending_document;
+    caliper_api::CommandSource& source;
+    bool& opening;
+    std::string& pending_run;
+};
+
 void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::string& requested,
-                        std::function<void(const std::string&)> open, std::function<void()> resume);
+                        DemoNavigation navigation, std::function<std::string()> resume);
 #endif
 
 }  // namespace caliper_host
