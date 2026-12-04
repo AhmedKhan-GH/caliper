@@ -12,7 +12,7 @@ namespace caliper_host {
 // Returns the lowercase 64-char hex digest of `len` bytes at `data`.
 std::string sha256_hex(const void* data, size_t len);
 
-// An empty result means the file changed size or could not be read.
+// A null output computes the digest alone. An empty result indicates an I/O or size error.
 std::string copy_and_hash_file(std::FILE* in, std::FILE* out, std::uintmax_t size);
 
 }  // namespace caliper_host

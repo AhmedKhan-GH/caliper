@@ -29,6 +29,16 @@
 namespace caliper_workspace {
 namespace fs = std::filesystem;
 
+bool valid_bundled_file(const std::string& name, const std::string& digest) {
+    if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+    if (name.empty() || name.find('\\') != std::string::npos || name.find('\0') != std::string::npos) return false;
+    const auto rel = fs::u8path(name);
+    if (rel.has_root_path()) return false;
+    for (const auto& part : rel)
+        if (part.empty() || part == "." || part == "..") return false;
+    return true;
+}
+
 namespace {
 #ifdef _WIN32
 std::error_code last_error() { return {static_cast<int>(GetLastError()), std::system_category()}; }
@@ -271,14 +281,20 @@ std::error_code write_regular(const fs::path& root, const fs::path& relative, co
     return write_atomic(root, relative, [&](FILE* out) { return std::fwrite(text.data(), 1, text.size(), out) == text.size(); });
 }
 
-std::error_code copy_regular(const fs::path& source_root, const fs::path& from, const fs::path& dest_root,
-                             const fs::path& to, const StreamCopy& copy) {
+std::error_code read_regular(const fs::path& root, const fs::path& relative, const StreamRead& read) {
     FileHandle file;
     std::uintmax_t size;
-    if (auto ec = open_regular(source_root, from, file, size)) return ec;
+    if (auto ec = open_regular(root, relative, file, size)) return ec;
     std::unique_ptr<FILE, decltype(&std::fclose)> in(file_stream(file, "rb"), &std::fclose);
     if (!in) return std::make_error_code(std::errc::io_error);
-    return write_atomic(dest_root, to, [&](FILE* out) { return copy(in.get(), out, size); });
+    return read(in.get(), size);
+}
+
+std::error_code copy_regular(const fs::path& source_root, const fs::path& from, const fs::path& dest_root,
+                             const fs::path& to, const StreamCopy& copy) {
+    return read_regular(source_root, from, [&](FILE* in, std::uintmax_t size) {
+        return write_atomic(dest_root, to, [&](FILE* out) { return copy(in, out, size); });
+    });
 }
 
 namespace {

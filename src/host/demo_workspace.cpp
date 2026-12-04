@@ -542,7 +542,8 @@ std::vector<BuiltInDemo> discover_builtin_demos(const std::string& examples_root
 bool materialize_demo_workspace(const BuiltInDemo& demo,
                                 const std::string& demos_root,
                                 std::string* workspace_out,
-                                std::string* err) {
+                                std::string* err,
+                                const std::function<void(const std::string&)>& on_skip) {
     if (!is_valid_demo_id(demo.id)) {
         if (err) *err = "invalid demo id: " + demo.id;
         return false;
@@ -647,7 +648,7 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
     if (!collect_tree_files(src_dir, "instruments", files, folders, copied, err)) return false;
     if (!collect_tree_files(src_dir, "pieces", files, folders, copied, err)) return false;
 
-    if (!publish_demo_files(src_dir, demos_root_path, workspace, files, folders, err)) return false;
+    if (!publish_demo_files(src_dir, demos_root_path, workspace, files, folders, err, on_skip)) return false;
     if (workspace_out) *workspace_out = (demos_root_path / workspace).lexically_normal().string();
     return true;
 }

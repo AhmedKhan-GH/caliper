@@ -92,13 +92,13 @@ std::string copy_and_hash_file(std::FILE* in, std::FILE* out, std::uintmax_t siz
     auto remaining = size;
     while (remaining >= buffer.size()) {
         if (std::fread(buffer.data(), 1, buffer.size(), in) != buffer.size() ||
-            std::fwrite(buffer.data(), 1, buffer.size(), out) != buffer.size()) return {};
+            (out && std::fwrite(buffer.data(), 1, buffer.size(), out) != buffer.size())) return {};
         for (size_t i = 0; i < buffer.size(); i += 64) compress(h.data(), buffer.data() + i);
         remaining -= buffer.size();
     }
     const auto n = static_cast<size_t>(remaining);
     if (std::fread(buffer.data(), 1, n, in) != n || std::fgetc(in) != EOF || std::ferror(in) ||
-        std::fwrite(buffer.data(), 1, n, out) != n) return {};
+        (out && std::fwrite(buffer.data(), 1, n, out) != n)) return {};
     const auto full = n / 64;
     for (size_t i = 0; i < full; ++i) compress(h.data(), buffer.data() + i * 64);
     return finish(h, buffer.data() + full * 64, size);

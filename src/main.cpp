@@ -1669,7 +1669,8 @@ private:
                           std::filesystem::equivalent(workspace_dir_, target, ec) && !ec;
         if (!same) {
             std::string workspace, error;
-            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error)) {
+            auto skipped = [&](const std::string& path) { landing_.log("demo update skipped", demo.title, path); };
+            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error, skipped)) {
                 landing_.log("demo failed", demo.title, error);
                 return;
             }

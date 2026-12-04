@@ -168,13 +168,9 @@ Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids)
     for (const auto& item : files.items()) {
         const auto& name = item.key();
         const auto& digest = item.value();
-        if (!digest.is_string()) return invalid;
-        const auto& hex = digest.get_ref<const std::string&>();
-        if (hex.size() != 64 || hex.find_first_not_of("0123456789abcdef") != std::string::npos) return invalid;
+        if (!digest.is_string() || !caliper_workspace::valid_bundled_file(name, digest.get_ref<const std::string&>()))
+            return invalid;
         const auto rel = fs::u8path(name);
-        if (name.empty() || rel.has_root_path() || name.find('\\') != std::string::npos) return invalid;
-        for (const auto& part : rel)
-            if (part == "." || part == ".." || part.empty()) return invalid;
         auto part = rel.begin();
         if (*part == "instruments" && ++part != rel.end()) ids.insert(part->u8string());
     }

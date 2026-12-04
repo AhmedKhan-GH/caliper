@@ -7,8 +7,7 @@
 // link, and a file is read only when its real path is inside
 // <workspace>/pieces/ and its size is inside its limit. Writes go to a fresh
 // hidden folder beside the version's folder and become the version with one
-// rename, so that a reader never sees half a piece; a mutex orders the
-// writes of this process.
+// rename. The workspace lock serializes publication with demo updates.
 #include "caliper_codes.gen.h"
 
 #include <caliper_builder/programs/sandbox.h>
@@ -16,6 +15,7 @@
 #include <caliper_builder/blueprint/format.h>
 #include "names_gen.h"
 #include "piece_usage.h"
+#include "../workspace_files.h"
 #if defined(CALIPER_HAVE_UI_VM)
 #include "ui_piece/ui_vm.h"
 #endif
@@ -26,7 +26,6 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <mutex>
 #include <random>
 #include <set>
 #include <system_error>
@@ -313,11 +312,6 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
     return f;
 }
 
-std::mutex& write_mutex() {
-    static std::mutex m;
-    return m;
-}
-
 fs::path fresh_piece_staging(const fs::path& dir, std::uint32_t version) {
     // A temporary folder that this call makes itself, under a random name: another process that writes
     // to the same workspace has its own, and a folder that exists already is never reused or removed.
@@ -352,10 +346,11 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
     for (const auto& entry : samples)
         if (!cp::check_piece_name(entry.first, 1).ok())
             return fail(cp::kPieceBadPath, "A sample names no input " + quote(entry.first) + ".");
-    std::lock_guard<std::mutex> lock(write_mutex());
+    std::error_code ec;
+    caliper_workspace::WorkspaceLock lock(fs::u8path(workspace), ec);
+    if (ec) return fail(cp::kPieceBadPath, "Cannot lock the workspace: " + ec.message());
     fs::path root;
     if (Error e = pieces_root(workspace, true, &root)) return e;
-    std::error_code ec;
     const fs::path dir = root / piece.name;
     if (is_link(dir))
         return fail(cp::kPieceBadPath, "The piece's folder is a link; " +
@@ -395,7 +390,6 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
 
 Error remove_workspace_piece(const std::string& workspace, const std::string& name, std::uint32_t version) {
     if (cp::Verdict v = cp::check_piece_name(name, version); !v.ok()) return fail(v.code, v.message, v.where);
-    std::lock_guard<std::mutex> lock(write_mutex());
     fs::path root;
     if (Error e = pieces_root(workspace, false, &root)) return e;
     const fs::path dir = root / name;
@@ -809,6 +803,9 @@ CommandOutput piece_remove(const json& args, const blueprint::Blueprint& bluepri
         return CommandOutput::fail(fail(v.code, v.message, "args." + v.where));
     if (from_arg(args).value_or(blueprint::PieceFrom::workspace) != blueprint::PieceFrom::workspace)
         return CommandOutput::fail(fail(cp::kPieceReadOnly, "Only workspace piece versions permit removal.", "args.from"));
+    std::error_code ec;
+    caliper_workspace::WorkspaceLock lock(fs::u8path(workspace), ec);
+    if (ec) return CommandOutput::fail(fail(cp::kPieceBadPath, "Cannot lock the workspace: " + ec.message()));
     PieceUsage usage;
     if (Error e = saved_piece_usage(workspace, usage)) return CommandOutput::fail(e);
     const auto& instruments = usage[{name, *version}];

@@ -4,6 +4,7 @@
 // as a Ready kind = "blueprint" instrument, validates it in full and reads back the same blueprint
 // (src/host/instrument_blueprint.h). Built with CALIPER_WITH_BUILDER only.
 #include <doctest/doctest.h>
+#include "demo_workspace.h"
 #include "instrument_loader.h"
 #include "instrument_blueprint.h"
 #include "test_temp.h"
@@ -50,6 +51,52 @@ int entry_of(const InstrumentLoader& L, const std::string& id) {
 }
 
 } // namespace
+
+TEST_CASE("a demo update preserves the local piece version and the hash pin of a saved copy") {
+    TempDir t("demo-update");
+    BuiltInDemo demo;
+    demo.id = "mnist";
+    demo.source_dir = (fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist").string();
+    const auto demos = (t.path / "demos").string();
+    std::string ws, error;
+    REQUIRE_MESSAGE(materialize_demo_workspace(demo, demos, &ws, &error), error);
+    const auto bundle = t.path / "new-bundle";
+    fs::copy(ws, bundle, fs::copy_options::recursive);
+    demo.source_dir = bundle.string();
+    auto local = caliper_builder::Session::open(ws);
+    REQUIRE(local.session);
+    auto& s = *local.session;
+    run(s, "instrument.copy", {{"from", "grand_tour"}, {"id", "tour_copy"}});
+    run(s, "instrument.open", {{"id", "tour_copy"}});
+    json pin{{"name", "mnist_class_axes"}, {"version", 1}, {"from", "workspace"}};
+    auto piece = run(s, "piece.show", pin).at("piece");
+    piece.erase("hash");
+    piece.erase("version");
+    piece["description"] = "Local version";
+    const auto local_hash = run(s, "piece.update", {{"piece", piece}, {"base_version", 1}}).at("hash").get<std::string>();
+    run(s, "instrument.save", {{"id", "tour_copy"}, {"overwrite", true}});
+
+    auto incoming = caliper_builder::Session::open(bundle.string());
+    REQUIRE(incoming.session);
+    piece["description"] = "Bundled version";
+    REQUIRE(run(*incoming.session, "piece.update", {{"piece", piece}}).at("hash").get<std::string>() != local_hash);
+    std::ofstream(bundle / "pieces/mnist_class_axes/2/NOTICE.txt") << "Bundled addition\n";
+    std::vector<std::string> skipped;
+    REQUIRE_MESSAGE(materialize_demo_workspace(demo, demos, &ws, &error,
+                    [&](const std::string& path) { skipped.push_back(path); }), error);
+    CHECK(skipped == std::vector<std::string>{"pieces/mnist_class_axes/2"});
+    CHECK_FALSE(fs::exists(fs::path(ws) / "pieces/mnist_class_axes/2/NOTICE.txt"));
+    run(s, "instrument.open", {{"id", "tour_copy"}});
+    const auto open = s.open_blueprint();
+    REQUIRE(open);
+    const auto* program = open->blueprint.find_program("class_axes_ui");
+    REQUIRE(program);
+    REQUIRE(program->piece);
+    CHECK(program->piece->hash == local_hash);
+    CHECK(program->piece->version == 2);
+    pin["version"] = 2;
+    CHECK(run(s, "piece.show", pin).at("piece").at("hash").get<std::string>() == local_hash);
+}
 
 TEST_CASE("instrument.save writes what the loader lists, validates and reads back") {
     TempDir t("round-trip");

@@ -3,6 +3,7 @@
 // demo_workspace.h: data-driven discovery and writable workspace
 // materialization for built-in demos shipped under examples/<id>/demo.toml.
 // ============================================================================
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,12 +54,12 @@ std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltI
 // regular files (demo.toml, demo.run_script, sibling .py and .ipynb files,
 // instruments/, pieces/) while skipping source symlinks, refusing symlinked
 // destinations or traversal, and ignoring build/cache artifacts.
-// Overwrites bundled files so updates propagate cleanly while preserving any
-// extra user-created files in the workspace. The bundled file list holds
-// the relative paths and SHA-256 digests of the files this call supplies.
+// Replaces an existing file only if its digest matches the previous bundle.
+// Reports the relative path of each skipped file, piece version or instrument.
 bool materialize_demo_workspace(const BuiltInDemo& demo,
                                 const std::string& demos_root,
                                 std::string* workspace_out,
-                                std::string* err = nullptr);
+                                std::string* err = nullptr,
+                                const std::function<void(const std::string&)>& on_skip = {});
 
 }  // namespace caliper_host

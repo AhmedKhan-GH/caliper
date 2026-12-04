@@ -316,16 +316,16 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     }
     CHECK(piece_files >= 20);
 
-    // Modify a bundled file and add an extra user file, then re-materialize:
-    // bundled files update cleanly while user files remain intact.
-    const std::string original_manifest = read_text_file(ws / "demo.toml");
-    write_text_file(ws / "demo.toml", "# stale bundled copy\n");
+    write_text_file(ws / "demo.toml", "# local manifest\n");
     write_text_file(ws / "user_notes.txt", "keep my notes\n");
 
     std::string workspace_str_2;
-    REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str_2, &err));
+    std::vector<std::string> skipped;
+    REQUIRE(materialize_demo_workspace(*it, demos_root.string(), &workspace_str_2, &err,
+                                       [&](const std::string& path) { skipped.push_back(path); }));
     CHECK(workspace_str_2 == workspace_str);
-    CHECK(read_text_file(ws / "demo.toml") == original_manifest);
+    CHECK(skipped == std::vector<std::string>{"demo.toml"});
+    CHECK(read_text_file(ws / "demo.toml") == "# local manifest\n");
     check_bundled_digest(ws, "instruments/grand_tour/grand_tour.blueprint.toml");
     check_bundled_digest(ws, "mnist.py");
     CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
