@@ -1,0 +1,67 @@
+#pragma once
+
+#include <caliper_builder/load_stage.h>
+
+#include <array>
+#include <chrono>
+#include <numeric>
+
+namespace caliper_host {
+
+struct LoadSurface {
+    std::string title;
+    std::string detail;
+    double fill = 0;
+    double elapsed = 0;
+    bool activity = false;
+    bool stopped = false;
+};
+
+class LoadProgress {
+public:
+    using Clock = std::chrono::steady_clock;
+    using Durations = std::array<double, static_cast<size_t>(caliper::LoadStageId::count)>;
+
+    explicit LoadProgress(const Durations& previous = {}) : weights_(previous) {}
+
+    LoadSurface report(const caliper::LoadStage& stage, Clock::time_point now = Clock::now()) {
+        const auto id = static_cast<size_t>(stage.id);
+        if (active_ != id) {
+            account(now);
+            active_ = id;
+            start_ = now;
+        }
+        const auto fraction = stage.fraction();
+        if (fraction) {
+            fractions_[id] = std::max(fractions_[id], *fraction);
+            const double total = std::accumulate(weights_.begin(), weights_.end(), 0.0);
+            if (total > 0) {
+                fill_ = std::inner_product(weights_.begin(), weights_.end(), fractions_.begin(), 0.0) / total;
+            } else {
+                // Without a prior load, use the first stage with real units as the scale.
+                if (!first_counted_) first_counted_ = id;
+                fill_ = fractions_[*first_counted_];
+            }
+        }
+        return {"View Loading", stage.description(), fill_, std::chrono::duration<double>(now - start_).count(),
+                !fraction || (stage.id == caliper::LoadStageId::sources && stage.units->done == 0)};
+    }
+
+    Durations finish(Clock::time_point now = Clock::now()) {
+        account(now);
+        active_.reset();
+        return durations_;
+    }
+
+private:
+    void account(Clock::time_point now) {
+        if (active_) durations_[*active_] += std::chrono::duration<double>(now - start_).count();
+    }
+
+    Durations weights_{}, durations_{}, fractions_{};
+    std::optional<size_t> active_, first_counted_;
+    Clock::time_point start_{};
+    double fill_ = 0;
+};
+
+}  // namespace caliper_host

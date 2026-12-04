@@ -3,6 +3,7 @@
 // states; the whole runtime over a blueprint with tabs, previews and overlays; and
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
+#include "pages/load_progress.h"
 #include "../../env_gen.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui.h"
@@ -67,6 +68,28 @@ Box content(const Drawn& d) {
 }
 
 }  // namespace
+
+TEST_CASE("load progress uses the last duration and keeps measured fill during an unknown wait") {
+    using caliper::LoadStageId;
+    using caliper::LoadUnits;
+    using caliper_host::LoadProgress;
+    LoadProgress::Durations last{};
+    // Example measurements in seconds. Both stages belong to the same instrument.
+    last[static_cast<size_t>(LoadStageId::sources)] = 3;
+    last[static_cast<size_t>(LoadStageId::upload)] = 1;
+    LoadProgress load(last);
+    const LoadProgress::Clock::time_point start{};
+    const auto before = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 4}}, start);
+    CHECK(before.fill == doctest::Approx(0.375));
+    const auto more_sources = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 5}}, start);
+    CHECK(more_sources.fill == before.fill);
+    auto upload = caliper::LoadStage{LoadStageId::upload, "Uploading to the GPU"};
+    load.report(upload, start);
+    const auto waiting = load.report(upload, start + std::chrono::seconds(2));
+    CHECK(waiting.activity);
+    CHECK(waiting.elapsed == 2);
+    CHECK(waiting.fill == before.fill);
+}
 
 TEST_SUITE("gpu") {
 
