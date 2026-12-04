@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -56,9 +57,13 @@ public:
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return fail(entry, strerror(errno));
         socket_ = pair[0];
         int one = 1;
-        if (setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) {
+        // Darwin can block a stream write against a full peer buffer with MSG_DONTWAIT alone.
+        const int flags = fcntl(socket_, F_GETFL);
+        if (flags == -1 || fcntl(socket_, F_SETFL, flags | O_NONBLOCK) == -1 ||
+            setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one))) {
+            const int error = errno;
             close(pair[1]);
-            return fail(entry, strerror(errno));
+            return fail(entry, strerror(error));
         }
         caliper_runner::ChildSpec spec;
         spec.program = (std::filesystem::path(caliper::executable_dir()) / "caliper-instrument-host").string();
@@ -102,7 +107,7 @@ public:
         // Consume a final refusal or fault message before reaping the process.
         for (;;) {
             auto* bytes = reinterpret_cast<char*>(&reply_);
-            const auto n = recv(socket_, bytes + received_, sizeof(reply_) - received_, MSG_DONTWAIT);
+            const auto n = recv(socket_, bytes + received_, sizeof(reply_) - received_, 0);
             if (n <= 0) {
                 if (n < 0 && errno == EINTR) continue;
                 break;
@@ -166,7 +171,7 @@ private:
     void flush(InstrumentEntry& entry) {
         while (!requests_.empty()) {
             const auto* bytes = reinterpret_cast<const char*>(&requests_.front());
-            const auto n = send(socket_, bytes + sent_, sizeof(Request) - sent_, MSG_DONTWAIT);
+            const auto n = send(socket_, bytes + sent_, sizeof(Request) - sent_, 0);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && errno == EAGAIN) return;
             if (n <= 0) return fail(entry, "The instrument process disconnected.");
