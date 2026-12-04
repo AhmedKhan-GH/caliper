@@ -5115,7 +5115,7 @@ copies = [
 ]
 
 [limit.undo_history_max_bytes]
-summary = "Maximum serialized blueprint bytes kept across all undo history steps."
+summary = "Maximum estimated bytes for undo and redo records, including snapshots, invocation arguments, and metadata. The history always keeps the newest step."
 source = "64 MiB undo stack byte cap in src/builder/include/caliper_builder/commands/history.h."
 status = "active"
 class = "tuning"
