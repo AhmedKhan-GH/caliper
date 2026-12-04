@@ -11,7 +11,6 @@
 #include <caliper_builder/commands/sha256.h>
 
 #include <algorithm>
-#include <random>
 #include <string>
 
 namespace caliper_builder::mcp {
@@ -96,9 +95,6 @@ bool instrument_id_ok(const std::string& id) {
 }  // namespace
 
 AppClient::AppClient(AppClientOptions options, Log log) : options_(std::move(options)), log_(std::move(log)) {
-    std::random_device random;
-    std::uniform_int_distribution<std::uint64_t> draw;
-    connection_id_ = std::to_string(draw(random)) + "-" + std::to_string(draw(random));
     if (!log_) log_ = [](const std::string&) {};
     std::vector<CommandDescriptor> builtin = options_.builtin.empty() ? command_table() : options_.builtin;
     ToolTableBuild b = build_tool_table(std::move(builtin), "built-in");
@@ -125,6 +121,49 @@ ApiFileRead AppClient::read_endpoint() {
     return f;
 }
 
+void AppClient::close_connection() {
+    std::lock_guard<std::mutex> lock(connection_mu_);
+    closed_ = true;
+    connection_.close();
+    connection_token_.clear();
+}
+
+bool AppClient::authorize(const ApiEndpoint& ep, const std::atomic<bool>* cancel, std::string& token,
+                          HttpResponse& failure) {
+    token = ep.token;
+    if (!ep.mcp_connection || options_.origin != "mcp") return true;
+    std::lock_guard<std::mutex> lock(connection_mu_);
+    if (closed_) {
+        failure.error = {caliper_codes::kHttpCancelled, "The MCP connection closed.", ""};
+        return false;
+    }
+    if (connection_token_.empty() || !ep.same_as(connection_endpoint_)) {
+        connection_.close();
+        connection_token_.clear();
+        HttpRequest open;
+        open.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/mcp/connection";
+        open.headers.push_back({"Authorization", "Bearer " + ep.token});
+        HttpLimits limits;
+        limits.read_timeout_ms = options_.app_timeout_ms;
+        auto reply = loopback_http_request("127.0.0.1", ep.port, open, limits, cancel, &connection_);
+        if (!reply.ok() || reply.status != 200) {
+            failure = std::move(reply);
+            return false;
+        }
+        if (!connection_.open() || !valid_api_token(reply.body)) {
+            connection_.close();
+            failure.error = {caliper_codes::kMcpBadResponse, "Invalid MCP connection credential.", ""};
+            return false;
+        }
+        connection_token_ = std::move(reply.body);
+        connection_endpoint_ = ep;
+        std::lock_guard<std::mutex> guard(mu_);
+        tokens_.insert(connection_token_);
+    }
+    token = connection_token_;
+    return true;
+}
+
 AppClient::Sent AppClient::send(HttpRequest request, const HttpLimits& limits, const std::atomic<bool>* cancel) {
     Sent out;
     ApiFileRead f = read_endpoint();
@@ -132,11 +171,13 @@ AppClient::Sent AppClient::send(HttpRequest request, const HttpLimits& limits, c
         out.file_error = f.error;
         return out;
     }
+    std::string token;
     const std::size_t plain_headers = request.headers.size();
     auto attempt = [&](const ApiEndpoint& ep) {
         request.headers.resize(plain_headers);
-        request.headers.push_back({"Authorization", "Bearer " + ep.token});
         out.endpoint = ep;
+        if (!authorize(ep, cancel, token, out.response)) return;
+        request.headers.push_back({"Authorization", "Bearer " + token});
         out.response = loopback_http_request("127.0.0.1", ep.port, request, limits, cancel);
     };
     attempt(f.endpoint);
@@ -144,6 +185,12 @@ AppClient::Sent AppClient::send(HttpRequest request, const HttpLimits& limits, c
         ApiFileRead again = read_endpoint();
         if (again.error.ok() && !again.endpoint.same_as(f.endpoint)) {
             log_("the API file names another port or token now; sending the request again");
+            attempt(again.endpoint);
+        } else if (again.error.ok() && out.response.status == 401 && token != f.endpoint.token) {
+            {
+                std::lock_guard<std::mutex> lock(connection_mu_);
+                if (connection_token_ == token) connection_token_.clear();
+            }
             attempt(again.endpoint);
         }
     }
@@ -284,7 +331,7 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
     }
 
     if ((route == Route::command || route == Route::launch) && options_.origin == "mcp")
-        req.headers.push_back({"X-Caliper-Turn", connection_id_ + "/" + command_sha256_hex(turn_id)});
+        req.headers.push_back({"X-Caliper-Turn", command_sha256_hex(turn_id)});
     Sent s = send(req, limits, cancel);
     if (s.file_error) return tool_error_result(s.file_error);
     if (s.response.error) return tool_error_result(transport_error(s.response.error, limits.read_timeout_ms));

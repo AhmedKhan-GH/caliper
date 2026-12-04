@@ -123,8 +123,7 @@ public:
     // origin, and an open blueprint with unsaved changes): `opens` at once,
     // `waits` for the person's approval, or `unknown` while a worker command
     // blocks the read. The queued open checks the document again when it runs.
-    // Read only gives `denied` before the open is queued.
-    enum class OpenReview { opens, waits, unknown, denied };
+    enum class OpenReview { opens, waits, unknown };
     static OpenReview open_review(AppSession& session, const caliper_api::CommandSource& source);
     // An answer of the last request_open() or the last request_new(), once
     // it has come, one per call (blueprint.new's first): true, with `error` empty

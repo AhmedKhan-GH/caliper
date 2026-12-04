@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -79,6 +80,11 @@ std::string default_api_file_path() {
 #endif
 }
 
+bool valid_api_token(const std::string& token) {
+    return token.size() >= 16 && token.size() <= 256 &&
+           std::all_of(token.begin(), token.end(), token_char);
+}
+
 ApiFileRead parse_api_file(const std::string& text, const std::string& where) {
     ApiFileRead out;
     auto bad = [&](const std::string& why) {
@@ -102,9 +108,9 @@ ApiFileRead parse_api_file(const std::string& text, const std::string& where) {
     if (token == j.end() || !token->is_string()) return bad("it has no session token");
     const std::string& t = token->get_ref<const std::string&>();
     if (t.size() < 16 || t.size() > 256) return bad("its session token does not have 16 to 256 characters");
-    for (char c : t)
-        if (!token_char(c)) return bad("its session token holds a character other than A-Z, a-z, 0-9, '_' and '-'");
+    if (!valid_api_token(t)) return bad("its session token holds a character other than A-Z, a-z, 0-9, '_' and '-'");
     out.endpoint.token = t;
+    out.endpoint.mcp_connection = j.contains("mcp_connection") && j["mcp_connection"] == true;
     const auto url = j.find("url");
     if (url == j.end() || !url->is_string()) return bad("it has no url");
     const std::string expected = "http://127.0.0.1:" + std::to_string(p) + "/" CALIPER_VERSION_HTTP_API_PREFIX;

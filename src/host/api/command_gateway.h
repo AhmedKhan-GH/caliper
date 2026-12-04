@@ -21,6 +21,7 @@
 // stay valid on its own, after the gateway and the command layer are gone.
 // No function here may throw.
 // ============================================================================
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -32,6 +33,7 @@ struct CommandSource {
     std::string client;        // from the authenticated token
     std::string agent_turn;    // opaque, scoped to that token
     std::string group;         // explicit X-Caliper-Group, when present
+    std::shared_ptr<const std::atomic<bool>> turn_open;
 };
 
 // One command request, as the server hands it to the command layer.

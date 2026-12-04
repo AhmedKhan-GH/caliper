@@ -577,7 +577,7 @@ struct AppSession::Impl {
             return failed(caliper_codes::kCommandNotAvailable, "app.launch needs the origin of whoever asked.");
         }
         cb::CommandOutput app_launch(const std::string& id, const cb::CommandInvocation& inv) override {
-            return im->app_launch(id, {cb::command_origin_name(inv.origin), inv.client, inv.agent_turn, inv.group});
+            return im->app_launch(id, {cb::command_origin_name(inv.origin), inv.client, inv.agent_turn, inv.group, inv.turn_open});
         }
         cb::CommandOutput render_panel(const cb::blueprint::Blueprint& blueprint, const cb::PanelData& data, int width,
                                        int height) override {

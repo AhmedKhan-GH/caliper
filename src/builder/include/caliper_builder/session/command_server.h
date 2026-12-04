@@ -110,7 +110,8 @@ bool token_equal(std::string_view a, std::string_view b);
 // "pid", "port", "token", "url": "http://127.0.0.1:<port>/v0"}, with mode
 // 0600, through a temporary file and a rename. The folder is created (0700)
 // when missing. Fills `path` with the file's path.
-Error write_api_file(const std::string& dir, std::uint16_t port, const std::string& token, std::string* path);
+Error write_api_file(const std::string& dir, std::uint16_t port, const std::string& token, std::string* path,
+                     bool mcp_connection = false);
 
 // Removes the API file when it is still this process's (its pid is ours).
 void remove_api_file(const std::string& path);

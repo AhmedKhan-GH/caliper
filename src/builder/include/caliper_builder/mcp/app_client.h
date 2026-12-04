@@ -71,6 +71,8 @@ public:
     // Every session token read from the API file so far.
     std::vector<std::string> known_tokens() const;
 
+    void close_connection();
+
     const AppClientOptions& options() const { return options_; }
 
 private:
@@ -81,11 +83,17 @@ private:
         HttpResponse response;
     };
     ApiFileRead read_endpoint();
+    bool authorize(const ApiEndpoint& endpoint, const std::atomic<bool>* cancel, std::string& token,
+                   HttpResponse& failure);
     Sent send(HttpRequest request, const HttpLimits& limits, const std::atomic<bool>* cancel);
 
     AppClientOptions options_;
     Log log_;
-    std::string connection_id_;   // one stdio connection, across its HTTP requests
+    std::mutex connection_mu_;
+    ApiEndpoint connection_endpoint_;
+    HttpConnection connection_;
+    std::string connection_token_;
+    bool closed_ = false;
     std::shared_ptr<const ToolTable> builtin_;
 
     mutable std::mutex mu_;   // the fields below

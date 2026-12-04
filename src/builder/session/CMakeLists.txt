@@ -129,7 +129,7 @@ caliper_builder_add_tests(session
         tests/test_step_history.cpp
         tests/test_cursor.cpp
         tests/test_annotation_commands.cpp
-    LIBS caliper_builder_session caliper_builder_session_host caliper_builder_acp caliper_builder_duckdb)
+    LIBS caliper_builder_session caliper_builder_session_host caliper_builder_acp caliper_builder_duckdb caliper_builder_mcp)
 if(TARGET caliper_builder_session_tests)
     target_compile_definitions(caliper-builder-host PRIVATE CALIPER_TEST_CHECKPOINT)
     set_tests_properties(builder_session PROPERTIES COST 25)

@@ -128,6 +128,7 @@ std::string AppApi::file_json(const std::string& token) const {
 #endif
     caliper_net::Json j = caliper_net::Json::object();
     j.set("version", 1);
+    if (token == server_->mcp_token()) j.set("mcp_connection", true);
     j.set("pid", (int64_t)pid);
     j.set("port", (uint64_t)server_->port());
     j.set("token", token);

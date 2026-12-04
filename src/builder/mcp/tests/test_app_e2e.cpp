@@ -358,6 +358,18 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     CHECK(still_draft["open"] == true);
     CHECK(still_draft["text"].get<std::string>().find("title = \"Draft\"") != std::string::npos);
 
+    const auto log_offset = app_out.text().size();
+    const json pending = {{"jsonrpc", "2.0"}, {"id", ++n}, {"method", "tools/call"},
+        {"params", {{"name", "panel_create"}, {"_meta", modern_meta()},
+                    {"arguments", {{"id", "late"}, {"primitive", "text"}, {"options", {{"text", "late"}}}}}}}};
+    const std::string line = pending.dump() + "\n";
+    REQUIRE(server->write_stdin_all(line.data(), line.size(), 10000) == IoStatus::ok);
+    const auto end = Clock::now() + std::chrono::seconds(30);  // hang guard for the approval card
+    while (app_out.text().find("panel.create (mcp) waiting", log_offset) == std::string::npos) {
+        REQUIRE(Clock::now() < end);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
     server->close_stdin();
     ExitStatus mcp_exit;
     REQUIRE(server->wait_for(10000, &mcp_exit));
@@ -366,6 +378,18 @@ TEST_CASE("caliper-mcp's app_launch over unsaved work says that the open waits f
     REQUIRE(next);
     Drain next_err(*next, true);
     buf.clear();
+    // No other edit separates the original run from this delayed approval.
+    std::ofstream(approvals, std::ios::app) << "approve panel.create mcp\n";
+    json steps;
+    const auto deadline = Clock::now() + std::chrono::seconds(30);  // hang guard for the approval
+    do {
+        const auto list = request(*next, &out_log, &buf, ++n, "tools/call", {{"name", "history_list"}});
+        steps = list["result"]["structuredContent"]["undo"];
+        REQUIRE(Clock::now() < deadline);
+    } while (steps[0]["id"] == turns[0]["id"] && steps[0]["count"] == turns[0]["count"]);
+    REQUIRE(steps[0]["count"] == 1);
+    CHECK(steps[1]["id"] == turns[0]["id"]);
+    CHECK(steps[1]["count"] == turns[0]["count"]);
     edit("reconnected", "", *next);
     const auto after = request(*next, &out_log, &buf, ++n, "tools/call", {{"name", "history_list"}});
     CHECK(after["result"]["structuredContent"]["undo"][0]["count"] == 1);

@@ -150,6 +150,7 @@ struct HubOptions {
     std::string stream_path = CALIPER_NET_PATH;
     std::string stream_alias;          // a second path for the same stream, "" none
     std::function<void(ConnId, const HttpRequest&)> on_request;
+    std::function<void(ConnId)> on_disconnect;
     std::function<void()> on_tick;
     int tick_ms = 0;
     // For an embedded server whose stream takes more than one token (Caliper
@@ -236,6 +237,8 @@ public:
 
     // Any thread: answers a request that on_request took, with a plain HTTP
     // response after which the connection closes. Ignored once run() ended.
+    // On the hub thread, reply and keep the socket until its peer closes it.
+    bool hold(ConnId c, const std::string& body);
     void respond(ConnId c, int status, std::string content_type, std::string body,
                  std::vector<std::pair<std::string, std::string>> headers = {});
 

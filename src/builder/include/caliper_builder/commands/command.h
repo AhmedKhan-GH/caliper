@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <map>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -117,6 +118,7 @@ struct CommandInvocation {
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
     // Opaque turn identity from the authenticated transport. Never serialized.
     std::string agent_turn;
+    std::shared_ptr<const std::atomic<bool>> turn_open;  // shared with the authenticated connection or prompt
     // A view refresh reads data without a command from the person.
     bool view_refresh = false;
 };

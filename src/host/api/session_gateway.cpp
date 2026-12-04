@@ -177,6 +177,7 @@ RequestInvocation request_invocation(CommandRequest request) {
     // The token's client names an agent the app started; only an agent token has one.
     if (*origin == CommandOrigin::agent) r.invocation.client = std::move(request.client);
     r.invocation.agent_turn = std::move(request.agent_turn);
+    r.invocation.turn_open = std::move(request.turn_open);
     r.invocation.group = std::move(request.group);
     r.invocation.preview = std::move(request.preview);
     r.options.wait_for_approval = request.approval_wait_ms > 0;

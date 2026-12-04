@@ -635,6 +635,7 @@ struct Server::Impl {
             std::lock_guard<std::mutex> g(mu);
             stopping = true;
         }
+        app->close_connection();
         // Calls that finish within the grace period are answered as usual; a
         // client may close its input and still read the answers.
         const auto grace_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(opt.shutdown_grace_ms);

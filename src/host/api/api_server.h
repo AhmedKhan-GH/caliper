@@ -119,7 +119,7 @@ constexpr size_t kMaxCommandBody = size_t(1) << 20;
 
 // ---- routing --------------------------------------------------------------------------
 
-enum class Route { None, Info, Instruments, Launch, Capture, Stream, Commands, Command, Approval, BlueprintPage, BlueprintAsset };
+enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset };
 
 // The blueprint page's path, and the commands a request with the viewer token may run.
 inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint";
@@ -164,10 +164,11 @@ bool token_ok(const caliper_net::HttpRequest& r, const std::string& token, bool 
 struct TokenTable {
     struct Entry {
         std::string token, origin, client, turn;
+        std::shared_ptr<std::atomic<bool>> open;
     };
     std::vector<Entry> entries;
     std::string find(const caliper_net::HttpRequest& r, bool query_ok, std::string* client = nullptr,
-                     std::string* turn = nullptr) const;
+                     std::string* turn = nullptr, std::shared_ptr<const std::atomic<bool>>* open = nullptr) const;
 };
 
 // The checks of a plain request after the door's Host check, in this order:
@@ -190,6 +191,7 @@ struct Verdict {
     std::string origin;    // Command: "api", "mcp", "agent" or "viewer"
     std::string client;    // the token's client ("chat", "widget"), "" for none
     std::string agent_turn;
+    std::shared_ptr<const std::atomic<bool>> turn_open;
     bool viewer = false;   // the request carries the viewer token
     // Command: the request came with the token and a Content-Length within
     // kMaxCommandBody, so its body is read even when a later check (415, the
@@ -332,7 +334,6 @@ private:
     // for mcp and agent tokens, refused for the viewer's and any other.
     caliper_net::HubOptions::StreamAccess stream_access(const std::string& presented) const;
     Options opt_;
-    std::string outside_scope_;
     mutable std::mutex issued_mu_;
     std::vector<TokenTable::Entry> issued_;   // issue_token()'s
     std::shared_ptr<CommandGateway> gateway_;

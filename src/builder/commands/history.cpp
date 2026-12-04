@@ -13,6 +13,17 @@ using nlohmann::json;
 
 std::size_t json_size(const json& v) { return v.dump(-1, ' ', false, json::error_handler_t::replace).size(); }
 
+std::size_t retained_bytes(const CommandInvocation& inv, const UndoRecord& undo, const json& redo, std::size_t seqs) {
+    if (undo.kind.empty()) return 0;
+    // The estimate reserves 128 bytes for metadata and at least 256 for a record.
+    const std::size_t metadata = undo.kind.size() + inv.id.size() + inv.name.size() + inv.group.size() +
+                                 inv.merge_key.size() + inv.preview.size() + inv.client.size() + inv.source_panel.size() +
+                                 inv.agent_turn.size() + sizeof(inv.turn_open) + seqs * sizeof(std::uint64_t);
+    std::size_t bytes = std::max<std::size_t>(128, metadata) + json_size(undo.fields) + json_size(inv.args);
+    if (!redo.is_null()) bytes += json_size(redo);
+    return std::max<std::size_t>(256, bytes);
+}
+
 }  // namespace
 
 json UndoRecord::to_json() const {
@@ -50,16 +61,7 @@ CommandHistory::CommandHistory(HistoryLimits limits) : limits_(limits) {
 }
 
 std::size_t CommandHistory::record_cost(const HistoryRecord& r) {
-    if (r.undo.kind.empty()) return 0;
-    // The existing estimate reserves 128 bytes for metadata and at least 256 for a record.
-    // Count long identifiers and all journal sequence numbers when they exceed that reserve.
-    const auto& inv = r.invocation;
-    const std::size_t metadata = r.undo.kind.size() + inv.id.size() + inv.name.size() + inv.group.size() +
-                                 inv.merge_key.size() + inv.preview.size() + inv.client.size() +
-                                 inv.source_panel.size() + r.seqs.size() * sizeof(std::uint64_t);
-    std::size_t bytes = std::max<std::size_t>(128, metadata) + json_size(r.undo.fields) + json_size(inv.args);
-    if (!r.undo.merged_redo.is_null()) bytes += json_size(r.undo.merged_redo);
-    return std::max<std::size_t>(256, bytes);
+    return retained_bytes(r.invocation, r.undo, r.undo.merged_redo, r.seqs.size());
 }
 
 void CommandHistory::edit_stacks() {
@@ -67,6 +69,7 @@ void CommandHistory::edit_stacks() {
 }
 
 void CommandHistory::begin_command(const CommandInvocation& inv) {
+    if (turn_open_ && !turn_open_->load()) seal();
     if (active_turn_.empty()) return;
     const bool person = inv.origin == CommandOrigin::api || inv.origin == CommandOrigin::ui ||
                         inv.origin == CommandOrigin::builder;
@@ -74,6 +77,11 @@ void CommandHistory::begin_command(const CommandInvocation& inv) {
 }
 
 void CommandHistory::group_edit(CommandInvocation& inv) {
+    if (inv.turn_open && !inv.turn_open->load()) {
+        // The command may have waited in the queue or on an approval card.
+        seal();
+        return;
+    }
     if (!inv.group.empty() || inv.agent_turn.empty()) {
         if (!active_turn_.empty()) seal();
         return;
@@ -81,6 +89,7 @@ void CommandHistory::group_edit(CommandInvocation& inv) {
     if (inv.agent_turn != active_turn_) {
         seal();  // An explicit group can have the same public label.
         active_turn_ = inv.agent_turn;
+        turn_open_ = inv.turn_open;
         turn_origin_ = inv.origin;
         ++turn_group_;
     }
@@ -90,9 +99,13 @@ void CommandHistory::group_edit(CommandInvocation& inv) {
 void CommandHistory::record(HistoryRecord rec, std::string at) {
     edit_stacks();
     stacks_->redo.clear();
+    rec.cost = record_cost(rec);
     const CommandInvocation& inv = rec.invocation;
     if (!stacks_->undo.empty() && !sealed_) {
         HistoryStep& top = stacks_->undo.back();
+        const auto fits = [&](std::size_t retained, std::size_t added) {
+            return added <= limits_.max_bytes && retained <= limits_.max_bytes - added;
+        };
         if (!inv.merge_key.empty() && top.id == open_step_ && top.group == inv.group) {
             HistoryRecord& last = top.records.edit().back();
             const bool same = last.invocation.merge_key == inv.merge_key && last.invocation.name == inv.name &&
@@ -100,21 +113,25 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
                               last.undo.kind == rec.undo.kind;
             const bool soon = rec.last >= last.last && rec.last - last.last <= limits_.merge_window;
             if (same && soon && last.merged < limits_.max_merged) {
-                // Keep the first undo; take the newest redo and invocation.
-                last.undo.merged_redo = std::move(rec.undo.fields);
-                last.invocation = std::move(rec.invocation);
-                last.seqs.insert(last.seqs.end(), rec.seqs.begin(), rec.seqs.end());
-                last.merged += 1;
-                last.last = rec.last;
-                last.destructive = last.destructive || rec.destructive;
-                last.cost = record_cost(last);
-                top.at = std::move(at);
-                enforce();
-                return;
+                const auto merged_cost = retained_bytes(inv, last.undo, rec.undo.fields, last.seqs.size() + rec.seqs.size());
+                if (fits(top.cost - last.cost, merged_cost)) {
+                    // Keep the first undo fields and take the newest redo and invocation.
+                    last.undo.merged_redo = std::move(rec.undo.fields);
+                    last.invocation = std::move(rec.invocation);
+                    last.seqs.insert(last.seqs.end(), rec.seqs.begin(), rec.seqs.end());
+                    last.merged += 1;
+                    last.last = rec.last;
+                    last.destructive = last.destructive || rec.destructive;
+                    top.cost = top.cost - last.cost + merged_cost;
+                    last.cost = merged_cost;
+                    top.at = std::move(at);
+                    enforce();
+                    return;
+                }
             }
         }
-        if (!inv.group.empty() && top.group == inv.group) {
-            rec.cost = record_cost(rec);
+        if (!inv.group.empty() && top.group == inv.group && fits(top.cost, rec.cost)) {
+            top.cost += rec.cost;
             top.records.push_back(std::move(rec));
             top.at = std::move(at);
             open_step_ = top.id;
@@ -122,13 +139,13 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
             return;
         }
     }
-    sealed_ = false;
+    sealed_ = inv.turn_open && !inv.turn_open->load();
     HistoryStep step;
     step.id = next_id_++;
     step.group = inv.group;
     step.origin = inv.origin;
     step.at = std::move(at);
-    rec.cost = record_cost(rec);
+    step.cost = rec.cost;
     step.records.push_back(std::move(rec));
     open_step_ = step.id;
     stacks_->undo.push_back(std::move(step));
@@ -138,7 +155,11 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
 void CommandHistory::restore(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo) {
     stacks_ = std::make_shared<Stacks>(Stacks{std::move(undo), std::move(redo)});
     for (auto* stack : {&stacks_->undo, &stacks_->redo}) {
-        for (const auto& step : *stack) next_id_ = std::max(next_id_, step.id + 1);
+        for (auto& step : *stack) {
+            next_id_ = std::max(next_id_, step.id + 1);
+            step.cost = 0;
+            for (const auto& record : step.records) step.cost += record.cost;
+        }
     }
     enforce();
     seal();  // A restart ends open groups and merge windows.
@@ -153,6 +174,7 @@ void CommandHistory::pass_by() {
 
 void CommandHistory::seal() {
     active_turn_.clear();
+    turn_open_.reset();
     sealed_ = true;
     open_step_ = 0;
 }
@@ -202,19 +224,15 @@ void CommandHistory::clear() {
     open_step_ = 0;
     sealed_ = false;
     active_turn_.clear();
+    turn_open_.reset();
     bytes_ = 0;
 }
 
 void CommandHistory::enforce() {
-    auto step_cost = [](HistoryStep& s) {
-        s.cost = 0;
-        for (const auto& r : s.records) s.cost += r.cost;
-        return s.cost;
-    };
     while (stacks_->undo.size() > limits_.max_steps) stacks_->undo.erase(stacks_->undo.begin());
     std::size_t total = 0;
-    for (auto& s : stacks_->undo) total += step_cost(s);
-    for (auto& s : stacks_->redo) total += step_cost(s);
+    for (const auto& s : stacks_->undo) total += s.cost;
+    for (const auto& s : stacks_->redo) total += s.cost;
     // Drop the oldest undo steps, never the newest, until the total fits.
     std::size_t drop = 0;
     while (total > limits_.max_bytes && drop + 1 < stacks_->undo.size()) total -= stacks_->undo[drop++].cost;

@@ -1062,6 +1062,7 @@ cb::CommandInvocation instrument_open(const std::string& id, const caliper_api::
     // the person's.
     inv.origin = cb::command_origin_from_name(source.origin).value_or(cb::CommandOrigin::api);
     inv.agent_turn = source.agent_turn;
+    inv.turn_open = source.turn_open;
     inv.group = source.group;
     inv.client = source.client;
     return inv;
@@ -1072,8 +1073,6 @@ BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const 
     cb::Session* s = session.session();
     if (!s) return OpenReview::opens;
     const auto inv = instrument_open({}, source);
-    const auto who = cb::agent_principal(inv);
-    if (who != cb::AgentPrincipal::none && s->agent_mode(who) == cb::AgentMode::read_only) return OpenReview::denied;
     if (!s->review().on(inv.origin)) return OpenReview::opens;
     if (session.worker_blocks_open_review()) return OpenReview::unknown;
     const std::optional<cb::OpenBlueprint> open = s->open_blueprint();

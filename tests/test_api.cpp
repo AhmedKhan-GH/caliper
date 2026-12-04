@@ -1011,6 +1011,22 @@ TEST_CASE("api: the command endpoints hand requests to the gateway on the frame 
     CHECK(http(port, "POST", "/v0/instruments/ai.caliperapp.hello-world/launch", bearer() + "Content-Length: 2\r\n", {}, body)
               .status == 413);
 
+    // An incomplete request belongs to the workspace that accepted its head.
+    const auto partial = open_socket(port);
+    REQUIRE(partial != (api_sock)-1);
+    const std::string head = "POST /v0/commands/blueprint.new HTTP/1.1\r\nHost: 127.0.0.1:" +
+                             std::to_string(port) + "\r\n" + json_head(body.size()) + "\r\n{";
+    REQUIRE(::send(partial, head.data(), (int)head.size(), 0) == (int)head.size());
+    // The hub serves this later request while it waits for the first body.
+    REQUIRE(http(port, "GET", "/v0/info", bearer()).status == 200);
+    auto replacement = std::make_shared<FakeGateway>();
+    app.server->set_command_gateway(replacement);
+    REQUIRE(::send(partial, "}", 1, 0) == 1);
+    const auto changed = parse_response(read_all(partial));
+    api_close(partial);
+    CHECK(changed.status == 409);
+    CHECK(replacement->submitted() == 0);
+
     // Clearing the gateway makes the endpoints 404 again.
     app.server->set_command_gateway(nullptr);
     CHECK(post_command(port, "blueprint.get", body).status == 404);
