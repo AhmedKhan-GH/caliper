@@ -89,6 +89,9 @@ SceneView* scene_view(CaliperCore* core, const char* name);
 SceneView* scene_view(View& v);
 const SceneView* scene_view(const View& v);
 
+// Keep the scene's color target with this ImGui frame until the renderer consumes it.
+bool draw_scene_image(const SceneView& scene, ImDrawList& draw_list, ImVec2 p0, ImVec2 p1);
+
 // live_views_draw.cpp: the window of a scene view.
 void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v);
 

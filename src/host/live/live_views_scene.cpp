@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 #endif
 #include "renderer/host_renderer.h"
+#include <imgui_internal.h>
 
 #if defined(__EMSCRIPTEN__)
 #include "gfx/shaders/generated/programs_webgpu.h"
@@ -34,6 +35,44 @@
 #include <cstdio>
 
 namespace caliper_live_views {
+
+namespace {
+using SceneFrameTargets = std::vector<std::shared_ptr<const void>>;
+
+void release_scene_frame(ImGuiContext*, ImGuiContextHook* hook) {
+    auto* targets = static_cast<SceneFrameTargets*>(hook->UserData);
+    if (hook->Type == ImGuiContextHookType_Shutdown) delete targets;
+    else targets->clear();
+}
+
+// Each panel needs the exact target it submitted, even if a later panel resizes
+// or redraws the same scene. Once encoded, Metal retains the texture through
+// command buffer completion. Each ImGui context owns its own draw lists.
+SceneFrameTargets& scene_frame_targets() {
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    for (const auto& hook : context->Hooks)
+        if (hook.Callback == release_scene_frame)
+            return *static_cast<SceneFrameTargets*>(hook.UserData);
+
+    auto* targets = new SceneFrameTargets;
+    ImGuiContextHook hook;
+    hook.Callback = release_scene_frame;
+    hook.UserData = targets;
+    hook.Type = ImGuiContextHookType_NewFramePre;
+    ImGui::AddContextHook(context, &hook);
+    hook.Type = ImGuiContextHookType_Shutdown;
+    ImGui::AddContextHook(context, &hook);
+    return *targets;
+}
+}  // namespace
+
+bool draw_scene_image(const SceneView& scene, ImDrawList& draw_list, ImVec2 p0, ImVec2 p1) {
+    const auto texture = scene.imgui_texture();
+    if (!texture) return false;
+    scene_frame_targets().push_back(scene.retain_color_target());
+    draw_list.AddImage(static_cast<ImTextureID>(texture), p0, p1);
+    return true;
+}
 
 #if defined(CALIPER_HAVE_DRAW)
 struct SceneProgramHover {
@@ -630,7 +669,7 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
     if (!sc->render(uint32_t(want_w), uint32_t(want_h), scale, clear, &why) && !why.empty()) sc->note(why);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    if (const uint64_t tex = sc->imgui_texture()) dl->AddImage((ImTextureID)tex, p0, p1);
+    draw_scene_image(*sc, *dl, p0, p1);
     std::vector<caliper_host::LabelRect> keep_clear;   // the view's own texts, which no label covers
     if (!sc->notes().empty()) {
         const auto& message = sc->notes().back();
