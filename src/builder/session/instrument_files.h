@@ -53,11 +53,13 @@ ManifestInfo manifest_info(const std::string& text, const std::string& path);
 Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids);
 Error writable_instrument(const std::filesystem::path& workspace, const std::string& id);
 Error read_instrument_files(const std::filesystem::path& workspace, const std::string& id, SavedInstrument& out);
-Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy);
+Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy,
+                          const std::string& title);
 Error check_manifest_id(const std::filesystem::path& root, const std::string& manifest_id,
                         const std::string& except_id, const char* argument);
 Error parse_saved_manifest(SavedInstrument& files, const std::string& path);
 std::string instrument_digest(const SavedInstrument& files);
+Error publish_instrument(const std::filesystem::path& workspace, const SavedInstrument& files, bool history);
 Error change_instrument_files(const std::filesystem::path& workspace, const SavedInstrument* before,
                               const SavedInstrument* after, bool history, bool& published);
 

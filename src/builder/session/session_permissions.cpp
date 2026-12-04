@@ -51,8 +51,14 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
                    unified_line_diff(files.blueprint, "", folder + files.blueprint_name, "/dev/null");
         } else {
             const auto dest = str_arg(inv.args, copy ? "id" : "to");
-            if (retarget_instrument(files, dest, copy)) return out;
+            const auto title = str_arg(inv.args, "title");
+            const auto original_text = title.empty() ? std::string{} : files.blueprint;
+            const auto original_file = files.blueprint_name;
+            if (retarget_instrument(files, dest, copy, title)) return out;
             diff = unified_line_diff(manifest, files.manifest, label, "instruments/" + dest + "/" + dest + ".caliper.toml");
+            if (!title.empty())
+                diff += unified_line_diff(original_text, files.blueprint, folder + original_file,
+                                          "instruments/" + dest + "/" + files.blueprint_name);
         }
         out.review["diff"] = std::move(diff);
         return out;
