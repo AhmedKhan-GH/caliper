@@ -318,6 +318,26 @@ std::mutex& write_mutex() {
     return m;
 }
 
+fs::path fresh_piece_staging(const fs::path& dir, std::uint32_t version) {
+    // A temporary folder that this call makes itself, under a random name: another process that writes
+    // to the same workspace has its own, and a folder that exists already is never reused or removed.
+    static std::atomic<std::uint64_t> counter{0};
+    std::error_code ec;
+    fs::path tmp;
+    {
+        std::random_device rd;
+        for (int attempt = 0; attempt < 8 && tmp.empty(); ++attempt) {
+            const std::uint64_t r = (std::uint64_t(rd()) << 32) ^ rd() ^ (++counter << 1);
+            char hex[17];
+            std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(r));
+            const fs::path candidate = dir / (".tmp-" + std::to_string(version) + "-" + hex);
+            if (fs::create_directory(candidate, ec)) tmp = candidate;   // false: it exists, or ec says why
+            else if (ec) break;
+        }
+    }
+    return tmp;
+}
+
 // Writes a new version of the workspace: piece.toml with the hash, the WGSL
 // files and the samples, into a hidden folder that one rename makes the
 // version's folder. A version that exists is piece.exists.
@@ -347,24 +367,8 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
     if (fs::exists(fs::symlink_status(final_folder, ec)))
         return fail(cp::kPieceExists, "The workspace already has " + piece.name + " version " +
                                           std::to_string(piece.version) + "; a saved version never changes.");
-    // A temporary folder that this call makes itself, under a random name: another process that writes
-    // to the same workspace has its own, and a folder that exists already is never reused or removed.
-    static std::atomic<std::uint64_t> counter{0};
-    fs::path tmp;
-    {
-        std::random_device rd;
-        for (int attempt = 0; attempt < 8 && tmp.empty(); ++attempt) {
-            const std::uint64_t r = (std::uint64_t(rd()) << 32) ^ rd() ^ (++counter << 1);
-            char hex[17];
-            std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(r));
-            const fs::path candidate = dir / (".tmp-" + std::to_string(piece.version) + "-" + hex);
-            if (fs::create_directory(candidate, ec)) tmp = candidate;   // false: it exists, or ec says why
-            else if (ec) break;
-        }
-    }
-    if (tmp.empty())
-        return fail(cp::kPieceBadPath, "A folder for the new version cannot be made" +
-                                           (ec ? ": " + ec.message() : std::string()) + ".");
+    const fs::path tmp = fresh_piece_staging(dir, piece.version);
+    if (tmp.empty()) return fail(cp::kPieceBadPath, "Cannot create a staging folder for the piece.");
     auto write = [&](const fs::path& file, const std::string& bytes) {
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -403,8 +407,16 @@ Error remove_workspace_piece(const std::string& workspace, const std::string& na
                                            " refuses links in the pieces folder.");
     if (!fs::is_directory(fs::symlink_status(folder, ec)))
         return fail(cp::kPieceNotFound, "The workspace has no piece " + name + " version " + std::to_string(version) + ".");
-    fs::remove_all(folder, ec);  // removes a link inside as a link, never what it names
-    if (ec) return fail(cp::kPieceBadPath, "The version's folder could not be removed: " + ec.message() + ".");
+    const fs::path staging = fresh_piece_staging(root, version);
+    if (staging.empty()) return fail(cp::kPieceBadPath, "Cannot create a staging folder for removal.");
+    fs::rename(folder, staging / "removed", ec);
+    if (ec) {
+        const auto message = ec.message();
+        fs::remove(staging, ec);
+        return fail(cp::kPieceBadPath, "Cannot detach the version folder: " + message + ".");
+    }
+    // The version is gone. A failed or interrupted cleanup leaves only a private staging folder.
+    fs::remove_all(staging, ec);
     if (fs::is_empty(dir, ec) && !ec) fs::remove(dir, ec);
     return {};
 }
@@ -786,7 +798,7 @@ CommandOutput update_workspace_piece(const json& args, const std::string& worksp
 namespace {
 
 CommandOutput piece_remove(const json& args, const blueprint::Blueprint& blueprint, const std::string& workspace,
-                           const PieceLibrary& library) {
+                           const PieceLibrary& library, bool retained_by_history) {
     const std::string name = str_arg(args, "name");
     const std::optional<std::uint32_t> version = version_arg(args);
     if (!version) return CommandOutput::fail(fail(cp::kPieceBadName, "piece.remove needs a version.", "args.version"));
@@ -810,6 +822,9 @@ CommandOutput piece_remove(const json& args, const blueprint::Blueprint& bluepri
                                             " version " + std::to_string(*version) +
                                             "; pin another version with program.patch first.",
                                         "args.name"));
+    if (retained_by_history)
+        return CommandOutput::fail(fail(cp::kPieceInUse, "Undo or Redo still needs " + name + " version " +
+                                       std::to_string(*version) + ".", "args.name"));
     Error e = remove_workspace_piece(workspace, name, *version);
     if (e.code == cp::kPieceNotFound && library.find(name, *version))
         return CommandOutput::fail(fail(cp::kPieceReadOnly,
@@ -1286,7 +1301,7 @@ CommandOutput piece_command(const CommandContext& context, const blueprint::Blue
 }
 
 CommandOutput piece_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const std::string& workspace,
-                            const PieceLibrary& library) {
+                            const PieceLibrary& library, bool retained_by_history) {
     const std::string& name = context.invocation.name;
     const json& args = context.invocation.args;
     try {
@@ -1298,7 +1313,7 @@ CommandOutput piece_command(const CommandContext& context, const blueprint::Blue
             auto after = args.contains("base_version") ? blueprint : blueprint::Blueprint{};
             return update_workspace_piece(args, workspace, library, after, {});
         }
-        if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library);
+        if (name == "piece.remove") return piece_remove(args, blueprint, workspace, library, retained_by_history);
     } catch (const std::exception& e) {
         return CommandOutput::fail(
             fail(caliper_codes::kPieceInternal, std::string("The piece command failed: ") + e.what()));

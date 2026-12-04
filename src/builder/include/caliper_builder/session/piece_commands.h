@@ -153,6 +153,6 @@ CommandOutput update_workspace_piece(const nlohmann::json& args, const std::stri
 // save_inline_piece() as one undo step. Defined in piece_commands.cpp.
 CommandOutput piece_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const std::string& workspace);
 CommandOutput piece_command(const CommandContext& context, const blueprint::Blueprint& blueprint, const std::string& workspace,
-                            const PieceLibrary& library);
+                            const PieceLibrary& library, bool retained_by_history = false);
 
 }  // namespace caliper_builder
