@@ -307,6 +307,7 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_RUN_RUNNING   "running"
 #define CALIPER_NET_RUN_PAUSING   "pausing"    /* a pause waits for the next checkpoint     */
 #define CALIPER_NET_RUN_PAUSED    "paused"     /* the training thread waits in a checkpoint */
+#define CALIPER_NET_RUN_FINISHED  "finished"   /* the managed run holds its final model     */
 #define CALIPER_NET_RUN_STEPPING  "stepping"   /* runs steps_left steps, then pauses        */
 
 /* 3.1: CONTROL "op" */

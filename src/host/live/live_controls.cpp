@@ -240,13 +240,13 @@ typename Map::iterator find_evictable_interpretation(Map& interpretations) {
 
 // The run object's `step` is the step at which the state last changed (wire
 // protocol 3.1), not the script's current step: a running loop sends no
-// CONTROLS from one step to the next. Only a paused run stands at that step,
-// so only "paused" names it, as the browser's header does.
+// CONTROLS from one step to the next. Paused and finished runs stand at the reported step.
 std::string run_state_text(const Controls& c) {
     const std::string& st = c.run_state;
     if (st == CALIPER_NET_RUN_NONE) return "no checkpoint yet";
     if (st == CALIPER_NET_RUN_STEPPING) return "stepping, " + std::to_string(c.steps_left) + " left";
-    if (st == CALIPER_NET_RUN_PAUSED && c.has_step) return "paused at step " + std::to_string(c.step);
+    if ((st == CALIPER_NET_RUN_PAUSED || st == CALIPER_NET_RUN_FINISHED) && c.has_step)
+        return st + " at step " + std::to_string(c.step);
     return st;
 }
 
@@ -490,6 +490,8 @@ std::string RunControls::why_not(const char* op) const {
                                   std::strcmp(op, CALIPER_NET_OP_STEP) == 0 ||
                                   std::strcmp(op, CALIPER_NET_OP_RESUME) == 0 ||
                                   std::strcmp(op, CALIPER_NET_OP_RUN) == 0;
+    if (controls_.run_state == CALIPER_NET_RUN_FINISHED && needs_checkpoint && std::strcmp(op, CALIPER_NET_OP_RUN) != 0)
+        return "The run finished. Start a new run or fork this run.";
     if (needs_checkpoint && controls_.run_state == CALIPER_NET_RUN_NONE)
         return "the script has called no checkpoint yet";
     return "";

@@ -304,8 +304,9 @@ def _run_programs(due, step, now, immediate, changed):
 class PausedPrograms:
     """Program runs and deliveries for one entry into the paused checkpoint."""
 
-    def __init__(self, step):
+    def __init__(self, step, *, preserve_published=False):
         self.step = step
+        self.preserve_published = preserve_published
         self.ran = set()
         self.subscriptions = set()
         self.delivered = {}
@@ -327,7 +328,9 @@ class PausedPrograms:
             if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
                 return
             live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
-            due = {p for p in live if p not in self.ran and (p.state != "waiting" or _inference_work(p, ()))}
+            due = {p for p in live if p not in self.ran and
+                   (not self.preserve_published or p.last_step != self.step) and
+                   (p.state != "waiting" or _inference_work(p, ()))}
         self.ran.intersection_update(live)
         self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
         if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):

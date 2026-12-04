@@ -74,6 +74,7 @@ import time
 import warnings
 
 from ._adapter import TORCH
+from ._controls_spec import RUN_FINISHED
 from ._env_gen import (
     CALIPER_RUN_APP_PID,
     CALIPER_RUN_DIR,
@@ -394,7 +395,8 @@ class ManagedRun:
         step = int(extra.get("step") or 0)
         self.step = step
         ctl = pkg._CTL
-        ctl.n = max(step - 1, 0)         # the first checkpoint of this run has the file's step
+        # A finished checkpoint includes the last optimizer update.
+        ctl.n = step if extra.get("finished") is True else max(step - 1, 0)
         saved = extra.get("params")
         self.values = {**(saved if isinstance(saved, dict) else {}), **self.params}
         with ctl.lock:
@@ -456,6 +458,8 @@ class ManagedRun:
             if not checkpoint_metadata(extra):
                 raise ValueError("inference checkpoint exceeds the metadata limits")
             return json.dumps(extra, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if ctl.state == RUN_FINISHED:
+            extra["finished"] = True
         interventions = getattr(ctl, "intervention_service", None)
         if interventions is not None and interventions.model is model:
             extra["interventions"] = interventions.state_dict()
@@ -533,6 +537,17 @@ class ManagedRun:
         print(f"caliper: run {self.id} applies "
               + ", ".join(f"{iv.get('kind', iv.get('op'))} {iv.get('point')}" for iv in self.interventions)
               + " from its first step", flush=True)
+
+    def finish(self) -> None:
+        """Keep the watched model and stream at the last step until stopped."""
+        from ._net import current_server
+
+        if self._pkg is None or self.stopping or current_server() is None:
+            return
+        ctl = self._pkg._CTL
+        if ctl.eval_service is not None and STOP in ctl.actions:
+            ctl._wait(finished_run=self)
+            self.exit()
 
     def request_stop(self) -> str:
         """The action ``caliper.stop``: end the script when its checkpoint returns."""

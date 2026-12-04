@@ -22,13 +22,19 @@ The `script` is a path in the workspace, relative or absolute. The command fails
 
 ## Start and State
 
-A run goes through these states: `starting`, `running`, `paused`, `exited`, and `failed`. The runner sends a `run` event of change `runner` each time a run changes state. The agent waits for that event with `events.wait`, or it reads `run.list`. A run enters `running` after its script writes its stream link and the runner connects. A run that ends with exit code 0, or after a stop, enters `exited`. A run that ends with another code, or writes no link file within 120 seconds, enters `failed`.
+A managed run can enter the `starting`, `running`, `paused`, `finished`, `exited`, and `failed` states. The runner sends a `run` event of change `runner` each time a run changes state. The agent waits for that event with `events.wait`, or it reads `run.list`. A run enters `running` after its script writes its stream link and the runner connects. A run that ends with exit code 0, or after a stop, enters `exited`. A run that ends with another code, or writes no link file within 120 seconds, enters `failed`.
 
 Each entry of `run.list` has `id`, `managed`, `state`, `script`, `args`, `params`, `parent`, `step`, `exit_code`, `attached`, `stopping` and `error`. The script that you attached yourself, with `--url` or from the landing screen, shows with the id `user` and `managed` false.
 
+## Finished Runs
+
+A hosted script with an active model watch enters `finished` after its last step. The process keeps the final weights and answers `run.eval`. Open any project instrument or scrub its retained steps. To train again from the start, use `run.start` with the same script and a new run ID. To train from the final weights, use `run.fork`. The finished process exits when you stop it or close the app.
+
+If a script removes its watch or calls `caliper.close()`, call `caliper.finish()` first, after successful training. This call returns immediately outside a managed run.
+
 ## Fork
 
-`run.fork` takes a managed run that runs or that is paused. The runner asks the parent for a checkpoint. Then it starts the same script with the same arguments, resumes it from the checkpoint file and applies the new `params`. The fork keeps the model and optimizer state of the parent, and every parameter that the fork does not name keeps the value that the parent had. The fork records the id of its parent in `parent`. If the checkpoint fails, the fork goes to the state `failed` with the message of the action.
+`run.fork` takes a managed run in the running, paused, or finished state. The runner asks the parent for a checkpoint. Then it starts the same script with the same arguments, resumes it from the checkpoint file and applies the new `params`. The fork keeps the model and optimizer state of the parent, and every parameter that the fork does not name keeps the value that the parent had. The fork records the id of its parent in `parent`. If the checkpoint fails, the fork goes to the state `failed` with the message of the action.
 
 ## Stop
 

@@ -16,8 +16,8 @@ from ._codes_gen import (
 
 CAP_CONTROLS, CAP_SELECTION = "controls", "selection"
 CAPABILITIES = (CAP_CONTROLS, CAP_SELECTION)
-RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING = (
-    "none", "running", "pausing", "paused", "stepping")
+RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING, RUN_FINISHED = (
+    "none", "running", "pausing", "paused", "stepping", "finished")
 NAME_MAX = 63
 MAX_PARAMS = 64
 MAX_ACTIONS = 64

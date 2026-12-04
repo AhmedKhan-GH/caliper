@@ -28,6 +28,7 @@ A waiting checkpoint stays interruptible, so the person who runs the script can 
 | `running` | The loop runs |
 | `pausing` | A pause was requested and the training thread has not reached a checkpoint yet |
 | `paused` | The training thread waits in a checkpoint |
+| `finished` | The managed run holds the final model for evaluations and forks |
 | `stepping` | The loop runs `steps_left` more steps and then pauses |
 
 `pause` makes a running or stepping run `pausing`, and `paused` at its next checkpoint. `resume` makes the run `running` and releases a waiting checkpoint. `step` with `count` n lets the loop run n steps. The loop pauses at the n-th checkpoint after the one it waits in, or, from `running`, after n more checkpoints. A `pause` of a run that is already pausing or paused changes nothing, and neither does a `resume` of a running one. The producer answers all three `ok` at once, and the new state reaches every viewer in CONTROLS.
@@ -110,7 +111,7 @@ The producer sends CONTROLS right after the VIEWS that confirms an attachment. I
 
 | `run` key | Type | Meaning |
 |---|---|---|
-| `state` | string | `none`, `running`, `pausing`, `paused` or `stepping`, as [Pause, Resume and Step](#pause-resume-and-step) describes |
+| `state` | string | `none`, `running`, `pausing`, `paused`, `stepping` or `finished`, as [Pause, Resume and Step](#pause-resume-and-step) describes |
 | `step` | integer, optional | The step number of the script at its latest checkpoint. While the run runs, the producer sends CONTROLS again at most one time each second, so this number can be up to one second old. A paused run reports the step where it paused |
 | `steps_left` | integer, optional | While `stepping`, the steps the loop still runs before it pauses |
 

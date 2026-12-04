@@ -169,7 +169,7 @@ def _stream(link: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(stream_url=f"ws://{u.netloc}{w.PATH}?{w.TOKEN_PARAM}={token}")
 
 
-def _act(link: str, name: str):
+def _act(link: str, name: str, run_state="running"):
     """Run the action ``name`` as the runner does; returns (CONTROLS before it, its last reply).
 
     The final reply is part of the protocol (a ``run`` answered ``queued`` is answered again when
@@ -177,7 +177,7 @@ def _act(link: str, name: str):
     went out and before it exits."""
     async def go():
         async with Viewer(_stream(link)) as v:
-            state = await v.state(lambda m: m.run["state"] == "running" and {
+            state = await v.state(lambda m: m.run["state"] == run_state and {
                 a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP}, timeout=30)  # hang guard
             r = await v.control("run", name=name)
             assert r.status == "queued", r
@@ -233,6 +233,21 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
         assert done.status == "ok" and done.message.startswith("stopping at step"), done
         assert r.proc.wait(30) == 0, r.output()  # hang guard
         assert "stops at step" in r.output()
+
+
+def test_finished_model_can_fork_from_its_last_update(tmp_path, runs):
+    script = TRAIN.replace("range(20000)", "range(1)") + "\ncaliper.finish()"
+    parent = Run(tmp_path, script, "parent", "python")
+    runs.append(parent)
+    state, reply = _act(parent.link(), M.CHECKPOINT, "finished")
+    assert state.run["step"] == 1 and reply.status == "ok"
+    child = Run(tmp_path, script, "child", "python", resume=reply.message, parent="parent")
+    runs.append(child)
+    state, reply = _act(child.link(), M.STOP, "finished")
+    assert state.run["step"] == 2 and reply.status == "ok"
+    _, reply = _act(parent.link(), M.STOP, "finished")
+    assert reply.status == "ok"
+    assert parent.proc.wait(timeout=30) == child.proc.wait(timeout=30) == 0
 
 
 @pytest.mark.parametrize("mode", MODES)

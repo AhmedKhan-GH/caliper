@@ -23,6 +23,14 @@ Both travel on the stream as messages of the Caliper Net wire protocol version 3
       show_root_heading: false
       show_root_toc_entry: false
 
+[](){#caliper.finish}
+### Final Checkpoint
+
+::: caliper.finish
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+
 [](){#caliper.pause}
 ### `pause`
 

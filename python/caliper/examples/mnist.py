@@ -419,17 +419,17 @@ def main(argv: list[str] | None = None) -> int:
             result = train(model, optimizer, scheduler, train_loader, test_loader,
                            probe_x, probe_y, proj, device, **run_kwargs)
         # --8<-- [end:modes]
+        rate = result["steps"] / max(result["elapsed_s"], 1e-9)
+        print(
+            f"done  steps={result['steps']}  elapsed={result['elapsed_s']:.2f}s  "
+            f"rate={rate:.1f} steps/s  train_loss={result['train_loss']:.4f}  "
+            f"test_loss={result['test_loss']:.4f}  test_acc={100.0 * result['test_acc']:.2f}%",
+            flush=True,
+        )
+        caliper.finish()
     finally:
         watch.remove()
         caliper.close()
-
-    rate = result["steps"] / max(result["elapsed_s"], 1e-9)
-    print(
-        f"done  steps={result['steps']}  elapsed={result['elapsed_s']:.2f}s  "
-        f"rate={rate:.1f} steps/s  train_loss={result['train_loss']:.4f}  "
-        f"test_loss={result['test_loss']:.4f}  test_acc={100.0 * result['test_acc']:.2f}%",
-        flush=True,
-    )
     return 0
 
 

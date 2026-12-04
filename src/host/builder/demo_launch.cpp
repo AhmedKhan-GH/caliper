@@ -71,7 +71,7 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
                         auto piece = cb::find_piece(library, workspace, parsed.blueprint, program.piece->from,
                                                     program.piece->name, program.piece->version);
                         if (piece.error) { *error = piece.error.message; return false; }
-                        if (!ids.empty()) {
+                        if (!demo.runs.empty()) {
                             const auto checked = cb::check_piece_json(cb::blueprint::to_json(piece.piece), false, nullptr);
                             if (!checked.value("ok", false)) {
                                 *error = "The demo piece failed validation: " + program.piece->name + ". " + checked.dump();
@@ -160,7 +160,7 @@ std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,
         if (spec.fork_id.empty() || attempted.count(spec.fork_id)) continue;
         for (const auto& parent : runs) {
             if (parent.id != spec.id || !parent.step || *parent.step < spec.fork_step ||
-                (parent.state != "running" && parent.state != "paused")) continue;
+                (parent.state != "running" && parent.state != "paused" && parent.state != "finished")) continue;
             const auto id = parent.params.find("fork_id");
             const auto step = parent.params.find("fork_step");
             if (id == parent.params.end() || !id->is_string() || *id != spec.fork_id ||

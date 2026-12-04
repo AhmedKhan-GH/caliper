@@ -68,7 +68,7 @@ struct RunState {
     std::string script;               // its name; empty when none
     bool control = false;             // the app may send CONTROL
     std::string why_not;              // when !control: the reason, one sentence
-    std::string state = "none";       // "none", "running", "pausing", "paused" or "stepping"
+    std::string state = "none";       // "none", "running", "pausing", "paused", "stepping" or "finished"
     std::optional<std::int64_t> step;        // null before the script's first step
     std::optional<std::int64_t> steps_left;  // while stepping
     std::vector<RunParam> params;

@@ -13278,13 +13278,14 @@
             "type": "string"
           },
           "state": {
-            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused or stepping.",
+            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step.",
             "enum": [
               "none",
               "running",
               "pausing",
               "paused",
-              "stepping"
+              "stepping",
+              "finished"
             ],
             "type": "string"
           },
@@ -13499,13 +13500,14 @@
             "type": "string"
           },
           "state": {
-            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused or stepping.",
+            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step.",
             "enum": [
               "none",
               "running",
               "pausing",
               "paused",
-              "stepping"
+              "stepping",
+              "finished"
             ],
             "type": "string"
           }
@@ -13618,11 +13620,12 @@
                   "type": "string"
                 },
                 "state": {
-                  "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                  "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                   "enum": [
                     "starting",
                     "running",
                     "paused",
+                    "finished",
                     "exited",
                     "failed"
                   ],
@@ -13857,11 +13860,12 @@
                 "type": "string"
               },
               "state": {
-                "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                 "enum": [
                   "starting",
                   "running",
                   "paused",
+                  "finished",
                   "exited",
                   "failed"
                 ],
@@ -14195,11 +14199,12 @@
                 "type": "string"
               },
               "state": {
-                "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                 "enum": [
                   "starting",
                   "running",
                   "paused",
+                  "finished",
                   "exited",
                   "failed"
                 ],
@@ -14360,11 +14365,12 @@
                 "type": "string"
               },
               "state": {
-                "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                 "enum": [
                   "starting",
                   "running",
                   "paused",
+                  "finished",
                   "exited",
                   "failed"
                 ],

@@ -311,7 +311,7 @@ const std::pair<const char*, const char*> kFragments[] = {
         "queued": {"type": "boolean", "description": "Whether a run of the action waits for the script's next step."},
         "help": {"type": "string", "description": "The script's one-line help for the action."}}})json"},
 
-    {"run_state_name", R"json({"type": "string", "enum": ["none", "running", "pausing", "paused", "stepping"], "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused or stepping."})json"},
+    {"run_state_name", R"json({"type": "string", "enum": ["none", "running", "pausing", "paused", "stepping", "finished"], "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step."})json"},
     {"run_id", R"json({"type": "string", "pattern": "^[a-z0-9-]{1,40}$", "minLength": 1, "maxLength": 40, "description": "A run's id, from run.list: a managed run's id, or user for the person's own attached script."})json"},
     {"run_params", R"json({"type": "array", "maxItems": 64, "description": "Parameter values by name, at most 64, whose names and string values have at most 1024 bytes in all, so that the review card shows them in full; the script applies each one when it registers that parameter with caliper.param.",
       "items": {"type": "object", "additionalProperties": false, "required": ["name", "value"],
@@ -324,7 +324,7 @@ const std::pair<const char*, const char*> kFragments[] = {
       "properties": {
         "id": {"type": "string", "description": "The run's id; user for the person's own attached script."},
         "managed": {"type": "boolean", "description": "Whether the model runner started the run."},
-        "state": {"type": "string", "enum": ["starting", "running", "paused", "exited", "failed"], "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended."},
+        "state": {"type": "string", "enum": ["starting", "running", "paused", "finished", "exited", "failed"], "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends."},
         "script": {"type": "string", "description": "The script: its path in the workspace for a managed run, its name for the person's script."},
         "args": {"type": "array", "items": {"type": "string"}, "description": "The script's arguments."},
         "params": {"$use": "run_params", "description": "The parameter values the run started with, or for a fork the values it changed."},

@@ -359,6 +359,7 @@ bool draw_button_component(const blueprint::Control& c, const blueprint::Control
     } else if (t.kind == blueprint::ControlTarget::Kind::run_pause) {
         bind_kind = "run_pause";
         bind_name = pause ? "pause" : "resume";
+        if (why.empty() && st.state == "finished") why = "The run finished. Start a new run or fork this run.";
         if (why.empty() && (st.state == "none" || !st.step))
             why = "The script has not made its first step; a run pauses only at a step.";
     } else {

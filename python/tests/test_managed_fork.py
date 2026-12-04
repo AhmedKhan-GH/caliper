@@ -130,7 +130,7 @@ def _linked_run(tmp_path):
     run_dir.mkdir()
     (run_dir / M.KEEP_DIR).symlink_to(real, target_is_directory=True)
     run = M.ManagedRun("linked", str(run_dir))
-    ctl = types.SimpleNamespace(n=3, lock=threading.Lock(), params={})
+    ctl = types.SimpleNamespace(n=3, state="running", lock=threading.Lock(), params={})
     run._pkg = types.SimpleNamespace(_CTL=ctl)
     return run, real
 

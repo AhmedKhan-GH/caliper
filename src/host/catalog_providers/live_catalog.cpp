@@ -294,7 +294,8 @@ void LiveCatalog::update(const caliper_live::Attachment& attachment, bool starti
         // A later checkpoint or a flushed pause completes that first set of announcements.
         const auto& state = controls->state();
         if (state.has_step && !first_checkpoint_) first_checkpoint_ = state.step;
-        announcing = !state.has_step || (state.step == first_checkpoint_ && state.run_state != CALIPER_NET_RUN_PAUSED);
+        announcing = !state.has_step || (state.step == first_checkpoint_ && state.run_state != CALIPER_NET_RUN_PAUSED &&
+                                          state.run_state != CALIPER_NET_RUN_FINISHED);
     }
     update(attachment.attached() ? attachment.core() : nullptr, status.session,
            {announcing || (!attachment.attached() && starting_run),

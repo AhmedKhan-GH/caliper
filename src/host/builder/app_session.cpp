@@ -287,7 +287,7 @@ json AppRunControl::progress_state() {
     starting_since_.clear();
     if (!link_ || !link_->attached()) {
         for (auto it = runs.rbegin(); it != runs.rend(); ++it) {
-            if (it->state == "running" || it->state == "paused") break;
+            if (it->state == "running" || it->state == "paused" || it->state == "finished") break;
             if (it->state == "failed") {
                 const std::string err = it->error && !it->error->empty() ? *it->error : "The managed run failed.";
                 return json{{"state", "error"},
@@ -715,7 +715,7 @@ struct AppSession::Impl {
             const std::vector<cb::RunEntry> runs = r->list();
             for (const cb::RunEntry& entry : runs) {
                 if (!entry.managed || entry.stopping) continue;
-                if (entry.state != "running" && entry.state != "starting" && entry.state != "paused") continue;
+                if (entry.state != "running" && entry.state != "starting" && entry.state != "paused" && entry.state != "finished") continue;
                 cb::RunEntry stopped;
                 const cb::Error err = r->stop(entry.id, 2.0, &stopped);
                 if (err.ok()) {

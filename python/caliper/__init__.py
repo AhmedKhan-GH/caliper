@@ -1560,7 +1560,7 @@ def connect(url: str | None = None):
 # controls of the running script and linked selection (wire protocol 3.1;
 # caliper._controls holds the state and the seam its transports attach to)
 # ---------------------------------------------------------------------------
-__all__ += ["step", "pause", "param", "action", "items", "controls", "Param", "Action",
+__all__ += ["step", "finish", "pause", "param", "action", "items", "controls", "Param", "Action",
             "ItemSpace"]
 from . import _controls                                        # noqa: E402
 from . import _programs                                        # noqa: E402
@@ -1621,6 +1621,18 @@ def step(step=None) -> None:
         c.step(step)
     if _programs.ACTIVE:                                       # GPU programs (caliper._programs)
         _programs.at_step(c.n, control_work=control_work)
+
+
+def finish() -> None:
+    """Hold a managed model at its final step until the app stops it.
+
+    Call this after the last update and before explicit watch or stream cleanup.
+    Standalone scripts return immediately.
+    """
+    from . import _managed
+    managed = _managed.current()
+    if managed is not None:
+        managed.finish()
 
 
 def pause() -> bool:

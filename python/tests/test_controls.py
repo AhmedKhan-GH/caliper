@@ -186,7 +186,7 @@ class Loop:
 # ---------------------------------------------------------------------------
 def test_strings_and_limits_mirror_the_codec():
     assert C.CAPABILITIES == (w.CAP_CONTROLS, w.CAP_SELECTION)
-    assert (C.RUN_NONE, C.RUN_RUNNING, C.RUN_PAUSING, C.RUN_PAUSED, C.RUN_STEPPING) == \
+    assert (C.RUN_NONE, C.RUN_RUNNING, C.RUN_PAUSING, C.RUN_PAUSED, C.RUN_STEPPING, C.RUN_FINISHED) == \
         w.RUN_STATES
     for name in ("NAME_MAX", "MAX_PARAMS", "MAX_ACTIONS", "MAX_CHOICES", "TEXT_MAX",
                  "MAX_ITEM_SPACES", "MAX_DETAIL_ITEMS", "MAX_DETAIL_FIELDS", "DETAIL_TEXT_MAX"):
