@@ -56,7 +56,7 @@ public:
     // its process group id may then name another group.
     virtual void kill() = 0;
     // Waits at most `timeout_ms` for the end; true with the exit code when it
-    // ended. A negative timeout waits until exit.
+    // ended.
     virtual bool wait(int timeout_ms, std::int64_t* exit_code) = 0;
 };
 
