@@ -36,7 +36,9 @@ In Build mode, **Save** on an original offers **Save as Copy**. Enter an unused 
 
 Caliper App starts on the landing screen. If you last used a demo and its checkpoint is readable, the app opens that workspace again. Otherwise, the app opens the default workspace. An explicit workspace selection takes precedence. Each workspace keeps its own document and history.
 
-The **unsaved** mark identifies the instrument with recovered edits. Select its row and choose **Open**. The page uses the working copy and shows the source status until its data is ready. In Build mode, use **Undo** and **Redo** to move through the recovered edits. For a dashboard without a saved row, press F6 to open it.
+The **unsaved** mark identifies the instrument with recovered edits. Select its row and choose **Open**. The page opens the working copy. A progress bar shows while a panel waits for data or its first frame. If a source is unavailable, its panel shows how to supply the data.
+
+In Build mode, use **Undo** and **Redo** to move through the recovered edits. For a dashboard without a saved row, press F6 to open it.
 
 If you quit with **Don’t Save**, the instrument file keeps its saved contents. The session keeps your edits for the next time you open the workspace. After a crash, Caliper uses the last complete checkpoint. [Workspace Session Folder](../reference/folders-and-environment.md#workspace-session-folder)
 
