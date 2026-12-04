@@ -45,7 +45,7 @@ The chat agent starts when you send your first message. The app starts its comma
 
 `caliper-mcp` requires Caliper API. If the app started without `--api`, the side chat starts the HTTP interface on `127.0.0.1` at a free port and reports it in the conversation, Activity, and the status bar. It stops the HTTP interface when the chat agent exits, unless Open in browser issued a link from it ([Caliper API](http-api.md#app-startup)).
 
-The connection file belongs to the session and is never `api.json`. Its token belongs to the chat agent and carries the origin `agent`. The app revokes the token and removes the file when the session ends. The origin comes from the token and not from `--origin`. Thus the app validates, journals, and reviews every command that the agent sends through the HTTP interface, and you can undo each edit. The agent never receives your session token.
+The connection file belongs to the session and is never `api.json`. Its token belongs to the chat agent and carries the origin `agent`. The app revokes the token and removes the file when the session ends. The origin comes from the token and not from `--origin`. The app validates, journals, and reviews commands that the agent sends through the HTTP interface. The agent never receives your session token.
 
 ## Pane
 
@@ -70,6 +70,10 @@ The conversation holds your messages, the agent text, its thoughts as one line, 
 
 **Command approvals.** A command that needs your approval, such as an edit of the open blueprint while review is on, waits on an approval card at the bottom of the window. The conversation shows one row for it, APPROVAL with the command and "waiting". After you decide, the row folds into the group of its call. If the content that a card showed changes while it waits, your approval no longer holds. Then a new card replaces the old one, and the row keeps waiting.
 
+**Turn Undo.** When you send a prompt, the app opens an undo group for the token of that chat. The group ends when ACP reports that the turn ended. Undo appears below the prompt while its step is the newest step. Click Undo to reverse all edits in that step, including edits you approved on separate cards. If you edit the instrument during a turn, subsequent agent edits form a new step. An explicit command group takes precedence over the turn group.
+
+An edit you approve after the turn ends gets its own step. An automatic turn can take more than one step when another edit would exceed the history byte limit. One Undo reverses an accepted preview. The history discards older steps when it needs space.
+
 **Groups.** Consecutive calls of the same command fold into one row with the count, the approval outcome, and the status, such as "source.add ×9 · approved · done". A click opens the row. A group with a failed call, or with an approval that was denied, timed out, or failed, uses bronze text and starts open. A single call without an approval stays a plain row.
 
 **Input.** The input is one line that grows to six lines with Shift+Enter or Command+Enter. Enter sends the message, and Shift+Tab changes the app mode. The agent picker beside it lists the agents by name, with NOT FOUND for those absent from `PATH`, plus Custom command and Local model.
@@ -85,7 +89,7 @@ The app decides which agent commands wait for your approval card, regardless of 
 | Read only | The agent can read and propose (dry runs and preview edits). The app refuses every other change and tells the agent why. |
 | Allow all | Commands run without a card, except an overwrite of a saved instrument or the replacement of a blueprint with unsaved changes. Run commands, managed runs, and Python loaders run without a card. You choose it from the last menu item or in settings. The app saves it, and it stays on after a restart until you choose another mode. While it is on, a banner, ALLOW ALL with End, stays under the header, and the status bar shows `allow all for side chat`. End sets Ask. If the app cannot save the change, the banner stays with "Still saved" and settings explain why. |
 
-A command that runs without a card because of a mode or rule appears as an APPLIED row that names what allowed it. The row has Undo, which reverts the command while it is the newest change. An approval card for the chat agent offers Allow once, Allow always for this session, Always allow `<command>`, and Deny. The app saves Always allow rules for this agent.
+A command that runs without a card because of a mode or rule appears as an APPLIED row that names what allowed it. An approval card for the chat agent offers Allow once, Allow always for this session, Always allow `<command>`, and Deny. The app saves Always allow rules for this agent.
 
 Settings (⌘,) configure the saved mode of the side chat and of Caliper MCP clients, Allow all included. They list saved rules under Permissions, each with Revoke. The modes and rules live in `agent-permissions.json` in the app-data folder, readable and writable only by you. The app reads Allow all only from a file without errors. No command, endpoint, Model Context Protocol tool, environment variable, command-line flag, or blueprint sets a mode.
 

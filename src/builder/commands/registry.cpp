@@ -530,10 +530,13 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
         return CommandResult::failure(
             inv.id, Error(caliper_codes::kCommandWrongThread, inv.name + " runs only on the app's frame thread.", "name"));
 
+    history_.begin_command(inv);
     ApprovalDecision decision;
     std::vector<std::uint64_t> steps;
     ApprovalNote note;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
+        // The approval covers the step as it stands when the person asks.
+        history_.seal();
         std::tie(decision, steps) = history_decision(inv, inv.name == "history.undo");
     } else {
         decision = ask_policy(entry.descriptor, inv);
@@ -674,7 +677,7 @@ std::size_t CommandRegistry::cancel_pending() {
     return n;
 }
 
-CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& entry,
+CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
                                    const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
                                    const std::string* approved_digest) {
     CommandResult result;
@@ -685,6 +688,8 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
         result = run_history_list(inv);
     } else {
         CommandOutput out = call(entry, inv, false, approved_digest);
+        const bool changed = entry.descriptor.mutates && !out.no_effect;
+        if (changed && !out.error) history_.group_edit(inv);
         if (!out.error && !out.follow_ups.empty()) {
             result = run_follow_ups(inv, entry, out);
             if (history_observer_) history_observer_(true);
@@ -714,8 +719,6 @@ CommandResult CommandRegistry::run(const CommandInvocation& inv, const Entry& en
             use_recorded = true;
         }
         const CommandInvocation& kept = use_recorded ? recorded_inv : inv;
-        // An outcome that changed nothing is a read, even of a mutating command.
-        const bool changed = entry.descriptor.mutates && !out.no_effect;
         const bool journal_this = changed || (journal_ && journal_->options().include_read_only);
         if (out.error) {
             if (journal_this) journal_do(kept, false, out.error.code, allowed_by);
@@ -817,6 +820,7 @@ CommandResult CommandRegistry::run_follow_ups(const CommandInvocation& inv, cons
         }
         HistoryRecord record;
         record.invocation = subs[k];
+        record.invocation.agent_turn = inv.agent_turn;
         record.destructive = false;
         record.undo = std::move(o.undo);
         if (seq) record.seqs.push_back(seq);
@@ -883,6 +887,9 @@ Error CommandRegistry::undo_step(HistoryStep& step) {
                                      " to roll it back failed too (" + again.message +
                                      "). The history was cleared; the workspace may be partly changed.",
                                  step.records[k].invocation.name);
+            if (err.code == caliper_codes::kHistoryConflict && step.records[k].undo.kind == UndoRecord::kBlueprintChange &&
+                step.records[k].merged > 1)
+                return err;
             return Error(caliper_codes::kHistoryUndoFailed,
                          "The undo of " + step.records[k].invocation.name + " failed: " + err.message,
                          step.records[k].invocation.name);

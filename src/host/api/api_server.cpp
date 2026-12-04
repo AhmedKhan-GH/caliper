@@ -222,6 +222,8 @@ Routed route(const std::string& method, const std::string& path) {
         r.route = Route::Capture;
     } else if (path == kStreamPath || path == kStreamAlias) {
         r.route = Route::Stream;
+    } else if (path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/mcp/connection") {
+        r.route = Route::McpConnection;
     } else if (path == kCommands) {
         r.route = Route::Commands;
     } else if (path == kBlueprintPagePath) {
@@ -300,8 +302,11 @@ bool token_ok(const HttpRequest& r, const std::string& token, bool query_ok) {
     return caliper_net::wire::token_equal(q, token);
 }
 
-std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* client) const {
+std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* client, std::string* turn,
+                             std::shared_ptr<const std::atomic<bool>>* open) const {
+    if (open) open->reset();
     if (client) client->clear();
+    if (turn) turn->clear();
     // The token the request presents: the first Authorization header's
     // "Bearer <token>", else, when query_ok, the query parameter.
     std::string presented;
@@ -319,11 +324,12 @@ std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* c
     if (presented.empty()) return {};
     // Every entry is compared, in constant time each, whichever matches.
     std::string origin;
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const auto& e = entries[i];
-        if (!e.first.empty() && caliper_net::wire::token_equal(presented, e.first) && origin.empty()) {
-            origin = e.second;
-            if (client && i < clients.size()) *client = clients[i];
+    for (const auto& entry : entries) {
+        if (!entry.token.empty() && caliper_net::wire::token_equal(presented, entry.token) && origin.empty()) {
+            origin = entry.origin;
+            if (client) *client = entry.client;
+            if (turn) *turn = entry.turn;
+            if (open) *open = entry.open;
         }
     }
     return origin;
@@ -363,12 +369,17 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         return v;
     }
     std::string token_client;
-    const std::string token_origin = tokens.find(r, r.method == "GET", &token_client);
+    const std::string token_origin = tokens.find(r, r.method == "GET" && rt != Route::McpConnection, &token_client, &v.agent_turn, &v.turn_open);
     if (token_origin.empty()) {
         v.status = 401;
         v.message = r.method == "GET" ? "the session token is missing or wrong"
                                       : "the session token is missing or wrong (a POST takes it in "
                                         "the Authorization header only)";
+        return v;
+    }
+    if (rt == Route::McpConnection && (token_origin != "mcp" || v.turn_open)) {
+        v.status = 403;
+        v.message = "this endpoint requires the outside agent token";
         return v;
     }
     if (token_origin == "viewer") {
@@ -384,11 +395,15 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     // The token decides who asks, on every route: the command table an
     // agent's token is shown, and a command's origin and client below.
     v.origin = token_origin;
+    if (token_origin == "mcp") {
+        const std::string turn = r.header("x-caliper-turn");
+        if (v.turn_open) v.agent_turn += "/" + turn;
+    }
     v.client = token_client;
     const std::string length = trim(r.header("content-length"));
     if (rt == Route::Command) {
         for (const char* h : {"authorization", "content-length", "content-type", "x-caliper-group",
-                              "x-caliper-preview"}) {
+                              "x-caliper-preview", "x-caliper-turn"}) {
             if (header_count(r, h) > 1) {
                 v.status = 400;
                 v.message = std::string("the ") + h + " header is repeated";
@@ -520,6 +535,14 @@ struct Server::Impl {
     std::vector<Call> queue;             // not yet taken by the frame thread
     std::vector<LayerCall> layer_queue;  // not yet taken by the frame thread
     std::shared_ptr<CommandGateway> gateway;
+    std::uint64_t gateway_generation = 0;
+    struct RequestContext {
+        std::uint64_t generation;
+        std::string turn;
+        std::shared_ptr<const std::atomic<bool>> open;
+    };
+    // Accessed on the hub thread, or after it joins.
+    std::map<ConnId, std::string> connections;
     size_t held = 0;                     // entries of `pending` with held set
     uint64_t next_ticket = 1;
     bool stopping = false;
@@ -534,8 +557,8 @@ struct Server::Impl {
     bool enc_stop = false;
     std::thread enc_thread;
 
-    explicit Impl(const Options& o, const Server* s) : opt(o), server(s) {}
-    const Server* server;   // its token table
+    explicit Impl(const Options& o, Server* s) : opt(o), server(s) {}
+    Server* server;   // its token table
 
     std::shared_ptr<CommandGateway> current_gateway() const {
         std::lock_guard<std::mutex> g(mu);
@@ -573,10 +596,14 @@ struct Server::Impl {
     // that came with the token and an acceptable length (Verdict::body_ok), and
     // none of any other request, so that nothing is buffered for a request
     // without the token or the right Host and Origin.
-    size_t body_limit(const HttpRequest& r) {
+    size_t body_limit(HttpRequest& r) {
         if (!caliper_net::wire::host_allowed(r.host, hub->port())) return 0;
-        const Verdict v = check(r, server->tokens(), current_gateway() != nullptr);
-        return v.routed.route == Route::Command && v.body_ok ? kMaxCommandBody : 0;
+        const TokenTable tokens = server->tokens();
+        std::lock_guard<std::mutex> lock(mu);
+        const Verdict v = check(r, tokens, gateway != nullptr);
+        if (v.routed.route != Route::Command || !v.body_ok) return 0;
+        r.context = std::make_shared<RequestContext>(RequestContext{gateway_generation, v.agent_turn, v.turn_open});
+        return kMaxCommandBody;
     }
 
     // The hub's thread: a request on any path but the stream's.
@@ -601,8 +628,15 @@ struct Server::Impl {
         }
         Call call;
         LayerCall layer;
+        const auto head = std::static_pointer_cast<const RequestContext>(r.context);
         bool to_layer = false;
         switch (v.routed.route) {
+            case Route::McpConnection: {
+                const std::string token = server->issue_token("mcp");
+                if (hub->hold(c, token)) connections.emplace(c, token);
+                else server->revoke_token(token);
+                return;
+            }
             case Route::Info:
                 answer(c, 200, "application/json", opt.info_json);
                 return;
@@ -671,6 +705,11 @@ struct Server::Impl {
                 layer.request.args = r.body;
                 layer.request.origin = v.origin;
                 layer.request.client = v.client;
+                // The head fixes the turn. The check above still rejects a revoked token.
+                if (head) {
+                    layer.request.agent_turn = head->turn;
+                    layer.request.turn_open = head->open;
+                }
                 layer.request.group = r.header("x-caliper-group");
                 layer.request.preview = r.header("x-caliper-preview");
                 layer.request.approval_wait_ms =
@@ -697,6 +736,10 @@ struct Server::Impl {
                 call.kind = Call::Kind::Launch;
                 call.instrument_id = v.routed.instrument_id;
                 call.origin = v.origin;
+                call.client = v.client;
+                call.agent_turn = v.agent_turn;
+                call.turn_open = v.turn_open;
+                call.group = r.header("x-caliper-group");
                 break;
             default:   // the stream path never reaches here (http_door.h)
                 answer_error(c, 404, "no such endpoint in " + std::string(caliper_names::kProductHttpApiTitle) + " " CALIPER_VERSION_HTTP_API_PREFIX);
@@ -704,6 +747,7 @@ struct Server::Impl {
         }
         std::string busy;
         bool no_layer = false;
+        bool workspace_changed = false;
         {
             std::lock_guard<std::mutex> g(mu);
             const size_t waiting = pending.size() - held;
@@ -714,6 +758,8 @@ struct Server::Impl {
                 busy = "the app is closing";
             } else if (to_layer && !gateway) {
                 no_layer = true;
+            } else if (to_layer && !layer.lookup && (!head || head->generation != gateway_generation)) {
+                workspace_changed = true;
             } else if (waiting >= opt.max_pending) {
                 busy = "the app is busy: " + std::to_string(waiting) + " requests are waiting for it";
             } else if (to_layer && !layer.lookup && commands >= opt.max_commands) {
@@ -736,7 +782,8 @@ struct Server::Impl {
                 publish_counts();
             }
         }
-        if (no_layer) answer_error(c, 404, "this app has no command layer");
+        if (workspace_changed) answer_error(c, 409, "the workspace changed before the command arrived");
+        else if (no_layer) answer_error(c, 404, "this app has no command layer");
         else if (!busy.empty()) answer_error(c, 503, busy, {{"Retry-After", "1"}});
     }
 
@@ -862,12 +909,8 @@ TokenTable Server::tokens() const {
     t.entries.push_back({opt_.token, "api"});
     if (!opt_.mcp_token.empty()) t.entries.push_back({opt_.mcp_token, "mcp"});
     if (!opt_.viewer_token.empty()) t.entries.push_back({opt_.viewer_token, "viewer"});
-    t.clients.resize(t.entries.size());
     std::lock_guard<std::mutex> g(issued_mu_);
-    for (const auto& e : issued_) {
-        t.entries.push_back({e.token, e.origin});
-        t.clients.push_back(e.client);
-    }
+    t.entries.insert(t.entries.end(), issued_.begin(), issued_.end());
     return t;
 }
 
@@ -878,7 +921,7 @@ caliper_net::HubOptions::StreamAccess Server::stream_access(const std::string& p
     const TokenTable t = tokens();
     std::string origin;
     for (const auto& e : t.entries)
-        if (!e.first.empty() && caliper_net::wire::token_equal(presented, e.first) && origin.empty()) origin = e.second;
+        if (!e.token.empty() && caliper_net::wire::token_equal(presented, e.token) && origin.empty()) origin = e.origin;
     if (origin == "api") return A::kFull;
     if (origin == "mcp" || origin == "agent") return A::kWatch;
     return A::kRefused;   // the viewer token, a revoked or an unknown one
@@ -893,15 +936,37 @@ std::string Server::issue_token(const std::string& origin, const std::string& cl
         bool taken = t == opt_.token || t == opt_.mcp_token || t == opt_.viewer_token;
         for (const auto& e : issued_) taken = taken || e.token == t;
         if (taken) continue;
-        issued_.push_back({t, origin, client});
+        TokenTable::Entry entry{t, origin, client};
+        if (origin == "mcp") {
+            entry.turn = caliper_net::random_token();
+            entry.open = std::make_shared<std::atomic<bool>>(true);
+        }
+        issued_.push_back(std::move(entry));
         return t;
     }
 }
 
+std::string Server::set_chat_turn(const std::string& token, bool open) {
+    std::lock_guard<std::mutex> g(issued_mu_);
+    for (auto& entry : issued_) {
+        if (entry.token == token && entry.client == "chat" && entry.origin == "agent") {
+            if (entry.open) entry.open->store(false);
+            entry.open = open ? std::make_shared<std::atomic<bool>>(true) : nullptr;
+            entry.turn = open ? caliper_net::random_token() : "";
+            return entry.turn;
+        }
+    }
+    return {};
+}
+
 void Server::revoke_token(const std::string& token) {
     std::lock_guard<std::mutex> g(issued_mu_);
-    for (auto it = issued_.begin(); it != issued_.end();)
-        it = it->token == token ? issued_.erase(it) : it + 1;
+    for (auto it = issued_.begin(); it != issued_.end(); ++it) {
+        if (it->token != token) continue;
+        if (it->open) it->open->store(false);
+        issued_.erase(it);
+        return;
+    }
 }
 
 Server::~Server() { stop(); }
@@ -936,9 +1001,15 @@ bool Server::start(std::string* err) {
     h.stream_path = kStreamPath;
     h.stream_alias = kStreamAlias;
     h.on_request = [p](ConnId c, const HttpRequest& r) { p->on_request(c, r); };
+    h.on_disconnect = [this, p](ConnId c) {
+        const auto it = p->connections.find(c);
+        if (it == p->connections.end()) return;
+        revoke_token(it->second);
+        p->connections.erase(it);
+    };
     h.on_tick = [p] { p->on_tick(); };
     h.tick_ms = 50;
-    h.body_limit = [p](const HttpRequest& r) { return p->body_limit(r); };
+    h.body_limit = [p](HttpRequest& r) { return p->body_limit(r); };
     // The stream: the person's token may control a run (with allow_control);
     // the API file's token and the agents' watch it and may not. The viewer
     // token never opens it.
@@ -974,6 +1045,7 @@ void Server::stop() {
     if (m.enc_thread.joinable()) m.enc_thread.join();
     m.hub->stop();
     if (m.hub_thread.joinable()) m.hub_thread.join();
+    for (const auto& connection : m.connections) revoke_token(connection.second);
     impl_.reset();
 }
 
@@ -1050,6 +1122,7 @@ void Server::set_command_gateway(std::shared_ptr<CommandGateway> gateway) {
     {
         std::lock_guard<std::mutex> g(impl_->mu);
         const bool changed = impl_->gateway != gateway;
+        if (changed) ++impl_->gateway_generation;
         impl_->gateway = std::move(gateway);
         if (changed && !impl_->layer_queue.empty()) {
             // Command and approval requests waiting in layer_queue were accepted

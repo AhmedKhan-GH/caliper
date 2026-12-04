@@ -6,6 +6,7 @@
 #include <caliper_builder/session/session.h>
 
 #include <caliper_builder/commands/journal.h>
+#include <caliper_builder/mcp/loopback_http.h>
 
 #include <doctest/doctest.h>
 
@@ -102,6 +103,91 @@ TEST_CASE("GET /v0/commands gives the descriptor table and POST runs a command")
     const HttpReply journal = sv.post("history.list", json::object());
     CHECK(journal.json_body()["result"]["undo"][0]["origin"] == "mcp");
     CHECK(journal.json_body()["result"]["undo"][0]["group"] == "turn-1");
+}
+
+TEST_CASE("one Undo removes the consecutive edits of an agent turn") {
+    Served sv("server-turn");
+    sv.s->set_review(CommandOrigin::mcp, false);
+    ok(*sv.s, "blueprint.new", {{"title", "Turn"}});
+    const auto before = sv.s->open_blueprint()->text;
+    const auto panel = [](const std::string& id) {
+        return json{{"id", id}, {"primitive", "text"}, {"options", {{"text", id}}}};
+    };
+    const auto shared = sv.token;
+    mcp::HttpRequest open;
+    open.target = "/v0/mcp/connection";
+    open.headers.push_back({"Authorization", "Bearer " + shared});
+    const auto connect = [&](mcp::HttpConnection& socket) {
+        const auto r = mcp::loopback_http_request("127.0.0.1", sv.port, open, {}, nullptr, &socket);
+        REQUIRE(r.status == 200);
+        return r.body;
+    };
+    mcp::HttpConnection socket;
+    sv.token = connect(socket);
+    const std::vector<std::string> turn{"X-Caliper-Turn: prompt"};
+    REQUIRE(sv.post("panel.create", panel("first"), turn).json_body()["ok"] == true);
+    REQUIRE(sv.post("panel.create", panel("second"), turn).json_body()["ok"] == true);
+    SUBCASE("three edits make one step") {
+        REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
+        const auto after = sv.s->open_blueprint()->text;
+        const auto history = sv.s->registry().history_snapshot();
+        const auto& step = history.undo_stack().back();
+        REQUIRE(step.records.size() == 1);
+        CHECK(step.records.front().undo.kind == UndoRecord::kBlueprintChange);
+        CHECK(step.records.front().undo.merged_redo.is_null());
+        CHECK(step.seqs().size() == 3);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 3);
+        CHECK(sv.s->open_blueprint()->text == before);
+        CHECK(ok(*sv.s, "history.redo")["steps"][0]["count"] == 3);
+        CHECK(sv.s->open_blueprint()->text == after);
+    }
+    SUBCASE("a person's edit splits the turn") {
+        ok(*sv.s, "panel.create", panel("person"));
+        REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 1);
+        CHECK(sv.s->open_blueprint()->blueprint.panels.size() == 3);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["origin"] == "ui");
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 2);
+    }
+    SUBCASE("the same hint on another connection starts a separate step") {
+        mcp::HttpConnection other;
+        sv.token = connect(other);
+        REQUIRE(sv.post("panel.create", panel("other"), turn).json_body()["ok"] == true);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 1);
+        CHECK(ok(*sv.s, "history.undo")["steps"][0]["count"] == 2);
+    }
+    SUBCASE("raw HTTP requests with a shared token have separate steps") {
+        sv.token = shared;
+        REQUIRE(sv.post("panel.create", panel("raw-one"), turn).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("raw-two"), turn).json_body()["ok"] == true);
+        const std::vector<std::string> group{"X-Caliper-Group: raw"};
+        REQUIRE(sv.post("panel.create", panel("raw-three"), group).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("raw-four"), group).json_body()["ok"] == true);
+        const auto steps = ok(*sv.s, "history.list")["undo"];
+        for (unsigned i = 0; i < 4; ++i) CHECK(steps[i]["count"] == 1);
+        CHECK(steps[4]["count"] == 2);
+    }
+    SUBCASE("an explicit label is local to one connection") {
+        const std::vector<std::string> group{"X-Caliper-Group: named"};
+        REQUIRE(sv.post("panel.create", panel("a"), group).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("b"), {"X-Caliper-Group: named", "X-Caliper-Turn: next"}).json_body()["ok"] == true);
+        mcp::HttpConnection other;
+        sv.token = connect(other);
+        REQUIRE(sv.post("panel.create", panel("c"), group).json_body()["ok"] == true);
+        const auto steps = ok(*sv.s, "history.list")["undo"];
+        CHECK(steps[0]["group"] == "named");
+        CHECK(steps[0]["count"] == 1);
+        CHECK(steps[1]["group"] == "named");
+        CHECK(steps[1]["count"] == 2);
+    }
+    SUBCASE("an explicit group ends the outside run") {
+        REQUIRE(sv.post("panel.create", panel("explicit"), {"X-Caliper-Group: named"}).json_body()["ok"] == true);
+        REQUIRE(sv.post("panel.create", panel("third"), turn).json_body()["ok"] == true);
+        const auto steps = ok(*sv.s, "history.list")["undo"];
+        CHECK(steps[0]["count"] == 1);
+        CHECK(steps[1]["group"] == "named");
+        CHECK(steps[2]["count"] == 2);
+    }
 }
 
 TEST_CASE("each check of a request answers with its status") {

@@ -94,7 +94,7 @@ Error CommandServer::start() {
 std::uint16_t CommandServer::port() const { return 0; }
 void CommandServer::stop() {}
 std::uint64_t CommandServer::served() const { return 0; }
-Error write_api_file(const std::string&, std::uint16_t, const std::string&, std::string*) {
+Error write_api_file(const std::string&, std::uint16_t, const std::string&, std::string*, bool) {
     return Error(caliper_codes::kServerUnsupported, "The stand-in command server runs on macOS and Linux only for now.");
 }
 void remove_api_file(const std::string&) {}
@@ -148,6 +148,7 @@ const char* reason(int status) {
 
 struct Response {
     int status = 200;
+    bool hold = false;
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
 };
@@ -259,6 +260,12 @@ struct Request {
 struct CommandServer::Impl {
     CommandQueue& queue;
     CommandServerOptions options;
+    struct Connection {
+        std::string credential, scope;
+        std::shared_ptr<std::atomic<bool>> open;
+    };
+    std::mutex connections_mutex;
+    std::vector<Connection> connections;
     int listener = -1;
     int wake[2] = {-1, -1};
     std::uint16_t port = 0;
@@ -304,7 +311,8 @@ struct CommandServer::Impl {
         std::string head = "HTTP/1.1 " + std::to_string(r.status) + " " + reason(r.status) + "\r\n";
         head += "Content-Type: application/json\r\n";
         head += "Content-Length: " + std::to_string(r.body.size()) + "\r\n";
-        head += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n";
+        head += "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";
+        head += r.hold ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
         for (const auto& [k, v] : r.headers) head += k + ": " + v + "\r\n";
         head += "\r\n";
         write_all(fd, head + r.body, options.write_timeout_ms);
@@ -393,7 +401,7 @@ struct CommandServer::Impl {
                 // Repeating a header that the checks read could smuggle a value past them.
                 static const char* kSingle[] = {"host", "origin", "authorization", "content-length", "content-type",
                                                 "transfer-encoding", "x-caliper-origin", "x-caliper-group",
-                                                "x-caliper-preview"};
+                                                "x-caliper-preview", "x-caliper-turn"};
                 for (const char* s : kSingle)
                     if (name == s) return 400;
             }
@@ -417,10 +425,15 @@ struct CommandServer::Impl {
         return h == "127.0.0.1" + want || h == "localhost" + want;
     }
 
-    bool token_ok(const Request& req) const {
+    bool token_ok(const Request& req, Connection& connection) {
         const std::string auth = header(req, "authorization");
-        if (auth.size() > 7 && lower(auth.substr(0, 7)) == "bearer ")
-            return token_equal(trim(auth.substr(7)), options.token);
+        if (auth.size() > 7 && lower(auth.substr(0, 7)) == "bearer ") {
+            const std::string bearer = trim(auth.substr(7));
+            std::lock_guard<std::mutex> lock(connections_mutex);
+            for (const auto& entry : connections)
+                if (token_equal(bearer, entry.credential)) connection = entry;
+            return token_equal(bearer, options.token) || connection.open;
+        }
         if (req.method == "GET" && !req.query.empty()) {
             std::size_t pos = 0;
             while (pos <= req.query.size()) {
@@ -470,7 +483,8 @@ struct CommandServer::Impl {
 
         const std::string prefix = "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands/";
         std::string name;
-        if (req.path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands") {
+        const bool open_connection = req.path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/mcp/connection";
+        if (open_connection || req.path == "/" CALIPER_VERSION_HTTP_API_PREFIX "/commands") {
             if (req.method != "GET") {
                 Response r = error_response(405, "GET /" CALIPER_VERSION_HTTP_API_PREFIX "/commands lists the commands.");
                 r.headers.emplace_back("Allow", "GET");
@@ -487,7 +501,8 @@ struct CommandServer::Impl {
         } else {
             return error_response(404, "No such endpoint.");
         }
-        if (!token_ok(req)) {
+        Connection connection;
+        if (!token_ok(req, connection)) {
             Response r = error_response(401, "The session token is missing or wrong.");
             r.headers.emplace_back("WWW-Authenticate", "Bearer");
             return r;
@@ -503,6 +518,17 @@ struct CommandServer::Impl {
         }
         if (req.method == "GET") {
             if (length > 0 || !req.body.empty()) return error_response(413, "A GET takes no body.");
+            if (open_connection) {
+                if (options.origin != CommandOrigin::mcp || connection.open || header(req, "authorization").empty())
+                    return error_response(403, "This endpoint requires the outside agent token.");
+                std::lock_guard<std::mutex> lock(connections_mutex);
+                Connection issued{generate_session_token(), generate_session_token(), std::make_shared<std::atomic<bool>>(true)};
+                Response r;
+                r.body = issued.credential;
+                r.hold = true;
+                connections.push_back(std::move(issued));
+                return r;
+            }
             // An agent's token is not shown the person's own commands.
             json table = command_table_to_json();
             if (options.origin == CommandOrigin::agent || options.origin == CommandOrigin::mcp) {
@@ -540,6 +566,11 @@ struct CommandServer::Impl {
             return error_response(400, std::string("This server's token is for the origin ") +
                                            command_origin_name(options.origin) +
                                            "; X-Caliper-Origin cannot name another.");
+        const std::string turn = header(req, "x-caliper-turn");
+        if (connection.open) {
+            inv.agent_turn = connection.scope + "/" + turn;
+            inv.turn_open = connection.open;
+        }
         inv.group = header(req, "x-caliper-group");
         inv.preview = header(req, "x-caliper-preview");
 
@@ -575,7 +606,19 @@ struct CommandServer::Impl {
                 finish(fd);
                 return;
             }
-            send_response(fd, handle(fd, req));
+            const Response response = handle(fd, req);
+            send_response(fd, response);
+            if (response.hold) {
+                pollfd sockets[] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
+                while (!stopping.load() && ::poll(sockets, 2, -1) < 0 && errno == EINTR) {}
+                std::lock_guard<std::mutex> lock(connections_mutex);
+                for (auto it = connections.begin(); it != connections.end(); ++it) {
+                    if (it->credential != response.body) continue;
+                    it->open->store(false);
+                    connections.erase(it);
+                    break;
+                }
+            }
             finish(fd);
         } catch (const std::exception&) {
             send_response(fd, error_response(503, "The request could not be served."));
@@ -685,7 +728,7 @@ void CommandServer::stop() {
     im.wake[0] = im.wake[1] = -1;
 }
 
-Error write_api_file(const std::string& dir, std::uint16_t port, const std::string& token, std::string* path) {
+Error write_api_file(const std::string& dir, std::uint16_t port, const std::string& token, std::string* path, bool mcp_connection) {
     if (dir.empty()) return Error(caliper_codes::kServerIo, "The API folder is not given.");
     std::string folder = dir;
     while (folder.size() > 1 && folder.back() == '/') folder.pop_back();
@@ -702,7 +745,7 @@ Error write_api_file(const std::string& dir, std::uint16_t port, const std::stri
     const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return Error(caliper_codes::kServerIo, "The API file could not be written.", target);
     ::fchmod(fd, 0600);
-    const std::string text = json{{"version", 1},
+    const std::string text = json{{"version", 1}, {"mcp_connection", mcp_connection},
                                   {"pid", static_cast<std::int64_t>(::getpid())},
                                   {"port", port},
                                   {"token", token},

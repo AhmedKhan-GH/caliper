@@ -41,8 +41,8 @@
 //     side chat's agent (Session::agent_mode()), which is saved; the agent's
 //     session ends with its token, and this session's rules with it
 //     (Session::end_chat_session()). An edit a mode or a rule let run is an
-//     APPLIED row, from AppSession::take_applied(), whose Undo sends the
-//     person's history.undo while it is the newest step.
+//     APPLIED row from AppSession::take_applied(). A prompt offers Undo
+//     while its turn owns the newest history step.
 //   - The meeting points. A command approval of the agent's turn is a row in
 //     the conversation that points to its card on the approval cards' strip
 //     (Hooks::show_approval); "Ask in chat" from the ⌘K surface opens the pane
@@ -75,6 +75,7 @@ public:
         // `started` gets its address (127.0.0.1:<port>) when this call
         // started the API.
         std::function<std::string(std::string* why, std::string* started)> start_api;
+        std::function<std::string(const std::string& file, bool open)> set_chat_turn;
         // Ends a file that start_api() gave: its token is revoked and the
         // file removed (AppApi::revoke_agent_file()). The pane calls it when
         // the agent ends, before a restart's new file, and at shutdown.
@@ -154,8 +155,7 @@ public:
     // Caliper's mode for the chat's agent as its header shows it ("Ask",
     // "Accept edits", "Read only", "Allow all"), "" before the chat is made;
     // Allow all turned on or off as its own menu item does; and Undo of the
-    // newest APPLIED row of a command, as its button does (false when it is
-    // not the newest step).
+    // turn that contains the newest APPLIED row of a command.
     std::string permission_mode() const;
     void set_allow_all(bool on);
     bool undo_applied(const std::string& command);

@@ -29,8 +29,12 @@ struct ApiEndpoint {
     std::string url;          // http://127.0.0.1:<port>/v0
     std::string stream_url;   // the stream's address without the token, or empty
 
+    bool mcp_connection = false;  // the app offers a connection-scoped MCP credential
+
     bool same_as(const ApiEndpoint& other) const { return port == other.port && token == other.token; }
 };
+
+bool valid_api_token(const std::string& token);
 
 struct ApiFileRead {
     ApiEndpoint endpoint;

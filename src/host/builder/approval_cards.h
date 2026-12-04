@@ -17,10 +17,8 @@
 // phrase ("Instrument run42-dashboard overwritten"), the time left before the
 // call times out, and two actions, Approve and Deny. Both go through the
 // session's queue (CommandQueue::approve() and deny()), whose decision runs
-// at the next drain on the frame thread. There is no Approve all for one
-// agent's turn: the command layer has no safe notion of one (a group is the
-// agent's own label, and a held call answers before the agent sends its next
-// edit, so one turn never has two cards at once).
+// at the next drain on the frame thread. Each command gets its own review,
+// including commands that share an undo step.
 //
 // Where they sit. A strip at the window's bottom edge, above the jobs tray,
 // on every page: it takes its own space as the tray does (a viewport side

@@ -319,7 +319,7 @@ int run_shot(const CommandLine& cl) {
     {
         AppSession::Hooks h = app_session_hooks();
         h.instruments_json = [&] { return instruments_json(loader); };
-        h.launch = [&launch](const std::string& id, const std::string&) { return launch(id); };
+        h.launch = [&launch](const std::string& id, const caliper_api::CommandSource&) { return launch(id); };
         h.request_capture = [&] { capture_wanted = true; };
         s.session->start(app_session_options(cl, /*scripts_allowed=*/true), std::move(h));   // no window
 #if CALIPER_WITH_BUILDER

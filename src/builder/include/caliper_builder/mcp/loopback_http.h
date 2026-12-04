@@ -76,9 +76,26 @@ struct HttpResponse {
     std::string header(const std::string& lower_name) const;
 };
 
+// Owns the socket of a connection-scoped credential until its owner closes it.
+class HttpConnection {
+public:
+    HttpConnection() = default;
+    ~HttpConnection();
+    HttpConnection(const HttpConnection&) = delete;
+    HttpConnection& operator=(const HttpConnection&) = delete;
+    void close();
+    bool open() const { return fd_ >= 0; }
+
+private:
+    int fd_ = -1;
+    friend HttpResponse loopback_http_request(const std::string&, int, const HttpRequest&, const HttpLimits&,
+                                              const std::atomic<bool>*, HttpConnection*, const std::atomic<bool>*);
+};
+
 // Sends one request to `host`:`port` and reads its response. `host` must be
 // "127.0.0.1"; `port` 1 to 65535.
 HttpResponse loopback_http_request(const std::string& host, int port, const HttpRequest& request,
-                                   const HttpLimits& limits, const std::atomic<bool>* cancel = nullptr);
+                                   const HttpLimits& limits, const std::atomic<bool>* cancel = nullptr,
+                                   HttpConnection* hold = nullptr, const std::atomic<bool>* closing = nullptr);
 
 }  // namespace caliper_builder::mcp

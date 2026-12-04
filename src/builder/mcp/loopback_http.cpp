@@ -22,6 +22,15 @@
 
 namespace caliper_builder::mcp {
 
+HttpConnection::~HttpConnection() { close(); }
+
+void HttpConnection::close() {
+#ifndef _WIN32
+    if (fd_ >= 0) ::close(fd_);
+#endif
+    fd_ = -1;
+}
+
 int default_mcp_silence_ms() {
     return caliper_host::clamp_silence_int_ms(caliper_host::mcp_silence_ms());
 }
@@ -82,7 +91,7 @@ Error check_request(const std::string& host, int port, const HttpRequest& r) {
 #ifdef _WIN32
 
 HttpResponse loopback_http_request(const std::string& host, int port, const HttpRequest& request,
-                                   const HttpLimits&, const std::atomic<bool>*) {
+                                   const HttpLimits&, const std::atomic<bool>*, HttpConnection*, const std::atomic<bool>*) {
     HttpResponse out;
     out.error = check_request(host, port, request);
     if (out.error) return out;
@@ -195,7 +204,8 @@ long long content_length(const HttpResponse& r) {
 }  // namespace
 
 HttpResponse loopback_http_request(const std::string& host, int port, const HttpRequest& request,
-                                   const HttpLimits& limits, const std::atomic<bool>* cancel) {
+                                   const HttpLimits& limits, const std::atomic<bool>* cancel, HttpConnection* hold,
+                                   const std::atomic<bool>* closing) {
     HttpResponse out;
     out.error = check_request(host, port, request);
     if (out.error) return out;
@@ -205,7 +215,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     const auto deadline =
         has_total_cap ? start + std::chrono::milliseconds(limits.total_timeout_ms) : Clock::time_point::max();
     caliper_host::ProgressWatchdog watchdog(static_cast<int64_t>(std::max(1, limits.read_timeout_ms)));
-    auto cancelled = [&] { return cancel && cancel->load(); };
+    auto cancelled = [&] { return (cancel && cancel->load()) || (closing && closing->load()); };
     auto fail = [&](const char* code, std::string message) {
         out.error = {code, std::move(message), where};
         return out;
@@ -216,7 +226,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     wire.reserve(256 + request.body.size());
     wire += request.method + " " + request.target + " HTTP/1.1\r\n";
     wire += "Host: 127.0.0.1:" + std::to_string(port) + "\r\n";
-    wire += "Connection: close\r\n";
+    wire += hold ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
     for (const auto& h : request.headers) wire += h.name + ": " + h.value + "\r\n";
     if (!request.body.empty() || request.method == "POST" || request.method == "PUT")
         wire += "Content-Length: " + std::to_string(request.body.size()) + "\r\n";
@@ -368,6 +378,13 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
                 return fail(caliper_codes::kHttpTooLarge, "The response body exceeds " + std::to_string(limits.max_body_bytes) + " bytes.");
         }
         const std::size_t body_now = buf.size() - head_end;
+        if (hold && out.status == 200 && declared >= 0 && body_now == std::size_t(declared) &&
+            out.header("connection") == "keep-alive") {
+            hold->close();
+            hold->fd_ = sock.fd;
+            sock.fd = -1;
+            break;
+        }
         if (body_now > limits.max_body_bytes)
             return fail(caliper_codes::kHttpTooLarge, "The response body exceeds " + std::to_string(limits.max_body_bytes) + " bytes.");
         if (declared >= 0 && body_now > std::size_t(declared))

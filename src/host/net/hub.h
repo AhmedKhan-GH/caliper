@@ -150,6 +150,7 @@ struct HubOptions {
     std::string stream_path = CALIPER_NET_PATH;
     std::string stream_alias;          // a second path for the same stream, "" none
     std::function<void(ConnId, const HttpRequest&)> on_request;
+    std::function<void(ConnId)> on_disconnect;
     std::function<void()> on_tick;
     int tick_ms = 0;
     // For an embedded server whose stream takes more than one token (Caliper
@@ -170,7 +171,7 @@ struct HubOptions {
     // API's command endpoint): the most body bytes to read for a request head,
     // 0 for none, as net/ws.h's Options::body_limit. A body must arrive within
     // handshake_timeout_ms. Called on the hub's thread, before the Host check.
-    std::function<size_t(const HttpRequest&)> body_limit;
+    std::function<size_t(HttpRequest&)> body_limit;
 };
 
 // Counters and sizes, as of the end of the hub's last loop round.
@@ -234,6 +235,8 @@ public:
     std::string viewer_url() const;    // http://127.0.0.1:<port>/?token=<token>
     std::string stream_url() const;    // ws://127.0.0.1:<port><stream_path> (no token)
 
+    // On the hub thread, reply and keep the socket until its peer closes it.
+    bool hold(ConnId c, const std::string& body);
     // Any thread: answers a request that on_request took, with a plain HTTP
     // response after which the connection closes. Ignored once run() ended.
     void respond(ConnId c, int status, std::string content_type, std::string body,

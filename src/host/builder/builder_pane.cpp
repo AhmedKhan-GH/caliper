@@ -282,7 +282,9 @@ void BuilderPane::refresh_catalog() {
 void BuilderPane::list_kind(const std::string& kind, const std::string& prefix, int depth) {
     json args = {{"kind", kind}, {"limit", 1000}};
     if (!prefix.empty()) args["prefix"] = prefix;
-    const CommandResult r = port_->run(invocation("catalog.list", std::move(args)));
+    auto query = invocation("catalog.list", std::move(args));
+    query.view_refresh = true;
+    const CommandResult r = port_->run(std::move(query));
     if (!r.ok) return;
     // A metric's name is "<run id>/<tag>": a list cut at the limit is listed
     // again by the next character, a digit or the '/' that ends the run id,
@@ -304,7 +306,9 @@ void BuilderPane::update_piece_list() {
     }
     if (!piece_list_ && pieces_dirty_) {
         pieces_dirty_ = false;
-        piece_list_ = port_->submit(invocation("piece.list", json::object()));
+        auto query = invocation("piece.list", json::object());
+        query.view_refresh = true;
+        piece_list_ = port_->submit(std::move(query));
     }
     if (!piece_list_ || piece_list_->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     auto reply = piece_list_->get();

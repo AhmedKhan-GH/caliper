@@ -431,6 +431,7 @@ public:
         Connecting,     // client: TCP connect in progress
         ReadHead,       // server: reading the request head
         ReadBody,       // server: reading a body that Options::body_limit allowed
+        Held,           // HTTP reply sent; the owner tracks the lifetime of this socket
         Decide,         // server: Request reported, waiting for accept/respond/reject
         AwaitUpgrade,   // client: request sent, reading the response head
         Open,
@@ -463,7 +464,7 @@ public:
     short interest() const {
         short ev = 0;
         if (phase_ == Phase::Connecting) return POLLOUT;
-        if (phase_ == Phase::ReadHead || phase_ == Phase::ReadBody || phase_ == Phase::AwaitUpgrade ||
+        if (phase_ == Phase::ReadHead || phase_ == Phase::ReadBody || phase_ == Phase::Held || phase_ == Phase::AwaitUpgrade ||
             phase_ == Phase::Open || phase_ == Phase::Closing)
             ev |= POLLIN;
         if (!out_.empty()) ev |= POLLOUT;
@@ -555,12 +556,13 @@ public:
     }
 
     bool respond(int status, const std::string& type, const std::string& body,
-                 const std::vector<std::pair<std::string, std::string>>& extra) {
+                 const std::vector<std::pair<std::string, std::string>>& extra, bool hold = false) {
         if (phase_ != Phase::Decide) return false;
         std::string r = "HTTP/1.1 " + std::to_string(status) + " " + status_text(status) + "\r\n";
         if (!type.empty()) r += "Content-Type: " + type + "\r\n";
         r += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-        r += "Cache-Control: no-store\r\nConnection: close\r\n";
+        r += "Cache-Control: no-store\r\n";
+        r += hold ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
         for (const auto& kv : extra) r += kv.first + ": " + kv.second + "\r\n";
         r += "\r\n";
         if (req_.method != "HEAD") r += body;
@@ -568,8 +570,8 @@ public:
         close_code_ = 0;
         close_reason_ = "HTTP " + std::to_string(status);
         initiated_here_ = true;
-        phase_ = Phase::Flush;
-        deadline_ms_ = monotonic_ms() + (uint64_t)opt_.close_timeout_ms;
+        phase_ = hold ? Phase::Held : Phase::Flush;
+        deadline_ms_ = hold ? 0 : monotonic_ms() + (uint64_t)opt_.close_timeout_ms;
         return true;
     }
 
@@ -873,6 +875,9 @@ private:
                 case Phase::AwaitUpgrade:
                     read_head(buf, (size_t)r, ev);
                     break;
+                case Phase::Held:
+                    die(ev, kCloseNormal, "the HTTP connection ended");
+                    return;
                 case Phase::ReadBody:
                     read_body(buf, (size_t)r, ev);
                     break;
@@ -1443,9 +1448,9 @@ bool Server::accept(ConnId c, const std::vector<std::pair<std::string, std::stri
 }
 
 bool Server::respond(ConnId c, int status, const std::string& content_type, const std::string& body,
-                     const std::vector<std::pair<std::string, std::string>>& extra) {
+                     const std::vector<std::pair<std::string, std::string>>& extra, bool hold) {
     Conn* k = find(c);
-    return k && k->respond(status, content_type, body, extra);
+    return k && k->respond(status, content_type, body, extra, hold);
 }
 
 bool Server::reject(ConnId c, int status) {

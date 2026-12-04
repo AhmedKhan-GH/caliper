@@ -1241,6 +1241,34 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
     Fixture f("session-recovery");
     ok(*f.s, "blueprint.new", {{"title", "Original"}});
     ok(*f.s, "instrument.save", {{"id", "original"}});
+    SUBCASE("a compacted blueprint group survives a restart") {
+        SessionOptions options;
+        options.registry.history.max_merged = 1;  // Make two grouped edits exceed the keyed merge limit.
+        f.reopen(options);
+        const auto before = f.s->open_blueprint()->text;
+        ok(*f.s, "source.add", {{"id", "one"}, {"sql", "SELECT 1"}}, kUi, "sources");
+        const auto first = f.s->registry().history_snapshot();
+        const auto manifest = f.ws + "/session/state.json";
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);  // Hang guard.
+        while (json::parse(read_text(manifest)).at("undo").back().at("group") != "sources") {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ok(*f.s, "source.add", {{"id", "two"}, {"sql", "SELECT 2"}}, kUi, "sources");
+        CHECK(first.undo_stack().back().count() == 1);
+        const auto after = f.s->open_blueprint()->text;
+        const auto bytes = f.s->registry().history_snapshot().bytes();
+        f.reopen(options);
+        const auto restored = f.s->registry().history_snapshot();
+        REQUIRE(restored.can_undo());
+        CHECK(restored.undo_stack().back().records.size() == 1);
+        CHECK(restored.bytes() == bytes);
+        CHECK(ok(*f.s, "history.undo")["steps"][0]["count"] == 2);
+        CHECK(f.s->open_blueprint()->text == before);
+        ok(*f.s, "history.redo");
+        CHECK(f.s->open_blueprint()->text == after);
+        return;
+    }
     SUBCASE("the frame and its command return while the writer holds the checkpoint") {
         std::promise<void> reached, release;
         auto gate = release.get_future().share();

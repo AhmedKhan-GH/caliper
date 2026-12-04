@@ -21,22 +21,26 @@
 // stay valid on its own, after the gateway and the command layer are gone.
 // No function here may throw.
 // ============================================================================
+#include <atomic>
 #include <memory>
 #include <string>
 
 namespace caliper_api {
 
+// The caller of a command, also carried through a deferred instrument launch.
+struct CommandSource {
+    std::string origin;
+    std::string client;        // from the authenticated token
+    std::string agent_turn;    // opaque, scoped to that token
+    std::string group;         // explicit X-Caliper-Group, when present
+    std::shared_ptr<const std::atomic<bool>> turn_open;
+};
+
 // One command request, as the server hands it to the command layer.
-struct CommandRequest {
+struct CommandRequest : CommandSource {
     std::string id;            // the invocation id the server assigned ("api-<n>")
     std::string name;          // the command's name, from the path
     std::string args;          // the body: JSON text whose value is an object, at most 1 MiB
-    std::string origin;        // "api", "mcp", "agent" or "viewer"
-    // The client of the request's token (Server::issue_token()): "chat" for
-    // the side chat's agent, "widget" for the widget agent's sidecar, "" for
-    // any other token. Never from the request itself.
-    std::string client;
-    std::string group;         // from X-Caliper-Group; "" for none
     std::string preview;       // from X-Caliper-Preview: a stacked preview's id; "" for none
     // How long a command that needs approval waits for the person's decision
     // (mcp and agent); 0 answers command.needs_approval at once (api).

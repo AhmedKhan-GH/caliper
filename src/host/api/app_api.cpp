@@ -128,6 +128,7 @@ std::string AppApi::file_json(const std::string& token) const {
 #endif
     caliper_net::Json j = caliper_net::Json::object();
     j.set("version", 1);
+    if (token == server_->mcp_token()) j.set("mcp_connection", true);
     j.set("pid", (int64_t)pid);
     j.set("port", (uint64_t)server_->port());
     j.set("token", token);
@@ -165,6 +166,12 @@ std::string AppApi::issue_agent_file(std::string* why, const std::string& client
     }
     agent_files_.push_back(f);
     return f.path;
+}
+
+std::string AppApi::set_chat_turn(const std::string& path, bool open) {
+    for (const auto& file : agent_files_)
+        if (file.path == path && server_) return server_->set_chat_turn(file.token, open);
+    return {};
 }
 
 void AppApi::revoke_agent_file(const std::string& path) {

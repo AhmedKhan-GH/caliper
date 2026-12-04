@@ -186,6 +186,18 @@ TEST_CASE("memory beyond max_bytes drops the oldest steps but keeps the newest")
     CHECK(h.undo_stack().size() == 1);
     CHECK(h.bytes() == 256);
 
+    // Two records fit until their turn IDs exceed the 128-byte metadata reservation.
+    CommandHistory turns(limits);
+    auto edit = big(limits.max_bytes / 2);
+    edit.invocation.agent_turn = std::string(128, 't');
+    turns.group_edit(edit.invocation);
+    turns.record(edit, "first");
+    const auto first = turns.top_undo()->id;
+    turns.record(edit, "second");
+    CHECK(turns.top_undo()->id != first);
+    CHECK(turns.top_undo()->count() == 1);
+    CHECK(turns.bytes() <= limits.max_bytes);
+
     HistoryRecord inv = rec("a.inv", Clock::now());
     inv.invocation.args = {{"text", std::string(1000, 't')}};
     inv.undo = UndoRecord{"toy", {{"text", std::string(500, 'u')}}};

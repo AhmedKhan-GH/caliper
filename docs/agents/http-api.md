@@ -90,7 +90,7 @@ A request sends its token in an `Authorization: Bearer <token>` header. A `GET` 
 
 The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app, and no endpoint approves or denies requests.
 
-Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and headers `X-Caliper-Group` and `X-Caliper-Preview`. No other header reaches the command layer or journal, and the server never logs a token. Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, then closes the connection.
+Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal, and the server never logs a token. Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
 
 **Viewer token.** A request with the viewer token may only call `GET /v0/blueprint`, `GET` the three view files, and `POST /v0/commands/{name}` for the three read commands of the page: `blueprint.get`, `instrument.list`, and `panel.data`. The HTTP interface refuses every other route with 403, stream routes included. Its commands run from origin `viewer`, and the server refuses any `X-Caliper-Origin` other than `viewer` with 400. The command layer runs only read-only commands from that origin and refuses others with `command.not_allowed`.
 
@@ -196,13 +196,22 @@ Returns the command layer descriptor table. Each entry gives a summary, examples
 
 ### `POST /v0/commands/{name}`
 
-Runs the command `{name}`, such as `blueprint.new` or `panel.patch`. The body holds command arguments as a JSON object of at most 1 MiB, with `Content-Type: application/json` and `Content-Length`. Three headers shape invocation:
+Runs the command `{name}`, such as `blueprint.new` or `panel.patch`. The body holds command arguments as a JSON object of at most 1 MiB, with `Content-Type: application/json` and `Content-Length`. The server accepts these headers.
 
 | Header | Meaning |
 |---|---|
 | `X-Caliper-Origin` | Ignored. Origin comes from the token ([Command Origin](#command-origin)). With the viewer token it must be `viewer` if present. |
-| `X-Caliper-Group` | Optional. Commands that share a group undo as one step. |
+| `X-Caliper-Group` | Optional. Consecutive edits with the same group on one MCP connection undo as one step. |
+| `X-Caliper-Turn` | Optional turn ID within one MCP connection. The shared token in `api.json` cannot select a turn. |
 | `X-Caliper-Preview` | Optional. Id of a stacked preview from `preview.begin`. Open blueprint edits apply to the preview, and `blueprint.get` reads it. |
+
+Each command with the shared MCP token makes its own undo step. On a private MCP connection, an explicit group takes precedence over the turn ID.
+
+When `api.json` sets `mcp_connection` to true, an outside client can open `GET /v0/mcp/connection` with its bearer token. The response body holds a private bearer token for subsequent calls. Keep the first socket open until the client disconnects. Socket closure revokes the private token. Each edit approved after closure gets a separate undo step.
+
+An automatic agent turn starts a new step before another edit would exceed the history byte limit. The history discards older steps when it needs space. A preview checks its argument budget before it accepts each edit. One Undo reverses the whole accepted preview. If the workspace changes before the command body arrives, the app refuses the command.
+
+Caliper MCP sends a private token for each connection and a turn hint when the client supplies one. Without a turn signal, consecutive edits can share one step across prompts. A command from the person, including Undo or Redo, or an explicit group ends the run. The side chat uses its own token and ACP turn boundaries. Each command keeps its approval rule.
 
 The response carries the command layer result envelope with HTTP 200 whether the command succeeded or failed. The server assigns each invocation an id, `api-<n>`.
 
@@ -332,7 +341,7 @@ The HTTP interface answers errors with a JSON object `{"error": "<what went wron
 | 404 | Unknown endpoint or instrument (`app.instrument_not_found`), or a command endpoint in an app without a command layer. |
 | 405 | Endpoint expects another method, named in `Allow`. |
 | 408 | Command body did not arrive within 10 s of its headers. |
-| 409 | Instrument cannot launch or failed to launch. |
+| 409 | The instrument cannot launch, or the workspace changed before command dispatch. |
 | 411 | Command request lacked `Content-Length`. |
 | 413 | Non-command request carried a body, or command body exceeded 1 MiB. |
 | 415 | Command body did not use `application/json`. |

@@ -1053,25 +1053,36 @@ bool BlueprintPage::take_open(const AppSession& session) {
 
 bool BlueprintPage::opened_by_agent() const { return impl_->opened_by_agent; }
 
-BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const std::string& origin) {
-    cb::Session* s = session.session();
-    if (!s) return OpenReview::opens;   // no session yet: no open blueprint to replace
-    if (!s->review().on(cb::command_origin_from_name(origin).value_or(cb::CommandOrigin::api))) return OpenReview::opens;
-    if (session.worker_blocks_open_review()) return OpenReview::unknown;
-    const std::optional<cb::OpenBlueprint> open = s->open_blueprint();
-    return open && open->dirty ? OpenReview::waits : OpenReview::opens;
-}
-
-bool BlueprintPage::request_open(AppSession& session, const std::string& id, const std::string& origin) {
-    cb::Session* s = session.session();
-    if (!s) return false;
+namespace {
+cb::CommandInvocation instrument_open(const std::string& id, const caliper_api::CommandSource& source) {
     cb::CommandInvocation inv;
     inv.name = "instrument.open";
     inv.args = {{"id", id}};
     // From who asked; a name that is not an origin is a program's (api), never
     // the person's.
-    inv.origin = cb::command_origin_from_name(origin).value_or(cb::CommandOrigin::api);
-    impl_->request = s->queue().submit(std::move(inv));
+    inv.origin = cb::command_origin_from_name(source.origin).value_or(cb::CommandOrigin::api);
+    inv.agent_turn = source.agent_turn;
+    inv.turn_open = source.turn_open;
+    inv.group = source.group;
+    inv.client = source.client;
+    return inv;
+}
+}  // namespace
+
+BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const caliper_api::CommandSource& source) {
+    cb::Session* s = session.session();
+    if (!s) return OpenReview::opens;
+    const auto inv = instrument_open({}, source);
+    if (!s->review().on(inv.origin)) return OpenReview::opens;
+    if (session.worker_blocks_open_review()) return OpenReview::unknown;
+    const std::optional<cb::OpenBlueprint> open = s->open_blueprint();
+    return open && open->dirty ? OpenReview::waits : OpenReview::opens;
+}
+
+bool BlueprintPage::request_open(AppSession& session, const std::string& id, const caliper_api::CommandSource& source) {
+    cb::Session* s = session.session();
+    if (!s) return false;
+    impl_->request = s->queue().submit(instrument_open(id, source));
     impl_->request_error.clear();
     return true;
 }
@@ -1512,8 +1523,8 @@ bool BlueprintPage::built() { return false; }
 bool BlueprintPage::take_open(const AppSession&) { return false; }
 bool BlueprintPage::opened_by_agent() const { return false; }
 std::string BlueprintPage::browser_note() const { return {}; }
-bool BlueprintPage::request_open(AppSession&, const std::string&, const std::string&) { return false; }
-BlueprintPage::OpenReview BlueprintPage::open_review(AppSession&, const std::string&) { return OpenReview::opens; }
+bool BlueprintPage::request_open(AppSession&, const std::string&, const caliper_api::CommandSource&) { return false; }
+BlueprintPage::OpenReview BlueprintPage::open_review(AppSession&, const caliper_api::CommandSource&) { return OpenReview::opens; }
 bool BlueprintPage::request_answered(std::string*, bool*) { return false; }
 bool BlueprintPage::request_new(AppSession&, const std::string&) { return false; }
 bool BlueprintPage::take_new() { return false; }

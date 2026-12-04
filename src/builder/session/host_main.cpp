@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::string api_file;
-    if (Error e = write_api_file(api_dir, server.port(), options.token, &api_file)) {
+    if (Error e = write_api_file(api_dir, server.port(), options.token, &api_file, options.origin == CommandOrigin::mcp)) {
         std::fprintf(stderr, "caliper-builder-host: %s\n", e.message.c_str());
         server.stop();
         return 1;

@@ -11,7 +11,9 @@
 //     same group and is still open (no undo or redo since), the last command
 //     ran within the merge window and fewer than max_merged commands merged;
 //     a merged record keeps its first undo and takes the newest redo;
-//   - with a group equal to the top step's group, it joins that step;
+//   - an automatic agent turn splits before a merge or append exceeds its byte limit;
+//   - a group joins the top step only within the same connection; consecutive
+//     blueprint changes to one document keep the first and last snapshots;
 //   - otherwise it begins a new step.
 // Every record() and pass_by() clears the redo stack; pass_by() is for a
 // mutating command that cannot be undone, and also closes merging. seal()
@@ -35,6 +37,7 @@
 namespace caliper_builder {
 
 struct UndoRecord {
+    static constexpr char kBlueprintChange[] = "blueprint_change";
     std::string kind;  // empty for a command without an undo
     nlohmann::json fields = nlohmann::json::object();
     // A merge keeps the first command's undo and the last command's redo.
@@ -52,7 +55,7 @@ struct HistoryLimits {
 };
 
 struct HistoryRecord {
-    CommandInvocation invocation;  // the newest invocation merged into the record
+    CommandInvocation invocation;  // blueprint changes keep the first command as the step label
     UndoRecord undo;
     std::vector<std::uint64_t> seqs;  // the journal's seq of each do event (none when there is no journal)
     std::size_t merged = 1;
@@ -105,6 +108,7 @@ struct HistoryStepSummary {
     // which journaled command a step holds (an edit an agent's mode applied,
     // which the side chat offers to undo). Not in the JSON form.
     std::vector<std::uint64_t> seqs;
+    std::string agent_turn;  // internal identity for Undo in the side chat
 };
 
 nlohmann::json history_step_summary_to_json(const HistoryStepSummary& summary);
@@ -113,6 +117,8 @@ class CommandHistory {
 public:
     explicit CommandHistory(HistoryLimits limits = {});
 
+    void begin_command(const CommandInvocation& invocation);
+    void group_edit(CommandInvocation& invocation);
     void record(HistoryRecord record, std::string at);
     void pass_by();
     void seal();
@@ -153,6 +159,10 @@ private:
     std::shared_ptr<Stacks> stacks_ = std::make_shared<Stacks>();
     std::uint64_t next_id_ = 1;
     std::uint64_t open_step_ = 0;  // the step that may still take merges
+    std::string active_turn_;
+    std::shared_ptr<const std::atomic<bool>> turn_open_;
+    CommandOrigin turn_origin_ = CommandOrigin::mcp;
+    std::uint64_t turn_group_ = 0;
     bool sealed_ = false;          // the next record begins a new step
     std::size_t bytes_ = 0;
 };

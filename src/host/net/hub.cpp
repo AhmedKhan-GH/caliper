@@ -385,6 +385,7 @@ void Hub::Impl::handle(Event& e) {
                     " code=" + std::to_string(e.code) +
                     " local=" + (e.initiated_here ? "true" : "false"));
             }
+            if (opt.on_disconnect) opt.on_disconnect(e.conn);
             on_closed(e.conn);
             break;
         }
@@ -593,6 +594,10 @@ std::string Hub::viewer_url() const {
 
 std::string Hub::stream_url() const {
     return "ws://127.0.0.1:" + std::to_string(port()) + impl_->opt.stream_path;
+}
+
+bool Hub::hold(ConnId c, const std::string& body) {
+    return impl_->server.respond(c, 200, "text/plain", body, {{"X-Content-Type-Options", "nosniff"}}, true);
 }
 
 void Hub::respond(ConnId c, int status, std::string content_type, std::string body,

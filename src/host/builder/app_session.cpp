@@ -571,13 +571,13 @@ struct AppSession::Impl {
             return cb::CommandOutput::ok({{"stopped", true}});
         }
         cb::CommandOutput app_instruments() override { return im->app_instruments(); }
-        // The session always says who asked (app_launch(id, origin) below);
+        // The session always says who asked (app_launch(id, inv) below);
         // a launch with no origin is refused rather than taken as the person's.
         cb::CommandOutput app_launch(const std::string&) override {
             return failed(caliper_codes::kCommandNotAvailable, "app.launch needs the origin of whoever asked.");
         }
-        cb::CommandOutput app_launch(const std::string& id, cb::CommandOrigin origin) override {
-            return im->app_launch(id, cb::command_origin_name(origin));
+        cb::CommandOutput app_launch(const std::string& id, const cb::CommandInvocation& inv) override {
+            return im->app_launch(id, {cb::command_origin_name(inv.origin), inv.client, inv.agent_turn, inv.group, inv.turn_open});
         }
         cb::CommandOutput render_panel(const cb::blueprint::Blueprint& blueprint, const cb::PanelData& data, int width,
                                        int height) override {
@@ -1033,9 +1033,9 @@ struct AppSession::Impl {
         return cb::CommandOutput::ok(std::move(j));
     }
 
-    cb::CommandOutput app_launch(const std::string& id, const std::string& origin) {
+    cb::CommandOutput app_launch(const std::string& id, const caliper_api::CommandSource& source) {
         if (!hooks.launch) return failed(caliper_codes::kCommandNotAvailable, "app.launch is not available here.");
-        const LaunchOutcome o = hooks.launch(id, origin);
+        const LaunchOutcome o = hooks.launch(id, source);
         if (o.status == 200) {
             json j = parse_object(o.body);
             if (j.is_null()) return failed(caliper_codes::kAppLaunchFailed, "The launch gave no result.", "args.id");
