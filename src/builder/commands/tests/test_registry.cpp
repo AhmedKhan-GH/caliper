@@ -258,6 +258,41 @@ TEST_CASE("undo and redo by record kind, and the redo rule") {
     CHECK(list.result["redo"].size() == 3);
 }
 
+TEST_CASE("commands with one merge key merge within the window into one record") {
+    RegistryOptions options;
+    auto now = std::chrono::steady_clock::time_point{};
+    options.steady_now = [&now] { return now; };
+    CommandRegistry registry(options);
+    Store store;
+    add_toy(registry, store);
+    store.values["ratio"] = 0;
+    auto set = [&](int value, int time_ms) {
+        now = std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(time_ms);
+        REQUIRE(registry.invoke(inv("toy.set", {{"key", "ratio"}, {"value", value}}, CommandOrigin::ui, {}, "slider")).ok);
+    };
+    // The default merge window is 1000 ms after the most recent edit.
+    set(1, 0);
+    set(2, 16);
+    set(3, 900);
+    set(4, 1800);
+    const auto history = registry.history_snapshot();
+    REQUIRE(history.undo_stack().size() == 1);
+    const auto& step = history.undo_stack().front();
+    REQUIRE(step.records.size() == 1);
+    CHECK(step.records.front().merged == 4);
+    CHECK(step.count() == 4);
+    SUBCASE("undo and redo apply the first and last values") {
+        REQUIRE(registry.invoke(inv("history.undo")).ok);
+        CHECK(store.values.at("ratio") == 0);
+        REQUIRE(registry.invoke(inv("history.redo")).ok);
+        CHECK(store.values.at("ratio") == 4);
+    }
+    SUBCASE("a pause longer than the window begins a new step") {
+        set(5, 2801);
+        CHECK(registry.history_state().undo.size() == 2);
+    }
+}
+
 TEST_CASE("groups undo as one step, and merge keys merge a drag") {
     RegistryOptions options;
     auto now = std::chrono::steady_clock::time_point{};

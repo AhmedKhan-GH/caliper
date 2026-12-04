@@ -32,12 +32,6 @@ HistoryRecord rec(const std::string& name, Clock::time_point at, const std::stri
     return r;
 }
 
-HistoryRecord set_record(int before, int after, Clock::time_point at, const std::string& key) {
-    HistoryRecord r = rec("toy.set", at, {}, key);
-    r.undo = {"toy", {{"before", before}, {"after", after}}};
-    return r;
-}
-
 }  // namespace
 
 TEST_CASE("each command without a group is a step, and a group joins the top step") {
@@ -63,27 +57,6 @@ TEST_CASE("each command without a group is a step, and a group joins the top ste
     CHECK(list[2].count == 3);
     CHECK(list[2].group == "turn-1");
     CHECK(h.undo_summaries(1).size() == 1);
-}
-
-TEST_CASE("commands with one merge key merge within the window into one record") {
-    CommandHistory h;  // a 1000 ms window
-    const auto t = Clock::now();
-    h.record(set_record(0, 1, t, "slider"), "a");
-    h.record(set_record(1, 2, t + milliseconds(16), "slider"), "b");
-    h.record(set_record(2, 3, t + milliseconds(900), "slider"), "c");
-    h.record(set_record(3, 4, t + milliseconds(1800), "slider"), "d");  // 900 ms after the last: still merges
-    REQUIRE(h.undo_stack().size() == 1);
-    const auto& step = h.undo_stack()[0];
-    REQUIRE(step.records.size() == 1);
-    CHECK(step.records[0].merged == 4);
-    CHECK(step.count() == 4);
-    // The record keeps the first undo and the newest redo.
-    CHECK(step.records[0].undo.fields.at("before") == 0);
-    CHECK(step.records[0].undo.merged_redo.at("after") == 4);
-
-    // A pause longer than the window begins a new step.
-    h.record(set_record(4, 5, t + milliseconds(2801), "slider"), "e");
-    CHECK(h.undo_stack().size() == 2);
 }
 
 TEST_CASE("merging needs the same key, name, origin and group, and an open step") {
