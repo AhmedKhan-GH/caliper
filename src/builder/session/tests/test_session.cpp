@@ -1023,6 +1023,10 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     ok(*f.s, "loader.update", {{"id", "m"}, {"text", recipe + "sql = \"SELECT step FROM input\"\n"}});
     ok(*f.s, "loader.delete", {{"id", "m"}});
     ok(*f.s, "blueprint.new");
+    ok(*f.s, "instrument.save", {{"id", "source"}});
+    ok(*f.s, "instrument.copy", {{"from", "source"}, {"id", "copy"}});
+    ok(*f.s, "instrument.rename", {{"id", "copy"}, {"to", "moved"}});
+    ok(*f.s, "instrument.remove", {{"id", "moved"}});
     for (const std::string title : {"First", "Second"}) {
         const std::string text = "caliper_blueprint = " + std::to_string(blueprint::kFormatVersion) +
                                  "\n[instrument]\ntitle = '" + title + "'";
@@ -1062,6 +1066,12 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
                     json earlier = wire;
                     earlier["fields"]["redo"] = nullptr;
                     CHECK(f.s->registry().decode_undo_record(earlier).has_value());
+                }
+                if (record.kind == "instrument_files") {
+                    invalid = wire;
+                    auto& files = invalid["fields"][record.fields.at("before").is_null() ? "after" : "before"];
+                    files["id"] = "../outside";
+                    CHECK_FALSE(f.s->registry().decode_undo_record(invalid));
                 }
                 if (record.kind == "loader_create") {
                     invalid = wire;

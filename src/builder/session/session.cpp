@@ -449,6 +449,7 @@ void Session::Impl::reconcile_hosts() {
 void Session::Impl::bind_all() {
     bind_document_undo();
     bind_loader_undo();
+    bind_instrument_undo();
     auto bind = [this](const char* name, CommandOutput (Impl::*fn)(const CommandContext&)) {
         registry->bind(name, [this, fn](const CommandContext& ctx) {
             // In a preview only the edits of the open blueprint run; any other

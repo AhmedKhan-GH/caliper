@@ -271,6 +271,7 @@ struct Session::Impl {
     void refuse_unresolved_pins(const blueprint::Blueprint& s);
     void bind_document_undo();
     void bind_loader_undo();
+    void bind_instrument_undo();
     UndoRecord replace_document(Document next);
     UndoRecord change_blueprint(blueprint::Blueprint after, bool merging, std::size_t bytes = 0,
                                 std::optional<bool> set_staged = std::nullopt,

@@ -181,6 +181,16 @@ Error writable_instrument(const fs::path& workspace, const std::string& id) {
     return {};
 }
 
+Error parse_saved_manifest(SavedInstrument& out, const std::string& path) {
+    auto info = manifest_info(out.manifest, path);
+    if (info.error) return info.error;
+    if (info.kind != "blueprint" || !plain_file_name(info.blueprint) || info.blueprint == out.id + ".caliper.toml")
+        return Error(caliper_codes::kInstrumentNotBlueprint, "The manifest must name a blueprint in the instrument folder.", out.id);
+    out.manifest_id = info.id;
+    out.blueprint_name = info.blueprint;
+    return {};
+}
+
 static Error read_pair(const fs::path& workspace, const fs::path& folder, const std::string& id, SavedInstrument& out) {
     std::error_code ec;
     if (!fs::is_directory(fs::symlink_status(folder, ec)))
@@ -190,13 +200,8 @@ static Error read_pair(const fs::path& workspace, const fs::path& folder, const 
         return Error(caliper_codes::kInstrumentNotFound, "The workspace has no regular instrument manifest for " + id + ".", id);
     out.id = id;
     if (Error e = read_workspace_file(workspace, manifest, kMaxManifestBytes, out.manifest, caliper_codes::kSessionTooLarge)) return e;
-    auto info = manifest_info(out.manifest, manifest.u8string());
-    if (info.error) return info.error;
-    if (info.kind != "blueprint" || !plain_file_name(info.blueprint) || info.blueprint == manifest.filename())
-        return Error(caliper_codes::kInstrumentNotBlueprint, "The manifest must name a blueprint in the instrument folder.", id);
-    out.manifest_id = info.id;
-    out.blueprint_name = info.blueprint;
-    const auto file = folder / fs::u8path(info.blueprint);
+    if (Error e = parse_saved_manifest(out, manifest.u8string())) return e;
+    const auto file = folder / fs::u8path(out.blueprint_name);
     if (!fs::is_regular_file(fs::symlink_status(file, ec)))
         return Error(caliper_codes::kBlueprintNotFound, "The instrument has no regular blueprint file.", id);
     return read_workspace_file(workspace, file, blueprint::limits::kTextBytes, out.blueprint, caliper_codes::kBlueprintTooLarge);
