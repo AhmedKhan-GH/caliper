@@ -24,6 +24,8 @@ class Attachment;
 class AppProgramHost;
 }
 
+namespace caliper_runner { class ModelRunner; }
+
 namespace caliper_host {
 
 class AppSession;
@@ -35,7 +37,10 @@ public:
     AppProviders(const AppProviders&) = delete;
     AppProviders& operator=(const AppProviders&) = delete;
 
-    void frame(AppSession& session, const caliper_live::Attachment& live, bool starting_run = false);
+    std::string next_run(caliper_runner::ModelRunner& runner, const caliper_live::Attachment& live,
+                         const std::string& link);
+    void frame(AppSession& session, const caliper_live::Attachment& live,
+               const caliper_live::AppProgramHost& programs);
     void close(AppSession& session);
     void connect(AppSession& session, caliper_live::Attachment& live,
                  caliper_live::AppProgramHost& programs, const std::string& run);

@@ -8,6 +8,7 @@
 #include "host_services.h"
 #include "live/live_attach.h"
 #include "live/live_programs.h"
+#include "runner/model_runner.h"
 
 #include <caliper_builder/session/session.h>
 
@@ -21,6 +22,7 @@ namespace caliper_host {
 struct AppProviders::Impl {
     caliper_builder::Session* session = nullptr;   // the session the providers are registered with
     CatalogProviders providers;
+    bool awaiting_attachment = false;
     std::shared_ptr<caliper_live::Retention> retention;
 };
 
@@ -28,7 +30,13 @@ AppProviders::AppProviders() : impl_(std::make_unique<Impl>()) {}
 
 AppProviders::~AppProviders() = default;
 
-void AppProviders::frame(AppSession& session, const caliper_live::Attachment& live, bool starting_run) {
+std::string AppProviders::next_run(caliper_runner::ModelRunner& runner, const caliper_live::Attachment& live,
+                                   const std::string& link) {
+    return runner.frame(live.attached(), link, &impl_->awaiting_attachment);
+}
+
+void AppProviders::frame(AppSession& session, const caliper_live::Attachment& live,
+                         const caliper_live::AppProgramHost& programs) {
     Impl& im = *impl_;
     if (!im.session) {
         caliper_builder::Session* s = session.session();
@@ -38,12 +46,12 @@ void AppProviders::frame(AppSession& session, const caliper_live::Attachment& li
         if (!im.providers.error.ok())
             std::cerr << "[session] catalog providers: " << im.providers.error.message << std::endl;
     }
-    if (im.providers.live) im.providers.live->update(live, starting_run);
+    if (im.providers.live) im.providers.live->update(live, im.awaiting_attachment, programs.stopped_programs());
 }
 
 void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
                            caliper_live::AppProgramHost& programs, const std::string& run) {
-    frame(session, live);
+    frame(session, live, programs);
     if (!impl_->session || !impl_->providers.live) return;
     if (impl_->retention) impl_->retention->close();
     impl_->session->history().select_run(run);
@@ -87,7 +95,8 @@ void AppProviders::close(AppSession& session) {
 struct AppProviders::Impl {};
 AppProviders::AppProviders() : impl_(std::make_unique<Impl>()) {}
 AppProviders::~AppProviders() = default;
-void AppProviders::frame(AppSession&, const caliper_live::Attachment&, bool) {}
+std::string AppProviders::next_run(caliper_runner::ModelRunner&, const caliper_live::Attachment&, const std::string&) { return {}; }
+void AppProviders::frame(AppSession&, const caliper_live::Attachment&, const caliper_live::AppProgramHost&) {}
 void AppProviders::close(AppSession&) {}
 void AppProviders::connect(AppSession&, caliper_live::Attachment&, caliper_live::AppProgramHost&, const std::string&) {}
 void AppProviders::refresh_retention(caliper_live::AppProgramHost&) {}

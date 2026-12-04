@@ -452,7 +452,7 @@ TEST_CASE("catalog/live: views list with their kinds; a view before its first sn
     LiveCatalog cat(options);
     CHECK(cat.list(filter()).entries.empty());
     CHECK(cat.read("live:x", {}).error.message.find("No live session") != std::string::npos);
-    cat.apply(false, {}, {}, true);  // The new process has not supplied its stream link yet.
+    cat.apply(false, {}, {}, {true, false, {}});  // The new process has not supplied its stream link yet.
     CHECK(cat.read("live:x", {}).error.code == "resolve.waiting");
     cat.apply(false, {}, {});
     CHECK(cat.read("live:x", {}).error.code == "resolve.unavailable");
@@ -461,7 +461,7 @@ TEST_CASE("catalog/live: views list with their kinds; a view before its first sn
     LiveCatalog::ViewFrame waiting;
     waiting.name = "loss";
     waiting.kind = CALIPER_LIVE_KIND_SERIES;
-    cat.apply(true, "clp-1", {waiting}, true);
+    cat.apply(true, "clp-1", {waiting}, {true, false, {}});
     CHECK(cat.read("live:attn.weights", {}).error.code == "resolve.waiting");
     CHECK(cat.read("live:none", {}).error.code == "resolve.waiting");
     const auto discovery_revision = cat.revision();
@@ -516,6 +516,16 @@ TEST_CASE("catalog/live: views list with their kinds; a view before its first sn
     CHECK(values_of(d.tensor) == std::vector<double>{1, 2, 3, 4, 5, 6});
     CHECK(d.generation == cat.generation("live:attn.weights"));
     CHECK(d.generation != 0);
+
+    const std::vector<LiveCatalog::ViewFrame> frames = {
+        f32_frame("attn.weights", CALIPER_LIVE_KIND_HEATMAP, 1, {2, 3}, heat), waiting};
+    cat.apply(true, "clp-1", frames, {false, false, {"probe_logits"}});
+    CHECK(cat.read("live:program.probe_logits", {}).error.code == "resolve.unavailable");
+    CHECK(cat.read("live:loss", {}).error.code == "resolve.waiting");
+    cat.apply(true, "clp-1", frames, {false, true, {}});
+    CHECK(cat.read("live:loss", {}).error.code == "resolve.unavailable");
+    CHECK(cat.read("live:program.probe_logits", {}).error.code == "resolve.unavailable");
+    CHECK(cat.read("live:attn.weights", {}).generation == d.generation);
 
     Catalog catalog;
     std::shared_ptr<LiveCatalog> shared(&cat, [](LiveCatalog*) {});

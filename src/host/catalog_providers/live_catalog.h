@@ -61,6 +61,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,12 @@ class StepHistory;
 namespace caliper_live { class Attachment; struct Snapshot; }
 
 namespace caliper_host {
+
+struct LivePublicationState {
+    bool announcing = false;
+    bool ended = false;
+    std::set<std::string> stopped_programs;
+};
 
 class LiveCatalog : public caliper_builder::CatalogProvider, public caliper_builder::CatalogDataSource {
 public:
@@ -97,14 +104,15 @@ public:
 
     // Frame thread, once per frame after the live poll: the views of the
     // attachment, or none when it is not attached.
-    void update(const caliper_live::Attachment& attachment, bool starting_run = false);
+    void update(const caliper_live::Attachment& attachment, bool starting_run = false,
+                std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
     // Frame thread: restore the active run from its bounded raw history.
     void restore();
     // The same for any core whose live views to read (null: detached), with
     // the session's label for the origin.
-    void update(CaliperCore* core, const std::string& session, bool announcing_views = false);
+    void update(CaliperCore* core, const std::string& session, LivePublicationState state = {});
 
     // CatalogProvider
     caliper_builder::CatalogListResult list(const caliper_builder::CatalogFilter& filter) override;
@@ -157,7 +165,7 @@ public:
     // The frame-thread step that update() ends with: `views` is the full list,
     // `attached` false means detached.
     void apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views,
-               bool announcing_views = false);
+               LivePublicationState state = {});
 
 private:
     struct View {
@@ -196,7 +204,8 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
     bool attached_ = false;
-    bool announcing_views_ = false;
+    void set_publication(LivePublicationState state);  // Caller holds mutex_.
+    LivePublicationState publication_;
     std::optional<std::uint64_t> first_checkpoint_;  // frame thread only
     std::string session_;
     std::uint64_t revision_ = 1;
