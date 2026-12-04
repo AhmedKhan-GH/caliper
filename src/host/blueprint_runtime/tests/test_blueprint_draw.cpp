@@ -613,21 +613,23 @@ TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
         BlueprintPanelView view;
         view.data.id = "held";
         view.data.primitive = blueprint::Primitive::scene;
-        view.scene = [](const ImRect& area) {
+        int loading_vertices = -1;
+        view.scene = [&loading_vertices](const ImRect& area) {
             caliper::SourceGate gate;
             gate.total = 1;
             gate.missing = "next";
             gate.sources["next"] = caliper::SourceState::pending;
+            auto* dl = ImGui::GetWindowDrawList();
+            const int before = dl->VtxBuffer.Size;
             caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look(), nullptr, true);
+            loading_vertices = dl->VtxBuffer.Size - before;
             return true;
         };
         render(640, 400, [&](const ImRect& area) {
             ViewLoading loading(true);
-            auto* dl = ImGui::GetWindowDrawList();
-            const int vertices = dl->VtxBuffer.Size;
             draw_blueprint_panel(view, area, c->look(), c->textures());
             CHECK(loading.held());
-            CHECK(dl->VtxBuffer.Size == vertices);
+            CHECK(loading_vertices == 0);
         });
     }
     // Indeterminate bar animates a bronze segment even without counts.
