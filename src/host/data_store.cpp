@@ -2,6 +2,7 @@
 #include "duckdb_arrow_stream.h"   // shared SQL→Arrow producer (also metrics.v1_1)
 #include "duckdb_config.h"         // explicit threads/memory_limit (§11)
 #include "env_gen.h"
+#include "instrument_process/duckdb_remote_query.h"
 
 #include <duckdb.hpp>
 
@@ -36,6 +37,31 @@ std::string sql_quote(const std::string& s) {
     }
     out += "'";
     return out;
+}
+
+std::string dataset_registration_sql(const std::string& name, const std::string& uri) {
+    if (!is_identifier(name)) {
+        set_error("dataset name must be an identifier: " + name);
+        return {};
+    }
+    // Views over the readers keep registration cheap and the source fresh.
+    std::string select;
+    auto ends_with = [&](const char* suf) {
+        std::string s(suf);
+        return uri.size() >= s.size() &&
+               uri.compare(uri.size() - s.size(), s.size(), s) == 0;
+    };
+    if (ends_with(".parquet"))
+        select = "SELECT * FROM read_parquet(" + sql_quote(uri) + ")";
+    else if (ends_with(".csv"))
+        select = "SELECT * FROM read_csv_auto(" + sql_quote(uri) + ")";
+    else if (is_identifier(uri))
+        select = "SELECT * FROM " + uri;   // an existing table/view
+    else {
+        set_error("unsupported dataset uri: " + uri);
+        return {};
+    }
+    return "CREATE OR REPLACE VIEW " + name + " AS " + select;
 }
 
 }  // namespace
@@ -99,37 +125,46 @@ bool DataStore::query(const std::string& sql, ArrowArrayStream* out) {
         return false;
     }
 
-    arrow_stream::fill(
-        duckdb::unique_ptr<duckdb::MaterializedQueryResult>(
-            static_cast<duckdb::MaterializedQueryResult*>(result.release())),
-        impl_->con->context->GetClientProperties(), out);
+    arrow_stream::fill(std::move(result), impl_->con->context->GetClientProperties(), out);
     return true;
 }
 
-bool DataStore::register_dataset(const std::string& name,
-                                 const std::string& uri) {
-    if (!is_identifier(name)) {
-        set_error("dataset name must be an identifier: " + name);
-        return false;
-    }
-    // Views over the readers keep registration cheap and the source fresh.
-    std::string select;
-    auto ends_with = [&](const char* suf) {
-        std::string s(suf);
-        return uri.size() >= s.size() &&
-               uri.compare(uri.size() - s.size(), s.size(), s) == 0;
-    };
-    if (ends_with(".parquet"))
-        select = "SELECT * FROM read_parquet(" + sql_quote(uri) + ")";
-    else if (ends_with(".csv"))
-        select = "SELECT * FROM read_csv_auto(" + sql_quote(uri) + ")";
-    else if (is_identifier(uri))
-        select = "SELECT * FROM " + uri;   // an existing table/view
-    else {
-        set_error("unsupported dataset uri: " + uri);
-        return false;
-    }
-    return exec("CREATE OR REPLACE VIEW " + name + " AS " + select);
+bool DataStore::register_dataset(const std::string& name, const std::string& uri) {
+    const auto sql = dataset_registration_sql(name, uri);
+    return !sql.empty() && exec(sql);
+}
+
+bool DataStore::query_remote(const std::string& sql, RemoteQueryCancellation& cancellation,
+                             const RemoteArrowConsumer& consume) {
+    auto lock = cancellation.lock_store(impl_->mu);
+    if (!lock) { set_error(kRemoteQueryCancelled); return false; }
+    if (!impl_->opened) { set_error("data store is not open"); return false; }
+    auto& con = *impl_->con;
+    return run_remote_query(con, cancellation, &consume, t_last_error,
+                            [&]() -> duckdb::unique_ptr<duckdb::QueryResult> {
+        auto statements = con.ExtractStatements(sql);
+        // The service accepts one statement. DuckDB forcibly materializes
+        // intermediate results when it executes a chain of statements.
+        if (statements.size() > 1) {
+            set_error("data.v1.query accepts a single SQL statement");
+            return {};
+        }
+        if (statements.empty()) return con.SendQuery(sql, remote_query_parameters());
+        return con.SendQuery(std::move(statements.front()), remote_query_parameters());
+    });
+}
+
+bool DataStore::register_dataset_remote(const std::string& name, const std::string& uri,
+                                        RemoteQueryCancellation& cancellation) {
+    const auto sql = dataset_registration_sql(name, uri);
+    if (sql.empty()) return false;
+    auto lock = cancellation.lock_store(impl_->mu);
+    if (!lock) { set_error(kRemoteQueryCancelled); return false; }
+    if (!impl_->opened) { set_error("data store is not open"); return false; }
+    auto& con = *impl_->con;
+    return run_remote_query(con, cancellation, nullptr, t_last_error, [&] {
+        return con.SendQuery(sql, remote_query_parameters());
+    });
 }
 
 bool DataStore::open_dataset(const std::string& name, ArrowArrayStream* out) {
@@ -138,6 +173,16 @@ bool DataStore::open_dataset(const std::string& name, ArrowArrayStream* out) {
         return false;
     }
     return query("SELECT * FROM " + name, out);
+}
+
+bool DataStore::open_dataset_remote(const std::string& name,
+                                    RemoteQueryCancellation& cancellation,
+                                    const RemoteArrowConsumer& consume) {
+    if (!is_identifier(name)) {
+        set_error("dataset name must be an identifier: " + name);
+        return false;
+    }
+    return query_remote("SELECT * FROM " + name, cancellation, consume);
 }
 
 std::string DataStore::last_error() const { return t_last_error; }

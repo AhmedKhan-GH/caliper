@@ -1,0 +1,117 @@
+#pragma once
+
+#include "remote_query.h"
+#include "../duckdb_arrow_stream.h"
+
+#include <duckdb/main/client_context_state.hpp>
+
+namespace caliper_host {
+
+class RemoteQueryScope {
+    class QueryBeginState final : public duckdb::ClientContextState {
+    public:
+        explicit QueryBeginState(RemoteQueryCancellation& cancellation)
+            : cancellation_(cancellation) {}
+
+        void QueryBegin(duckdb::ClientContext& context) override {
+            // DuckDB clears interrupts when it starts a query. Restore a
+            // cancellation that arrives between arming and that reset.
+            if (cancellation_.cancelled()) context.Interrupt();
+        }
+
+    private:
+        RemoteQueryCancellation& cancellation_;
+    };
+
+public:
+    // The store lock must cover this scope, including removal of the hook.
+    RemoteQueryScope(duckdb::Connection& connection, RemoteQueryCancellation& cancellation)
+        : connection_(connection), cancellation_(cancellation) {
+        std::lock_guard lock(cancellation_.mutex_);
+        if (cancellation_.cancelled_) return;
+        connection_.context->registered_state->Insert(
+            kStateName, duckdb::make_shared_ptr<QueryBeginState>(cancellation_));
+        cancellation_.connection_ = &connection_;
+        cancellation_.interrupt_ = [](void* con) {
+            static_cast<duckdb::Connection*>(con)->Interrupt();
+        };
+        armed_ = true;
+    }
+
+    ~RemoteQueryScope() {
+        if (!armed_) return;
+        std::lock_guard lock(cancellation_.mutex_);
+        cancellation_.interrupt_ = nullptr;
+        cancellation_.connection_ = nullptr;
+        connection_.context->registered_state->Remove(kStateName);
+        connection_.context->ClearInterrupt();
+    }
+
+    RemoteQueryScope(const RemoteQueryScope&) = delete;
+    RemoteQueryScope& operator=(const RemoteQueryScope&) = delete;
+
+    bool armed() const { return armed_; }
+
+private:
+    static constexpr const char* kStateName = "caliper_remote_query";
+    duckdb::Connection& connection_;
+    RemoteQueryCancellation& cancellation_;
+    bool armed_ = false;
+};
+
+inline duckdb::QueryParameters remote_query_parameters() {
+    duckdb::QueryParameters parameters(duckdb::QueryResultOutputType::ALLOW_STREAMING);
+    parameters.memory_type = duckdb::QueryResultMemoryType::BUFFER_MANAGED;
+    return parameters;
+}
+
+// Start and drain under the original store lock. A null consumer is only for
+// the registration DDL, which DuckDB executes before it returns the result.
+template <typename Start>
+bool run_remote_query(duckdb::Connection& connection, RemoteQueryCancellation& cancellation,
+                      const RemoteArrowConsumer* consume, std::string& error, Start start) {
+    try {
+        RemoteQueryScope scope(connection, cancellation);
+        if (!scope.armed()) {
+            error = kRemoteQueryCancelled;
+            return false;
+        }
+        auto result = start();
+        if (!result) return false;  // start supplied the validation error
+        if (result->HasError()) {
+            error = result->GetError();
+            return false;
+        }
+        if (!consume) return true;
+
+        struct Stream {
+            ArrowArrayStream c{};
+            ~Stream() { if (c.release) c.release(&c); }
+        } stream;
+        const bool streaming = result->type == duckdb::QueryResultType::STREAM_RESULT;
+        bool ok = false;
+        try {
+            if (!cancellation.cancelled()) {
+                arrow_stream::fill(std::move(result), connection.context->GetClientProperties(),
+                                   &stream.c);
+                (*consume)(stream.c);
+                ok = true;
+            }
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        // The encoder can stop at its message limit. Close an unfinished
+        // result before unlocking so no DuckDB tasks survive the request.
+        if (streaming) connection.context->CancelTransaction();
+        if (cancellation.cancelled()) {
+            error = kRemoteQueryCancelled;
+            return false;
+        }
+        return ok;
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+}
+
+}  // namespace caliper_host

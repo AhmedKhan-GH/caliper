@@ -15,6 +15,8 @@
 // the vendored spec header, which is the ABI's own tabular type.
 #include <caliper/arrow_c.h>
 
+#include "instrument_process/remote_query.h"
+
 #include <memory>
 #include <string>
 
@@ -47,12 +49,21 @@ public:
     // releases). On failure *out is untouched and last_error() explains.
     bool query(const std::string& sql, ArrowArrayStream* out);
 
+    // Drain a remote query on the serialized store connection before returning.
+    bool query_remote(const std::string& sql, RemoteQueryCancellation& cancellation,
+                      const RemoteArrowConsumer& consume);
+
     // Name a dataset: uri may be a .parquet/.csv path or an existing table
     // name. Names must be identifiers ([A-Za-z_][A-Za-z0-9_]*); anything
     // else is rejected (names are spliced into SQL as identifiers).
     bool register_dataset(const std::string& name, const std::string& uri);
 
     bool open_dataset(const std::string& name, ArrowArrayStream* out);
+
+    bool register_dataset_remote(const std::string& name, const std::string& uri,
+                                 RemoteQueryCancellation& cancellation);
+    bool open_dataset_remote(const std::string& name, RemoteQueryCancellation& cancellation,
+                             const RemoteArrowConsumer& consume);
 
     // The error of this thread's last failing call ("" if none yet).
     std::string last_error() const;
