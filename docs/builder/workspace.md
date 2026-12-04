@@ -44,7 +44,9 @@ If you quit with **Don’t Save**, the instrument file keeps its saved contents.
 
 ## Project Tabs
 
-The top bar lists the saved instruments in a project in name order. The current instrument has a bronze label. Click a tab to open its instrument. Press Command-1 through Command-9 on macOS, or Ctrl-1 through Ctrl-9 on other platforms, to select a tab by position.
+The tabs in the top bar follow the order in Projects. For a demo, the default instrument comes first. The other parts follow in the order shown in the project row. Saved copies follow the demo parts in dashboard order. The current instrument has a bronze label.
+
+Click a tab to open its instrument. On macOS, press Command-1 through Command-9 to open one of the first nine tabs from the left. On other platforms, use Ctrl with the same digit.
 
 The run continues when you switch tabs. Caliper uses the same workspace and run approval. If the current instrument has unsaved changes, choose **Save**, **Don't Save**, or **Cancel**. For an original instrument, choose **Save as Copy** to keep the changes. Caliper App shows a loading bar while the new view waits for data. Choose **Home** to leave the project.
 
