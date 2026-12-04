@@ -715,6 +715,7 @@ add_subdirectory(src/host/ui_piece)
 
 add_executable(caliper
     src/main.cpp
+    src/host/instrument_process/launch.cpp
     # The landing screen, drawn with ImGui on every renderer backend.
     src/host/pages/landing_screen.cpp
     src/host/pages/instrument_actions.cpp

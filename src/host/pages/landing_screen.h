@@ -117,6 +117,7 @@ public:
         // Unload and relaunch a quarantined instrument (loader index); offered
         // only when InstrumentLoader::restartable says so.
         std::function<void(int)> restart;
+        std::function<void(const std::string&)> stop_instrument;
         // F4 Attach to process: the live sessions (relisted once a second
         // while the landing is drawn) and attach-by-token. Null when the build
         // has no live sessions; the F4 button then says why.

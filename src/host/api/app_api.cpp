@@ -231,13 +231,6 @@ std::string launch_pending_json(const std::string& id, const std::string& versio
     return j.dump();
 }
 
-std::string library_launch_json(const InstrumentEntry& entry, bool already_open) {
-    if (entry.process && entry.process->waiting())
-        return launch_pending_json(entry.manifest.id, entry.manifest.version, "PENDING",
-                                   "The app is waiting for the first instrument frame.");
-    return launched_json(entry.manifest.id, entry.manifest.version, already_open);
-}
-
 std::string launched_json(const std::string& id, const std::string& version, bool already_open) {
     caliper_net::Json j = caliper_net::Json::object();
     j.set("id", id);

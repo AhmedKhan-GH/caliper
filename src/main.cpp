@@ -13,6 +13,7 @@
 #include "ui/sternbild_theme.h"
 #include "ui/ui_recovery.h"
 #include "host/instrument_loader.h"
+#include "host/instrument_process/launch.h"
 #include "host/demo_workspace.h"
 #include "host/host_cli.h"
 #include "host/login_shell_env.h"
@@ -612,8 +613,6 @@ public:
                 refresh_external_demos();
                 if (previous != caliper_host::installed_demo_instrument_dirs(external_demos_)) {
                     loader_->close_all();
-                    loader_ = std::make_unique<caliper_host::InstrumentLoader>(
-                        caliper_host::host_caps(), caliper::app_data_path("data"));
                     scan_instruments();
                     landing_.select(-1);
                 }
@@ -683,6 +682,7 @@ public:
                 // loader_ live each frame, so statuses are always fresh.
                 LandingScreen::Context ctx;
                 ctx.loader = loader_.get();
+                ctx.stop_instrument = [this](const std::string& id) { session_->request_instrument_stop(id); };
                 ctx.renderer_name = renderer_->name();
                 ctx.launch = [this](int i) { launch_from_landing(i); };
                 ctx.restart = [this](int i) { restart_instrument(i); };
@@ -1398,7 +1398,7 @@ private:
 #endif
         caliper_surface::configure(*loader_, *renderer_, landing_, [this] {
             return agent_settings_open() || save_prompt_.is_open();
-        });
+        }, [this](const std::string& id) { session_->request_instrument_stop(id); });
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
@@ -1475,8 +1475,6 @@ private:
 
         workspace_dir_ = new_workspace;
         loader_->close_all();
-        loader_ = std::make_unique<caliper_host::InstrumentLoader>(
-            caliper_host::host_caps(), caliper::app_data_path("data"));
         scan_instruments();
 
         blueprint_page_ = std::make_unique<caliper_host::BlueprintPage>();
@@ -2158,11 +2156,6 @@ private:
         if (i < 0)
             return {404, "no instrument with the id " + id + " in the search folders (GET /v0/instruments lists them)",
                     caliper_codes::kAppInstrumentNotFound};
-        if (page_ == AppPage::Instrument && active_instrument_ == i &&
-            loader_->at(i).status == caliper_host::InstrumentStatus::Active) {
-            const auto& a = loader_->at(i);
-            return {200, caliper_host::library_launch_json(a, true), ""};
-        }
         if (loader_->at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint) {
             const auto& a = loader_->at(i);
             if (page_ == AppPage::Blueprint && a.status == caliper_host::InstrumentStatus::Active)
@@ -2202,21 +2195,13 @@ private:
                         ""};
             return {200, caliper_host::launched_json(b.manifest.id, b.manifest.version, false), ""};
         }
-        if (loader_->at(i).status != caliper_host::InstrumentStatus::Ready && !loader_->at(i).process_fault) {
-            const auto& a = loader_->at(i);
-            return {409,
-                    id + " cannot be launched (" + caliper_host::instrument_status_word(a.status) + "): " +
-                        a.status_text,
-                    a.refusal_code.empty() ? caliper_codes::kAppLaunchRefused : a.refusal_code};
-        }
-        if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
-        else if (page_ == AppPage::Live) leave_live_page();
-        else if (page_ == AppPage::Blueprint) leave_blueprint_page();
-        launch_instrument(i);
-        const auto& a = loader_->at(i);
-        if (page_ == AppPage::Instrument && active_instrument_ == i)
-            return {200, caliper_host::library_launch_json(a, false), ""};
-        return {409, id + " failed to launch: " + a.status_text, caliper_codes::kAppLaunchFailed};
+        return caliper_host::launch_library(loader_->at(i), page_ == AppPage::Instrument && active_instrument_ == i, [&] {
+            if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
+            else if (page_ == AppPage::Live) leave_live_page();
+            else if (page_ == AppPage::Blueprint) leave_blueprint_page();
+            launch_instrument(i);
+            return page_ == AppPage::Instrument && active_instrument_ == i;
+        });
     }
 
     // A capture that cannot be served: the API's call gets the status, the

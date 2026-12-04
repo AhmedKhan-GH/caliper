@@ -529,3 +529,37 @@ TEST_CASE("guard: a host-internal job that faults still takes the process down")
     CHECK((WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS));
 }
 #endif
+
+TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
+    struct StalledCleanup final : caliper_surface::Session {
+        void poll(InstrumentEntry&) override {}
+        void draw(InstrumentEntry&, const CaliperFrameInfo&) override {}
+        void close_page() override { closing = true; }
+        void stop(InstrumentEntry&) override { stopped = true; }
+        bool reaped() override { return exited; }
+        bool waiting() const override { return false; }
+        bool captures_escape() const override { return false; }
+        bool closing = false, stopped = false, exited = false;
+    };
+    InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
+    StalledCleanup* child = nullptr;
+    loader.set_process_factory([&](InstrumentEntry&) {
+        auto session = std::make_unique<StalledCleanup>();
+        child = session.get();
+        return session;
+    });
+    const std::string id = "ai.caliperapp.test.throwing";
+    loader.scan(CALIPER_TEST_FIXTURES_DIR);
+    REQUIRE(loader.launch(loader.find(id), {}));
+    loader.close_all();
+    loader.set_workspace("next-workspace");
+    REQUIRE(loader.find(id) < 0);
+    REQUIRE(loader.close_processes_for_quit());
+    REQUIRE(loader.stop_process(id));
+    CHECK(child->closing);
+    CHECK(child->stopped);
+    CHECK(loader.close_processes_for_quit());
+    child->exited = true;
+    CHECK_FALSE(loader.close_processes_for_quit());
+    CHECK_FALSE(loader.stop_process(id));
+}

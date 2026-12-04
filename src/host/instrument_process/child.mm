@@ -1,4 +1,4 @@
-#include "protocol.h"
+#include "input.h"
 #include "shared_surface.h"
 
 #include "core_lifecycle.h"
@@ -40,26 +40,6 @@ bool watch_parent(pid_t parent) {
         _exit(0);
     }).detach();
     return true;
-}
-
-void input(const Request& r, ImGuiIO& io) {
-    switch (r.kind) {
-    case Kind::pointer: io.AddMousePosEvent(r.x, r.y); break;
-    case Kind::button: io.AddMouseButtonEvent(r.code, r.x != 0); break;
-    case Kind::wheel: io.AddMouseWheelEvent(r.x, r.y); break;
-    case Kind::key: {
-        // The app already applied the macOS Ctrl/Super mapping to its event trail.
-        const bool mac = io.ConfigMacOSXBehaviors;
-        io.ConfigMacOSXBehaviors = false;
-        io.AddKeyAnalogEvent(static_cast<ImGuiKey>(r.code), r.x != 0, r.y);
-        io.ConfigMacOSXBehaviors = mac;
-        break;
-    }
-    case Kind::text: io.AddInputCharacter(r.code); break;
-    case Kind::focus: io.AddFocusEvent(r.code != 0); break;
-    case Kind::accept_service:
-    case Kind::frame: break;
-    }
 }
 
 bool receive(Request& request) {
@@ -148,7 +128,7 @@ int serve(char** argv) {
     while (connected) @autoreleasepool {
         if (!receive(r)) break;
         if (r.kind != Kind::frame) {
-            input(r, io);
+            apply_input(r, io);
             continue;
         }
         if (r.code >= 2 || r.x <= 0 || r.y <= 0 || r.scale_x <= 0 || r.scale_y <= 0) return 6;

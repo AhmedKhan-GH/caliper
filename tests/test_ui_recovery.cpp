@@ -9,6 +9,7 @@
 // font atlas uploaded), which is all the stacks need.
 #include <doctest/doctest.h>
 #include "instrument_loader.h"
+#include "instrument_process/input.h"
 #include "ui/ui_recovery.h"
 #include <caliper/fixture_host.h>
 #include <caliper/services/ui_v1.h>
@@ -294,4 +295,46 @@ TEST_CASE("ui recovery: an instrument's half-finished UI is unwound and the next
         CHECK(outside.recover() == 0);
     }
     g_ui = nullptr;
+}
+
+TEST_CASE("instrument input: a stalled frame releases held inputs after an overflow") {
+    using namespace caliper_surface;
+    HeadlessUi ui;
+    auto& io = ImGui::GetIO();
+    io.ConfigInputTrickleEventQueue = false;
+    InputQueue queue;
+    std::vector<Request> batch;
+    auto deliver = [&] {
+        batch.clear();
+        queue.append_to(batch);
+        for (const auto& request : batch) apply_input(request, io);
+        ui.new_frame();
+    };
+    queue.push({Kind::button, 0, 1});
+    queue.push({Kind::key, ImGuiKey_A, 1, 1});
+    deliver();
+    REQUIRE(ImGui::IsMouseDown(0));
+    REQUIRE(ImGui::IsKeyDown(ImGuiKey_A));
+    ui.end_frame();
+
+    // A stalled child cannot take another frame. Fill the product queue and
+    // send the physical releases after it has reached its registered bound.
+    for (size_t i = 0; i <= kFrameInputLimit; ++i) queue.push({Kind::text, 'x'});
+    queue.push({Kind::button, 0, 0});
+    queue.push({Kind::key, ImGuiKey_A, 0});
+    deliver();
+    CHECK(batch.size() <= kFrameInputLimit);
+    CHECK(io.InputQueueCharacters.empty());
+    CHECK_FALSE(ImGui::IsMouseDown(0));
+    CHECK_FALSE(ImGui::IsKeyDown(ImGuiKey_A));
+    ui.end_frame();
+
+    queue.push({Kind::pointer, 0, 10, 20});
+    queue.push({Kind::pointer, 0, 30, 40});
+    queue.push({Kind::text, 'y'});
+    deliver();
+    CHECK(batch.size() == 2);
+    CHECK(io.MousePos.x == 30);
+    REQUIRE(io.InputQueueCharacters.Size == 1);
+    CHECK(io.InputQueueCharacters[0] == 'y');
 }

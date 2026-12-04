@@ -287,6 +287,7 @@ public:
     // top row first. Frame thread.
     void capture_ready(uint32_t w, uint32_t h, std::vector<uint8_t> rgba);
     void capture_failed(const std::string& why);
+    void request_instrument_stop(const std::string& id);
     // Before the host's stores close; the destructor calls it too.
     void close();
 

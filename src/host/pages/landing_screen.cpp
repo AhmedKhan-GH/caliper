@@ -1786,6 +1786,15 @@ void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
 // holding the one primary action (Fitts: a single target per pane, always in
 // the same place and never scrolled out of reach by a long summary).
 void LandingScreen::draw_inspector(const Context& ctx) {
+    if (ctx.loader && ctx.stop_instrument) {
+        for (const auto& closing : ctx.loader->closing_catalog_entries()) {
+            ImGui::PushID(closing->manifest.id.c_str());
+            ImGui::Text("Closing %s", closing->manifest.name.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Stop")) ctx.stop_instrument(closing->manifest.id);
+            ImGui::PopID();
+        }
+    }
     if (const DemoEntry* demo = find_selected_demo(ctx)) {
         draw_demo_inspector(*demo, ctx);
         return;
@@ -1844,9 +1853,9 @@ void LandingScreen::draw_inspector(const Context& ctx) {
         ImGui::SameLine(0.0f, metric::gap);
         if (sternbild::key_button(key(kKeyRestart), "Restart"))
             pending_restart_ = selected_;
-    } else if (e.status == InstrumentStatus::Closing) {
+    } else if (e.process && ctx.stop_instrument && e.status != InstrumentStatus::Active) {
         ImGui::SameLine(0.0f, metric::gap);
-        if (ImGui::Button("Stop")) ctx.loader->stop_process(e.manifest.id);
+        if (ImGui::Button("Stop")) ctx.stop_instrument(e.manifest.id);
     } else if (!ready) {
         ImGui::SameLine(0.0f, metric::gap);
         const float text_h = ImGui::GetTextLineHeight();

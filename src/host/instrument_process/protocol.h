@@ -17,7 +17,7 @@ inline bool serves(std::string_view id) {
 }
 
 // Fixed records over the inherited local stream. Both programs ship together.
-enum class Kind : uint32_t { accept_service, pointer, button, wheel, key, text, focus, frame };
+enum class Kind : uint32_t { accept_service, pointer, button, wheel, key, text, focus, reset_input, frame };
 struct Request {
     Kind kind{};
     uint32_t code{};

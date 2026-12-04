@@ -17,7 +17,6 @@
 #include <filesystem>
 #include <fcntl.h>
 #include <sys/socket.h>
-#include <thread>
 #include <unistd.h>
 
 namespace caliper_surface {
@@ -28,26 +27,27 @@ using Clock = std::chrono::steady_clock;
 // Estimate for showing the Stop control. This delay never ends a process.
 constexpr std::chrono::milliseconds kShowStopDelay{500};
 
+struct Geometry {
+    float width{}, height{}, scale_x{}, scale_y{};
+
+    bool operator==(const Geometry& other) const {
+        return width == other.width && height == other.height &&
+               scale_x == other.scale_x && scale_y == other.scale_y;
+    }
+};
+
 class MetalSession final : public Session {
 public:
-    MetalSession(HostRenderer& renderer, std::function<bool()> overlay)
-        : renderer_(renderer), overlay_(std::move(overlay)) {}
+    MetalSession(HostRenderer& renderer, std::function<bool()> overlay, StopCommand stop_command)
+        : renderer_(renderer), overlay_(std::move(overlay)), stop_command_(std::move(stop_command)) {}
 
     ~MetalSession() override {
-        if (socket_ >= 0) {
-            // EOF asks the child to join jobs, clean up the instance and exit.
-            shutdown(socket_, SHUT_WR);
-            close(socket_);
-        }
-        if (!child_) return;
+        if (socket_ >= 0) close(socket_);
+    }
+
+    bool reaped() override {
         int64_t status;
-        if (!child_->poll(&status)) {
-            // A close never waits on instrument code on the app thread.
-            std::thread([child = std::move(child_)] {
-                int64_t status;
-                child->wait(-1, &status);
-            }).detach();
-        }
+        return !child_ || child_->poll(&status);
     }
 
     void start(InstrumentEntry& entry) {
@@ -78,7 +78,7 @@ public:
         if (!child_) fail(entry, error);
     }
 
-    bool waiting() const override { return front_ < 0; }
+    bool waiting() const override { return front_ < 0 || !(front_geometry_ == geometry_); }
     bool captures_escape() const override { return input_.focused() && child_captures_escape_; }
 
     void close_page() override {
@@ -105,7 +105,7 @@ public:
         }
         if (entry.status != InstrumentStatus::Active) return;
         // Consume a final refusal or fault message before reaping the process.
-        for (;;) {
+        for (size_t i = 0; i < kFrameInputLimit; ++i) {
             auto* bytes = reinterpret_cast<char*>(&reply_);
             const auto n = recv(socket_, bytes + received_, sizeof(reply_) - received_, 0);
             if (n <= 0) {
@@ -125,10 +125,28 @@ public:
 
     void draw(InstrumentEntry& entry, const CaliperFrameInfo& frame) override {
         const auto area = work_area();
+        const auto scale = ImGui::GetIO().DisplayFramebufferScale;
+        const Geometry current{area.GetWidth(), area.GetHeight(), scale.x, scale.y};
+        if (!(current == geometry_)) {
+            if (front_ >= 0) input_.geometry_changed(input_queue_);
+            geometry_ = current;
+        }
+        if (ready_) {
+            if (pending_geometry_ == geometry_) {
+                // The previous front can still be in the app's last GPU submission.
+                if (front_ >= 0) fence_ = (__bridge id<MTLCommandBuffer>)renderer_.last_frame_submission();
+                front_ = pending_;
+                front_geometry_ = pending_geometry_;
+                child_captures_escape_ = ready_captures_escape_;
+                last_frame_ = Clock::now();
+            }
+            pending_ = -1;
+            ready_ = false;
+        }
         elapsed_ += frame.delta_sec;
         if (started_) {
-            if (!waiting()) input_.collect(area, overlay_(), requests_);
-            request_frame(entry, frame, area);
+            if (front_ >= 0) input_.collect(area, overlay_(), input_queue_);
+            request_frame(entry, frame);
         }
         flush(entry);
         if (entry.status != InstrumentStatus::Active) return;
@@ -143,7 +161,8 @@ public:
             ImGui::SetNextWindowPos(area.Min);
         }
         ImGui::Begin("##instrument-process-state", nullptr, ImGuiWindowFlags_NoDecoration |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                     (stalled ? 0 : ImGuiWindowFlags_NoInputs));
         if (waiting()) {
 #if CALIPER_WITH_BUILDER
             caliper::SourceGate first_frame;
@@ -156,7 +175,7 @@ public:
         if (stalled) {
             ImGui::TextUnformatted("Waiting for an instrument frame.");
             ImGui::SameLine();
-            if (ImGui::Button("Stop")) stop(entry);
+            if (ImGui::Button("Stop")) stop_command_(entry.manifest.id);
         }
         ImGui::End();
     }
@@ -169,17 +188,16 @@ private:
     }
 
     void flush(InstrumentEntry& entry) {
-        while (!requests_.empty()) {
-            const auto* bytes = reinterpret_cast<const char*>(&requests_.front());
-            const auto n = send(socket_, bytes + sent_, sizeof(Request) - sent_, 0);
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && errno == EAGAIN) return;
-            if (n <= 0) return fail(entry, "The instrument process disconnected.");
-            sent_ += n;
-            if (sent_ == sizeof(Request)) {
-                requests_.pop_front();
-                sent_ = 0;
-            }
+        if (requests_.empty()) return;
+        const auto* bytes = reinterpret_cast<const char*>(requests_.data());
+        const size_t size = requests_.size() * sizeof(Request);
+        const auto n = send(socket_, bytes + sent_, size - sent_, 0);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
+        if (n <= 0) return fail(entry, "The instrument process disconnected.");
+        sent_ += n;
+        if (sent_ == size) {
+            requests_.clear();
+            sent_ = 0;
         }
     }
 
@@ -212,37 +230,35 @@ private:
                 CFRelease(surface);
             }
             if (!slots_[pending_]) return fail(entry, "Could not import the instrument texture.");
-            // All draws of the former front precede this submission on the app queue.
-            if (front_ >= 0) fence_ = (__bridge id<MTLCommandBuffer>)renderer_.last_frame_submission();
-            front_ = pending_;
-            pending_ = -1;
-            child_captures_escape_ = reply_.captures_escape != 0;
-            last_frame_ = Clock::now();
+            ready_ = true;
+            ready_captures_escape_ = reply_.captures_escape != 0;
             return;
         }
         fail(entry, "Unknown instrument process reply.");
     }
 
-    void request_frame(InstrumentEntry& entry, const CaliperFrameInfo& frame, const ImRect& area) {
-        if (pending_ >= 0 || area.GetWidth() <= 0 || area.GetHeight() <= 0) return;
+    void request_frame(InstrumentEntry& entry, const CaliperFrameInfo& frame) {
+        if (pending_ >= 0 || !requests_.empty() || geometry_.width <= 0 || geometry_.height <= 0) return;
         if (fence_ && fence_.status < MTLCommandBufferStatusCompleted) return;
         if (fence_.status == MTLCommandBufferStatusError) return fail(entry, "The Metal command queue failed.");
-        const auto scale = ImGui::GetIO().DisplayFramebufferScale;
         Request r{Kind::frame};
         r.code = front_ == 0 ? 1 : 0;
-        r.x = area.GetWidth();
-        r.y = area.GetHeight();
-        r.scale_x = scale.x;
-        r.scale_y = scale.y;
+        r.x = geometry_.width;
+        r.y = geometry_.height;
+        r.scale_x = geometry_.scale_x;
+        r.scale_y = geometry_.scale_y;
         r.frame = frame;
         r.frame.delta_sec = elapsed_;
+        if (!waiting()) input_queue_.append_to(requests_);
         requests_.push_back(r);
+        pending_geometry_ = geometry_;
         pending_ = r.code;
         elapsed_ = 0;
     }
 
     HostRenderer& renderer_;
     std::function<bool()> overlay_;
+    StopCommand stop_command_;
     Receiver receiver_;
     std::unique_ptr<caliper_runner::ChildProcess> child_;
     int socket_ = -1;
@@ -255,7 +271,11 @@ private:
     Input input_;
     bool started_ = false;
     bool child_captures_escape_ = false;
-    std::deque<Request> requests_;
+    Geometry geometry_, pending_geometry_, front_geometry_;
+    bool ready_ = false;
+    bool ready_captures_escape_ = false;
+    InputQueue input_queue_;
+    std::vector<Request> requests_;
     size_t sent_ = 0;
     Reply reply_{};
     size_t received_ = 0;
@@ -264,10 +284,11 @@ private:
 } // namespace
 
 void configure(InstrumentLoader& loader, HostRenderer& renderer, LandingScreen& landing,
-               std::function<bool()> overlay_open) {
+               std::function<bool()> overlay_open, StopCommand stop_command) {
     const char* flag = std::getenv(caliper_env::kInstrumentProcess);
     if (!flag || strcmp(flag, "1")) return;
-    loader.set_process_factory([&renderer, &landing, overlay_open = std::move(overlay_open)]
+    loader.set_process_factory([&renderer, &landing, overlay_open = std::move(overlay_open),
+                                stop_command = std::move(stop_command)]
                                (InstrumentEntry& entry) -> std::unique_ptr<Session> {
         for (const auto& service : entry.manifest.required_services) {
             if (!serves(service)) {
@@ -275,7 +296,7 @@ void configure(InstrumentLoader& loader, HostRenderer& renderer, LandingScreen& 
                 return nullptr;
             }
         }
-        auto session = std::make_unique<MetalSession>(renderer, overlay_open);
+        auto session = std::make_unique<MetalSession>(renderer, overlay_open, stop_command);
         session->start(entry);
         return session;
     });

@@ -1051,6 +1051,12 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
         a.status_text = kBlueprintPageUnavailable;
         return false;
     }
+    for (const auto& closing : closing_catalog_entries_) {
+        if (closing->manifest.id == a.manifest.id) {
+            a.status_text = "The previous instrument process is still closing.";
+            return false;
+        }
+    }
     if (a.process_fault && restartable(idx)) return restart(idx, host_proto);
     if (a.status == InstrumentStatus::Active) teardown(idx);
     if (a.status != InstrumentStatus::Ready) return false;
@@ -1172,34 +1178,42 @@ bool InstrumentLoader::quarantine_if_job_faulted(InstrumentEntry& a) {
 }
 
 bool InstrumentLoader::stop_process(const std::string& id) {
+    for (auto& closing : closing_catalog_entries_) {
+        if (closing->manifest.id == id && !closing->process->reaped()) {
+            closing->process->stop(*closing);
+            return true;
+        }
+    }
     const int index = find(id);
     if (index < 0) return false;
     auto& entry = at(index);
-    if (!entry.process) return false;
-    entry.process->poll(entry);
-    if (entry.status != InstrumentStatus::Active && entry.status != InstrumentStatus::Closing) return false;
+    if (!entry.process || entry.process->reaped()) return false;
     entry.process->stop(entry);
     return true;
 }
 
 void InstrumentLoader::poll_processes() {
+    closing_catalog_entries_.erase(std::remove_if(closing_catalog_entries_.begin(), closing_catalog_entries_.end(),
+        [](const auto& entry) { return entry->process->reaped(); }), closing_catalog_entries_.end());
     if (!process_factory_) return;
     for (const auto& item : entries_) {
         auto& entry = *item;
         if (!entry.process) continue;
         entry.process->poll(entry);
-        if (entry.status != InstrumentStatus::Active && entry.status != InstrumentStatus::Closing)
-            entry.process.reset();
+        if (entry.status != InstrumentStatus::Active && entry.status != InstrumentStatus::Closing) {
+            entry.process->close_page();
+            if (entry.process->reaped()) entry.process.reset();
+        }
     }
 }
 
 bool InstrumentLoader::close_processes_for_quit() {
     poll_processes();
-    bool closing = false;
+    bool closing = !closing_catalog_entries_.empty();
     for (int i = 0; i < count(); ++i) {
-        if (!entries_[i].process) continue;
+        if (!at(i).process) continue;
         teardown(i);
-        closing |= entries_[i].status == InstrumentStatus::Closing;
+        closing |= at(i).process != nullptr;
     }
     return closing;
 }
@@ -1236,7 +1250,8 @@ void InstrumentLoader::teardown(int idx) {
             a.status = InstrumentStatus::Closing;
             a.status_text = "Waiting for instrument cleanup.";
         } else if (a.status != InstrumentStatus::Closing) {
-            a.process.reset();
+            a.process->close_page();
+            if (a.process->reaped()) a.process.reset();
         }
         return;
     }
@@ -1268,7 +1283,7 @@ bool InstrumentLoader::restartable(int idx) const {
     if (idx < 0 || idx >= count()) return false;
     const InstrumentEntry& a = at(idx);
     return a.status == InstrumentStatus::Quarantined &&
-           (a.process_fault || a.fault_kind == FaultKind::Exception);
+           ((a.process_fault && (!a.process || a.process->reaped())) || a.fault_kind == FaultKind::Exception);
 }
 
 bool InstrumentLoader::restart(int idx, CaliperHost host_proto) {
@@ -1314,12 +1329,10 @@ bool InstrumentLoader::restart(int idx, CaliperHost host_proto) {
 
 void InstrumentLoader::close_all() {
     for (int i = 0; i < count(); i++) teardown(i);
-    for (const auto& entry : entries_) {
+    for (auto& entry : entries_) {
         auto& a = *entry;
-        // ALL dylibs are deliberately left mapped at shutdown — never
-        // dlclosed. close_all() only runs when the process is exiting, where
-        // unloading buys nothing (the OS reclaims every page anyway) and
-        // risks everything: dlclose runs the image's static destructors, and
+        // In-process libraries stay mapped across catalog changes and shutdown.
+        // dlclose runs the image's static destructors, and
         // heavyweight instrument deps (libtorch above all) are not unload-safe —
         // their global thread pools and allocator state can abort in malloc
         // at teardown. Same policy every mature plugin host converges on.
@@ -1328,7 +1341,10 @@ void InstrumentLoader::close_all() {
         // is left with its image.)
         a.handle = nullptr;
         a.desc = nullptr;
+        if (a.process && !a.process->reaped()) closing_catalog_entries_.push_back(std::move(entry));
     }
+    next_rank_ = 0;
+    workspace_rank_ = -1;
     entries_.clear();
 }
 

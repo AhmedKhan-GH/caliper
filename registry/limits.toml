@@ -7399,3 +7399,13 @@ value = 10000
 copies = [
     { file = "src/host/pick_mask.h", pattern = 'kPickSnapshotWaitMs = (?P<value>\d+);' },
 ]
+
+[limit.instrument_process_frame_input]
+summary = "Maximum input events collected or sent per instrument frame."
+source = "Estimate for one frame of pointer, keyboard, and text input. One batch can wait on the socket while the next collects input."
+status = "active"
+class = "input_safety"
+value = 256
+copies = [
+    { file = "src/host/instrument_process/input_queue.h", pattern = 'kFrameInputLimit = (?P<value>\d+);' },
+]
