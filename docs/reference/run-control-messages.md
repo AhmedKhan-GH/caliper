@@ -112,7 +112,7 @@ The producer sends CONTROLS right after the VIEWS that confirms an attachment. I
 | `run` key | Type | Meaning |
 |---|---|---|
 | `state` | string | `none`, `running`, `pausing`, `paused`, `stepping` or `finished`, as [Pause, Resume and Step](#pause-resume-and-step) describes |
-| `step` | integer, optional | The step number of the script at its latest checkpoint. While the run runs, the producer sends CONTROLS again at most one time each second, so this number can be up to one second old. A paused run reports the step where it paused |
+| `step` | integer, optional | The step number of the script at its latest checkpoint. While the run runs, the producer sends CONTROLS again at most one time each second, so this number can be up to one second old. Paused and finished runs report their current step |
 | `steps_left` | integer, optional | While `stepping`, the steps the loop still runs before it pauses |
 
 | Parameter key | Type | Meaning |

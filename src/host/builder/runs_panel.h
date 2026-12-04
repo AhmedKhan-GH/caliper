@@ -7,7 +7,7 @@
 // What it shows: a popup over the page, a share of the window, with the runs
 // of the model runner (ModelRunner::list()) as a table, one row each: Id,
 // State, Script, Parent, Step and Detail (the exit code, "stopping" or why
-// the run failed), with Fork and Stop on each managed run that runs. The second
+// the run failed), with Fork and Stop when the run state permits them. The second
 // table shows runs from the metrics store and their latest scalar points. Under
 // both tables, the form of a start: Script (a field, and the workspace's Python
 // scripts as choices), Arguments, Parameters ("lr=0.01 momentum=0.9") and Id,
