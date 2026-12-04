@@ -482,6 +482,7 @@ bool WebUiPieceController::feed_data(const char* data_json) {
                            state == "pending" ? caliper::SourceState::pending : caliper::SourceState::unavailable;
             if (value.contains("step") && value["step"].is_number_integer())
                 source.step = value["step"].get<std::int64_t>();
+            source.on_demand = bool_field(value, "on_demand", false);
             bound_sources_.push_back(std::move(source));
         }
     }

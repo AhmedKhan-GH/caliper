@@ -622,12 +622,13 @@ test.describe('standalone browser UI pieces', () => {
     });
   }
 
-  test('source gate retains a complete step until all bound sources arrive', async ({ page }, info) => {
+  test('source gate accepts mixed cadences and a cold evaluation binding', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
     test.setTimeout(120_000);
     const script = `--!strict
 return { draw = function(ctx: UiContext): ()
+    ui.text(if sources.tensor("probs") then "Evaluated" else "Awaiting evaluation")
     ui.text("Step " .. tostring(ctx.step or 0))
     state.set("drawn_step", ctx.step or 0)
     if ui.button("Resume") then state.set("resume_step", ctx.step or 0) end
@@ -637,6 +638,7 @@ end }`;
     panel.data.bound_sources = [
       { source: 'left', slot: 'left', state: 'ready', step: 1 },
       { source: 'right', slot: 'right', state: 'pending', step: null },
+      { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true },
     ];
     await mockApp(page, mock, WASM);
     await openBlueprint(page, 'loading_gate');
@@ -647,18 +649,19 @@ end }`;
       }, [state, ready, shown], { timeout: WAIT_MS });
       return page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
     };
-    const loading = await waitGate('loading', 1, null);
-    expect(loading.sourcesBound).toBe(2);
+    const loading = await waitGate('loading', 2, null);
+    expect(loading.sourcesBound).toBe(3);
     expect(loading.stateValues.drawn_step).toBeUndefined();
     expect(loading.widgetsDrawn).toBe(0);
     expect(loading.partialFrame).toBe(false);
     panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
     panel.version = 'v2';
-    const first = await waitGate('ready', 2, 1);
+    const first = await waitGate('ready', 3, 1);
     expect(first.stateValues.drawn_step).toBe(1);
     panel.data.bound_sources[0].step = 2;
+    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'pending', step: null };
     panel.version = 'v3';
-    const held = await waitGate('loading', 1, 1);
+    const held = await waitGate('loading', 2, 1);
     expect(held.keptLastGoodFrame).toBe(true);
     expect(held.stateValues.drawn_step).toBe(1);
     expect(held.partialFrame).toBe(false);
@@ -673,14 +676,18 @@ end }`;
       box.top + resume.rect[1] + resume.rect[3] / 2, { delay: 40 });
     await page.waitForFunction(() =>
       (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.resume_step === 1);
-    panel.data.bound_sources[1].step = 2;
+    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
     panel.version = 'v4';
-    const swapped = await waitGate('ready', 2, 2);
+    const swapped = await waitGate('ready', 3, 2);
     expect(swapped.stateValues.drawn_step).toBe(2);
     expect(swapped.partialFrame).toBe(false);
-    panel.data.bound_sources[1].state = 'unavailable';
+    panel.data.bound_sources[1].step = 2;
     panel.version = 'v5';
-    const empty = await waitGate('empty', 1, 2);
+    const aligned = await waitGate('ready', 3, 2);
+    expect(aligned.stateValues.drawn_step).toBe(2);
+    panel.data.bound_sources[1].state = 'unavailable';
+    panel.version = 'v6';
+    const empty = await waitGate('empty', 2, 2);
     expect(empty.keptLastGoodFrame).toBe(false);
     expect(empty.partialFrame).toBe(false);
   });
