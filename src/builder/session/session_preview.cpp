@@ -112,7 +112,7 @@ std::chrono::steady_clock::time_point Session::Impl::preview_now() const {
 void Session::Impl::sweep_previews() {
     const auto now = preview_now();
     for (auto it = previews.begin(); it != previews.end();) {
-        if (now - it->second.used > options.preview.idle) {
+        if (now - it->second->used > options.preview.idle) {
             expired.push_back(it->first);
             while (expired.size() > 64) expired.pop_front();
             it = previews.erase(it);
@@ -138,8 +138,9 @@ Error Session::Impl::find_preview(const std::string& id, const std::string& wher
         return Error(caliper_codes::kPreviewNotFound,
                      "No preview has the id " + id + "; preview.begin starts one.", where);
     }
-    it->second.used = preview_now();
-    *out = &it->second;
+    if (it->second.use_count() != 1) it->second = std::make_shared<Preview>(*it->second);
+    it->second->used = preview_now();
+    *out = it->second.get();
     return {};
 }
 
@@ -310,7 +311,7 @@ CommandOutput Session::Impl::preview_begin(const CommandContext& ctx) {
     p.panel = panel;
     p.source = source;
     p.used = preview_now();
-    previews.emplace(id, std::move(p));
+    previews.emplace(id, std::make_shared<Preview>(std::move(p)));
     state_changed();
     return CommandOutput::ok({{"id", id}, {"panel", scope_json(panel)}, {"source", scope_json(source)}});
 }

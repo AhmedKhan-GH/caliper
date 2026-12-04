@@ -43,6 +43,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -152,6 +153,19 @@ public:
     void set_journal(CommandJournal* journal);        // not owned; may be null
     void set_frame_thread(std::optional<std::thread::id> id);
 
+    using Reply = std::function<void(CommandResult)>;
+    using Completion = std::function<void()>;
+    // Capture under the registry lock. Run the returned completion after release.
+    using Checkpoint = std::function<Completion(CommandResult, Reply, bool defer)>;
+    using PendingCheckpoint = std::function<std::shared_future<void>()>;
+    void set_checkpoint(Checkpoint checkpoint, PendingCheckpoint pending = {});
+    void stop_commands();
+    bool checkpoint_pending() const;
+    void checkpoint_after_read();
+    void dispatch(CommandInvocation invocation, Reply reply);
+    // Run a frame gesture's commands together and complete its result after publication.
+    std::future<CommandResult> dispatch_action(const std::function<CommandResult()>& apply);
+    void dispatch_approval(const std::string& approval, bool reissue, Reply reply);
     CommandResult invoke(CommandInvocation invocation);
     // Runs a parked invocation the person approved. When the approval check
     // says that the content it was approved for changed, the approval is
@@ -186,6 +200,14 @@ public:
     void set_history_observer(std::function<void()> observer);
 
 private:
+    CommandResult invoke_locked(CommandInvocation inv);
+    CommandResult approve_locked(const std::string& id, bool reissue);
+    Completion complete(CommandResult result, Reply reply, bool defer);
+    bool applying_action_ = false;
+    Checkpoint checkpoint_;
+    PendingCheckpoint checkpoint_pending_;
+    bool stopped_ = false;
+    void await_previous(std::unique_lock<std::recursive_mutex>& lock);
     struct Entry {
         CommandDescriptor descriptor;
         CommandHandler handler;

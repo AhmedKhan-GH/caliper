@@ -88,7 +88,8 @@ Error read_file_bounded(const std::string& path, std::size_t max, std::string* o
     return {};
 }
 
-Error write_file_atomic(const std::string& path, const std::string& text) {
+Error write_file_atomic(const std::string& path, const std::string& text,
+                        const std::function<void()>& before_rename) {
     static std::atomic<unsigned> counter{0};
     const fs::path target = fs::u8path(path);
     std::error_code ec;
@@ -119,6 +120,7 @@ Error write_file_atomic(const std::string& path, const std::string& text) {
             return Error(caliper_codes::kSessionIo, "The file could not be written.", path);
         }
     }
+    if (before_rename) before_rename();
     fs::rename(temp, target, ec);
     if (ec) {
         fs::remove(temp, ec);

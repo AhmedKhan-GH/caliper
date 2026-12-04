@@ -73,7 +73,7 @@ bool valid_instrument_files(const json& fields) {
         (before->id != after->id && before->manifest_id == after->manifest_id && before->blueprint == after->blueprint));
 }
 
-Error apply_change(const fs::path& workspace, std::optional<Document>& doc, InstrumentChange& change,
+Error apply_change(const fs::path& workspace, std::shared_ptr<Document>& doc, InstrumentChange& change,
                    bool reverse, bool history, const SessionOptions& options) {
     const auto& from = reverse ? change.after : change.before;
     const auto& to = reverse ? change.before : change.after;
@@ -87,6 +87,7 @@ Error apply_change(const fs::path& workspace, std::optional<Document>& doc, Inst
         if (options.on_instrument_warning) options.on_instrument_warning(e.message);
         else std::fprintf(stderr, "%s\n", e.message.c_str());
     } else if (doc) {
+        if (doc.use_count() != 1) doc = std::make_shared<Document>(*doc);
         update_home(doc->instrument_id, doc->path, doc->id, change.detached_doc, old_files, new_files);
         update_home(doc->displayed_instrument_id, doc->displayed_path, doc->id, change.detached_display, old_files, new_files);
     }

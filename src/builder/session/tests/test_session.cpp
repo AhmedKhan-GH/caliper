@@ -1106,7 +1106,10 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     };
     std::vector<json> checkpoints{visible()};
     auto restart = [&] {
+        const json state = json::parse(read_text(f.ws + "/session/state.json"));
         const json stacks = ok(*f.s, "history.list");
+        CHECK(state.at("undo").size() == stacks.at("undo").size());
+        CHECK(state.at("redo").size() == stacks.at("redo").size());
         checkpoints.push_back(visible());
         f.reopen();
         CHECK(visible() == checkpoints.back());
@@ -1237,6 +1240,55 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
     Fixture f("session-recovery");
     ok(*f.s, "blueprint.new", {{"title", "Original"}});
     ok(*f.s, "instrument.save", {{"id", "original"}});
+    SUBCASE("the frame can return while the command waits for its checkpoint") {
+        std::promise<void> reached, release;
+        auto gate = release.get_future().share();
+        SessionOptions options;
+        options.before_checkpoint_publish = [&] {
+            reached.set_value();
+            gate.wait_for(std::chrono::seconds(20));  // hang guard
+        };
+        f.s.reset();
+        f.s = open_session(f.ws, options);
+        f.s->registry().set_frame_thread(std::this_thread::get_id());
+        CommandInvocation add;
+        add.name = "source.add";
+        add.args = {{"id", "rows"}, {"sql", "SELECT 1"}};
+        auto reply = f.s->queue().submit(add);
+        CHECK(f.s->queue().drain() == 1);
+        CHECK(reached.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+        CHECK(reply.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+        CHECK(f.s->open_blueprint()->blueprint.find_source("rows") != nullptr);
+        release.set_value();
+        REQUIRE(reply.get().ok);
+        CHECK(json::parse(read_text(f.ws + "/session/state.json")).at("undo").size() == 2);
+        f.s.reset();
+        return;
+    }
+    SUBCASE("a failed publication reports the error and keeps the edit for the next checkpoint") {
+        std::vector<Error> errors;
+        SessionOptions options;
+        options.on_state_problem = [&](const Error& e) { errors.push_back(e); };
+        f.s.reset();
+        f.s = open_session(f.ws, options);
+        const auto manifest = fs::path(f.ws) / "session/state.json";
+        const auto previous = manifest.parent_path() / "previous";
+        fs::rename(manifest, previous);
+        fs::create_directory(manifest);
+        CHECK(err(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}}) == caliper_codes::kSessionStateWrite);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().code == caliper_codes::kSessionStateWrite);
+        CHECK(f.s->open_blueprint()->blueprint.find_source("rows") != nullptr);
+        fs::remove(manifest);
+        fs::rename(previous, manifest);
+        ok(*f.s, "history.undo");
+        const auto published = json::parse(read_text(manifest.string()));
+        REQUIRE(published.at("redo").size() == 1);
+        f.reopen();
+        ok(*f.s, "history.redo");
+        CHECK(f.s->open_blueprint()->blueprint.find_source("rows") != nullptr);
+        return;
+    }
     const auto path = f.s->open_blueprint()->path.value();
     const auto original = f.s->open_blueprint()->text;
     ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});

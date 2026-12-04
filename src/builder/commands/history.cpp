@@ -62,13 +62,18 @@ std::size_t CommandHistory::record_cost(const HistoryRecord& r) {
     return std::max<std::size_t>(256, bytes);
 }
 
+void CommandHistory::edit_stacks() {
+    if (stacks_.use_count() != 1) stacks_ = std::make_shared<Stacks>(*stacks_);
+}
+
 void CommandHistory::record(HistoryRecord rec, std::string at) {
-    redo_.clear();
+    edit_stacks();
+    stacks_->redo.clear();
     const CommandInvocation& inv = rec.invocation;
-    if (!undo_.empty() && !sealed_) {
-        HistoryStep& top = undo_.back();
+    if (!stacks_->undo.empty() && !sealed_) {
+        HistoryStep& top = stacks_->undo.back();
         if (!inv.merge_key.empty() && top.id == open_step_ && top.group == inv.group) {
-            HistoryRecord& last = top.records.back();
+            HistoryRecord& last = top.records.edit().back();
             const bool same = last.invocation.merge_key == inv.merge_key && last.invocation.name == inv.name &&
                               last.invocation.origin == inv.origin && last.undo.kind == rec.undo.kind;
             const bool soon = rec.last >= last.last && rec.last - last.last <= limits_.merge_window;
@@ -104,14 +109,13 @@ void CommandHistory::record(HistoryRecord rec, std::string at) {
     rec.cost = record_cost(rec);
     step.records.push_back(std::move(rec));
     open_step_ = step.id;
-    undo_.push_back(std::move(step));
+    stacks_->undo.push_back(std::move(step));
     enforce();
 }
 
 void CommandHistory::restore(std::vector<HistoryStep> undo, std::vector<HistoryStep> redo) {
-    undo_ = std::move(undo);
-    redo_ = std::move(redo);
-    for (auto* stack : {&undo_, &redo_}) {
+    stacks_ = std::make_shared<Stacks>(Stacks{std::move(undo), std::move(redo)});
+    for (auto* stack : {&stacks_->undo, &stacks_->redo}) {
         for (const auto& step : *stack) next_id_ = std::max(next_id_, step.id + 1);
     }
     enforce();
@@ -119,7 +123,8 @@ void CommandHistory::restore(std::vector<HistoryStep> undo, std::vector<HistoryS
 }
 
 void CommandHistory::pass_by() {
-    redo_.clear();
+    edit_stacks();
+    stacks_->redo.clear();
     open_step_ = 0;
     enforce();
 }
@@ -129,39 +134,48 @@ void CommandHistory::seal() {
     open_step_ = 0;
 }
 
-HistoryStep* CommandHistory::top_undo() { return undo_.empty() ? nullptr : &undo_.back(); }
-HistoryStep* CommandHistory::top_redo() { return redo_.empty() ? nullptr : &redo_.back(); }
+HistoryStep* CommandHistory::top_undo() {
+    edit_stacks();
+    return stacks_->undo.empty() ? nullptr : &stacks_->undo.back();
+}
+HistoryStep* CommandHistory::top_redo() {
+    edit_stacks();
+    return stacks_->redo.empty() ? nullptr : &stacks_->redo.back();
+}
 
 void CommandHistory::undone() {
-    if (undo_.empty()) return;
-    redo_.push_back(std::move(undo_.back()));
-    undo_.pop_back();
+    edit_stacks();
+    if (stacks_->undo.empty()) return;
+    stacks_->redo.push_back(std::move(stacks_->undo.back()));
+    stacks_->undo.pop_back();
     open_step_ = 0;
     enforce();
 }
 
 void CommandHistory::redone() {
-    if (redo_.empty()) return;
-    undo_.push_back(std::move(redo_.back()));
-    redo_.pop_back();
+    edit_stacks();
+    if (stacks_->redo.empty()) return;
+    stacks_->undo.push_back(std::move(stacks_->redo.back()));
+    stacks_->redo.pop_back();
     open_step_ = 0;
     enforce();
 }
 
 void CommandHistory::clear_undo() {
-    undo_.clear();
+    edit_stacks();
+    stacks_->undo.clear();
     open_step_ = 0;
     enforce();
 }
 
 void CommandHistory::clear_redo() {
-    redo_.clear();
+    edit_stacks();
+    stacks_->redo.clear();
     enforce();
 }
 
 void CommandHistory::clear() {
-    undo_.clear();
-    redo_.clear();
+    stacks_ = std::make_shared<Stacks>();
     open_step_ = 0;
     sealed_ = false;
     bytes_ = 0;
@@ -173,14 +187,14 @@ void CommandHistory::enforce() {
         for (const auto& r : s.records) s.cost += r.cost;
         return s.cost;
     };
-    while (undo_.size() > limits_.max_steps) undo_.erase(undo_.begin());
+    while (stacks_->undo.size() > limits_.max_steps) stacks_->undo.erase(stacks_->undo.begin());
     std::size_t total = 0;
-    for (auto& s : undo_) total += step_cost(s);
-    for (auto& s : redo_) total += step_cost(s);
+    for (auto& s : stacks_->undo) total += step_cost(s);
+    for (auto& s : stacks_->redo) total += step_cost(s);
     // Drop the oldest undo steps, never the newest, until the total fits.
     std::size_t drop = 0;
-    while (total > limits_.max_bytes && drop + 1 < undo_.size()) total -= undo_[drop++].cost;
-    if (drop > 0) undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(drop));
+    while (total > limits_.max_bytes && drop + 1 < stacks_->undo.size()) total -= stacks_->undo[drop++].cost;
+    if (drop > 0) stacks_->undo.erase(stacks_->undo.begin(), stacks_->undo.begin() + static_cast<std::ptrdiff_t>(drop));
     bytes_ = total;
 }
 
@@ -198,13 +212,13 @@ HistoryStepSummary CommandHistory::summarize(const HistoryStep& step) {
 
 std::vector<HistoryStepSummary> CommandHistory::undo_summaries(std::size_t limit) const {
     std::vector<HistoryStepSummary> out;
-    for (auto it = undo_.rbegin(); it != undo_.rend() && out.size() < limit; ++it) out.push_back(summarize(*it));
+    for (auto it = stacks_->undo.rbegin(); it != stacks_->undo.rend() && out.size() < limit; ++it) out.push_back(summarize(*it));
     return out;
 }
 
 std::vector<HistoryStepSummary> CommandHistory::redo_summaries(std::size_t limit) const {
     std::vector<HistoryStepSummary> out;
-    for (auto it = redo_.rbegin(); it != redo_.rend() && out.size() < limit; ++it) out.push_back(summarize(*it));
+    for (auto it = stacks_->redo.rbegin(); it != stacks_->redo.rend() && out.size() < limit; ++it) out.push_back(summarize(*it));
     return out;
 }
 

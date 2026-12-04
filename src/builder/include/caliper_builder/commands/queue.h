@@ -35,6 +35,7 @@
 #include <caliper_builder/commands/registry.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -115,6 +116,8 @@ private:
         std::chrono::milliseconds timeout{0};  // the caller's wait, given again to a reissued card
     };
     std::future<CommandResult> enqueue(Item item);
+    void finish_invocation(Item& item, CommandResult r);
+    void finish_decision(Item& item, CommandResult r);
     void remember(const std::string& approval, const CommandResult& result);
     void expire_waits();
 
@@ -124,6 +127,8 @@ private:
     std::deque<Item> items_;
     std::map<std::string, Waiting> waiting_approval_;
     std::deque<std::pair<std::string, CommandResult>> outcomes_;
+    std::condition_variable idle_;
+    std::size_t running_ = 0;
     bool shut_ = false;
 };
 

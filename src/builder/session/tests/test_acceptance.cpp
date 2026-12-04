@@ -208,9 +208,10 @@ struct Host {
     int port = 0;
     std::string token;
 
-    Host(const std::string& ws, const std::string& api_dir) {
+    Host(const std::string& ws, const std::string& api_dir, const std::string& barrier = {}) {
         acp::SpawnOptions so;
         so.argv = {CALIPER_BUILDER_HOST_EXE, "--workspace", ws, "--api-dir", api_dir, "--approve", "ask"};
+        if (!barrier.empty()) so.argv.insert(so.argv.end(), {"--test-checkpoint-barrier", barrier});
         Error e;
         process = acp::Process::spawn(so, &e);
         REQUIRE_MESSAGE(process, e.message);
@@ -265,8 +266,10 @@ TEST_CASE("a host killed during a checkpoint restores the last complete document
     const std::string root = fresh_dir("checkpoint-kill");
     const std::string ws = root + "/workspace";
     const std::string manifest = ws + "/session/state.json";
+    const std::string barrier = root + "/before-rename";
+    std::string checkpoint;
     {
-        Host host(ws, root + "/api");
+        Host host(ws, root + "/api", barrier);
         host.ok_call("blueprint.new", {{"title", "Checkpoint"}});
         auto wait_for = [](auto ready) {
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);  // hang guard
@@ -276,34 +279,29 @@ TEST_CASE("a host killed during a checkpoint restores the last complete document
             }
             return true;
         };
-        REQUIRE(wait_for([&] { return fs::exists(manifest); }));
-        const fs::path blobs = fs::path(ws) / "session" / "blobs";
-        std::set<fs::path> before;
-        for (const auto& item : fs::directory_iterator(blobs)) before.insert(item.path());
-        // A new blob or its temporary file marks the start of the next publication.
+        checkpoint = read_text(manifest);
+        REQUIRE(json::parse(checkpoint).at("undo").size() == 1);
+        write_text(barrier, "armed");
         auto request = std::async(std::launch::async, [&] {
-            http(host.port, "POST", "/v0/commands/source.add", host.token,
-                 json{{"id", "rows"}, {"sql", "SELECT 1"}}.dump());
+            return http(host.port, "POST", "/v0/commands/source.add", host.token,
+                        json{{"id", "rows"}, {"sql", "SELECT 1"}}.dump());
         });
-        REQUIRE(wait_for([&] {
-            for (const auto& item : fs::directory_iterator(blobs))
-                if (!before.count(item.path())) return true;
-            return false;
-        }));
+        const bool reached = wait_for([&] { return fs::exists(barrier + ".ready"); });
+        CHECK(reached);
+        CHECK(request.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+        CHECK(read_text(manifest) == checkpoint);
         REQUIRE(::kill(static_cast<pid_t>(host.process->pid()), SIGKILL) == 0);
         acp::ExitStatus status;
         REQUIRE(host.process->wait_for(20000, &status));
         CHECK(status.signal == SIGKILL);
-        request.get();
+        CHECK(request.get().status == 0);
     }
-    const auto checkpoint = read_text(manifest);
-    const auto complete = json::parse(checkpoint).at("undo").size();
-    REQUIRE((complete == 1 || complete == 2));  // SIGKILL can race the manifest rename.
+    REQUIRE(read_text(manifest) == checkpoint);
     Host reopened(ws, root + "/new-api");
     const auto document = reopened.ok_call("blueprint.get", json::object());
     CHECK(document.at("open") == true);
-    CHECK((document.at("text").get<std::string>().find("SELECT 1") != std::string::npos) == (complete == 2));
-    CHECK(reopened.ok_call("history.list", json::object()).at("undo").size() == complete);
+    CHECK(document.at("text").get<std::string>().find("SELECT 1") == std::string::npos);
+    CHECK(reopened.ok_call("history.list", json::object()).at("undo").size() == 1);
     for (const auto& blob : fs::directory_iterator(fs::path(ws) / "session" / "blobs"))
         CHECK(checkpoint.find("@" + blob.path().filename().string()) != std::string::npos);
 }

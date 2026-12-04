@@ -626,6 +626,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (checking_open && ok && reveal && doc && doc->id == checked_doc_id && doc->staged &&
             blueprint::to_toml(doc->blueprint) == checked_toml) {
+            edit_document();
             doc->staged = false;
             doc->displayed_blueprint = doc->blueprint;
             doc->displayed_instrument_id = doc->instrument_id;
@@ -873,6 +874,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     // makes these files the open blueprint's home; saving an already-saved
     // instrument under another id writes a copy and leaves the open home intact.
     if (!doc->instrument_id || id == *doc->instrument_id) {
+        edit_document();
         doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;

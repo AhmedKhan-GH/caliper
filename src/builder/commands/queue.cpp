@@ -99,73 +99,87 @@ void CommandQueue::expire_waits() {
 std::size_t CommandQueue::drain(std::size_t max) {
     expire_waits();
     std::size_t ran = 0;
-    while (ran < max) {
+    while (ran < max && !registry_.checkpoint_pending()) {
         Item item;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (shut_ || items_.empty()) break;
             item = std::move(items_.front());
             items_.pop_front();
+            ++running_;
         }
         ++ran;
-        if (item.kind == Kind::invoke) {
-            CommandResult r = registry_.invoke(std::move(item.invocation));
-            if (r.error.code == caliper_codes::kCommandNeedsApproval && item.wait) {
+        auto work = std::make_shared<Item>(std::move(item));
+        auto reply = [this, work](CommandResult r) {
+            if (work->kind == Kind::invoke) finish_invocation(*work, std::move(r));
+            else finish_decision(*work, std::move(r));
+            std::lock_guard<std::mutex> lock(mutex_);
+            --running_;
+            idle_.notify_all();
+        };
+        if (work->kind == Kind::invoke) {
+            registry_.dispatch(std::move(work->invocation), std::move(reply));
+        } else {
+            bool waited;
+            {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (shut_) {
-                    registry_.cancel_approval(r.approval);
-                    item.promise.set_value(shutdown_result(r.id));
-                } else {
-                    Waiting w;
-                    w.promise = std::move(item.promise);
-                    w.timeout = item.timeout;
-                    if (item.timeout.count() > 0) w.deadline = options_.now() + item.timeout;
-                    waiting_approval_.emplace(r.approval, std::move(w));
-                }
-                continue;
+                waited = waiting_approval_.count(work->approval) > 0;
             }
-            item.promise.set_value(std::move(r));
-            continue;
+            if (work->kind == Kind::approve) registry_.dispatch_approval(work->approval, waited, std::move(reply));
+            else reply(registry_.deny(work->approval));
         }
-        bool waited = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            waited = waiting_approval_.count(item.approval) > 0;
-        }
-        // A caller that waits gets a new card when the approved content changed.
-        CommandResult r =
-            item.kind == Kind::approve ? registry_.approve(item.approval, waited) : registry_.deny(item.approval);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (r.error.code != caliper_codes::kCommandUnknownApproval && r.error.code != caliper_codes::kCommandWrongThread) {
-                remember(item.approval, r);
-                const auto it = waiting_approval_.find(item.approval);
-                if (it != waiting_approval_.end()) {
-                    if (r.error.code == caliper_codes::kCommandNeedsApproval && !r.approval.empty() &&
-                        r.approval != item.approval) {
-                        Waiting w = std::move(it->second);
-                        waiting_approval_.erase(it);
-                        if (w.timeout.count() > 0) w.deadline = options_.now() + w.timeout;
-                        waiting_approval_.emplace(r.approval, std::move(w));
-                    } else {
-                        it->second.promise.set_value(r);
-                        waiting_approval_.erase(it);
-                    }
-                }
-            }
-        }
-        item.promise.set_value(std::move(r));
     }
     return ran;
+}
+
+void CommandQueue::finish_invocation(Item& item, CommandResult r) {
+    if (r.error.code == caliper_codes::kCommandNeedsApproval && item.wait) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!shut_) {
+                Waiting w;
+                w.promise = std::move(item.promise);
+                w.timeout = item.timeout;
+                if (item.timeout.count() > 0) w.deadline = options_.now() + item.timeout;
+                waiting_approval_.emplace(r.approval, std::move(w));
+                return;
+            }
+        }
+        registry_.cancel_approval(r.approval);
+        r = shutdown_result(r.id);
+    }
+    item.promise.set_value(std::move(r));
+}
+
+void CommandQueue::finish_decision(Item& item, CommandResult r) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (r.error.code != caliper_codes::kCommandUnknownApproval && r.error.code != caliper_codes::kCommandWrongThread) {
+            remember(item.approval, r);
+            const auto it = waiting_approval_.find(item.approval);
+            if (it != waiting_approval_.end()) {
+                if (r.error.code == caliper_codes::kCommandNeedsApproval && !r.approval.empty() && r.approval != item.approval) {
+                    Waiting w = std::move(it->second);
+                    waiting_approval_.erase(it);
+                    if (w.timeout.count() > 0) w.deadline = options_.now() + w.timeout;
+                    waiting_approval_.emplace(r.approval, std::move(w));
+                } else {
+                    it->second.promise.set_value(r);
+                    waiting_approval_.erase(it);
+                }
+            }
+        }
+    }
+    item.promise.set_value(std::move(r));
 }
 
 void CommandQueue::shutdown() {
     std::deque<Item> items;
     std::map<std::string, Waiting> waiting;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (shut_) return;
+        std::unique_lock<std::mutex> lock(mutex_);
         shut_ = true;
+        idle_.wait(lock, [this] { return running_ == 0; });
         items.swap(items_);
         waiting.swap(waiting_approval_);
     }
@@ -176,6 +190,7 @@ void CommandQueue::shutdown() {
 }
 
 std::optional<QueuedItem> CommandQueue::peek() const {
+    if (registry_.checkpoint_pending()) return std::nullopt;
     std::lock_guard<std::mutex> lock(mutex_);
     if (shut_ || items_.empty()) return std::nullopt;
     const Item& front = items_.front();

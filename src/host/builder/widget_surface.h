@@ -87,6 +87,7 @@ public:
     // runs on the app's worker); what the surface would run waits.
     virtual bool ready() const { return true; }
     virtual caliper_builder::CommandResult run(const std::string& name, nlohmann::json args) = 0;
+    virtual std::future<caliper_builder::CommandResult> dispatch_action(const std::function<caliper_builder::CommandResult()>& apply) = 0;
     virtual std::optional<caliper_builder::OpenBlueprint> open_blueprint() const = 0;
     virtual caliper_builder::PreviewState preview(const std::string& id) const = 0;
     virtual caliper_builder::PanelData resolve(const std::string& panel, const std::string& preview) const = 0;
@@ -105,6 +106,7 @@ class SessionWidgetSession : public WidgetSession {
 public:
     explicit SessionWidgetSession(caliper_builder::Session& session, std::function<bool()> busy = {});
     bool ready() const override;
+    std::future<caliper_builder::CommandResult> dispatch_action(const std::function<caliper_builder::CommandResult()>& apply) override;
     caliper_builder::CommandResult run(const std::string& name, nlohmann::json args) override;
     std::optional<caliper_builder::OpenBlueprint> open_blueprint() const override;
     caliper_builder::PreviewState preview(const std::string& id) const override;
@@ -288,6 +290,13 @@ public:
 private:
     bool ensure_preview();
     void begin_turn(const std::string& text);
+    void start_prompt(const std::string& request);
+    void finish_command();
+    void finish_commit(const caliper_builder::CommandResult& r);
+    void discard(const std::string& id);
+    enum class Pending { begin, commit };
+    Pending pending_kind_ = Pending::begin;
+    std::future<caliper_builder::CommandResult> command_;
     void on_agent(const WidgetAgentEvent& e);
     void finish_turn(const WidgetAgentEvent& e);
     bool read_preview();

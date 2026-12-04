@@ -131,6 +131,7 @@ caliper_builder_add_tests(session
         tests/test_annotation_commands.cpp
     LIBS caliper_builder_session caliper_builder_session_host caliper_builder_acp caliper_builder_duckdb)
 if(TARGET caliper_builder_session_tests)
+    target_compile_definitions(caliper-builder-host PRIVATE CALIPER_TEST_CHECKPOINT)
     set_tests_properties(builder_session PROPERTIES COST 25)
     # The HTTP acceptance test runs the stand-in host as a child process.
     add_dependencies(caliper_builder_session_tests caliper-builder-host)

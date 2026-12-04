@@ -31,9 +31,13 @@ SessionBuilderPort::SessionBuilderPort(cb::Session& session, std::function<bool(
                                        std::function<uint64_t()> version)
     : session_(session), busy_(std::move(busy)), version_(std::move(version)) {}
 
-bool SessionBuilderPort::ready() const { return !busy_ || !busy_(); }
+bool SessionBuilderPort::ready() const { return (!busy_ || !busy_()) && !session_.registry().checkpoint_pending(); }
 
 CommandResult SessionBuilderPort::run(CommandInvocation inv) { return session_.invoke(std::move(inv)); }
+
+std::future<CommandResult> SessionBuilderPort::dispatch_action(const std::function<CommandResult()>& apply) {
+    return session_.registry().dispatch_action(apply);
+}
 
 std::future<CommandResult> SessionBuilderPort::submit(CommandInvocation inv) {
     return session_.queue().submit(std::move(inv));
@@ -211,6 +215,8 @@ void BuilderPane::invalidate_caches() {
 
 void BuilderPane::update() {
     if (!port_->ready()) return;
+    finish_edits();
+    if (!edits_.empty()) return;
     // The import's answer: the sources it made are selected.
     if (import_ && import_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const CommandResult r = import_->get();
@@ -547,7 +553,7 @@ bool BuilderPane::refuse(Error e) {
 // True, with error(), when no gesture may run now.
 bool BuilderPane::blocked() {
     if (!port_->ready()) {
-        refuse(Error(caliper_codes::kBuilderBusy, "A loader is running; the change waits until it is done.", ""));
+        refuse(Error(caliper_codes::kBuilderBusy, "A command is still running.", ""));
         return true;
     }
     if (!open_) {
@@ -599,6 +605,28 @@ PanePlan BuilderPane::simulate(std::vector<CommandInvocation> commands) const {
     return plan;
 }
 
+bool BuilderPane::finish_edits() {
+    bool ok = true;
+    while (!edits_.empty() && edits_.front().result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto edit = std::move(edits_.front());
+        edits_.pop_front();
+        auto r = edit.result.get();
+        reread();
+        if (!r.ok) {
+            ok = refuse(std::move(r.error));
+        } else {
+            error_ = {};
+            if (edit.published) edit.published();
+        }
+    }
+    return ok;
+}
+
+bool BuilderPane::dispatch_edit(const std::function<CommandResult()>& apply, std::function<void()> published) {
+    edits_.push_back({port_->dispatch_action(apply), std::move(published)});
+    return finish_edits();
+}
+
 bool BuilderPane::run_plan(PanePlan plan, const std::string& merge) {
     if (blocked()) return false;
     if (plan.refusal) return refuse(plan.refusal);
@@ -609,20 +637,27 @@ bool BuilderPane::run_plan(PanePlan plan, const std::string& merge) {
     }
     const std::string group = in_gesture() ? gesture_group_ : next_group();
     const std::string key = in_gesture() && !merge.empty() ? merge_key(gesture_what_ + "." + merge) : std::string();
-    size_t ran = 0;
-    for (auto& c : plan.commands) {
-        const CommandResult r = send(c, group, plan.commands.size() == 1 ? key : std::string());
-        if (!r.ok) {
-            // Take back what ran of the group, so a gesture is all or nothing.
-            if (ran > 0) send(invocation("history.undo", json::object()), std::string(), std::string());
-            error_ = r.error;
-            reread();
-            return false;
+    auto apply = [&] {
+        CommandResult result;
+        size_t ran = 0;
+        for (auto& c : plan.commands) {
+            result = send(c, group, plan.commands.size() == 1 ? key : std::string());
+            if (!result.ok) {
+                if (ran > 0) send(invocation("history.undo", json::object()), {}, {});
+                break;
+            }
+            ++ran;
         }
-        ++ran;
-    }
-    error_ = {};
-    reread();
+        return result;
+    };
+    // apply runs on this frame. Only the selection waits for the checkpoint.
+    auto result = port_->dispatch_action(apply);
+    plan.after.reset();
+    edits_.push_back({std::move(result), [this, plan = std::move(plan)] { select_after_edit(plan); }});
+    return finish_edits();
+}
+
+void BuilderPane::select_after_edit(const PanePlan& plan) {
     // A catalog row that the gesture added to the blueprint is selected as the
     // blueprint's source from now on.
     for (const auto& c : plan.commands) {
@@ -634,7 +669,6 @@ bool BuilderPane::run_plan(PanePlan plan, const std::string& merge) {
     }
     if (!plan.focus_panel.empty()) focus_panel(plan.focus_panel);
     if (!plan.focus_source.empty()) focus_source(plan.focus_source);
-    return true;
 }
 
 // ---- making panels ----------------------------------------------------------------------
@@ -1400,7 +1434,7 @@ bool BuilderPane::set_draft(std::string text) {
     draft_ = std::move(text);
     if (!port_->ready()) {
         draft_pending_ = true;
-        return refuse(Error(caliper_codes::kBuilderBusy, "A loader is running; the change waits until it is done.", ""));
+        return refuse(Error(caliper_codes::kBuilderBusy, "A command is still running.", ""));
     }
     const cb::BlueprintTextCheck check = cb::check_blueprint_text(draft_, port_->resolver());
     diagnostics_.clear();
@@ -1437,27 +1471,21 @@ bool BuilderPane::set_draft(std::string text) {
 // ---- history and saving -----------------------------------------------------------------
 
 bool BuilderPane::undo() {
-    if (!port_->ready()) return refuse(Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
+    if (!port_->ready()) return refuse(Error(caliper_codes::kBuilderBusy, "A command is still running.", ""));
     end_gesture();
     if (editing_ && draft_pending_) set_editing(false);
-    const CommandResult r = send(invocation("history.undo", json::object()), {}, {});
-    if (!r.ok) return refuse(r.error);
-    error_ = {};
-    reread();
-    if (editing_) draft_ = open_ ? open_->text : std::string();
-    return true;
+    return dispatch_edit([&] { return send(invocation("history.undo", json::object()), {}, {}); }, [this] {
+        if (editing_) draft_ = open_ ? open_->text : std::string();
+    });
 }
 
 bool BuilderPane::redo() {
-    if (!port_->ready()) return refuse(Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
+    if (!port_->ready()) return refuse(Error(caliper_codes::kBuilderBusy, "A command is still running.", ""));
     end_gesture();
     if (editing_ && draft_pending_) set_editing(false);
-    const CommandResult r = send(invocation("history.redo", json::object()), {}, {});
-    if (!r.ok) return refuse(r.error);
-    error_ = {};
-    reread();
-    if (editing_) draft_ = open_ ? open_->text : std::string();
-    return true;
+    return dispatch_edit([&] { return send(invocation("history.redo", json::object()), {}, {}); }, [this] {
+        if (editing_) draft_ = open_ ? open_->text : std::string();
+    });
 }
 
 bool BuilderPane::can_undo() const { return port_->ready() && port_->can_undo(); }
@@ -1476,11 +1504,7 @@ bool BuilderPane::save_current() {
     json args = json::object();
     // The open blueprint's own instrument is saved over; a new one is written new.
     if (open_->path) args["overwrite"] = true;
-    const CommandResult r = send(invocation("instrument.save", args), {}, {});
-    if (!r.ok) return refuse(r.error);
-    error_ = {};
-    reread();
-    return true;
+    return dispatch_edit([&] { return send(invocation("instrument.save", args), {}, {}); });
 }
 
 // ---- files ------------------------------------------------------------------------------

@@ -49,7 +49,9 @@ The builder writes the open document, undo and redo stacks, and stacked previews
 
 One session owns the workspace checkpoint. A second session receives `session.state_owned`. After a change, the command writes the blobs and replaces the state file with an atomic rename before it reports success. The frame can draw while the command writes. The builder removes unused blobs after the rename. If the write fails, Activity reports `session.state_write` and the history remains in memory.
 
-The hidden app and the development host handle `SIGTERM`. They cancel queued commands and finish checkpoints for commands that already ran. An unhandled `SIGTERM` or a `SIGKILL` can interrupt the current command. The next session reads the last complete checkpoint, including every change for which a command reported success. A loader file can reach disk before its checkpoint. If the file differs from the version that undo expects, undo reports `history.conflict` and keeps the file.
+The hidden app and the development host handle `SIGTERM`. They cancel queued commands and finish checkpoints for commands that already ran. An unhandled `SIGTERM` or a `SIGKILL` can interrupt the current command. The next session reads the last complete checkpoint, including every change for which a command reported success.
+
+A loader file can reach disk before its checkpoint. The loader checks for `history.conflict` before undo changes the file. If the file differs, the command returns `history.undo_failed` and keeps the file.
 
 If the state is corrupt, uses an unsupported version, or refers to a missing blob, the builder moves it to `session/state.json.bad`. It adds a numeric suffix if that name exists. The workspace opens with empty history, and Activity reports the cause. If one undo record is invalid, the builder keeps the steps above it and drops dependent steps in that stack.
 

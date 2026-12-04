@@ -675,9 +675,15 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             im.review_on[static_cast<std::size_t>(o)].store(im.options.review.on(o));
         im.bind_all();
         const bool repaired = im.restore_state();
-        im.state_writer = std::make_unique<SessionStateWriter>([raw] { raw->write_state(); });
+        im.state_writer = std::make_unique<SessionStateWriter>();
+        im.registry->set_checkpoint([raw](CommandResult r, CommandRegistry::Reply reply, bool defer) {
+            return raw->checkpoint(std::move(r), std::move(reply), defer);
+        }, [raw] { return raw->state_writer->pending(); });
         im.registry->set_history_observer([raw] { raw->state_changed(); });
-        if (repaired) im.state_changed();
+        if (repaired) {
+            im.state_changed();
+            im.checkpoint({}, [](CommandResult) {}, false)();
+        }
         im.queue = std::make_unique<CommandQueue>(*im.registry, im.options.queue);
         out.session = std::move(s);
     } catch (const std::exception& e) {
@@ -782,25 +788,22 @@ std::optional<OpenBlueprint> Session::displayed_open_blueprint() const {
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
 
 PanelData Session::resolve(std::string_view panel_id, std::string_view preview) const {
-    blueprint::Blueprint s;
-    {
+    std::shared_ptr<const Document> document;
+    std::shared_ptr<const Preview> view;
+    PanelData out;
+    out.panel = std::string(panel_id);
+    if (!preview.empty()) {
+        out.error = impl_->read_preview(preview, view, document);
+        if (out.error) return out;
+    } else {
         std::lock_guard<std::mutex> lock(impl_->doc_mutex);
-        PanelData out;
-        out.panel = std::string(panel_id);
-        if (!impl_->doc) {
+        document = impl_->doc;
+        if (!document) {
             out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
             return out;
         }
-        s = impl_->doc->blueprint;
-        if (!preview.empty()) {
-            Preview* p = nullptr;
-            if (Error e = impl_->use_preview(std::string(preview), "preview", &p)) {
-                out.error = e;
-                return out;
-            }
-            s = p->shadow;
-        }
     }
+    const auto& s = view ? view->shadow : document->blueprint;
     const ChainContext chain = impl_->chain_context();
     return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
 }
@@ -830,20 +833,29 @@ PanelData Session::resolve_displayed(std::string_view panel_id) const {
     return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
 }
 
+Error Session::Impl::read_preview(std::string_view id, std::shared_ptr<const Preview>& view,
+                                  std::shared_ptr<const Document>& document) {
+    Error error;
+    {
+        std::lock_guard<std::mutex> lock(doc_mutex);
+        document = doc;
+        if (!doc) return Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
+        Preview* p = nullptr;
+        error = use_preview(std::string(id), "preview", &p);
+        if (!error) view = previews.at(p->id);
+    }
+    if (state_dirty.load()) registry->checkpoint_after_read();
+    return error;
+}
+
 PreviewState Session::preview(std::string_view id) const {
     PreviewState out;
     out.id = std::string(id);
-    std::lock_guard<std::mutex> lock(impl_->doc_mutex);
-    if (!impl_->doc) {
-        out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
-        return out;
-    }
-    Preview* p = nullptr;
-    if (Error e = impl_->use_preview(out.id, "preview", &p)) {
-        out.error = e;
-        return out;
-    }
-    const Document& d = *impl_->doc;
+    std::shared_ptr<const Preview> p;
+    std::shared_ptr<const Document> document;
+    out.error = impl_->read_preview(id, p, document);
+    if (out.error) return out;
+    const Document& d = *document;
     const std::string text = blueprint::to_toml(p->shadow);
     out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text};
     out.edits = p->stack.size();
@@ -861,8 +873,12 @@ void Session::close() {
         impl_->closed = true;
     }
     if (impl_->queue) impl_->queue->shutdown();
-    if (impl_->registry) impl_->registry->set_history_observer({});
-    if (impl_->state_writer) impl_->state_writer->close();
+    if (impl_->registry) impl_->registry->stop_commands();
+    if (impl_->state_writer) {
+        impl_->state_writer->close();
+        if (impl_->retry_state.load()) impl_->state_changed();
+        if (impl_->state_dirty.load()) impl_->checkpoint({}, [](CommandResult) {}, false)();
+    }
     impl_->events->close();  // wakes a caller held in wait_for_events()
     if (impl_->registry) impl_->registry->set_journal(nullptr);
     if (impl_->journal) impl_->journal->close();

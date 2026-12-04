@@ -39,9 +39,9 @@ bool contains_text(const fs::path& path, const std::string& expected) {
     return fs::is_regular_file(path) && !read_file_bounded(path.u8string(), expected.size(), &found) && found == expected;
 }
 
-void write(const fs::path& path, const std::string& text) {
+void write(const fs::path& path, const std::string& text, const std::function<void()>& before_rename = {}) {
     regular_path(path);
-    if (Error e = write_file_atomic(path.u8string(), text)) throw std::runtime_error(e.message);
+    if (Error e = write_file_atomic(path.u8string(), text, before_rename)) throw std::runtime_error(e.message);
 }
 
 template<typename F>
@@ -81,7 +81,8 @@ void collect_unused(const fs::path& folder, const References& referenced) {
 
 }  // namespace
 
-void publish_state(const fs::path& folder, json manifest) {
+void publish_state(const fs::path& folder, json manifest,
+                   const std::function<void()>& before_rename) {
     regular_path(folder);
     const fs::path blobs = folder / "blobs";
     regular_path(blobs);
@@ -106,7 +107,7 @@ void publish_state(const fs::path& folder, json manifest) {
     }, nodes);
     const std::string text = manifest.dump();
     consume(left, text.size());
-    write(folder / "state.json", text);
+    write(folder / "state.json", text, before_rename);
     collect_unused(folder, used);
 }
 

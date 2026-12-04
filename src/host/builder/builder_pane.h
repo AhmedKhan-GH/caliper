@@ -80,6 +80,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <future>
 #include <map>
 #include <memory>
@@ -106,6 +107,7 @@ public:
     virtual bool ready() const { return true; }
     // Runs one invocation on the calling thread (the frame thread).
     virtual caliper_builder::CommandResult run(caliper_builder::CommandInvocation inv) = 0;
+    virtual std::future<caliper_builder::CommandResult> dispatch_action(const std::function<caliper_builder::CommandResult()>& apply) = 0;
     // The app drains the session queue and runs imports and piece usage scans on its worker.
     virtual std::future<caliper_builder::CommandResult> submit(caliper_builder::CommandInvocation inv) = 0;
     virtual std::optional<caliper_builder::OpenBlueprint> open_blueprint() const = 0;
@@ -137,6 +139,7 @@ public:
     SessionBuilderPort(caliper_builder::Session& session, std::function<bool()> busy = {},
                        std::function<uint64_t()> version = {});
     bool ready() const override;
+    std::future<caliper_builder::CommandResult> dispatch_action(const std::function<caliper_builder::CommandResult()>& apply) override;
     caliper_builder::CommandResult run(caliper_builder::CommandInvocation inv) override;
     std::future<caliper_builder::CommandResult> submit(caliper_builder::CommandInvocation inv) override;
     std::optional<caliper_builder::OpenBlueprint> open_blueprint() const override;
@@ -353,8 +356,8 @@ public:
     void clear_focus();
 
     // ---- gestures: each sends one command or a group of commands from the
-    // builder origin, one undo step, and returns false with error() when it
-    // was refused (before anything was sent) or failed.
+    // builder origin as one undo step. True accepts the gesture. update()
+    // processes publication and exposes a failure through error().
     // Sources' Add: a panel of the selection's default primitive.
     bool add_selected();
     // Primitives' Add: a panel of `p` bound to the selection.
@@ -552,6 +555,10 @@ private:
     caliper_builder::CommandResult send(caliper_builder::CommandInvocation inv, const std::string& group,
                                         const std::string& merge);
     void record_sent(const caliper_builder::CommandInvocation& inv);
+    bool dispatch_edit(const std::function<caliper_builder::CommandResult()>& apply,
+                       std::function<void()> published = {});
+    void select_after_edit(const PanePlan& plan);
+    bool finish_edits();
     bool refuse(caliper_builder::Error e);
     bool blocked();
     void reread();
@@ -630,6 +637,11 @@ private:
     bool draft_pending_ = false;
     std::vector<caliper_builder::blueprint::Diagnostic> diagnostics_;
 
+    struct PendingEdit {
+        std::future<caliper_builder::CommandResult> result;
+        std::function<void()> published;
+    };
+    std::deque<PendingEdit> edits_;
     std::optional<std::future<caliper_builder::CommandResult>> import_;
     std::vector<Refused> refused_;
 

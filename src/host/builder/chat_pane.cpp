@@ -117,6 +117,7 @@ struct ChatPane::Impl {
     std::vector<caliper_builder::PendingApproval> pending;   // as read while the registry was free
     std::optional<ChatDraft> draft;   // a handoff that came before the chat was made
     caliper_builder::Session* session = nullptr;   // the app's, as of the last frame
+    std::future<caliper_builder::CommandResult> undo_result;
     bool busy = false;        // a long command holds the session's registry this frame
     std::string agent_file;   // the API file of the agent's session, with its own agent token
     std::string ollama_url, ollama_model;   // last local Ollama offer passed to SideChat
@@ -155,7 +156,7 @@ struct ChatPane::Impl {
     // Whether the newest undo step holds the command journaled under `seq`;
     // never while a long command holds the registry.
     bool top_step_holds(std::uint64_t seq) const {
-        if (!session || busy) return false;
+        if (!session || busy || session->registry().checkpoint_pending()) return false;
         const auto state = session->registry().history_state(1);
         if (state.undo.empty()) return false;
         const auto& seqs = state.undo.front().seqs;
@@ -232,12 +233,11 @@ struct ChatPane::Impl {
         // Run at once on the frame thread, right after the check, so that no
         // command queued meanwhile becomes the step it takes back.
         h.undo = [this](std::uint64_t seq) {
-            if (!top_step_holds(seq)) return;
+            if (undo_result.valid() || !top_step_holds(seq)) return;
             caliper_builder::CommandInvocation inv;
             inv.name = "history.undo";
             inv.origin = caliper_builder::CommandOrigin::ui;   // the person's own Undo
-            const caliper_builder::CommandResult r = session->invoke(std::move(inv));
-            if (!r.ok) log("undo failed", "history.undo", r.error.code);
+            undo_result = session->registry().dispatch_action([&] { return session->invoke(std::move(inv)); });
         };
         h.before_start = [this](ChatEnvironment* env) -> caliper_builder::Error {
             if (!hooks.start_api)
@@ -291,6 +291,10 @@ void ChatPane::frame(AppSession& app) {
     if (im.settings.open && !im.chat) {
         app.ensure_open();   // the workspace the agent works in
         im.make(app);
+    }
+    if (im.undo_result.valid() && im.undo_result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto r = im.undo_result.get();
+        if (!r.ok) im.log("undo failed", "history.undo", r.error.code);
     }
     im.session = app.session();
     im.busy = app.worker_busy();

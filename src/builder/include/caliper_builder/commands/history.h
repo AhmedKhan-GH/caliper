@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -60,11 +61,32 @@ struct HistoryRecord {
     std::size_t cost = 0;                        // set by the history
 };
 
+// A checkpoint shares a step's records until a merge or a history move changes them.
+class HistoryRecords {
+public:
+    const auto& front() const { return data_->front(); }
+    const auto& back() const { return data_->back(); }
+    const auto& operator[](std::size_t i) const { return (*data_)[i]; }
+    auto begin() const { return data_->cbegin(); }
+    auto end() const { return data_->cend(); }
+    auto rbegin() const { return data_->crbegin(); }
+    auto rend() const { return data_->crend(); }
+    auto size() const { return data_->size(); }
+    bool empty() const { return data_->empty(); }
+    auto& edit() {
+        if (data_.use_count() != 1) data_ = std::make_shared<std::vector<HistoryRecord>>(*data_);
+        return *data_;
+    }
+    void push_back(HistoryRecord record) { edit().push_back(std::move(record)); }
+private:
+    std::shared_ptr<std::vector<HistoryRecord>> data_ = std::make_shared<std::vector<HistoryRecord>>();
+};
+
 struct HistoryStep {
     std::uint64_t id = 0;
     std::string group;
     CommandOrigin origin = CommandOrigin::ui;
-    std::vector<HistoryRecord> records;
+    HistoryRecords records;
     std::string at;  // UTC time of the newest command
     std::size_t cost = 0;
 
@@ -98,10 +120,10 @@ public:
 
     HistoryStep* top_undo();
     HistoryStep* top_redo();
-    const std::vector<HistoryStep>& undo_stack() const { return undo_; }  // back is the top
-    const std::vector<HistoryStep>& redo_stack() const { return redo_; }
-    bool can_undo() const { return !undo_.empty(); }
-    bool can_redo() const { return !redo_.empty(); }
+    const std::vector<HistoryStep>& undo_stack() const { return stacks_->undo; }  // back is the top
+    const std::vector<HistoryStep>& redo_stack() const { return stacks_->redo; }
+    bool can_undo() const { return !stacks_->undo.empty(); }
+    bool can_redo() const { return !stacks_->redo.empty(); }
 
     void undone();  // moves the top undo step to the redo stack and closes merging
     void redone();  // moves the top redo step to the undo stack and closes merging
@@ -124,8 +146,11 @@ private:
     void enforce();
 
     HistoryLimits limits_;
-    std::vector<HistoryStep> undo_;
-    std::vector<HistoryStep> redo_;
+    struct Stacks {
+        std::vector<HistoryStep> undo, redo;
+    };
+    void edit_stacks();
+    std::shared_ptr<Stacks> stacks_ = std::make_shared<Stacks>();
     std::uint64_t next_id_ = 1;
     std::uint64_t open_step_ = 0;  // the step that may still take merges
     bool sealed_ = false;          // the next record begins a new step
