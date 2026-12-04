@@ -15,10 +15,8 @@ local img_data: TensorData = {
 local tool_mode = 1
 local brush_radius = 1.95
 local eval_count = 0
-local adopted_initial = false
-local awaiting_own_eval = false
-local last_seen_sig = ""
-local idle_time = 0.0
+local result_generation = 0
+local generation_at_request = 0
 
 local function center_offset(): (number, number)
     local sum_w = 0.0
@@ -59,9 +57,7 @@ local function submit_eval(center_pad: boolean?): ()
     if center_pad then table.move(centered, 1, 784, 1, pixels) end
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
     eval_count += 1
-    adopted_initial = true
-    awaiting_own_eval = true
-    idle_time = 0.0
+    generation_at_request = result_generation
 end
 
 local function clear_pixels(): ()
@@ -179,58 +175,48 @@ local function stamp_digit_strokes(digit: number): ()
     submit_eval(true)
 end
 
-local function compute_sig(vals: { number }): string
-    if #vals < 784 then
-        return ""
+-- The classification row contains the model step, the normalized input, and ten scores.
+local function scores_for_pad(result: TensorData?): { number }?
+    if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
+        or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
+    local row = result.values
+    if eval_count > 0 then
+        if result_generation <= generation_at_request then return nil end
+        for i = 1, 784 do
+            if row[i + 1] ~= buffer.readf32(normalized, (i - 1) * 4) then return nil end
+        end
     end
-    return string.format(
-        "%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f",
-        vals[1],
-        vals[155],
-        vals[323],
-        vals[406],
-        vals[463],
-        vals[547],
-        vals[631],
-        vals[784]
-    )
-end
-
-local function is_submitted_input(vals: { number }): boolean
-    for i = 1, 784 do
-        if vals[i] ~= buffer.readf32(normalized, (i - 1) * 4) then return false end
+    local scores = table.create(10, 0)
+    for c = 1, 10 do
+        local prob = row[785 + c]
+        if prob ~= prob or prob < 0 or prob > 1 then return nil end
+        scores[c] = prob
     end
-    return true
-end
-
-local function adopt_input(vals: { number }): ()
-    if #vals < 784 then
-        return
+    if eval_count == 0 then
+        for i = 1, 784 do
+            pixels[i] = math.clamp(row[i + 1] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
+        end
     end
-    for i = 1, 784 do
-        pixels[i] = math.clamp(vals[i] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
-    end
+    return scores
 end
 
 return {
-    draw = function(ctx: UiContext): ()
-        idle_time += (ctx.dt or 0.016)
-
+    draw = function(_ctx: UiContext): ()
+        local result = sources.tensor("eval_result")
+        result_generation = if result then result.generation or 0 else 0
         local stamp = state_typed.int("stamp_digit", -1, -1, 9)
         if stamp >= 0 then
             state.set("stamp_digit", -1)
             stamp_digit_strokes(stamp)
         end
 
-        local probs_t = sources.tensor("eval_probs")
-        local has_probs = probs_t ~= nil and probs_t.values ~= nil and #probs_t.values >= 10
+        local probs = scores_for_pad(result)
         local top_digit = -1
         local top_prob = 0.0
         local second_prob = 0.0
-        if has_probs and probs_t then
-            local pv = probs_t.values
+        if probs then
             for d = 0, 9 do
-                local p = pv[d + 1] or 0.0
+                local p = probs[d + 1]
                 if p > top_prob then
                     second_prob = top_prob
                     top_prob = p
@@ -249,7 +235,7 @@ return {
         canvas.begin("pred_banner", w, banner_h)
         canvas.rect_filled(0, 0, w, banner_h, theme.plate)
         canvas.rect(0, 0, w, banner_h, theme.rule, 1.0)
-        if has_probs and top_digit >= 0 then
+        if probs and top_digit >= 0 then
             canvas.circle_filled(12, 23, 4.0, theme.status_run)
             canvas.text(24, 14, "PREDICTION", theme.secondary, { size = theme.small_size, align_y = 0.5 })
             canvas.text(24, 33, string.format("margin +%.1f%%", (top_prob - second_prob) * 100.0), theme.faint, { mono = true, size = theme.small_size, align_y = 0.5 })
@@ -283,37 +269,6 @@ return {
         local erase_now = erase.active or erase.released or tool_mode == 2
         if erase.active or erase.released then x, y = ex, ey end
         local is_stroke = gesture.active or gesture.released
-        local ev_in = sources.tensor("eval_input")
-        if ev_in and ev_in.values and #ev_in.values >= 784 then
-            local sig = compute_sig(ev_in.values)
-            if not adopted_initial and eval_count == 0 and not is_stroke then
-                adopt_input(ev_in.values)
-                last_seen_sig = sig
-                adopted_initial = true
-            elseif sig ~= last_seen_sig then
-                last_seen_sig = sig
-                if awaiting_own_eval then
-                    awaiting_own_eval = false
-                elseif not is_stroke and idle_time > 0.45 and not is_submitted_input(ev_in.values) then
-                    adopt_input(ev_in.values)
-                end
-            end
-        end
-
-        if gesture.started then table.move(pixels, 1, 784, 1, stroke_pixels) end
-        if gesture.cancelled then
-            table.move(stroke_pixels, 1, 784, 1, pixels)
-            submit_eval()
-        end
-        if gesture.active or gesture.released then
-            local scale = 28 / pad_size
-            local changed = if gesture.started
-                then paint_dab(x * scale, y * scale, brush_radius, erase_now)
-                else paint_segment((x - gesture.dx) * scale, (y - gesture.dy) * scale,
-                    x * scale, y * scale, brush_radius, erase_now)
-            if changed then submit_eval() end
-        end
-
         canvas.rect_filled(0, 0, pad_size, pad_size, theme.deep)
         canvas.image(0, 0, pad_size, pad_size, img_data, {
             colormap = "greys",
@@ -342,6 +297,21 @@ return {
         local border_col = if is_stroke then theme.accent else theme.rule
         canvas.rect(0, 0, pad_size, pad_size, border_col, if is_stroke then 1.5 else 1.0)
         canvas.finish()
+
+        -- The banner and pad above show the same frame. Apply edits to the next one.
+        if gesture.started then table.move(pixels, 1, 784, 1, stroke_pixels) end
+        if gesture.cancelled then
+            table.move(stroke_pixels, 1, 784, 1, pixels)
+            submit_eval()
+        end
+        if gesture.active or gesture.released then
+            local scale = 28 / pad_size
+            local changed = if gesture.started
+                then paint_dab(x * scale, y * scale, brush_radius, erase_now)
+                else paint_segment((x - gesture.dx) * scale, (y - gesture.dy) * scale,
+                    x * scale, y * scale, brush_radius, erase_now)
+            if changed then submit_eval() end
+        end
 
         ui.spacing()
 
@@ -388,8 +358,12 @@ return {
 
         local _, rem_h = ui.avail_size()
         local bars_h = math.max(32, math.floor(rem_h) - 2)
-        canvas.begin("probs_bars", w, bars_h)
-        class_bars.draw(0, 0, w, bars_h, probs_t, { index_base = 0, pred_class = top_digit, orientation = "vertical" })
-        canvas.finish()
+        if probs then
+            canvas.begin("probs_bars", w, bars_h)
+            class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical" })
+            canvas.finish()
+        else
+            ui.progress_bar(0, "Waiting for probabilities")
+        end
     end,
 }
