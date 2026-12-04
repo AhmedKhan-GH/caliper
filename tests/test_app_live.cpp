@@ -868,8 +868,8 @@ TEST_CASE("app restore: a landing row opens the recovered edits and both history
 
     SaveApp resumed;
     const std::string script = "page landing;setup dismiss;landing status board READY · unsaved;wait-file " +
-        t.str("open") + ";click instrument:board;key enter;page blueprint;click panel:heads;key cmd+b;touch " + t.str("opened") +
-        ";wait-file " + t.str("undo") + ";click bar:undo;touch " + t.str("undone");
+        t.str("open") + ";click instrument:board;key enter;page blueprint;click panel:heads;click bar:build;touch " + t.str("opened") +
+        ";wait-file " + t.str("undo") + ";key cmd+z;touch " + t.str("undone");
     if (!resumed.start(env, t, script, t.str(""))) return;
     auto history = [&] { return ok(resumed.port, resumed.token, "history.list"); };
     REQUIRE(history() == stacks);
