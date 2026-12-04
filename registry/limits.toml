@@ -5124,6 +5124,16 @@ copies = [
     { file = "src/builder/include/caliper_builder/commands/history.h", pattern = 'std::size_t max_steps = (?P<value>\d+);' },
 ]
 
+[limit.session_state_max_nodes]
+summary = "Maximum JSON values, containers, and keys in a session manifest."
+source = "One million nodes is an estimate to bound memory for a shallow manifest before its data can expand."
+status = "active"
+class = "tuning"
+value = 1048576
+copies = [
+    { file = "src/builder/session/session_state_files.h", pattern = 'kSessionStateNodes = 1 << 20;' },
+]
+
 [limit.session_state_max_bytes]
 summary = "Maximum size of the session manifest and all expanded blob references."
 source = "256 MiB estimate for both history stacks, all preview arguments, and document and preview snapshots."

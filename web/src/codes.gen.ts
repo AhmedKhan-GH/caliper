@@ -481,6 +481,7 @@ export const CODES = {
   "session.io": "session.io",
   "session.open_failed": "session.open_failed",
   "session.protected_file": "session.protected_file",
+  "session.state_owned": "session.state_owned",
   "session.state_invalid": "session.state_invalid",
   "session.state_history": "session.state_history",
   "session.state_preview": "session.state_preview",
@@ -1046,6 +1047,7 @@ export const SERVER_UNSUPPORTED = "server.unsupported";
 export const SESSION_IO = "session.io";
 export const SESSION_OPEN_FAILED = "session.open_failed";
 export const SESSION_PROTECTED_FILE = "session.protected_file";
+export const SESSION_STATE_OWNED = "session.state_owned";
 export const SESSION_STATE_INVALID = "session.state_invalid";
 export const SESSION_STATE_HISTORY = "session.state_history";
 export const SESSION_STATE_PREVIEW = "session.state_preview";

@@ -194,6 +194,8 @@ void Session::Impl::restore_preview(const json& item) {
     for (const auto& d : blueprint::validate(p.shadow, resolver()).diagnostics)
         if (d.severity == blueprint::Severity::error || d.code == caliper_codes::kBlueprintUnresolvedSource)
             throw std::runtime_error(d.message);
+    if (auto error = resolve_preview_sources(p.shadow, *store, options.resolve, sources, chain_context()))
+        throw std::runtime_error(error.message);
     p.used = preview_now();
     previews.emplace(p.id, std::move(p));
 }

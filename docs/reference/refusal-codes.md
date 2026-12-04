@@ -863,6 +863,7 @@ Codes under `session.*` originate from `src/builder/session/session.cpp`.
 | `session.io` | `src/builder/session/util.cpp` | The builder session fails to open, read, create, or replace a workspace file. |
 | `session.open_failed` | `src/builder/session/session.cpp` | The builder session fails to open the workspace path, data store, or command journal. |
 | `session.protected_file` | `src/builder/session/util.cpp` | A session file write targets or resolves to a protected workspace settings file. |
+| `session.state_owned` | `src/builder/session/session.cpp` | Another session owns the workspace checkpoint. |
 | `session.state_invalid` | `src/builder/session/session_state.cpp` | The session cannot read its saved state and starts with empty history. |
 | `session.state_history` | `src/builder/session/session_state.cpp` | A saved history record failed to decode. The session drops the dependent steps. |
 | `session.state_preview` | `src/builder/session/session_state.cpp` | A saved preview cannot resolve its sources or edits. |

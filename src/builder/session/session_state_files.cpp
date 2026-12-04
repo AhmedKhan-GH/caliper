@@ -45,10 +45,12 @@ void write(const fs::path& path, const std::string& text) {
 }
 
 template<typename F>
-void visit_text(json& value, const F& visit) {
+void visit_text(json& value, const F& visit, std::size_t& nodes) {
+    nodes += 1 + (value.is_object() ? value.size() : 0);
+    if (nodes > kSessionStateNodes) throw std::runtime_error("The session state has too many JSON nodes.");
     if (value.is_string()) visit(value.get_ref<std::string&>());
     else if (value.is_structured())
-        for (auto& child : value) visit_text(child, visit);
+        for (auto& child : value) visit_text(child, visit, nodes);
 }
 
 void consume(std::size_t& left, std::size_t bytes) {
@@ -86,6 +88,7 @@ void publish_state(const fs::path& folder, json manifest) {
     fs::create_directories(blobs);
     std::set<std::string> used;
     std::size_t left = kSessionStateBytes;
+    std::size_t nodes = 0;
     visit_text(manifest, [&](std::string& s) {
         // A reference holds '@' and a SHA-256 digest. It must be smaller than its text.
         if (s.size() > 65) {
@@ -100,7 +103,7 @@ void publish_state(const fs::path& folder, json manifest) {
         } else if (!s.empty() && s.front() == '@') {
             s.insert(0, 1, '@');
         }
-    });
+    }, nodes);
     const std::string text = manifest.dump();
     consume(left, text.size());
     write(folder / "state.json", text);
@@ -127,17 +130,22 @@ json load_state(const fs::path& folder, std::string& cleanup_error) {
     const std::string text = read(path, left);
     consume(left, text.size());
     // Allow the state and record envelopes around a command argument.
-    auto depth_check = [](int depth, json::parse_event_t, json&) {
+    std::size_t nodes = 0;
+    auto parse_budget = [&](int depth, json::parse_event_t event, json&) {
+        if (event != json::parse_event_t::object_end && event != json::parse_event_t::array_end &&
+            ++nodes > kSessionStateNodes)
+            throw std::runtime_error("The session state has too many JSON nodes.");
         if (depth > int(CommandSchemaLimits::max_value_depth) + 8)
             throw std::runtime_error("The session state nests too deeply.");
         return true;
     };
-    json manifest = json::parse(text, depth_check);
+    json manifest = json::parse(text, parse_budget);
     if (!manifest.is_object() || !manifest.at("version").is_number_unsigned() ||
         manifest.at("version") != caliper_versions::kSessionState)
         throw std::runtime_error("Unsupported session state version.");
     const fs::path blobs = folder / "blobs";
     regular_path(blobs);
+    nodes = 0;
     visit_text(manifest, [&](std::string& s) {
         if (s.empty() || s[0] != '@') return;
         if (s.size() > 1 && s[1] == '@') {
@@ -155,7 +163,7 @@ json load_state(const fs::path& folder, std::string& cleanup_error) {
         }
         consume(left, it->second.size());
         s = it->second;
-    });
+    }, nodes);
     clean();
     return manifest;
 }

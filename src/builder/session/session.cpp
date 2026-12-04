@@ -554,6 +554,18 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         // writes, replaces or removes them (loaders/paths.h).
         protect_file(im.options.permissions_file);
         for (const std::string& f : im.options.protected_files) protect_file(f);
+        std::error_code ec;
+        const auto root = fs::u8path(workspace);
+        fs::create_directories(root, ec);
+        const auto canonical = fs::canonical(root, ec);
+        if (!ec) ec = caliper_workspace::ensure_directory(canonical, "session");
+        if (!ec) im.checkpoint_owner = std::make_unique<caliper_workspace::WorkspaceLock>(canonical, ec, "session", false);
+        if (ec) {
+            const bool busy = ec == std::errc::resource_unavailable_try_again;
+            out.error = Error(busy ? caliper_codes::kSessionStateOwned : caliper_codes::kSessionIo,
+                              busy ? "Another session owns the workspace checkpoint." : ec.message(), workspace);
+            return out;
+        }
         StoreOpen opened = LoaderStore::open(workspace, im.options.store);
         if (opened.error) {
             out.error = opened.error;
@@ -562,7 +574,6 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.store = std::move(opened.store);
         im.workspace = im.store->workspace();
         protect_file((im.ws() / caliper_workspace::kBundledFiles).u8string());
-        std::error_code ec;
         ec = caliper_workspace::ensure_directory(im.ws(), "instruments");
         if (!ec) ec = caliper_workspace::clean_instrument_staging(im.ws());
         if (ec) {
@@ -696,15 +707,7 @@ CommandResult Session::invoke(CommandInvocation invocation) {
 void Session::set_run_control(RunControl* control) { impl_->run_control.store(control); }
 void Session::set_model_runner(ModelRunner* runner) { impl_->model_runner.store(runner); }
 ModelRunner* Session::model_runner() const { return impl_->model_runner.load(); }
-void Session::set_program_host(ProgramHost* host) {
-    impl_->program_host.store(host);
-    if (!host) return;
-    {
-        std::lock_guard<std::mutex> lock(impl_->doc_mutex);
-        if (!impl_->doc) return;
-    }
-    impl_->reconcile_hosts();
-}
+void Session::set_program_host(ProgramHost* host) { impl_->program_host.store(host); }
 ProgramHost* Session::program_host() const { return impl_->program_host.load(); }
 void Session::set_draw_host(DrawStatusHost* host) { impl_->draw_host.store(host); }
 DrawStatusHost* Session::draw_host() const { return impl_->draw_host.load(); }
@@ -863,6 +866,7 @@ void Session::close() {
     impl_->events->close();  // wakes a caller held in wait_for_events()
     if (impl_->registry) impl_->registry->set_journal(nullptr);
     if (impl_->journal) impl_->journal->close();
+    impl_->checkpoint_owner.reset();
 }
 
 BlueprintReplay replay_blueprint_journal(const std::string& workspace) {

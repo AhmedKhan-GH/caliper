@@ -87,6 +87,9 @@ public:
 
 TEST_CASE("opening a workspace makes its folders, binds every windowless command and leaves the app's unbound") {
     Fixture f("open");
+    auto second = Session::open(f.ws + "/.");
+    CHECK_FALSE(second.session);
+    CHECK(second.error.code == caliper_codes::kSessionStateOwned);
     for (const char* dir : {"loaders", "instruments", "journal", "tensors"}) CHECK(fs::is_directory(f.ws + "/" + dir));
     CHECK(fs::exists(f.ws + "/workspace.duckdb"));
     CHECK(f.s->registry().descriptors().size() == command_table().size() + 1);

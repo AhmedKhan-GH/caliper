@@ -229,6 +229,10 @@ PanelData resolve_panel(const blueprint::Blueprint& blueprint, std::string_view 
                         const ResolveLimits& limits = {}, DataSources* sources = nullptr,
                         const ChainContext* chain = nullptr);
 
+// Resolve each source dependency before a preview enters the session.
+Error resolve_preview_sources(const blueprint::Blueprint& blueprint, LoaderStore& store, const ResolveLimits& limits,
+                              DataSources& sources, const ChainContext& chain);
+
 // Resolves a single tensor source by blueprint source ID, bound UI panel slot name,
 // or direct catalog ID (such as "live:eval.input" or "tensor:sample").
 TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::string_view slot_or_source,

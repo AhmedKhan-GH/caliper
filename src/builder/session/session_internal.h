@@ -43,6 +43,7 @@
 #include "instrument_files.h"
 #include "util.h"
 #include "session_state.h"
+#include "../workspace_files.h"
 
 namespace caliper_builder {
 
@@ -173,6 +174,7 @@ struct Session::Impl {
     ProgramHost* reconciled_program_host = nullptr;
     std::string workspace;
     SessionOptions options;
+    std::unique_ptr<caliper_workspace::WorkspaceLock> checkpoint_owner;
     std::unique_ptr<LoaderStore> store;
     std::shared_ptr<LoaderCatalogProvider> provider;
     std::unique_ptr<Catalog> catalog;

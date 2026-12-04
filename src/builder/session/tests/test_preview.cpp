@@ -118,8 +118,18 @@ TEST_CASE("three edits that build on each other stack on a preview and commit as
     CHECK(placed["applied"] == true);
     CHECK(placed["diff"].get<std::string>().find("heat") != std::string::npos);
 
+    // An SQL dependency can disappear without a blueprint edit.
+    ok(*f.s, "preview.begin", {{"id", "missing-table"}}, kUi);
+    ok_in(*f.s, "missing-table", "source.add", {{"id", "q"}, {"sql", "SELECT * FROM absent_table"}});
+    std::vector<Error> problems;
+    SessionOptions options;
+    options.on_state_problem = [&](const Error& e) { problems.push_back(e); };
     f.s.reset();
-    f.s = open_session(f.ws);
+    f.s = open_session(f.ws, options);
+    REQUIRE(problems.size() == 1);
+    CHECK(problems.front().code == "session.state_preview");
+    CHECK(problems.front().message.find("missing-table") != std::string::npos);
+    CHECK(f.s->preview("missing-table").error.code == "preview.not_found");
 
     // Nothing reached the open blueprint, the history or the journal.
     CHECK(f.text() == before);

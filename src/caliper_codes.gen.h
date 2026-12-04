@@ -534,6 +534,7 @@ inline constexpr char kServerUnsupported[] = "server.unsupported";
 inline constexpr char kSessionIo[] = "session.io";
 inline constexpr char kSessionOpenFailed[] = "session.open_failed";
 inline constexpr char kSessionProtectedFile[] = "session.protected_file";
+inline constexpr char kSessionStateOwned[] = "session.state_owned";
 inline constexpr char kSessionStateInvalid[] = "session.state_invalid";
 inline constexpr char kSessionStateHistory[] = "session.state_history";
 inline constexpr char kSessionStatePreview[] = "session.state_preview";
