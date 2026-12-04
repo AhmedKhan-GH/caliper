@@ -5,6 +5,8 @@
 // the app starts Caliper API for it, and the hook that lets the app stop
 // that API when the agent ends. A real AppSession runs on the test's thread
 // as the app's frame loop does; the agents are the stub agents.
+#include "api/api_server.h"
+#include "api/session_gateway.h"
 #include "builder/app_session.h"
 #include "builder/chat_pane.h"
 #include "blueprint_runtime/blueprint_runtime.h"
@@ -12,6 +14,7 @@
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
 
+#include <caliper_builder/mcp/loopback_http.h>
 #include <caliper_builder/session/session.h>
 
 #include <doctest/doctest.h>
@@ -23,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <sstream>
 #include <thread>
 
@@ -311,8 +315,6 @@ TEST_CASE("chat pane: Ask in chat opens the pane with the handoff draft, which w
 TEST_CASE("chat pane: the agent's command that waits for approval is one row, and the API line and the end hook") {
     const fs::path dir = fresh("chat-pane-approval");
     fs::create_directories(dir / "empty");
-    const fs::path api = dir / "api.json";
-    std::ofstream(api) << "{}\n";   // the stub agent here does not call caliper-mcp
     const std::string path = (dir / "side-chat.json").string();
     // The chat stub, which ignores the opening context the pane sends first.
     fs::create_directories(dir / "gates");
@@ -321,6 +323,15 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     s.open = true;
     REQUIRE(write_chat_settings(path, s));
     App a(dir / "ws");
+    caliper_api::Options server_options;
+    server_options.port = 0;
+    server_options.token = caliper_net::random_token();
+    server_options.command_approval_wait_ms = 0;  // Return the card ID as soon as the edit parks.
+    caliper_api::Server server(server_options);
+    std::string error;
+    REQUIRE_MESSAGE(server.start(&error), error);
+    const auto address = "127.0.0.1:" + std::to_string(server.port());
+    std::string chat_token;
     ChatPane pane;
     ChatPane::Options o;
     o.settings_path = path;
@@ -331,19 +342,21 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     // Each agent session gets an API file of its own, as AppApi issues them.
     std::vector<std::string> issued, ended_files;
     h.start_api = [&](std::string*, std::string* started) {
-        if (api_starts++ == 0) *started = "127.0.0.1:61234";   // the first call started it
+        if (api_starts++ == 0) *started = address;   // the first call started it
         const fs::path f = dir / ("api-agent-" + std::to_string(api_starts) + ".json");
-        fs::copy_file(api, f, fs::copy_options::overwrite_existing);
+        chat_token = server.issue_token("agent", "chat");
+        std::ofstream(f) << json{{"version", 1}, {"port", server.port()}, {"url", server.base_url()}, {"token", chat_token}};
         issued.push_back(f.string());
         return f.string();
     };
-    std::string open_turn;
     h.set_chat_turn = [&](const std::string& file, bool open) {
         CHECK(file == issued.back());
-        open_turn = open ? "prompt" : "";
-        return open_turn;
+        return server.set_chat_turn(chat_token, open);
     };
-    h.end_api_file = [&](const std::string& f) { ended_files.push_back(f); };
+    h.end_api_file = [&](const std::string& f) {
+        server.revoke_token(json::parse(read_file(f)).at("token").get<std::string>());
+        ended_files.push_back(f);
+    };
     h.agent_ended = [&] { ++ended; };
     h.show_approval = [&](const std::string& id) { pointed.push_back(id); };
     pane.start(o, h);
@@ -360,17 +373,31 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
     bool api_line = false;
     for (const ChatItem& it : chat->items())
         if (it.kind == ChatItem::Kind::notice && it.text == "API" && !it.lines.empty())
-            api_line = it.lines[0] == "Caliper API started on 127.0.0.1:61234 for this chat";
+            api_line = it.lines[0] == "Caliper API started on " + address + " for this chat";
     CHECK(api_line);
 
-    // A panel.create from the origin agent, held for review.
-    caliper_builder::CommandInvocation inv;
-    inv.name = "panel.create";
-    inv.args = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}};
-    inv.origin = caliper_builder::CommandOrigin::agent;
-    REQUIRE_FALSE(open_turn.empty());
-    inv.agent_turn = open_turn;
-    auto held = session.queue().submit(inv);
+    server.set_command_gateway(caliper_api::make_session_gateway(session));
+    const auto park = [&](const std::string& id) {
+        namespace mcp = caliper_builder::mcp;
+        mcp::HttpRequest request;
+        request.method = "POST";
+        request.target = "/v0/commands/panel.create";
+        request.headers = {{"Authorization", "Bearer " + chat_token}, {"Content-Type", "application/json"}};
+        request.body = json{{"id", id}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}}.dump();
+        auto reply = std::async(std::launch::async, [&] {
+            return mcp::loopback_http_request("127.0.0.1", server.port(), request, {});
+        });
+        REQUIRE(a.run(pane, [&] {
+            server.take();
+            return reply.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        }));
+        const auto response = reply.get();
+        REQUIRE(response.status == 200);
+        const auto refusal = json::parse(response.body).at("error");
+        REQUIRE(refusal.at("code") == "command.needs_approval");
+        return refusal.at("approval").get<std::string>();
+    };
+    const auto first = park("note");
     REQUIRE(a.run(pane, [&] { return pane.has_item("approval", "panel.create", "waiting"); }));
     int rows = 0;
     std::string approval;
@@ -380,21 +407,26 @@ TEST_CASE("chat pane: the agent's command that waits for approval is one row, an
             approval = it.approval;
         }
     CHECK(rows == 1);
-    REQUIRE_FALSE(approval.empty());
+    REQUIRE(approval == first);
     session.queue().approve(approval);
     // Decided, the row says the outcome the queue recorded.
     REQUIRE(a.run(pane, [&] { return pane.has_item("approval", "panel.create", "approved"); }));
-    REQUIRE(held.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
-    CHECK(held.get().ok);
-    inv.args["id"] = "another";
-    auto second = session.invoke(inv);
-    REQUIRE_FALSE(second.approval.empty());
-    REQUIRE(session.registry().approve(second.approval).ok);
+    REQUIRE(session.registry().approve(park("another")).ok);
+    const auto late = park("late");
+    const auto original = session.registry().history_state().undo.front();
+    REQUIRE(original.count == 2);
     std::ofstream(dir / "gates" / "go").close();
     REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
     CHECK(ended == 0);   // the agent is still there
-    CHECK(open_turn.empty());
     CHECK(chat->undoable_turn() == 1);
+    REQUIRE(session.registry().approve(late).ok);
+    const auto steps = session.registry().history_state().undo;
+    REQUIRE(steps.size() >= 2);
+    CHECK(steps[0].count == 1);
+    CHECK(steps[1].id == original.id);
+    CHECK(steps[1].count == 2);
+    REQUIRE(invoke(session, "history.undo", json::object()).ok);
+    CHECK(session.open_blueprint()->blueprint.panels.size() == 2);
     REQUIRE(chat->undo_turn(1));
     CHECK(chat->undoable_turn() == 0);
     CHECK(session.open_blueprint()->blueprint.panels.empty());
