@@ -81,6 +81,7 @@ nlohmann::json panel_data_unchanged(const blueprint::Blueprint& blueprint, const
 class PieceLibrary;
 class ValueStore;
 class StepHistory;
+struct CursorState;
 class RunControl;
 
 // What the viewer's answers read. `values` and `history` are the session's
@@ -91,6 +92,8 @@ struct ViewerInputs {
     const ValueStore* values = nullptr;
     const StepHistory* history = nullptr;
     std::optional<bool> run_attached;
+    const CursorState* requested_cursor = nullptr;
+    CursorState cursor() const;
 };
 
 // At most this many programs of one panel, and this many bytes of resources

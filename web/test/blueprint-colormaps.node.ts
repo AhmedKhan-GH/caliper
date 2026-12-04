@@ -269,7 +269,7 @@ test('preparePanel and resolveBoundText merge state defaults, server fields, loc
   );
 });
 
-test('ordinary panels retain complete data until all source steps agree', () => {
+test('ordinary panels retain complete data until every source is ready', () => {
   const panel: BlueprintPanel = { id: 'value', primitive: 'text', bind: { value: 'left' } };
   const blueprint: Blueprint = { caliper_blueprint: 4, panel: [panel] };
   const result: PanelDataResult = {

@@ -63,7 +63,7 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 | Panel or Control | Implementation | Role |
 |---|---|---|
-| `class_projection` | `mnist_class_axes@1` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `class_projection` | `mnist_class_axes@2` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@1` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
@@ -247,7 +247,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
-| `class_projection` | `mnist_class_axes@1` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
+| `class_projection` | `mnist_class_axes@2` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@1` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@1`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
 | Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@1` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |

@@ -464,9 +464,9 @@ return {
 
 ### Host Loading Gate
 
-Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Sources with step stamps must agree on one step. Static sources have no step stamp and can serve every step.
+Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. A UI piece can request an evaluation when its bound `live:eval.*` source has no result at or before the cursor.
 
-When source stamps differ, Caliper tries retained history at the oldest current stamp. It moves back through available stamps until every source agrees or no earlier candidate remains. This keeps a history window with the same step as a slower snapshot. The public cursor remains in live mode. A scalar history snapshot supplies one series sample at its recorded step.
+An absent evaluation result returns nil. A scalar history snapshot supplies one series sample at its recorded step.
 
 Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
 
@@ -478,13 +478,13 @@ Resident allocations count against `draw.memory_mb` or the UI memory guard. Hist
 
 Controls remain active when Caliper can retain the complete source input. They read the displayed snapshot while newer data waits. Caliper retains external program resources and uniforms for this frame. Borrowed entity scenes and source buffers without ownership use pixel replay until a complete replacement arrives.
 
-A declared live source or program resource without its first payload has a pending state. A detached run or an absent source has an unavailable state. This state names the source and asks the user to start the run or publish the source. Elapsed time does not change a pending state into an unavailable state.
+Caliper waits for a new managed run to connect. A training script can announce views during its first step. Caliper waits for these announcements until the script reports another checkpoint or pauses. A declared live source stays pending while its producer can publish. If the producer exits or its program stops or refuses to run, missing data becomes unavailable. Completed snapshots stay available at their published steps.
 
-A script can choose a source during its draw call. If that source is missing, Caliper removes the entire candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution. Sources from separate runs need compatible step stamps to share a view.
+A script can choose a source during its draw call. If that source is missing and is not an on-demand bound source, Caliper removes the candidate before presentation. Bind every required source in the panel or program declaration. This gives Caliper the complete dependency set before execution.
 
 Borrowed scenes contribute their entity sources to the enclosing gate. Caliper App checks retained program dependencies before the next draw, including programs from borrowed panels. Caliper Web uses the C++ readiness result to retain complete data for ordinary panels.
 
-`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers source arrival, live replacement, unavailable sources, and a scrub through 51 retained steps at 960 by 600 pixels.
+`blueprint.check` inspects each candidate, and gesture replay checks each captured frame. If any panel still waits for data or reports `partial_frame`, `blueprint.check` returns `ok` as `false`. The `blueprint.lint_partial_frame` code reports a candidate that Caliper cannot retain. The loading gallery covers source arrival, live replacement, unavailable sources, and a scrub through 51 retained steps at 960 by 600 pixels.
 
 ### Host Gestures
 
@@ -835,7 +835,7 @@ return {
 
 The built-in MNIST workspace (`examples/mnist/`) ships three blueprint instruments in `examples/mnist/instruments/` backed by eight versioned pieces in `examples/mnist/pieces/`:
 
-1. **Grand Tour** (`examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml`, [MNIST](../examples/mnist.md#grand-tour)): Embeds a GPU scene viewport (`points@1` and `lines@1`), draggable class handles, and `cursor.*` controls in `mnist_class_axes@1`. Its `mnist_digit_inspector@1` piece draws stitched `28x28` digits with `ui.image` beside class bars, a `plot.heatmap` confusion matrix, and metric curves.
+1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@1` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
 2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@1` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
 3. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@1` to trace class flips across probe digits.
 

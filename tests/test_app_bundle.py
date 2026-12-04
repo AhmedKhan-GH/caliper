@@ -142,6 +142,8 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "2" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "2" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "ui.luau",
         ]

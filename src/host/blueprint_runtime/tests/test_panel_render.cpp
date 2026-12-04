@@ -50,6 +50,8 @@ caliper_builder::TensorData make_f32_tensor(const std::vector<int64_t>& shape, c
 
 class SyntheticLiveSource final : public caliper_builder::CatalogDataSource {
 public:
+    std::string pending_source;
+
     void set_tensor(const std::string& id, caliper_builder::TensorData t) {
         tensors_[id] = std::move(t);
         ++gen_;
@@ -80,7 +82,8 @@ public:
             out.generation = gen_;
             return out;
         }
-        out.error = caliper_builder::Error("resolve.unavailable", "Live source " + id + " is not populated.");
+        out.error = caliper_builder::Error(id == pending_source ? "resolve.waiting" : "resolve.unavailable",
+                                          "Live source " + id + " is not populated.");
         return out;
     }
 
@@ -494,7 +497,8 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
         for (const auto& p : res["panels"]) {
             CAPTURE(p["id"].get<std::string>());
             CHECK(p["partial_frame"] == false);
-            if (!c.include_eval) CHECK(p["empty_state"] == true);
+            CHECK(p["empty_state"] == false);
+            CHECK(p["loading"] == false);
             CHECK(p["runtime_error"] == "");
             CHECK(p["clipped_text"].empty());
             CHECK(p["overlapping_text"].empty());
@@ -851,6 +855,35 @@ return {
         CHECK(direct_res.missing_sources.empty());
         REQUIRE(direct_res.empty_sources.size() == 1);
         CHECK(direct_res.empty_sources[0] == "eval_heat: live:eval.grid");
+
+        // Both the ordinary panel and the UI piece wait for the same required source.
+        live->pending_source = "live:weights";
+        bp.sources.front().catalog = live->pending_source;
+        bp.panels.back().bind["weights"].bindings = {src.id};
+        REQUIRE(ok(s, "blueprint.new", {{"title", "Waiting for Weights"}}).contains("text"));
+        REQUIRE(ok(s, "blueprint.set_text", {{"text", caliper_builder::blueprint::to_toml(bp)}, {"staged", true}})
+                    .contains("diff"));
+        const json args = {{"width", 960}, {"height", 540}, {"reveal", true}};
+        const json loading = ok(s, "blueprint.check", args);
+        CHECK(loading["ok"] == false);
+        CHECK(loading["revealed"] == false);
+        CHECK(loading["staged"] == true);
+        CHECK(loading["runtime_errors"].empty());
+        CHECK_FALSE(loading["missing_sources"].empty());
+        REQUIRE(loading["panels"].size() == 2);
+        for (const auto& p : loading["panels"]) {
+            CHECK(p["loading"] == true);
+            CHECK(p["empty_state"] == false);
+            CHECK(p["partial_frame"] == false);
+        }
+
+        live->set_tensor(live->pending_source, make_f32_tensor({2, 2}, {0.1f, 0.4f, 0.7f, 1.0f}));
+        const json ready = ok(s, "blueprint.check", args);
+        CHECK(ready["ok"] == true);
+        CHECK(ready["revealed"] == true);
+        CHECK(ready["staged"] == false);
+        CHECK(ready["missing_sources"].empty());
+        for (const auto& p : ready["panels"]) CHECK(p["loading"] == false);
     }
 
     // 9. SessionPanelSource resolves displayed_blueprint while a staged set_text is pending.

@@ -1436,6 +1436,7 @@ const Row kRows[] = {
       "properties": {
         "panel": {"$use": "id", "description": "The panel's id in the blueprint."},
         "instrument": {"$use": "id", "description": "A saved instrument's id, from instrument.list; the open blueprint when absent."},
+        "cursor_step": {"type": ["integer", "null"], "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Read at this viewer's step without moving the app cursor. Null follows the latest publication. Omit to use the app cursor."},
         "known": {"type": "string", "maxLength": 64, "description": "The version of the data you have, from an earlier answer."}}})json",
      R"json({"type": "object", "additionalProperties": false,
       "required": ["panel", "primitive", "version", "unchanged", "error", "state", "bounds", "data"],

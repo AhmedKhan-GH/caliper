@@ -612,6 +612,15 @@ TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbe
     CHECK(live_res["norms"]["values"][0].get<double>() == doctest::Approx(1.5));
     CHECK(live_res["norms"]["values"][1].get<double>() == doctest::Approx(2.5));
 
+    // A browser can read the retained result at 10 while the app stays live at 20.
+    const json local = ok(*ses, "panel.data", {{"panel", "inspector"}, {"cursor_step", 10},
+                                               {"known", live["version"]}}, CommandOrigin::viewer);
+    CHECK(local["unchanged"] == false);
+    CHECK(local["data"]["ui_piece"]["resources"]["ext_scores"]["step"] == 10);
+    CHECK_FALSE(local["data"]["ui_piece"]["resources"].contains("norms"));
+    CHECK(local["data"]["cursor_info"]["step"] == 10);
+    CHECK(ses->history().cursor().live);
+
     // Scrubbing cursor to step 10 invalidates panel.data version and serves step 10 resource values.
     ok(*ses, "cursor.set", {{"live", false}, {"step", 10}});
     const json scrubbed =
@@ -624,6 +633,11 @@ TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbe
     CHECK(scrub_res["producer/scores"]["values"][0]["id"] == 7);
     CHECK(scrub_res["producer/scores"]["values"][0]["weight"].get<double>() == doctest::Approx(0.25));
     CHECK_FALSE(scrub_res.contains("norms"));
+
+    const json following = ok(*ses, "panel.data", {{"panel", "inspector"}, {"cursor_step", nullptr}},
+                              CommandOrigin::viewer);
+    CHECK(following["data"]["ui_piece"]["resources"]["ext_scores"]["step"] == 20);
+    CHECK(ses->history().cursor().step == 10);
 
     // Updating a panel selection populates ui_piece.selections and invalidates panel.data version.
     ok(*ses, "selection.set", {{"panel", "inspector"}, {"index", 4}});

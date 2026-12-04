@@ -5843,6 +5843,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
     };
 
     std::set<std::string> verified_pieces;
+    std::set<fs::path> versions;
 
     for (const InstrumentCheck& inst : instruments) {
         CAPTURE(inst.id);
@@ -5867,11 +5868,11 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
         for (const ParsedBlueprintPiecePin& pin : pins) {
             CAPTURE(pin.name);
             CHECK(pin.from == "workspace");
-            CHECK(pin.version == 1);
+            REQUIRE(pin.version > 0);
             CHECK(pin.hash.rfind("sha256:", 0) == 0);
             CHECK(pin.hash.size() == 71u);
 
-            const fs::path piece_dir = pieces_root / pin.name / "1";
+            const fs::path piece_dir = pieces_root / pin.name / std::to_string(pin.version);
             const fs::path piece_toml_path = piece_dir / "piece.toml";
             const fs::path ui_luau_path = piece_dir / "ui.luau";
             REQUIRE_MESSAGE(fs::is_regular_file(piece_toml_path), piece_toml_path.string());
@@ -5888,16 +5889,16 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
             const std::string computed_hash = compute_ui_piece_hash(
                 piece_toml, ui_luau, &manifest_name, &manifest_version, &manifest_hash);
             CHECK(manifest_name == pin.name);
-            CHECK(manifest_version == 1);
+            CHECK(manifest_version == pin.version);
             CHECK(manifest_hash == computed_hash);
             CHECK(pin.hash == computed_hash);
 
             verified_pieces.insert(pin.name);
+            versions.insert(piece_dir);
         }
     }
 
-    // Confirm every workspace UI piece directory under examples/mnist/pieces/*/1/ui.luau
-    // is accounted for, passes strict Luau compilation, loads into UiVm, and renders a
+    // Check that the instruments use every bundled piece and each pinned version renders a
     // clean headless initial frame on both HeadlessVectorBackend and HeadlessImGui.
     std::set<std::string> disk_pieces;
     REQUIRE(fs::is_directory(pieces_root));
@@ -6123,10 +6124,11 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
         return in;
     };
 
-    for (const std::string& piece_name : disk_pieces) {
-        CAPTURE(piece_name);
-        const fs::path piece_toml_path = pieces_root / piece_name / "1" / "piece.toml";
-        const fs::path ui_luau_path = pieces_root / piece_name / "1" / "ui.luau";
+    for (const auto& version : versions) {
+        const std::string piece_name = version.parent_path().filename().string();
+        CAPTURE(version);
+        const fs::path piece_toml_path = version / "piece.toml";
+        const fs::path ui_luau_path = version / "ui.luau";
         REQUIRE_MESSAGE(fs::is_regular_file(piece_toml_path), piece_toml_path.string());
         REQUIRE_MESSAGE(fs::is_regular_file(ui_luau_path), ui_luau_path.string());
         const std::string piece_toml = read_text_file(piece_toml_path);

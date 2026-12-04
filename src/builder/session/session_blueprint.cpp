@@ -30,20 +30,9 @@ std::string normalize_sha256_hex(const std::string& sha256) {
 
 constexpr std::size_t kViewerCursorStepsMax = 4096;
 
-json viewer_cursor_info(const StepHistory* history) {
-    if (!history) {
-        const CursorState cur;
-        return {{"step", cur.step},
-                {"first", cur.first},
-                {"latest", cur.latest},
-                {"live", cur.live},
-                {"playing", cur.playing},
-                {"speed", cur.speed},
-                {"has_history", false},
-                {"steps", json::array()}};
-    }
-    const CursorState cur = history->cursor();
-    const std::vector<std::int64_t> kept = history->kept_steps();
+json viewer_cursor_info(const ViewerInputs& in) {
+    const CursorState cur = in.cursor();
+    const auto kept = in.history ? in.history->kept_steps() : std::vector<std::int64_t>{};
     json steps = json::array();
     const std::size_t start = kept.size() > kViewerCursorStepsMax ? (kept.size() - kViewerCursorStepsMax) : 0;
     for (std::size_t i = start; i < kept.size(); ++i) steps.push_back(kept[i]);
@@ -94,7 +83,7 @@ json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::B
                 }
             } else if (ref->kind == blueprint::Reference::Kind::state) {
                 if (ref->target == blueprint::kCursorState && in.history) {
-                    const CursorState cur = in.history->cursor();
+                    const CursorState cur = in.cursor();
                     const std::string f = ref->field.value_or("step");
                     if (f == "first") v = cur.first;
                     else if (f == "latest") v = cur.latest;
@@ -116,7 +105,7 @@ json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::B
             const std::string& source = std::get<std::string>(field_spec);
             json v = nullptr;
             if (in.history) {
-                const CursorState cursor = in.history->cursor();
+                const CursorState cursor = in.cursor();
                 if (auto kept = in.history->at(source, cursor.step)) {
                     const TensorData& t = kept->second;
                     if (t.valid()) {
@@ -569,9 +558,11 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             panel_frame_caps[*prog.panel] = std::min(16.0, *fp.piece.ui->frame_ms);
         }
     }
+    bool panels_ready = true;
     bool frame_budget_ok = true;
     for (const auto& p : panels) {
         if (!p.is_object()) continue;
+        if (p.value("loading", false) || p.value("partial_frame", false)) panels_ready = false;
         const std::string pid = p.value("id", std::string());
         const double fms = p.value("frame_ms", 0.0);
         const auto cap_it = panel_frame_caps.find(pid);
@@ -615,7 +606,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         return false;
     };
 
-    const bool ok = schema_valid && !panels.empty() && runtime_errors.empty() && nan_values.empty() &&
+    const bool ok = schema_valid && !panels.empty() && panels_ready && runtime_errors.empty() && nan_values.empty() &&
                     clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
                     !has_non_eval(empty_sources) && frame_budget_ok && replay_links_ok && lint.empty();
 
@@ -956,6 +947,12 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
             in.history = &history;
         }
     }
+    CursorState cursor = in.cursor();
+    if (const auto step = args.find("cursor_step"); step != args.end()) {
+        cursor.live = step->is_null();
+        cursor.step = cursor.live ? cursor.latest : step->get<std::int64_t>();
+    }
+    in.requested_cursor = &cursor;
     auto* run = run_control.load();
     in.run_attached = in.history && run && run->state().attached;
     const std::uint64_t revision = catalog->revision();
@@ -975,7 +972,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     // The cursor goes into the version, so that a move of a held cursor
     // gives new data; for a scene panel, so do its programs and their
     // newest resources; for a ui panel, so do its UI piece, states and step.
-    const ChainContext chain = chain_context();
+    const ChainContext chain{in.values, in.history, cursor.step, cursor.live};
     std::uint64_t generation = panel_generation(s, id, sources, &chain);
     const blueprint::Panel* panel = s.find_panel(id);
     json programs;
@@ -989,7 +986,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     std::string digest;
     if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
-        cursor_info = viewer_cursor_info(in.history);
+        cursor_info = viewer_cursor_info(in);
         generation ^= std::hash<std::string>{}(digest + "\n" + cursor_info.dump());
     } else if (panel->primitive == blueprint::Primitive::ui) {
         is_ui = true;
@@ -1019,11 +1016,11 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
         }
         ui_step = nullptr;
         if (in.history) {
-            const CursorState cur = in.history->cursor();
+            const CursorState cur = in.cursor();
             if (!in.history->kept_steps().empty() || cur.latest > 0 || cur.step > 0)
                 ui_step = cur.live ? cur.latest : cur.step;
         }
-        cursor_info = viewer_cursor_info(in.history);
+        cursor_info = viewer_cursor_info(in);
         std::string ui_hash_input =
             digest + "\n" + ui_states.dump() + "\n" + ui_step.dump() + "\n" + cursor_info.dump();
         if (!programs_digest.empty()) ui_hash_input += "\n" + programs_digest;

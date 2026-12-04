@@ -600,7 +600,7 @@ int l_sources_series(lua_State* state) {
     if (self->active_input->source_read) self->active_input->source_read(slot_name);
     const auto it = self->active_input->series.find(slot_name);
     if (it == self->active_input->series.end()) {
-        self->record_missing_source("sources.series(" + slot_name + ")");
+        self->record_missing_source(slot_name, "sources.series(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -649,7 +649,7 @@ int l_sources_series_bounds(lua_State* state) {
     self->active_backend->area_link_read(UiLinkReadKind::source, slot);
     const auto it = self->active_input->series.find(slot);
     if (it == self->active_input->series.end()) {
-        self->record_missing_source("sources.series_bounds(" + slot + ")");
+        self->record_missing_source(slot, "sources.series_bounds(" + slot + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -685,7 +685,7 @@ int l_sources_series_nearest(lua_State* state) {
     self->active_backend->area_link_read(UiLinkReadKind::source, slot);
     const auto it = self->active_input->series.find(slot);
     if (it == self->active_input->series.end()) {
-        self->record_missing_source("sources.series_nearest(" + slot + ")");
+        self->record_missing_source(slot, "sources.series_nearest(" + slot + ")");
         lua_pushnil(state); lua_pushnil(state);
         return 2;
     }
@@ -766,7 +766,7 @@ int l_sources_tensor(lua_State* state) {
         }
     }
     if (!entry_ptr) {
-        self->record_missing_source("sources.tensor(" + slot_name + ")");
+        self->record_missing_source(slot_name, "sources.tensor(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -849,7 +849,7 @@ int l_sources_table(lua_State* state) {
     if (self->active_input->source_read) self->active_input->source_read(slot_name);
     const auto it = self->active_input->tables.find(slot_name);
     if (it == self->active_input->tables.end()) {
-        self->record_missing_source("sources.table(" + slot_name + ")");
+        self->record_missing_source(slot_name, "sources.table(" + slot_name + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -921,7 +921,7 @@ int l_sources_resource(lua_State* state) {
     if (self->active_input->source_read) self->active_input->source_read(res_name);
     const auto it = self->active_input->resources.find(res_name);
     if (it == self->active_input->resources.end()) {
-        self->record_missing_source("sources.resource(" + res_name + ")");
+        self->record_missing_source(res_name, "sources.resource(" + res_name + ")");
         lua_pushnil(state);
         return 1;
     }
@@ -3746,8 +3746,14 @@ void append_unique_bounded(std::vector<std::string>& dst, std::string value) {
 
 }  // namespace
 
-void UiVm::Impl::record_missing_source(std::string label) {
-    append_unique_bounded(missing_sources, std::move(label));
+void UiVm::Impl::record_missing_source(std::string slot, std::string label) {
+    for (const auto& source : active_input->bound_sources) {
+        if (source.slot == slot && source.on_demand && source.state != caliper::SourceState::ready) {
+            record_empty_source(std::move(slot));
+            return;
+        }
+    }
+    append_unique_bounded(missing_sources, label.empty() ? std::move(slot) : std::move(label));
 }
 
 void UiVm::Impl::record_empty_source(std::string label) {

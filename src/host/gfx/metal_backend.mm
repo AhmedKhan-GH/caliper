@@ -240,6 +240,14 @@ public:
 
     bool reap_ = false;   // the destructor gives the objects to the reaper instead of a wait
 
+    bool uploads_pending() const override {
+        const auto pending = [](id<MTLCommandBuffer> write) {
+            return write != nil && write.status < MTLCommandBufferStatusCompleted;
+        };
+        return std::any_of(buffer_writes_.begin(), buffer_writes_.end(), pending) ||
+               std::any_of(texture_writes_.begin(), texture_writes_.end(), pending);
+    }
+
     // A live buffer's Metal object (metal_buffer in metal_backend.h).
     id<MTLBuffer> buffer_object(Buffer b) const {
         return alive(b) && handle_slot(b.id) < buffers_.size() ? buffers_[handle_slot(b.id)] : nil;

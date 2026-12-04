@@ -24,6 +24,11 @@
 
 namespace caliper_builder {
 
+CursorState ViewerInputs::cursor() const {
+    if (requested_cursor) return *requested_cursor;
+    return history ? history->cursor() : CursorState{};
+}
+
 namespace {
 
 using nlohmann::json;
@@ -87,7 +92,7 @@ json read_reference(const blueprint::Reference& r, const ViewerInputs& in,
         }
     }
     if (r.kind == blueprint::Reference::Kind::state && r.target == blueprint::kCursorState && in.history) {
-        const CursorState cur = in.history->cursor();
+        const CursorState cur = in.cursor();
         const std::string f = r.field.value_or("step");
         if (f == "first") return cur.first;
         if (f == "latest") return cur.latest;
@@ -222,7 +227,7 @@ json viewer_programs(const blueprint::Blueprint& blueprint, const std::string& p
     // is live, else the cursor's, as the app's scene panels draw them.
     std::int64_t step = std::numeric_limits<std::int64_t>::max();
     if (in.history) {
-        const CursorState cur = in.history->cursor();
+        const CursorState cur = in.cursor();
         if (!cur.live) step = cur.step;
     }
     const blueprint::Panel* panel = blueprint.find_panel(panel_id);
@@ -485,7 +490,7 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
     json resources = json::object();
     if (in.history) {
         std::int64_t step = std::numeric_limits<std::int64_t>::max();
-        const CursorState cur = in.history->cursor();
+        const CursorState cur = in.cursor();
         if (!cur.live) step = cur.step;
         std::uint64_t resource_bytes = 0;
         for (const KeptResource& kr : in.history->kept_resources()) {
@@ -561,7 +566,7 @@ json control_data_result(const blueprint::Blueprint& blueprint, const blueprint:
         d["text"] = t->kind == T::run_pause ? (st.state == "paused" ? "Resume" : "Pause") : c.title.value_or(t->name);
     } else if (t && t->kind == T::cursor) {
         if (in.history) {
-            const CursorState cur = in.history->cursor();
+            const CursorState cur = in.cursor();
             d["value"] = {{"step", cur.step}, {"first", cur.first}, {"latest", cur.latest}, {"live", cur.live}};
         }
     } else {

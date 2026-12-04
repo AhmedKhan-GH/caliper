@@ -194,6 +194,7 @@ export interface PreparedPanel {
   bounds: string[];
   sourceGate?: PanelDataResult['source_gate'];
   hasCompleteFrame?: boolean;
+  shownStep?: number | null;
 }
 
 /** The catalog id at the root of a source's chain of `from`, "sql" for a query, or the id itself. */
@@ -293,6 +294,7 @@ export function preparePanel(blueprint: Blueprint, panel: BlueprintPanel, result
       return p;
     }
     p.hasCompleteFrame = !result.error && !result.state;
+    p.shownStep = p.sourceGate?.step;
   }
   if (result.error) {
     p.state = stateForError(result.error.code, result.error.where ? sourceOrigin(blueprint, result.error.where) : result.error.code);

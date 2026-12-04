@@ -82,8 +82,8 @@ public:
     // Frame thread, once per frame: whether the app is attached and the
     // stream link it shows ("" for none, or for a session that is not a
     // stream). Returns the link of a managed run that the app should attach
-    // to now, or "".
-    std::string frame(bool attached, const std::string& attached_link);
+    // to now, or "". The optional flag tells the catalog that a run will attach.
+    std::string frame(bool attached, const std::string& attached_link, bool* awaiting_attachment = nullptr);
     std::string run_for_stream(const std::string& link) const;
     // The app's own run control, which acts on the attached script (null to
     // take it back). Frame thread.

@@ -155,19 +155,6 @@ class UiMount {
 }
 
 /** Snaps `target` to the nearest kept step in a sorted list (older step on a tie, matching StepHistory). */
-function nearestKeptStep(steps: number[], target: number): number {
-  let best = steps[0];
-  let bestDist = Math.abs(steps[0] - target);
-  for (let i = 1; i < steps.length; i++) {
-    const d = Math.abs(steps[i] - target);
-    if (d < bestDist || (d === bestDist && steps[i] < best)) {
-      best = steps[i];
-      bestDist = d;
-    }
-  }
-  return best;
-}
-
 export class UiPieceViews {
   private readonly mounts = new Map<string, UiMount>();
   private loader: Promise<Loader> | null = null;
@@ -405,8 +392,6 @@ export class UiPieceViews {
         step = latest;
       } else if (live) {
         step = typeof base?.step === 'number' && Number.isFinite(base.step) ? base.step : this.localCursor.step;
-      } else if (steps.length > 0) {
-        step = nearestKeptStep(steps, this.localCursor.step);
       } else {
         step = this.localCursor.step;
       }

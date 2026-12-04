@@ -625,6 +625,7 @@ public:
                 pending_history_run_.clear();
             }
             frame_runner();
+            providers_.frame(*session_, live_, program_host_);
             // GPU programs (design/gpu-programs.md, Attachment): the attached
             // script's programs follow the open blueprint's, and its PROGRAM_STATE
             // becomes program.status and the program events.
@@ -840,11 +841,6 @@ public:
                                  caliper_host::house_blueprint_look());
             }
 #endif
-
-            // The session's catalog providers: registered once the session is
-            // open, and the live views handed over after the live poll and
-            // the page's draw, on every page, so that a detach is seen.
-            providers_.frame(*session_, live_);
 
             // Sampled after every window of the frame: next frame's Esc test
             // needs to know a popup was open before NewFrame() closed it.
@@ -2384,7 +2380,7 @@ private:
                 runner_session_ = s;
             }
         }
-        const std::string next = runner_->frame(live_.attached(), live_.attached() ? live_url_ : std::string());
+        const std::string next = providers_.next_run(*runner_, live_, live_url_);
         if (next.empty()) return;
         // The blueprint page stays: its panels draw the runs. When a blueprint
         // open is already in flight (such as launching a built-in demo), keep

@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -149,6 +150,7 @@ public:
     void poll(ProgramLink& link);
     // One record for each wanted program, in their order. Any thread.
     std::vector<ProgramRecord> records() const;
+    std::set<std::string> stopped_programs() const;
     // The changes since the last call, oldest first. Frame thread.
     std::vector<ProgramChange> take_changes();
 
@@ -490,6 +492,14 @@ inline std::vector<ProgramRecord> ProgramSync::records() const {
     return out;
 }
 
+inline std::set<std::string> ProgramSync::stopped_programs() const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::set<std::string> ids;
+    for (const Entry& e : entries_)
+        if (e.rec.state == "stopped" || e.rec.state == "refused") ids.insert(e.rec.want.id);
+    return ids;
+}
+
 inline std::vector<ProgramChange> ProgramSync::take_changes() {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<ProgramChange> out;
@@ -616,6 +626,8 @@ public:
     // published resource of the program's piece declares.
     std::uint64_t resources_received() const { return resources_received_; }
     std::uint64_t resources_refused() const { return resources_refused_; }
+
+    std::set<std::string> stopped_programs() const { return sync_.stopped_programs(); }
 
     std::vector<caliper_builder::ProgramStatus> status() const override {
         std::vector<caliper_builder::ProgramStatus> out;

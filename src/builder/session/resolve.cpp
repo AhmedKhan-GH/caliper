@@ -50,6 +50,16 @@ struct Chain {
 
 bool is_served(RootKind k) { return k == RootKind::served_tensor || k == RootKind::served_table; }
 
+// Returns true if catalog is not a live:program.* view or names a declared producer
+// program in blueprint (or an operator program).
+bool waiting_is_declared_program(const blueprint::Blueprint& blueprint, std::string_view catalog) {
+    constexpr std::string_view kProgramPrefix = "live:program.";
+    if (catalog.rfind(kProgramPrefix, 0) != 0) return true;
+    if (catalog.rfind("live:program.operator.", 0) == 0) return true;
+    const auto* program = blueprint.find_program(catalog.substr(kProgramPrefix.size()));
+    return program && !program->panel;
+}
+
 // Follows the chain of `from` from source `id` to its root and classifies the
 // root. A served root (live, feed, metric) needs a registered data source.
 Chain chain_of(const blueprint::Blueprint& blueprint, const std::string& id, const DataSources* sources) {
@@ -154,6 +164,8 @@ bool is_operator(blueprint::TransformOp op) { return op == blueprint::TransformO
 // Whether a chain reads kept steps: a window, or a source that keeps steps,
 // whose value at a held cursor comes from the history.
 bool reads_kept_steps(const blueprint::Blueprint& s, const Chain& chain) {
+    // The run also retains raw live views when a source keeps no transformed steps.
+    if (chain.kind == RootKind::served_tensor) return true;
     for (const blueprint::Source* p : chain.path) {
         if (history_depth(s, *p) > 0) return true;
         for (const blueprint::Transform& t : p->transforms)
@@ -348,19 +360,24 @@ public:
             const Binding parts = split_binding(data.binding);
             data.source = parts.source;
             data.column = parts.column;
+            const Chain c = chain_of(data.source);
             bool slot_served = false;
             Error err = fill(*panel, data, &slot_served);
+            if (err && slot_served) data.generation = sources_->generation(c.catalog);
+            const bool absent = err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting;
+            const bool on_demand = optional_unavailable && !c.error && caliper::is_on_demand_catalog(c.catalog) &&
+                                   (!err || absent);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
-                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable,
+                data.snapshot_step, on_demand});
             if (err) {
-                if (err.code == caliper_codes::kResolveUnavailable || err.code == caliper_codes::kResolveWaiting) {
+                if (absent) {
                     if (!optional_unavailable && !out.error) out.error = err;
-                    const Chain c = chain_of(data.source);
                     if (!c.path.empty()) history = history || reads_kept_steps(blueprint_, c);
                     if (slot_served) {
                         served = true;
-                        generation = mix_generation(generation, sources_ ? sources_->generation(c.catalog) : data.generation);
+                        generation = mix_generation(generation, data.generation);
                     }
                     continue;
                 }
@@ -369,7 +386,7 @@ public:
                 if (sources_) out.generation = panel_generation(blueprint_, panel_id, *sources_, ctx);
                 return out;
             }
-            history = history || reads_kept_steps(blueprint_, chain_of(data.source));
+            history = history || reads_kept_steps(blueprint_, c);
             if (slot_served) {
                 served = true;
                 generation = mix_generation(generation, data.generation);
@@ -684,6 +701,8 @@ private:
         ServedData data = source->read(chain.catalog, request);
         if (data.error) {
             Error err = data.error;
+            if (err.code == caliper_codes::kResolveWaiting && !waiting_is_declared_program(blueprint_, chain.catalog))
+                err.code = caliper_codes::kResolveUnavailable;
             if (err.where.empty()) err.where = root.id;
             return err;
         }
@@ -740,6 +759,14 @@ private:
             if (Error err = literal_step(w, &literal)) return err;
             if (Error err = apply_window(literal, *w.source, chain_, &v.tensor, &v.steps)) {
                 if (err.where.empty()) err.where = step_where(w);
+                if (err.code == caliper_codes::kResolveUnavailable && chain.kind == RootKind::served_tensor &&
+                    chain_.history && sources_ && waiting_is_declared_program(blueprint_, chain.catalog)) {
+                    if (std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind)) {
+                        const ServedData probe = source->read(chain.catalog, {});
+                        if (probe.error && probe.error.code == caliper_codes::kResolveWaiting)
+                            return Error(caliper_codes::kResolveWaiting, err.message, err.where);
+                    }
+                }
                 return err;
             }
             if (v.steps.valid() && v.steps.numel() > 0)
@@ -752,10 +779,13 @@ private:
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
             std::optional<std::pair<std::int64_t, TensorData>> kept;
             if (keeper) kept = chain_.history->at(keeper->id, chain_.cursor_step);
+            std::size_t first_transform = 0;
+            if (kept) first_transform = history_point(blueprint_, *keeper);
+            else kept = chain_.history->at(chain.catalog, chain_.cursor_step);
             if (kept) {
                 v.tensor = std::move(kept->second);
                 v.step = kept->first;
-                if (Error err = run_steps(steps, history_point(blueprint_, *keeper), v)) return err;
+                if (Error err = run_steps(steps, first_transform, v)) return err;
                 g = served_generation(chain);
             } else {
                 if (Error err = live_value(chain, steps, &v, &g)) return err;
@@ -764,6 +794,9 @@ private:
         } else {
             if (Error err = live_value(chain, steps, &v, &g)) return err;
         }
+        if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
+            return Error(caliper_codes::kResolveUnavailable,
+                         "No publication at or before the cursor for " + chain.catalog + ".", bound);
         values_[bound] = {v, g};
         *generation = g;
         *out = std::move(v);
@@ -1124,39 +1157,7 @@ PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id
                         const ResolveLimits& limits, DataSources* sources, const ChainContext* chain) {
     try {
         PanelResolver r(s, store, limits, sources, chain);
-        PanelData latest = r.run(panel_id);
-        if (latest.error || !chain || !chain->history || !chain->cursor_live ||
-            caliper::source_gate(latest.sources).complete()) return latest;
-        auto oldest_ready_step = [](const PanelData& data) -> std::optional<std::int64_t> {
-            std::optional<std::int64_t> step;
-            for (const auto& source : data.sources) {
-                if (source.state != caliper::SourceState::ready) return std::nullopt;
-                if (source.step) step = step ? std::min(*step, *source.step) : source.step;
-            }
-            return step;
-        };
-        auto step = oldest_ready_step(latest);
-        // Each mismatch moves strictly backward to an available stamp. A shared
-        // step cannot lie between that stamp and the previous candidate.
-        ChainContext at_step = *chain;
-        at_step.cursor_live = false;
-        while (step) {
-            at_step.cursor_step = *step;
-            PanelData aligned = PanelResolver(s, store, limits, sources, &at_step).run(panel_id);
-            if (aligned.error) break;
-            if (caliper::source_gate(aligned.sources).complete()) {
-                aligned.generation = latest.generation;
-                auto live_cursor = [](SlotData& slot) { slot.step.reset(); slot.live_only = false; };
-                for (auto& slot : aligned.slots) live_cursor(slot);
-                for (auto& entity : aligned.entities)
-                    for (auto& slot : entity.slots) live_cursor(slot);
-                return aligned;
-            }
-            const auto older = oldest_ready_step(aligned);
-            if (!older || *older >= *step) break;
-            step = older;
-        }
-        return latest;
+        return r.run(panel_id);
     } catch (const std::exception& e) {
         PanelData out;
         out.panel = std::string(panel_id);

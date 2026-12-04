@@ -471,6 +471,8 @@ public:
     // Ordered before the next submit, after the submits already made (queue order).
     bool  write_buffer(Buffer b, uint64_t offset, const void* data, uint64_t size);
     bool  write_texture(Texture t, const void* data, uint32_t row_pitch);
+    // False when all buffer and texture writes have completed. Other backends use the queue fence.
+    virtual bool uploads_pending() const { return true; }
     // With kCapPersistentMap: a host_visible buffer's memory, or an import's when the CPU can read
     // it (an MTLBuffer in shared storage, host memory the backend copied); else nullptr. The
     // layer never writes imported memory, and neither may a caller through this pointer.

@@ -781,12 +781,14 @@ return {
     REQUIRE(out.has_value());
     REQUIRE_MESSAGE(out->error.ok(), out->error.code << ": " << out->error.message);
 
-    // Unplaced scene panel was resolved by update_only and rendered bright viridis(1.0) yellow points!
-    const auto yellow = img.count([](uint32_t rgb) {
-        const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
-        return r > 200 && g > 190 && b < 80;
-    });
-    if (gated) {
+    auto count_yellow = [](const Image& image) {
+        return image.count([](uint32_t rgb) {
+            const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);
+            return r > 200 && g > 190 && b < 80;
+        });
+    };
+    const auto yellow = count_yellow(img);
+    if (gated && !unequal) {
         CHECK(yellow.n == 0);
         CHECK(out->loading);
         CHECK(out->source_gate.total == 2);
@@ -812,6 +814,21 @@ return {
         }
         CHECK_FALSE(rt->ui_panel_output("main")->loading);
         CHECK(rt->ui_panel_output("main")->shown_step == 2);
+        CHECK(read_state_num(values, "committed") == 1);
+        CHECK(history.cursor().speed == 2);
+    } else if (gated && unequal) {
+        // Sources at different steps (pts@2, vals@1) are complete at their own cadences.
+        Image ready_img = img;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (rt->ui_panel_output("main")->loading) {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            ready_img = render_runtime_frame(c, *rt, 400, 400);
+        }
+        const auto ready_out = rt->ui_panel_output("main");
+        REQUIRE(ready_out.has_value());
+        CHECK_FALSE(ready_out->loading);
+        CHECK(count_yellow(ready_img).n > 150);
+        CHECK(ready_out->shown_step == 2);
         CHECK(read_state_num(values, "committed") == 1);
         CHECK(history.cursor().speed == 2);
     } else {

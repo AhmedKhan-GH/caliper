@@ -267,9 +267,7 @@ void decode_cursor_object(const nlohmann::json& obj, caliper_ui::UiCursorInfo* c
         cur->playing = false;
         cur->step = cur->latest;
     } else if (obj.contains("step")) {
-        cur->step = snap_cursor_step(cur->steps, int64_field(obj, "step", cur->step));
-    } else if (!cur->steps.empty()) {
-        cur->step = snap_cursor_step(cur->steps, cur->step);
+        cur->step = int64_field(obj, "step", cur->step);
     }
 }
 
@@ -482,6 +480,7 @@ bool WebUiPieceController::feed_data(const char* data_json) {
                            state == "pending" ? caliper::SourceState::pending : caliper::SourceState::unavailable;
             if (value.contains("step") && value["step"].is_number_integer())
                 source.step = value["step"].get<std::int64_t>();
+            source.on_demand = bool_field(value, "on_demand", false);
             bound_sources_.push_back(std::move(source));
         }
     }
@@ -572,7 +571,9 @@ bool WebUiPieceController::feed_data(const char* data_json) {
             auto storage = std::make_shared<std::vector<std::uint8_t>>(decode_base64(text->get_ref<const std::string&>()));
             if (storage->size() != bytes) continue;
             source.source_id = string_field(value, "source", slot);
-            source.step = step_.value_or(0);
+            const auto binding = std::find_if(bound_sources_.begin(), bound_sources_.end(),
+                [&slot_name = slot](const auto& bound) { return bound.slot == slot_name; });
+            source.step = binding == bound_sources_.end() ? int64_field(value, "step", 0) : binding->step.value_or(0);
             source.serial = ++source_serial_;
             source.data = storage->data();
             source.byte_len = storage->size();
@@ -686,7 +687,6 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.dt = (dt > 0.0f && std::isfinite(dt)) ? dt : (1.0f / 60.0f);
     input.frame = host_.frames_drawn();
     input.step = step_;
-    if (const auto gate = caliper::source_gate(bound_sources_); gate.step) input.step = gate.step;
     input.viewer_only = true;
     input.states = states_.is_object() ? states_ : nlohmann::json::object();
     input.params = params_;
@@ -695,6 +695,23 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.raw_sources = raw_sources_;
     input.tables = tables_;
     input.resources = resources_;
+    if (!cursor_.live) {
+        input.step = cursor_.step;
+        for (auto& source : input.bound_sources) {
+            if (!source.step || *source.step <= cursor_.step) continue;
+            input.series.erase(source.slot);
+            input.tensors.erase(source.slot);
+            input.raw_sources.erase(source.slot);
+            input.tables.erase(source.slot);
+            input.resources.erase(source.slot);
+            source.state = caliper::SourceState::pending;
+            source.step.reset();
+        }
+        for (auto it = input.resources.begin(); it != input.resources.end();) {
+            if (it->second.step > cursor_.step) it = input.resources.erase(it);
+            else ++it;
+        }
+    }
     input.selections = selections_.is_object() ? selections_ : nlohmann::json::object();
     scene_host_.merge_key_masks(&key_spaces_);
     input.key_spaces = key_spaces_;

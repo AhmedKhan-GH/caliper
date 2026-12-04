@@ -33,10 +33,10 @@ json read(const blueprint::Reference& ref, const ChainContext& ctx) {
     if (ref.kind == blueprint::Reference::Kind::state && ref.target == blueprint::kCursorState && ctx.history) {
         const CursorState c = ctx.history->cursor();
         const std::string field = ref.field.value_or("step");
-        if (field == "step") return c.step;
+        if (field == "step") return ctx.cursor_step;
         if (field == "first") return c.first;
         if (field == "latest") return c.latest;
-        if (field == "live") return c.live;
+        if (field == "live") return ctx.cursor_live;
         if (field == "playing") return c.playing;
         if (field == "speed") return c.speed;
         return ref.fallback;

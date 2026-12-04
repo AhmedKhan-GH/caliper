@@ -100,7 +100,7 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
             return *gfx != nullptr;
         });
     });
-    auto frame = [&] {
+    auto frame = [&](bool allow_mixed = false) {
         Image image{960, 600, {}};
         std::string why;
         REQUIRE_MESSAGE(c->render_step(1.0f / 60, nullptr,
@@ -112,15 +112,15 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
         const auto old_pixels = image.count(near(0xffbe9628u)).n;
         const auto new_pixels = image.count(near(0xff2864dcu)).n;
         // The saved complete frames contain 392,048 pixels of one source color and none of the other.
-        CHECK((old_pixels == 0 || new_pixels == 0));
+        if (!allow_mixed) CHECK((old_pixels == 0 || new_pixels == 0));
         return image;
     };
-    auto complete_frame = [&] {
+    auto complete_frame = [&](bool allow_mixed = false) {
         // The project test policy permits a ten-second hang guard for a missing upload acknowledgment.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         Image image;
         do {
-            image = frame();
+            image = frame(allow_mixed);
             REQUIRE(std::chrono::steady_clock::now() < deadline);
         } while (runtime->ui_panel_output("main")->loading);
         return image;
@@ -136,18 +136,30 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     const auto first_step = source.value;
     // Each complete reference contains the fixture's source color; the PNG comparison checks its full extent.
     CHECK(before.count(near(0xffbe9628u)).n > 0);
-    source.value.slots[0] = color_source("left", 2, true);
-    source.value.sources[0].step = 2;
+    source.value.slots = {color_source("left", 2, true)};
+    source.value.sources = {{"left", "left", caliper::SourceState::ready, 2},
+                            {"right", "right", caliper::SourceState::pending, {}}};
     ++source.rev;
     const auto held = frame();
     CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
     CHECK(held.px == before.px);
     check_reference(dir / "live_held.png", held, update);
+    // Own cadence: left@2 and right@1 complete without waiting for right@2.
+    source.value.slots = {color_source("left", 2, true), color_source("right", 1, false)};
+    source.value.sources = {{"left", "left", caliper::SourceState::ready, 2},
+                            {"right", "right", caliper::SourceState::ready, 1}};
+    ++source.rev;
+    const Image own_cadence = complete_frame(true);
+    CHECK(own_cadence.count(near(0xff2864dcu)).n > 0);
+    CHECK(own_cadence.count(near(0xffbe9628u)).n > 0);
+    CHECK(runtime->ui_panel_output("main")->shown_step == 2);
     source.value.slots[1] = color_source("right", 2, true);
     source.value.sources[1].step = 2;
     ++source.rev;
-    const Image swapped = complete_frame();
+    // While right@2 uploads, the held previous frame is the mixed own_cadence frame.
+    const Image swapped = complete_frame(true);
     CHECK(swapped.count(near(0xff2864dcu)).n > 0);
+    CHECK(swapped.count(near(0xffbe9628u)).n == 0);
     CHECK(runtime->ui_panel_output("main")->shown_step == 2);
     check_reference(dir / "live_swap.png", swapped, update);
     std::vector<caliper_builder::PanelData> retained{first_step, source.value};

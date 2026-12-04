@@ -68,24 +68,33 @@ TEST_CASE("a demo update preserves the local piece version and the hash pin of a
     auto& s = *local.session;
     run(s, "instrument.copy", {{"from", "grand_tour"}, {"id", "tour_copy"}});
     run(s, "instrument.open", {{"id", "tour_copy"}});
-    json pin{{"name", "mnist_class_axes"}, {"version", 1}, {"from", "workspace"}};
+    const auto original = s.open_blueprint();
+    REQUIRE(original);
+    const auto* axes = original->blueprint.find_program("class_axes_ui");
+    REQUIRE(axes);
+    REQUIRE(axes->piece);
+    const auto base_version = axes->piece->version;
+    json pin{{"name", "mnist_class_axes"}, {"version", base_version}, {"from", "workspace"}};
     auto piece = run(s, "piece.show", pin).at("piece");
     piece.erase("hash");
     piece.erase("version");
     piece["description"] = "Local version";
-    const auto local_hash = run(s, "piece.update", {{"piece", piece}, {"base_version", 1}}).at("hash").get<std::string>();
+    const auto update = run(s, "piece.update", {{"piece", piece}, {"base_version", base_version}});
+    const auto local_hash = update.at("hash").get<std::string>();
+    const auto new_version = update.at("version").get<int>();
     run(s, "instrument.save", {{"id", "tour_copy"}, {"overwrite", true}});
 
     auto incoming = caliper_builder::Session::open(bundle.string());
     REQUIRE(incoming.session);
     piece["description"] = "Bundled version";
     REQUIRE(run(*incoming.session, "piece.update", {{"piece", piece}}).at("hash").get<std::string>() != local_hash);
-    std::ofstream(bundle / "pieces/mnist_class_axes/2/NOTICE.txt") << "Bundled addition\n";
+    const std::string piece_dir = "pieces/mnist_class_axes/" + std::to_string(new_version);
+    std::ofstream(bundle / piece_dir / "NOTICE.txt") << "Bundled addition\n";
     std::vector<std::string> skipped;
     REQUIRE_MESSAGE(materialize_demo_workspace(demo, demos, &ws, &error,
                     [&](const std::string& path) { skipped.push_back(path); }), error);
-    CHECK(skipped == std::vector<std::string>{"pieces/mnist_class_axes/2"});
-    CHECK_FALSE(fs::exists(fs::path(ws) / "pieces/mnist_class_axes/2/NOTICE.txt"));
+    CHECK(skipped == std::vector<std::string>{piece_dir});
+    CHECK_FALSE(fs::exists(fs::path(ws) / piece_dir / "NOTICE.txt"));
     run(s, "instrument.open", {{"id", "tour_copy"}});
     const auto open = s.open_blueprint();
     REQUIRE(open);
@@ -93,8 +102,8 @@ TEST_CASE("a demo update preserves the local piece version and the hash pin of a
     REQUIRE(program);
     REQUIRE(program->piece);
     CHECK(program->piece->hash == local_hash);
-    CHECK(program->piece->version == 2);
-    pin["version"] = 2;
+    CHECK(program->piece->version == new_version);
+    pin["version"] = new_version;
     CHECK(run(s, "piece.show", pin).at("piece").at("hash").get<std::string>() == local_hash);
 }
 
