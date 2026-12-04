@@ -390,8 +390,11 @@ def drive(args) -> dict:
         CALIPER_MNIST_DATA_DIR: str(data_dir),
         CALIPER_TEST_APPROVALS: str(approvals),
         CALIPER_TEST_BLUEPRINT_UI: (
-            f"patience 120;wait-file {work / 'switch'};key escape;page landing;setup dismiss;"
-            f"click demo:mnist;click demo-launch:mnist;page blueprint;cards 1;touch {work / 'switched'}"
+            f"setup dismiss; patience 120; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
+            f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
+            f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
+            f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
+            f"click demo:mnist; click demo-launch:mnist; page blueprint; cards 1; touch {work / 'switched'}"
         ),
     })
 
@@ -596,6 +599,22 @@ def drive(args) -> dict:
             raise Fail(f"captured frame looks blank or undersized: {w}x{h}, ctype={ctype}, distinct={distinct}")
         shot_path = capture_dir / "grand_tour_acceptance.png"
         shot_path.write_bytes(png_bytes)
+
+        # A cold tab must display both probe panels and evaluate its scan at the paused step.
+        s.call("cursor_set", {"live": True})
+        paused_step = s.run_step(run_id)
+        (work / "switch-tab").touch()
+        s.until("Digit Occlusion tab selected", (work / "tab-open").exists)
+        # The 6-by-6 cover has 23 positions on each axis of the 28-by-28 MNIST image.
+        s.until("Digit Occlusion scan at the paused step", lambda:
+                s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == 23 * 23)
+        for panel in ("probe_stage", "probe_scores"):
+            check_ui_panel_ready(s, panel)
+        (work / "scan-complete").touch()
+        s.until("visible probe slider responds to a click", lambda:
+                s.call("state_get", {"ids": ["probe_digit"]})["states"][0]["value"] > 0)
+        if s.runs()[run_id]["state"] != "paused" or s.run_step(run_id) != paused_step:
+            raise Fail("the run advanced during the paused instrument switch")
 
         if s.runs().get(run_id, {}).get("state") in ("running", "paused"):
             s.call("run_stop", {"run": run_id})

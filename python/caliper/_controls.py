@@ -400,10 +400,15 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             except Exception:
                 _log.debug("a wait hook failed", exc_info=True)
         self._publish(after_data=True)
+        from . import _programs
+
+        subscriptions = set()
         absent_since = None
         try:
             while True:
                 self._service()
+                if _programs.ACTIVE and self.state == RUN_PAUSED:
+                    subscriptions = _programs.service_paused(self.n, subscriptions)
                 with self.lock:
                     if self.state != RUN_PAUSED:
                         return

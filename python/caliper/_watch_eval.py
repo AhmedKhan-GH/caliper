@@ -274,28 +274,13 @@ class WatchEvalService:
             self._has_pending = True
         return "queued", None
 
-    def _ring_subs(self, ring, names: tuple[str, ...]) -> set:
-        if not names:
-            return set()
-        rid = id(ring)
-        found = set()
-        with ring.lock:
-            for name in names:
-                v = ring.views.get(name)
-                if v is None or not v.groups:
-                    continue
-                for gkey, g in v.groups.items():
-                    for sub_key in g.subs:
-                        found.add((rid, name, gkey, sub_key))
-        return found
-
     def on_subscriptions_changed(self, ring) -> None:
         """Schedule an immediate snapshot republish when a viewer subscribes to ``eval.*``."""
         with self._lock:
             if self._closed or not self._last_view_names:
                 return
             names = self._last_view_names
-        current = self._ring_subs(ring, names)
+        current = ring.snapshot_subscriptions(names)
         rid = id(ring)
         notify = False
         with self._lock:
@@ -528,7 +513,7 @@ class WatchEvalService:
         for route in self._pkg._routes:
             ring = getattr(route, "ring", None)
             if ring is not None and hasattr(ring, "immediate_publish"):
-                current_subs.update(self._ring_subs(ring, view_names))
+                current_subs.update(ring.snapshot_subscriptions(view_names))
         with self._lock:
             if not self._closed:
                 self._last_views = list(show_items)

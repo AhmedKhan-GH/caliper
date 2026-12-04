@@ -394,6 +394,14 @@ class NetRing:
                 nd = min(nd, v.offer_t + OFFER_REFRESH_S)
         self.next_due = 0.0 if nd == math.inf else nd
 
+    def snapshot_subscriptions(self, names) -> set:
+        """Identify the subscribers that can receive a snapshot of each named view."""
+        with self.lock:
+            return {(id(self), name, group, subscriber)
+                    for name in names if name in self.views
+                    for group in self.views[name].groups.values()
+                    for subscriber in group.subs}
+
     def changed(self) -> None:
         """A subscription opened or closed (network thread): recheck at once, and tell the
         shared cadence whether this ring has snapshots to take."""

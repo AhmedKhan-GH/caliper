@@ -116,6 +116,8 @@ target = min(max(N_want, 3), N_max)
 
 N moves up by at most a factor of 2 for each update. It moves down by at most a factor of 1.5, and only when it is more than 25 % above the target. N is at least 3, and it is 3 before the first measured pass. The first pass of a program runs 8 steps after its install.
 
+A paused checkpoint runs the programs of the open instrument once at that step. A new instrument can install programs during the pause. A viewer that subscribes to a tensor or pixel output receives the result from the paused step. Training resumes at its usual cadence.
+
 All programs share the pass steps, and one pass runs every due program. A declared `every` asks for a slower cadence and never for a faster one. When `N_want` stays above `N_max` for 3 updates in a row, and the smallest declared `every` is below `N_want` too, programs other than built-in library pieces get a recoverable `program.over_budget` warning and keep running. Built-in library pieces get no hard stop and no `program.over_budget` warning. A real GPU hang still stops every program with `program.timeout`. A loop that already waits for the GPU at each step, for example with `loss.item()`, gets a mark only every 8 steps, before a pass and at the pass.
 
 The draw half of a piece in a viewer follows the same rule. A built-in library piece gets no time-based stop of its draw, and a late frame of it draws late. A workspace or inline piece gets the recoverable warning `program.draw_over_time` first. Only a frame of its draw that is not done after 30 s stops it with `program.draw_timeout`. A late frame that the driver ended stops every piece with `program.draw_timeout`. [Draw Budget and Removal](pieces.md#draw-budget-and-removal) gives the rules of the draw half.

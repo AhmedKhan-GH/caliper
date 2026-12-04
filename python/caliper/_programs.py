@@ -138,6 +138,7 @@ from ._programs_step import (
     at_step,
     inference_blocked,
     inference_pending,
+    service_paused,
 )
 from ._programs_types import (
     PIECE_COUNT_MAX,
