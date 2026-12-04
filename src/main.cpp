@@ -746,7 +746,7 @@ public:
                     if (page_t0 < 0) page_t0 = glfwGetTime();
                     if (!fired && glfwGetTime() - page_t0 >= std::atof(ha)) go_back = fired = true;
                 }
-                if (blueprint_page_->draw(*session_, renderer_->name(), &jobs_tray_, esc_home_pressed()).home || go_back)
+                if (blueprint_page_->draw(*session_, renderer_->name(), &jobs_tray_, esc_home_pressed(), &save_prompt_).home || go_back)
                     pending_blueprint_home_ = true;
             } else if (page_ == AppPage::Instrument) {
                 bool go_back = esc_home_pressed();
@@ -841,6 +841,9 @@ public:
                                  caliper_host::house_blueprint_look());
             }
 #endif
+
+            if (page_ == AppPage::Blueprint && !pending_blueprint_home_)
+                blueprint_page_->finish_tab_input(*session_, save_prompt_);
 
             // Sampled after every window of the frame: next frame's Esc test
             // needs to know a popup was open before NewFrame() closed it.
@@ -1392,7 +1395,6 @@ public:
 private:
     void scan_instruments() {
 #if CALIPER_WITH_BUILDER
-        save_prompt_.instruments.set_catalog(*loader_);
         refresh_external_demos();
 #endif
         caliper_surface::configure(*loader_, *renderer_, landing_, [this] {
@@ -1408,6 +1410,7 @@ private:
             log_scan(dir, loader_->scan(dir));
         for (int i = 0; i < loader_->count(); ++i)
             if (!demo_for_instrument(loader_->at(i)).empty()) loader_->at(i).manifest.tag = "Demo";
+        save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
 #endif
     }
 
@@ -1972,6 +1975,9 @@ private:
             const std::string shown = blueprint_entry_;
             const int listed = loader_->rescan_workspace(&active_instrument_);
             if (listed >= 0) {
+#if CALIPER_WITH_BUILDER
+                save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
+#endif
                 if (!selected.empty()) landing_.select(loader_->find(selected));
                 // The blueprint the page shows is ACTIVE and the landing's
                 // selection, so that Home returns to its row: also once it

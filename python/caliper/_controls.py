@@ -400,10 +400,15 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             except Exception:
                 _log.debug("a wait hook failed", exc_info=True)
         self._publish(after_data=True)
+        from . import _programs
+
+        programs = _programs.PausedPrograms(self.n)
         absent_since = None
         try:
             while True:
                 self._service()
+                if _programs.ACTIVE and self.state == RUN_PAUSED:
+                    programs.service(self)
                 with self.lock:
                     if self.state != RUN_PAUSED:
                         return
@@ -430,6 +435,23 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         except BaseException:
             self._release()
             raise
+
+    def can_run_paused(self) -> bool:
+        with self.lock:
+            routes = tuple(self.routes) if self.state == RUN_PAUSED else ()
+        return any(r._controllers() for r in routes)
+
+    def wait_paused_fence(self, fence) -> bool:
+        while fence is not None and not fence.query():
+            if not self.can_run_paused():
+                return False
+            with self.lock:
+                if self.state != RUN_PAUSED or self.queue or self._npending or (
+                    self.eval_service is not None and self.eval_service.pending
+                ) or (self.interpretation_service is not None and self.interpretation_service.pending):
+                    return False
+                self.cond.wait(WAIT_POLL_S)
+        return self.can_run_paused()
 
     def _release(self) -> None:
         with self.lock:

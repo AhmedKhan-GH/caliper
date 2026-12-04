@@ -1444,7 +1444,8 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     dl->AddRectFilled(rect_min, rect_max, ground);
     const char* title = caliper::source_gate_title(gate);
     dl->AddText(font, size, ImVec2(x, y), text, title);
-    const std::string detail = caliper::source_gate_detail(gate);
+    const std::string detail = gate.complete() && gate.total == 0 ? "Waiting for the first frame."
+                                                                  : caliper::source_gate_detail(gate);
     if (!gate.unavailable) {
         const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
         dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),

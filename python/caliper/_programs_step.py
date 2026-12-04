@@ -1,6 +1,9 @@
 """Per-step execution, inference readiness, and storage rebinding for GPU programs."""
 from __future__ import annotations
 
+from contextlib import ExitStack
+from time import perf_counter
+
 from . import _controls
 from ._codes_gen import PROGRAM_OVER_TIME, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
@@ -165,63 +168,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 _mod._torch_adapter().framework_done()
             if interp:
                 prog_t0 = _mod._clock()
-            try:
-                for p in due:
-                    before = p.state
-                    try:
-                        _refresh(p)
-                    except _Waiting:
-                        continue
-                    except _Refused as r:
-                        p.state, p.error, p.warning = "refused", r.error, None
-                        changed.append(p)
-                        continue
-                    if before != p.state:
-                        changed.append(p)
-                    every = 1 if capture else cad.period(p.every_min)
-                    res = state["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
-                    if res.get("ran"):
-                        p.runs += 1                  # a compile again starts a new native count
-                        p.pass_times.append(now)
-                        ran.append(p)
-            except RuntimeError as e:                # a timeout or a lost device
-                r = _mod._refusal(e)
-                changed.extend(_mod._stop_all(r.error["code"], r.error["message"]))
-                ran = []
-            rt = state["rt"]
-            for p in ran:
-                st = rt.status(p.handle)
-                p.last_step = int(step)
-                p.last_pass_ms = st.get("last_pass_ms")
-                p.every = 1 if capture else cad.period(p.every_min)
-                if st.get("state") == "stopped":
-                    code = st.get("stop_code") or PROGRAM_OVER_TIME
-                    p.state = "stopped"
-                    p.error = {"code": code, "message": _STOP_TEXT.get(code, code), "line": None,
-                               "column": None}
-                    p.warning = None
-                    changed.append(p)
-                else:
-                    skipped = p.skipped
-                    try:
-                        outs = _mod._outputs(rt, p)
-                    except _Refused as r:            # versions that no viewer's queue takes
-                        p.state, p.error, p.warning = "stopped", r.error, None
-                        rt.remove(p.handle)
-                        p.handle = None
-                        p.bound = {}
-                        _mod._release_unused()
-                        changed.append(p)
-                        continue
-                    if p.state != "running":
-                        p.state = "running"
-                        changed.append(p)
-                    published.append((p, outs))
-                    from . import _publish
-                    if p.skipped == skipped:
-                        p.input_version = _publish._VERSION
-                        p.params_dirty = False
-                        p.act_dirty = False
+            ran, published = _run_programs(due, step, now, capture, changed)
     _mod._publish_pass(published)
     with _mod._LOCK:
         cad = _mod._CAD
@@ -279,6 +226,163 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         _mod._set_active()
         items = [p.item() for p in dict.fromkeys(changed)]
     _mod._notify(items)
+
+
+def _run_programs(due, step, now, immediate, changed):
+    """Run the selected programs under the program lock and collect their output for publication."""
+    from . import _programs as _mod
+
+    ran = []
+    published = []
+    try:
+        for p in due:
+            before = p.state
+            try:
+                _refresh(p)
+            except _Waiting:
+                continue
+            except _Refused as r:
+                p.state, p.error, p.warning = "refused", r.error, None
+                changed.append(p)
+                continue
+            if before != p.state:
+                changed.append(p)
+            every = 1 if immediate else _mod._CAD.period(p.every_min)
+            res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
+            if res.get("ran"):
+                p.runs += 1                  # a compile again starts a new native count
+                p.pass_times.append(now)
+                ran.append(p)
+    except RuntimeError as e:                # a timeout or a lost device
+        r = _mod._refusal(e)
+        changed.extend(_mod._stop_all(r.error["code"], r.error["message"]))
+        ran = []
+    rt = _mod._STATE["rt"]
+    for p in ran:
+        st = rt.status(p.handle)
+        p.last_step = int(step)
+        p.last_pass_ms = st.get("last_pass_ms")
+        p.every = 1 if immediate else _mod._CAD.period(p.every_min)
+        if st.get("state") == "stopped":
+            code = st.get("stop_code") or PROGRAM_OVER_TIME
+            p.state = "stopped"
+            p.error = {"code": code, "message": _STOP_TEXT.get(code, code), "line": None,
+                       "column": None}
+            p.warning = None
+            changed.append(p)
+        else:
+            skipped = p.skipped
+            try:
+                outs = _mod._outputs(rt, p)
+            except _Refused as r:            # versions that no viewer's queue takes
+                p.state, p.error, p.warning = "stopped", r.error, None
+                rt.remove(p.handle)
+                p.handle = None
+                p.bound = {}
+                _mod._release_unused()
+                changed.append(p)
+                continue
+            if p.state != "running":
+                p.state = "running"
+                changed.append(p)
+            published.append((p, outs))
+            from . import _publish
+            if p.skipped == skipped:
+                p.input_version = _publish._VERSION
+                p.params_dirty = False
+                p.act_dirty = False
+    return ran, published
+
+
+class PausedPrograms:
+    """Program runs and deliveries for one entry into the paused checkpoint."""
+
+    def __init__(self, step):
+        self.step = step
+        self.ran = set()
+        self.subscriptions = set()
+        self.delivered = {}
+
+    def service(self, controls):
+        from . import _programs as _mod
+
+        try:
+            self._service(controls)
+        except Exception as e:
+            _mod._warn_once(("paused",), f"caliper: GPU programs failed at paused step {self.step}: {e!r}")
+
+    def _service(self, controls):
+        from . import _programs as _mod, _routes
+
+        _mod._pump()
+        rings = [r.ring for r in _routes if hasattr(r.ring, "immediate_publish")]
+        with _mod._LOCK:
+            if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
+                return
+            live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
+            due = {p for p in live if p not in self.ran and (p.state != "waiting" or _inference_work(p, ()))}
+        self.ran.intersection_update(live)
+        self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
+        if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):
+            return
+
+        views = {f"program.{p.id}": p for p in live if p.kind in ("pixels", "tensor")}
+        current = set()
+        for ring in rings:
+            current.update(ring.snapshot_subscriptions(views))
+        self.subscriptions.intersection_update(current)
+        joined = current - self.subscriptions
+        replay = {views[name] for _, name, _, _ in joined}
+        for p in live:
+            if not controls.can_run_paused():
+                break
+            changed = []
+            with _mod._LOCK:
+                # Reserve the ordered output drain before dispatch. When another thread owns
+                # it, keep the result in the runtime buffer and try again on the next poll.
+                if (_mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS or _mod._PROGS.get(p.id) is not p
+                        or p.state in ("stopped", "refused")):
+                    continue
+                if p in due:
+                    ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
+                    self.ran.update(ran)
+                elif p in self.ran and (p in replay or self._piece_needs_output(p)):
+                    outputs = [(p, _mod._outputs(_mod._STATE["rt"], p))]
+                else:
+                    continue
+                items = [program.item() for program in dict.fromkeys(changed)]
+                if outputs:
+                    _mod._OUTPUT_DRAINING = True
+            if outputs:
+                offered_at = perf_counter()
+                _mod._drain_outputs((self._stage, (p, outputs[0][1], rings)))
+                self.subscriptions.update(sub for sub in joined if views[sub[1]] is p and sub[2].last >= offered_at)
+            _mod._notify(items)
+
+    def _piece_needs_output(self, p):
+        from . import _programs as _mod
+
+        if p.kind != "piece":
+            return False
+        delivered = self.delivered[p]
+        links = [(ctl, ln) for ctl in _mod._controls_ports() for ln in _mod._resource_links(ctl)]
+        delivered.intersection_update(ln for _, ln in links)
+        with _mod._OUTBOX_LOCK:
+            return any(ln not in delivered and id(ln) not in _mod._OUTBOX
+                       and _mod._backlog(ctl, ln) < _mod.RESOURCE_BACKLOG_BYTES for ctl, ln in links)
+
+    def _stage(self, p, outs, rings):
+        from . import _programs as _mod
+
+        if p.kind == "piece":
+            # Unsent resources stay in the program's bounded runtime buffers. Only the
+            # existing resource outbox retains encoded chunks after an offer succeeds.
+            _mod._send_resources(p, outs, self.delivered.setdefault(p, set()))
+        else:
+            with ExitStack() as stack:
+                for ring in rings:
+                    stack.enter_context(ring.immediate_publish(step=self.step))
+                _mod._publish_output(p, outs)
 
 
 def _refresh(p: _Program) -> None:

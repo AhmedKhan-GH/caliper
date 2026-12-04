@@ -10,6 +10,7 @@
 #include "builder/agent_settings.h"
 #include "builder/builder_pane.h"
 #include "builder/panel_renderer.h"
+#include "builder/save_prompt.h"
 #include "builder/blueprint_page_layout.h"
 #include "builder/widget_app.h"
 #include "builder/widget_surface.h"
@@ -231,6 +232,10 @@ struct BlueprintPage::Impl {
     bool dirty = false;
     bool restore_loading = false;
     bool layout_locked = false;
+    std::string clicked_tab, tab_target;
+    std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
+    std::shared_future<cb::CommandResult> tab_navigation;
+    bool group_panel_loading = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
     // it was never saved: what ⌘O Open in browser shows.
@@ -244,8 +249,8 @@ struct BlueprintPage::Impl {
     std::string menu_request;     // a panel right-clicked this frame
     std::string menu_panel;       // the panel whose menu is open
 
-    std::optional<std::future<cb::CommandResult>> request;       // the last instrument.open
-    std::optional<std::future<cb::CommandResult>> request_new_f; // the last blueprint.new, apart, so an open never drops it
+    std::shared_future<cb::CommandResult> request;       // the last instrument.open
+    std::shared_future<cb::CommandResult> request_new_f; // the last blueprint.new, apart, so an open never drops it
     std::string request_error;
     bool new_done = false;         // a blueprint.new succeeded since the last take_new()
 
@@ -754,6 +759,18 @@ struct BlueprintPage::Impl {
     }
 
     void show(const cb::blueprint::Blueprint& blueprint, const std::optional<std::string>& open_id) {
+        if (!open_id || *open_id != instrument_id) group_panel_loading = false;
+        if (open_id && !tab_target.empty() && *open_id == tab_target) {
+            // Instruments can use identical panel IDs for different data and GPU resources.
+            // Drop the old view before a new panel can reuse its last complete frame.
+            runtime->clear_blueprint();
+            if (widget) widget->surface().close();
+            if (builder) builder->set_build_mode(false);
+            focused.clear();
+            command_open = false;
+            tab_target.clear();
+            group_panel_loading = true;
+        }
         runtime->set_blueprint(blueprint);
         has_blueprint = true;
         const auto& a = blueprint.instrument;
@@ -907,8 +924,6 @@ struct BlueprintPage::Impl {
                                        ImGuiWindowFlags_NoScrollWithMouse;
         const bool open = ImGui::Begin("##caliper_blueprint_page", nullptr, flags);
         ImGui::PopStyleVar(3);
-        for (auto it = items.begin(); it != items.end();)
-            it = it->first == "menu:remove" ? std::next(it) : items.erase(it);
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
             const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
             caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
@@ -930,7 +945,7 @@ struct BlueprintPage::Impl {
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
-            ViewLoading loading(recovering);
+            ViewLoading loading(recovering || (group_panel_loading && !building()));
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
@@ -947,20 +962,9 @@ struct BlueprintPage::Impl {
                 focus_and_frame();
             }
             ImGui::EndDisabled();
-            if (recovering) {
-                if (app->worker_busy())
-                    ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
-                if (const auto* gate = loading.gate()) {
-                    ImGui::SetCursorScreenPos(area.Min);
-                    ImGui::BeginChild("##restore_status", area.GetSize(), ImGuiChildFlags_None,
-                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                    caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
-                    ImGui::EndChild();
-                    ImGui::End();
-                    return;
-                }
-                restore_loading = false;
-            }
+            if (recovering && app->worker_busy())
+                ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
+            if (recovering && !loading.gate()) restore_loading = false;
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
                 // during runtime->draw(); flush_ui_state_writes() is an idempotent fallback and
@@ -1021,8 +1025,16 @@ struct BlueprintPage::Impl {
                     }
                 }
             }
-            panel_menu();
-            take_remove();
+            if (const auto* gate = loading.gate()) {
+                ImGui::SetCursorScreenPos(area.Min);
+                ImGui::BeginChild("##view_status", area.GetSize(), ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
+                ImGui::EndChild();
+            } else {
+                panel_menu();
+                take_remove();
+            }
         }
         ImGui::End();
     }
@@ -1070,8 +1082,16 @@ BlueprintPage::~BlueprintPage() = default;
 bool BlueprintPage::built() { return true; }
 
 bool BlueprintPage::take_open(const AppSession& session) {
+    if (session.worker_busy()) return false;
+    if (impl_->tab_navigation.valid()) {
+        if (impl_->tab_navigation.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        // A successful tab open has exactly one journal entry. Home consumes just that entry.
+        if (!impl_->tab_choice && impl_->tab_navigation.get().ok) ++impl_->opens_taken;
+        impl_->tab_navigation = {};
+        impl_->tab_choice.reset();
+    }
     const uint64_t n = session.blueprints_opened();
-    if (n == impl_->opens_taken || session.worker_busy()) return false;
+    if (n == impl_->opens_taken) return false;
     const uint64_t a = session.agent_blueprints_opened();
     impl_->opened_by_agent = a - impl_->agent_opens_taken >= n - impl_->opens_taken;
     impl_->opens_taken = n;
@@ -1110,7 +1130,7 @@ BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const 
 bool BlueprintPage::request_open(AppSession& session, const std::string& id, const caliper_api::CommandSource& source) {
     cb::Session* s = session.session();
     if (!s) return false;
-    impl_->request = s->queue().submit(instrument_open(id, source));
+    impl_->request = s->queue().submit(instrument_open(id, source)).share();
     impl_->request_error.clear();
     return true;
 }
@@ -1122,7 +1142,7 @@ bool BlueprintPage::request_new(AppSession& session, const std::string& title) {
     inv.name = "blueprint.new";
     inv.args = title.empty() ? nlohmann::json::object() : nlohmann::json{{"title", title}};
     inv.origin = cb::CommandOrigin::ui;
-    impl_->request_new_f = s->queue().submit(std::move(inv));
+    impl_->request_new_f = s->queue().submit(std::move(inv)).share();
     impl_->request_error.clear();
     return true;
 }
@@ -1159,11 +1179,12 @@ bool BlueprintPage::importing() const { return impl_->builder && impl_->builder-
 bool BlueprintPage::request_answered(std::string* error, bool* was_new) {
     Impl& im = *impl_;
     for (const bool is_new : {true, false}) {
-        std::optional<std::future<cb::CommandResult>>& f = is_new ? im.request_new_f : im.request;
-        if (!f || f->wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
-        const cb::CommandResult r = f->get();
-        f.reset();
+        auto& f = is_new ? im.request_new_f : im.request;
+        if (!f.valid() || f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+        const cb::CommandResult r = f.get();
+        f = {};
         if (is_new && r.ok) im.new_done = true;
+        if (!is_new && !r.ok) im.tab_target.clear();
         if (error) *error = r.ok ? std::string() : r.error.code + ": " + r.error.message;
         if (was_new) *was_new = is_new;
         return true;
@@ -1194,14 +1215,20 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     return true;
 }
 
-BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape) {
+BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape, SavePrompt* prompt) {
     Impl& im = *impl_;
     im.bind(session);
     im.apply_pending_ollama(session);
     im.refresh(session);
     Result r;
     bool clicked_command = false;
+    for (auto it = im.items.begin(); it != im.items.end();)
+        it = it->first == "menu:remove" ? std::next(it) : im.items.erase(it);
     r.home = im.draw_bars(renderer_name, tray, &clicked_command);
+    im.clicked_tab.clear();
+    if (prompt && im.has_blueprint && !im.from_file)
+        im.clicked_tab = prompt->instruments.tabs.draw(im.instrument_id,
+            prompt->waiting() || prompt->instruments.active() || im.request.valid() || im.tab_navigation.valid(), im.items);
     im.draw_blueprint();
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
@@ -1466,7 +1493,25 @@ const std::string& BlueprintPage::focused_panel() const { return impl_->focused;
 
 void BlueprintPage::focus_panel(const std::string& panel_id) { impl_->focused = panel_id; }
 
+void BlueprintPage::finish_tab_input(AppSession& session, SavePrompt& prompt) {
+    Impl& im = *impl_;
+    if (!im.has_blueprint || im.from_file || prompt.waiting() || prompt.instruments.active() ||
+        im.request.valid() || im.tab_navigation.valid()) return;
+    const auto target = im.clicked_tab.empty() ? prompt.instruments.tabs.shortcut(im.instrument_id) : im.clicked_tab;
+    if (target.empty()) return;
+    im.tab_choice = std::make_shared<const std::string>(target);
+    prompt.ask("open " + target, [this, &session, choice = std::weak_ptr(im.tab_choice)] {
+        const auto id = choice.lock();
+        if (!id || !request_open(session, *id)) return;
+        impl_->tab_target = *id;
+        impl_->tab_navigation = impl_->request;
+    });
+}
+
 void BlueprintPage::leave() {
+    impl_->tab_choice.reset();
+    impl_->tab_target.clear();
+    impl_->group_panel_loading = false;
     // An open prompt closes with the page: its preview is discarded. The page
     // opens again out of build mode.
     if (impl_->widget) impl_->widget->surface().close();
@@ -1562,7 +1607,7 @@ std::string BlueprintPage::open_title(AppSession&) { return {}; }
 bool BlueprintPage::has_unsaved_blueprint(AppSession&) { return false; }
 bool BlueprintPage::importing() const { return false; }
 void BlueprintPage::enter(AppSession&) {}
-BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool) { return {}; }
+BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool, SavePrompt*) { return {}; }
 void BlueprintPage::set_seams(Seams) {}
 bool BlueprintPage::build_mode() const { return false; }
 void BlueprintPage::set_build_mode(bool) {}
@@ -1593,6 +1638,7 @@ std::string BlueprintPage::selection_json() const { return {}; }
 void BlueprintPage::set_panel_overlay(PanelOverlay) {}
 const std::string& BlueprintPage::focused_panel() const { return impl_->focused; }
 void BlueprintPage::focus_panel(const std::string&) {}
+void BlueprintPage::finish_tab_input(AppSession&, SavePrompt&) {}
 void BlueprintPage::leave() {}
 const std::string& BlueprintPage::title() const { return impl_->title; }
 const std::string& BlueprintPage::instrument_id() const { return impl_->title; }

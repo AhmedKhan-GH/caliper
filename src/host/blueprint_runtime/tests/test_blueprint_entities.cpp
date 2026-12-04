@@ -1103,6 +1103,17 @@ TEST_CASE("programs: a pick after a detach, a new attachment or a patch that dro
     second.reset();
     attached = nullptr;
     CHECK(p.pick(*own)["program"] == "tower_arcs");
+
+    // A different instrument can use the same panel ID. Before its first draw it has no texture.
+    REQUIRE(own->has_target());
+    p.rt->clear_blueprint();
+    auto next = arcs_blueprint(false);
+    next.instrument.title = "Next";
+    p.rt->set_blueprint(next);
+    p.rt->update();
+    auto* fresh = p.rt->scene_view_of("world");
+    REQUIRE(fresh != nullptr);
+    CHECK_FALSE(fresh->has_target());
 }
 
 TEST_CASE("programs: a pick gives the fields of the version its frame showed, and a version at the same step replaces it") {

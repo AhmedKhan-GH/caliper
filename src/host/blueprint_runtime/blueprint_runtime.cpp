@@ -1581,7 +1581,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
         return f;
     }
-    bool has_progress = view.progress && view.progress->active;
+    const auto state = view.data.state.kind;
+    bool has_progress = view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
     if (has_progress && !view.progress->translucent && view.data.primitive != blueprint::Primitive::scene) {
         draw_progress_overlay(*view.progress, f.content, L);
         ImGui::SetCursorScreenPos(f.content.Min);
@@ -2816,10 +2817,12 @@ void BlueprintRuntime::bind_scene(Entry& e) {
         give_program_cursor(ph, history_);
         sync_program_pick(ph, panel, values_);
         const std::string id = "##blueprint.scene." + panel;
+        auto& panel_state = scenes_->by_panel[panel];
         if (o.draw_feed) {
             const auto gate = caliper::source_gate(o.draw_feed->sources());
             const auto* scene_view = caliper_live_views::scene_view(core, scene.c_str());
-            if (!gate.complete() && (gate.unavailable || !scene_view || !scene_view->has_target())) {
+            const bool has_frame = scene_view && panel_state.view == scene_view->serial() && scene_view->has_target();
+            if (!gate.complete() && (gate.unavailable || !has_frame)) {
                 caliper_ui::draw_ui_loading_state(content.Min, content.Max, gate, caliper_ui::sternbild_ui_look());
                 return true;
             }
@@ -2838,8 +2841,7 @@ void BlueprintRuntime::bind_scene(Entry& e) {
             }
         };
         return caliper_live_views::draw_scene_in_rect(core, scene, id.c_str(), content.Min, content.GetSize(), so,
-                                                      scenes_->by_panel[panel],
-                                                      sink) == caliper_live_views::SceneRectResult::drawn;
+                                                      panel_state, sink) == caliper_live_views::SceneRectResult::drawn;
     };
 }
 
@@ -3036,6 +3038,8 @@ void BlueprintRuntime::clear_blueprint() {
     for (auto& e : entries_) textures_.release(e.second.view.texture);
     entries_.clear();
     ui_states_->scene_host.reset();
+    scenes_->by_panel.clear();
+    scenes_->entities.clear();
     ui_states_->hosts.clear();
     ui_states_->outputs.clear();
     ui_states_->cache.clear();

@@ -389,9 +389,13 @@ def drive(args) -> dict:
         CALIPER_RUN_PYTHON: args.python,
         CALIPER_MNIST_DATA_DIR: str(data_dir),
         CALIPER_TEST_APPROVALS: str(approvals),
+        # The first marker follows the history checks. Use the acceptance driver's own --limit-s hang guard.
         CALIPER_TEST_BLUEPRINT_UI: (
-            f"patience 120;wait-file {work / 'switch'};key escape;page landing;setup dismiss;"
-            f"click demo:mnist;click demo-launch:mnist;page blueprint;cards 1;touch {work / 'switched'}"
+            f"setup dismiss; patience {args.limit_s:g}; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
+            f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
+            f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
+            f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
+            f"click demo:mnist; click demo-launch:mnist; page blueprint; cards 1; touch {work / 'switched'}"
         ),
     })
 
@@ -523,9 +527,10 @@ def drive(args) -> dict:
             cur_now = cg.get("cursor") or {}
             if cur_now.get("live") is not False:
                 raise Fail(f"cursor_set({target_step}) did not leave live mode: {cg}")
-            landed = int(cur_now.get("step") or -1)
-            set_landed = int((res_set.get("cursor") or {}).get("step") or -1)
-            if landed != set_landed or landed < first_step or landed > latest_step:
+            landed = int(cur_now["step"])
+            set_cursor = res_set["cursor"]
+            # The last paused snapshot can reach history after the initial cursor_get.
+            if landed != set_cursor["step"] or not set_cursor["first"] <= landed <= set_cursor["latest"]:
                 raise Fail(f"cursor_set({target_step}) landed on unexpected step: {cg} vs {res_set}")
             scrubbed.append(landed)
             for pid in ("class_projection", "digit_inspector"):
@@ -596,6 +601,28 @@ def drive(args) -> dict:
             raise Fail(f"captured frame looks blank or undersized: {w}x{h}, ctype={ctype}, distinct={distinct}")
         shot_path = capture_dir / "grand_tour_acceptance.png"
         shot_path.write_bytes(png_bytes)
+
+        # A cold tab must display both probe panels and evaluate its scan at the paused step.
+        s.call("cursor_set", {"live": True})
+        paused_step = s.run_step(run_id)
+        (work / "switch-tab").touch()
+        s.until("Digit Occlusion tab selected", (work / "tab-open").exists)
+        # The 6-by-6 cover has 23 positions on each axis of the 28-by-28 MNIST image.
+        s.until("Digit Occlusion scan at the paused step", lambda:
+                s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == 23 * 23)
+        for panel in ("probe_stage", "probe_scores"):
+            check_ui_panel_ready(s, panel)
+        sources = s.call("panel_data", {"panel": "probe_stage"})["data"]["bound_sources"]
+        stamps = {src["slot"]: src["step"] for src in sources if src["slot"] == "labels" or src["slot"].startswith("images_")}
+        # The probe binds one label program and eight pages of MNIST images.
+        expected = {name: paused_step for name in ["labels", *(f"images_{n}" for n in range(8))]}
+        if stamps != expected:
+            raise Fail(f"expected probe snapshots at paused step {paused_step}, got {stamps}")
+        (work / "scan-complete").touch()
+        s.until("visible probe slider responds to a click", lambda:
+                s.call("state_get", {"ids": ["probe_digit"]})["states"][0]["value"] > 0)
+        if s.runs()[run_id]["state"] != "paused" or s.run_step(run_id) != paused_step:
+            raise Fail("the run advanced during the paused instrument switch")
 
         if s.runs().get(run_id, {}).get("state") in ("running", "paused"):
             s.call("run_stop", {"run": run_id})

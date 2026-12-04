@@ -119,6 +119,18 @@ class TorchAdapter:
         elif torch.cuda.is_available():
             torch.cuda.synchronize()
 
+    def framework_fence(self):
+        """Record a pollable fence after the framework's current work."""
+        import torch
+        if torch.backends.mps.is_available():
+            event = torch.mps.Event()
+        elif torch.cuda.is_available():
+            event = torch.cuda.Event()
+        else:
+            return None
+        event.record()
+        return event
+
     def step_marks(self):
         """Give a :class:`StepMarks` over torch's MPS queue, or ``None`` on another device.
 

@@ -230,6 +230,7 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->default_instrument == "grand_tour");
     REQUIRE(it->part_names.size() == 5u);
     CHECK(it->part_names.front() == "Grand Tour");
+    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "morph", "spatial_invariance"});
     CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Morph", "Spatial Invariance"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());

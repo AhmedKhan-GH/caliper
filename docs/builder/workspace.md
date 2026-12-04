@@ -42,6 +42,14 @@ In Build mode, use **Undo** and **Redo** to move through the recovered edits. Fo
 
 If you quit with **Don’t Save**, the instrument file keeps its saved contents. The session keeps your edits for the next time you open the workspace. After a crash, Caliper uses the last complete checkpoint. [Workspace Session Folder](../reference/folders-and-environment.md#workspace-session-folder)
 
+## Project Tabs
+
+The tabs in the top bar follow the order in Projects. For a demo, the default instrument comes first. The other parts follow in the order shown in the project row. Saved copies follow the demo parts in dashboard order. The current instrument has a bronze label.
+
+Click a tab to open its instrument. On macOS, press Command-1 through Command-9 to open one of the first nine tabs from the left. On other platforms, use Ctrl with the same digit.
+
+The run continues when you switch tabs. Caliper uses the same workspace and run approval. If the current instrument has unsaved changes, choose **Save**, **Don't Save**, or **Cancel**. For an original instrument, choose **Save as Copy** to keep the changes. Caliper App shows a loading bar while the new view waits for data. Choose **Home** to leave the project.
+
 ## Blueprint Page
 
 Use `instrument.list` to see each saved instrument and its origin, read-only status, and unsaved changes. Use `instrument.copy`, `instrument.rename`, or `instrument.remove` to manage the files. To edit a bundled original, copy it and open the copy. [Saved Instrument Commands](../instruments/manifest.md#saved-instrument-commands)

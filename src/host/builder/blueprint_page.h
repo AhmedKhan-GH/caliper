@@ -69,6 +69,7 @@ namespace caliper_host {
 
 class AgentSettings;
 class AppSession;
+class SavePrompt;
 class BuilderPane;
 class ChatPane;
 class JobsTray;
@@ -160,7 +161,10 @@ public:
     bool enter_file(AppSession& session, const std::string& blueprint_path, std::string* error);
     // One frame of the page, inside an ImGui frame the caller opened.
     // `escape`: Escape was pressed and nothing else of the app takes it.
-    Result draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape = false);
+    Result draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape = false, SavePrompt* prompt = nullptr);
+
+    // After all page and overlay inputs have taken focus, apply a click or a numbered shortcut.
+    void finish_tab_input(AppSession& session, SavePrompt& prompt);
 
     // What ⌘K opens (blueprint_key_action): the inline prompt inside the focused
     // panel, which the widget agent's surface sets, and the page's command

@@ -756,7 +756,12 @@ TEST_CASE("builder app: saved row actions preserve the original and save edited 
         "key enter; dialog Open as Copy; key escape; click instrument-actions; click action:open-copy; "
         "dialog Open as Copy; type Meter; key enter; dialog Open as Copy; key escape; "
         "click instrument-actions; click action:open-copy; dialog Open as Copy; key enter; page blueprint; "
-        "key escape; key cmd+k; key cmd+a; type meter_copy; "
+        "tab meter_copy; click tab:meter; tab meter; key cmd+2; tab meter_copy; "
+        "key cmd+b; click prop:blueprint.description; type Tab edit; key enter; "
+        "click tab:meter; save cancel; tab meter_copy; key cmd+1; save save; tab meter; key cmd+2; tab meter_copy; "
+        // Don't Save submits the tab open between frames. Home arrives before the queue drains.
+        "key cmd+b; click prop:blueprint.description; type Discard this; key enter; "
+        "click tab:meter; save dont-save; key escape; page landing; key cmd+k; key cmd+a; type meter_copy; "
         "landing status meter_copy READY; click instrument:meter_copy; landing selected local.meter-copy; click instrument-actions; "
         "click action:duplicate; dialog Duplicate; key enter; landing status meter_copy_copy READY; "
         "key cmd+k; key cmd+a; type meter_copy_copy; click instrument:meter_copy_copy; landing selected local.meter-copy-copy; "
@@ -817,6 +822,7 @@ TEST_CASE("builder app: saved row actions preserve the original and save edited 
         if (event.name == "instrument.copy" && !event.ok) refused.push_back(event.args.at("id").get<std::string>());
     CHECK(refused == std::vector<std::string>{"racing_copy"});
     CHECK(read_text(files + "meter_copy/meter_copy.blueprint.toml").find("Meter Copy") != std::string::npos);
+    CHECK(read_text(files + "meter_copy/meter_copy.blueprint.toml").find("Tab edit") != std::string::npos);
     CHECK(read_text(files + "meter_copy/meter_copy.caliper.toml").find("Meter Copy") != std::string::npos);
     CHECK(read_text(files + "meter_copy_copy_2/meter_copy_copy_2.blueprint.toml").find("Meter Copy Copy 2") != std::string::npos);
     CHECK(read_text(files + "edited/edited.blueprint.toml").find("Edited Meter") != std::string::npos);

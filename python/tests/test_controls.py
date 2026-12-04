@@ -590,6 +590,32 @@ def test_ctrl_c_ends_a_paused_checkpoint(ctl, fast):
     caliper.step()                                     # the next call does not wait
 
 
+@pytest.mark.parametrize("release", ["resume", "disconnect"])
+def test_pause_releases_an_unfinished_framework_fence(ctl, release):
+    from types import SimpleNamespace
+
+    route = ctl.attach(Fake())
+    ctl.state = C.RUN_PAUSED
+    reached = threading.Event()
+
+    def pending():
+        reached.set()
+        return False
+
+    result = []
+    worker = threading.Thread(target=lambda: result.append(ctl.wait_paused_fence(SimpleNamespace(query=pending))),
+                              daemon=True)
+    worker.start()
+    # The control protocol allows one release grace period for disconnection.
+    assert reached.wait(C.RELEASE_GRACE_S)
+    if release == "resume":
+        control(route, "resume")
+    else:
+        route.detach()
+    worker.join(C.RELEASE_GRACE_S)
+    assert result == [False]
+
+
 def test_a_closed_server_releases_a_paused_run(ctl, fast):
     r = ctl.attach(Fake())
     with Loop() as loop:

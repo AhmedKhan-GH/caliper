@@ -720,6 +720,7 @@ add_executable(caliper
     src/host/pages/landing_screen.cpp
     src/host/pages/instrument_actions.cpp
     src/host/pages/workspace_restore.cpp
+    src/host/pages/project_tabs.cpp
     # The instrument page (page bar, status bar, dock space, docking by role,
     # the instrument's frame, the jobs tray), drawn by the app and by
     # `caliper shot`, which renders it into an offscreen canvas and writes a PNG.

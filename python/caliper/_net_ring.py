@@ -115,13 +115,13 @@ class Group:
     view: str
     resolved: dict
     key: str
-    subs: dict = field(default_factory=dict)   # (link, sub) -> max_rate
+    subs: dict = field(default_factory=dict)   # (link, sub) -> current subscription
     interval: float = 1.0 / DEFAULT_RATE_HZ
     last: float = -math.inf
     stages: list = field(default_factory=list)
 
     def update_rate(self) -> None:
-        rate = max(self.subs.values()) if self.subs else DEFAULT_RATE_HZ
+        rate = max(sub.max_rate for sub in self.subs.values()) if self.subs else DEFAULT_RATE_HZ
         self.interval = 1.0 / rate
 
 
@@ -268,16 +268,19 @@ class NetRing:
         return getattr(self._immediate, "depth", 0) > 0
 
     @contextmanager
-    def immediate_publish(self):
+    def immediate_publish(self, step=None):
         """Bypass pass gating and tick pacing for out-of-band snapshots on this thread."""
         depth = getattr(self._immediate, "depth", 0)
         if depth == 0 and self.tick is not None:
             self._close_tick()
+        previous_step = getattr(self._immediate, "step", None)
+        self._immediate.step = previous_step if step is None else step
         self._immediate.depth = depth + 1
         self.next_due = 0.0
         try:
             yield
         finally:
+            self._immediate.step = previous_step
             self._immediate.depth = depth
             if depth == 0:
                 if self.tick is not None:
@@ -393,6 +396,14 @@ class NetRing:
             if now - v.seen < OFFER_REFRESH_S:
                 nd = min(nd, v.offer_t + OFFER_REFRESH_S)
         self.next_due = 0.0 if nd == math.inf else nd
+
+    def snapshot_subscriptions(self, names) -> set:
+        """Identify the subscribers that can receive a snapshot of each named view."""
+        with self.lock:
+            return {(id(self), name, group, subscriber)
+                    for name in names if name in self.views
+                    for group in self.views[name].groups.values()
+                    for subscriber in group.subs.values()}
 
     def changed(self) -> None:
         """A subscription opened or closed (network thread): recheck at once, and tell the
@@ -616,7 +627,8 @@ class NetRing:
             groups = list(v.groups.values())
         t = self.tick
         stamp = time.monotonic_ns()
-        steps = (_run_step(), time.time_ns())
+        step = getattr(self._immediate, "step", None)
+        steps = (_run_step() if step is None else step, time.time_ns())
         taken = 0
         serves = getattr(self.engine, "serves", None)
         for g in groups:

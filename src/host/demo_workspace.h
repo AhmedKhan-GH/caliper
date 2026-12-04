@@ -23,6 +23,7 @@ struct BuiltInDemo {
     // Display names read from <source_dir>/instruments/*/*.caliper.toml
     // ([instrument].name), with default_instrument ordered first.
     std::vector<std::string> part_names;
+    std::vector<std::string> part_ids;   // Workspace folder IDs in the same project order.
     // External installations use the same workspace and launch path.
     std::string demo_dir;
     std::string python;
