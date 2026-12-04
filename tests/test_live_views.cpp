@@ -1371,7 +1371,9 @@ TEST_CASE("live_views/gates: every refusal is specific; nothing is created") {
         refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &nc), "row-major contiguous");
     }
     // misaligned offsets (METAL and CPU f32)
-    id<MTLBuffer> mb = shared_buffer(dev, 0, h.data(), h.size() * 4 + 64);
+    std::vector<float> padded = h;
+    padded.resize(h.size() + 16);
+    id<MTLBuffer> mb = shared_buffer(dev, 0, padded.data(), padded.size() * 4);
     CaliperTensor tm = tensor(ptr(mb), CALIPER_DT_F32, {4, 4}, CALIPER_DEV_METAL);
     refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &tm, 2), "data_offset must be a multiple of 4");
     refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &th, 6), "data_offset must be a multiple of 4");

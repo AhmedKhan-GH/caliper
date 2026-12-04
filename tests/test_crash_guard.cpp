@@ -32,6 +32,21 @@ static bool names_a_fault(const std::string& fault) {
            fault.find("SEH") != std::string::npos;
 }
 
+#ifndef _WIN32
+static bool names_termination_signal(int status) {
+    const int signal = WTERMSIG(status);
+    bool expected = signal == SIGSEGV || signal == SIGBUS;
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    expected = expected || signal == SIGABRT;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+    expected = expected || signal == SIGABRT;
+#endif
+#endif
+    return expected;
+}
+#endif
+
 TEST_CASE("guard: normal call passes through, side effects run") {
     int x = 0;
     auto r = guarded_call([&] { x = 42; });
@@ -494,7 +509,7 @@ TEST_CASE("guard: a fault outside any guarded region still terminates") {
     int status = 0;
     REQUIRE(waitpid(pid, &status, 0) == pid);
     CHECK(WIFSIGNALED(status));
-    CHECK((WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS));
+    CHECK(names_termination_signal(status));
 }
 
 TEST_CASE("guard: a host-internal job that faults still takes the process down") {
@@ -529,7 +544,7 @@ TEST_CASE("guard: a host-internal job that faults still takes the process down")
     if (!exited) { kill(pid, SIGKILL); waitpid(pid, &status, 0); }
     REQUIRE(exited);
     CHECK(WIFSIGNALED(status));
-    CHECK((WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS));
+    CHECK(names_termination_signal(status));
 }
 #endif
 

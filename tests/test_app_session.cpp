@@ -111,7 +111,8 @@ void write_text(const std::string& path, const std::string& text) {
 std::string b64(const std::string& in) {
     static const char* k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
-    int val = 0, bits = -6;
+    unsigned val = 0;
+    int bits = -6;
     for (unsigned char c : in) {
         val = (val << 8) + c;
         bits += 8;
@@ -127,7 +128,8 @@ std::string b64(const std::string& in) {
 
 std::string unb64(const std::string& in) {
     std::string out;
-    int val = 0, bits = -8;
+    unsigned val = 0;
+    int bits = -8;
     for (unsigned char c : in) {
         int d;
         if (c >= 'A' && c <= 'Z') d = c - 'A';

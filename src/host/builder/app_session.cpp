@@ -997,6 +997,7 @@ struct AppSession::Impl {
         // safe while a worker holds the registry.
         if (s) run_ctl.feed(s->events());
         if (!s || worker_busy()) return;
+        s->reconcile_hosts();
         for (const auto& id : requested_stops) {
             cb::CommandInvocation invocation;
             invocation.name = "app.stop_instrument";
@@ -1008,7 +1009,12 @@ struct AppSession::Impl {
         pump(*s);
         flush_lines();
         // The approvals Caliper API's lookups read, while the registry is free.
-        if (gateway && !worker_busy()) {
+        std::shared_ptr<GatewayCore> current_gateway;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            current_gateway = gateway;
+        }
+        if (current_gateway && !worker_busy()) {
             std::vector<cb::PendingApproval> p = s->registry().pending_approvals();
             std::lock_guard<std::mutex> lock(pending_m);
             pending = std::move(p);
@@ -1498,10 +1504,8 @@ std::vector<AppSession::Applied> AppSession::take_applied() {
 
 std::shared_ptr<caliper_api::CommandGateway> AppSession::command_gateway() {
     Impl& im = *impl_;
-    {
-        std::lock_guard<std::mutex> lock(im.m);
-        if (!im.started || im.state == Impl::State::closed) return nullptr;
-    }
+    std::lock_guard<std::mutex> lock(im.m);
+    if (!im.started || im.state == Impl::State::closed) return nullptr;
     if (!im.gateway) {
         im.gateway = std::make_shared<GatewayCore>();
         im.gateway->im = &im;

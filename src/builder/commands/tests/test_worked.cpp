@@ -194,6 +194,7 @@ TEST_CASE("a worked session: two threads, a group, a drag, a failure, an approva
     std::shared_future<void> ui_done_f = ui_done.get_future().share();
     std::vector<std::future<CommandResult>> ui_futures;
     std::vector<std::future<CommandResult>> agent_futures;
+    std::atomic<int> published{0};
     std::thread ui([&] {
         ui_futures.push_back(queue.submit(inv("doc.add_panel", {{"id", "heat"}, {"title", "Entropy"}}, CommandOrigin::ui)));
         ui_futures.push_back(queue.submit(inv("doc.add_panel", {{"id", "loss"}, {"title", "Loss"}}, CommandOrigin::ui)));
@@ -202,6 +203,7 @@ TEST_CASE("a worked session: two threads, a group, a drag, a failure, an approva
             ui_futures.push_back(queue.submit(inv("doc.set_ratio", {{"id", "heat"}, {"ratio", 0.30 + 0.03 * k}},
                                                   CommandOrigin::builder, {}, "slider:heat/ratio")));
         ui_done.set_value();
+        published.fetch_add(1, std::memory_order_release);
     });
     std::thread agent([&] {
         ui_done_f.wait();
@@ -214,13 +216,17 @@ TEST_CASE("a worked session: two threads, a group, a drag, a failure, an approva
         agent_futures.push_back(queue.submit(inv("doc.set_ratio", {{"id", "ghost"}, {"ratio", 0.5}}, CommandOrigin::agent)));
         // A destructive command from an outside agent waits for approval.
         agent_futures.push_back(queue.submit(inv("doc.remove_panel", {{"id", "loss"}}, CommandOrigin::mcp)));
+        published.fetch_add(1, std::memory_order_release);
     });
 
     // Drain until everything but the approval has completed.
     // Hang guard: the spin bound stops a stuck wait for futures, not a speed bar.
     for (int spin = 0; spin < 200000; ++spin) {
         queue.drain();
-        bool done = ui_futures.size() == 13 && agent_futures.size() == 5;
+        bool done = published.load(std::memory_order_acquire) == 2;
+        if (done) {
+            done = ui_futures.size() == 13 && agent_futures.size() == 5;
+        }
         if (done) {
             for (auto& f : ui_futures) done = done && f.wait_for(0s) == std::future_status::ready;
             for (std::size_t i = 0; i + 1 < agent_futures.size(); ++i)

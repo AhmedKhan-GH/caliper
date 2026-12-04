@@ -446,7 +446,8 @@ std::string Session::Impl::open_instrument_id() const {
 // journaled command (an edit, an undo, a redo, an open), each host's
 // reconcile() gets the open blueprint when it differs from what the hosts got
 // last, or when a host was set since; with no blueprint open, an empty one.
-// It runs on the thread that ran the command, the frame thread in the app.
+// A journal callback off the frame thread only marks the hosts dirty. The
+// frame thread reconciles them after the worker finishes.
 void Session::Impl::reconcile_hosts() {
     reset_instruments();
     ProgramHost* programs = program_host.load();
@@ -463,6 +464,11 @@ void Session::Impl::reconcile_hosts() {
     reconciled = now;
     reconciled_program_host = programs;
     if (programs) programs->reconcile(now);
+}
+
+void Session::Impl::reconcile_hosts_on_frame() {
+    if (!hosts_dirty.exchange(false, std::memory_order_acq_rel)) return;
+    reconcile_hosts();
 }
 
 void Session::Impl::bind_all() {
@@ -597,9 +603,10 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             // The journal appends after the command's handler returned, so
             // the open blueprint is not locked here.
             note_journal_event(*ring, e, self->open_instrument_id());
-            // A host's reconcile() runs here, under the journal's lock: it
-            // sends and compiles, and never invokes a command.
-            self->reconcile_hosts();
+            // The host may send and compile, thus only the frame thread does
+            // it. A worker leaves the pending blueprint for the next frame.
+            self->hosts_dirty.store(true, std::memory_order_release);
+            if (self->registry->on_frame_thread()) self->reconcile_hosts_on_frame();
             if (app) app(e);
         };
         const std::string journal_file = (im.ws() / "journal" / "commands.jsonl").u8string();
@@ -712,10 +719,14 @@ CommandResult Session::invoke(CommandInvocation invocation) {
 void Session::set_run_control(RunControl* control) { impl_->run_control.store(control); }
 void Session::set_model_runner(ModelRunner* runner) { impl_->model_runner.store(runner); }
 ModelRunner* Session::model_runner() const { return impl_->model_runner.load(); }
-void Session::set_program_host(ProgramHost* host) { impl_->program_host.store(host); }
+void Session::set_program_host(ProgramHost* host) {
+    impl_->program_host.store(host);
+    impl_->hosts_dirty.store(true, std::memory_order_release);
+}
 ProgramHost* Session::program_host() const { return impl_->program_host.load(); }
 void Session::set_draw_host(DrawStatusHost* host) { impl_->draw_host.store(host); }
 DrawStatusHost* Session::draw_host() const { return impl_->draw_host.load(); }
+void Session::reconcile_hosts() { impl_->reconcile_hosts_on_frame(); }
 RunControl* Session::run_control() const { return impl_->run_control.load(); }
 EventRing& Session::events() { return *impl_->events; }
 ValueStore& Session::values() { return impl_->values; }

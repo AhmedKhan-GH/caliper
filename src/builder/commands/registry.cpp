@@ -315,6 +315,11 @@ void CommandRegistry::set_frame_thread(std::optional<std::thread::id> id) {
     frame_thread_ = id;
 }
 
+bool CommandRegistry::on_frame_thread() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return !frame_thread_ || *frame_thread_ == std::this_thread::get_id();
+}
+
 Error CommandRegistry::journal_error() const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     return journal_error_;
