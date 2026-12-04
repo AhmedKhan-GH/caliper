@@ -86,7 +86,7 @@ The limits of best-effort containment apply with more force on an in-process wor
 Follow these rules in every host:
 
 - Keep job code as careful as any code that runs without protection.
-- Poll `cancelled()`, thus the instrument host can stop the job within the ≤ 100 ms contract. Home and quit wait at most 5 s, then detach the worker.
+- Poll `cancelled()`, thus the instrument host can stop the job within the ≤ 100 ms contract. An in-process host waits at most 5 s on Home or quit, then detaches the worker. On macOS, the instrument host allows 15 s for service and job cleanup. Incomplete cleanup then faults the instrument host and ends its process.
 - Make the object that you pass as `user` outlive the job. Cancel it and wait for it, with a bound, in `on_cleanup`.
 
 ## Blueprint-Based Instruments

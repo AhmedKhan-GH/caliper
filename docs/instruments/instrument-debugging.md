@@ -1,6 +1,6 @@
 # Instrument Debugging
 
-Caliper App on macOS loads each instrument library into a separate `caliper-instrument-host` process. Open the instrument, then attach the debugger to that host. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
+Caliper App on macOS loads each instrument library into a separate `caliper-instrument-host` process. To debug initialization, start LLDB in wait mode before you open the instrument. A `Debug` build of the dylib carries your symbols. As a result, the debugger steps through source lines and hits breakpoints inside `on_init`, `on_frame`, and `on_cleanup`.
 
 ```mermaid
 flowchart LR
@@ -30,17 +30,17 @@ The `app.stop_instrument` command stops the process for the specified manifest I
 
 Build both Caliper App and your instrument with debug info. The app builds with the `debug` preset in your Caliper checkout. The instrument builds in its own folder against the installed Caliper SDK with `-DCMAKE_BUILD_TYPE=Debug`, as in [Hello World](hello-world.md#build). Start Caliper App with Caliper CLI (`caliper dev`) and the instrument build folder to load your debug build first.
 
-On macOS, open the instrument before you attach to its host. Do not launch Caliper App under the debugger. Then you skip the startup of the app.
+On macOS, start LLDB in wait mode before you open the instrument. The `-w` option waits for a future process, and `-n` gives its exact executable name. Do not launch Caliper App under the debugger. Then you skip the startup of the app.
 
 **LLDB (command line)**
 
 ```bash
 cmake --preset debug && cmake --build --preset debug      # in the Caliper checkout
 ./cmake-build-debug/caliper dev <instrument folder>/build/instruments &
-lldb -p "$(pgrep -f 'cmake-build-debug/caliper-instrument-host')"
+lldb -w -n caliper-instrument-host
 ```
 
-At the `(lldb)` prompt, set a breakpoint by symbol or by file and line, then continue.
+At the `(lldb)` prompt, set a breakpoint by symbol or by file and line, then continue. Open the instrument after LLDB starts waiting. This order catches `on_init`.
 
 ```
 (lldb) breakpoint set --name HelloWorldInstrument::on_frame

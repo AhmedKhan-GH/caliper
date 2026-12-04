@@ -1070,7 +1070,12 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
     if (a.status != InstrumentStatus::Ready) return false;
     if (process_factory_) {
         a.process = process_factory_(a);
-        if (!a.process || a.status != InstrumentStatus::Ready) return false;
+        if (!a.process) {
+            a.status = InstrumentStatus::Failed;
+            a.status_text = "Could not create an instrument process.";
+            return false;
+        }
+        if (a.status != InstrumentStatus::Ready) return false;
         a.status = InstrumentStatus::Active;
         a.status_text.clear();
         return true;

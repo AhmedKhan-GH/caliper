@@ -540,6 +540,8 @@ TEST_CASE("loader: a configured process host never falls back to the app process
     const int instrument = loader.find("ai.caliperapp.test.throwing");
     REQUIRE(instrument >= 0);
     CHECK_FALSE(loader.launch(instrument, {}));
+    CHECK(loader.at(instrument).status == InstrumentStatus::Failed);
+    CHECK(loader.at(instrument).status_text == "Could not create an instrument process.");
     CHECK(loader.at(instrument).handle == nullptr);
     CHECK(loader.at(instrument).instance == nullptr);
 }

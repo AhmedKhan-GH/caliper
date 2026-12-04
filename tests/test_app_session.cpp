@@ -8,8 +8,9 @@
 // JobSystem of the test's own stands in for the host's.
 //
 // The process case runs the real app hidden on a workspace of its own and
-// drives the session through the command script (CALIPER_COMMAND_SCRIPT),
-// then stops it with SIGTERM and reads what it left in the workspace.
+// drives the session through the command script (CALIPER_COMMAND_SCRIPT).
+// It checks the final launch state through Caliper API, stops the app with
+// SIGTERM, and reads what the app left in the workspace.
 #include <doctest/doctest.h>
 
 #include "../src/caliper_versions.gen.h"
@@ -32,6 +33,7 @@
 #include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
+#include <caliper_builder/mcp/loopback_http.h>
 #include <caliper_builder/operators/operators.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
@@ -41,6 +43,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1521,7 +1524,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     fs::create_directories(t.str("user-instruments"));
 
     Proc p;
-    REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--workspace", ws},
+    REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--workspace", ws, "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_COMMAND_SCRIPT=" + t.str("script.jsonl"),
                      "CALIPER_COMMAND_RESULTS=" + t.str("results.jsonl")}));
@@ -1567,6 +1570,34 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
         CHECK(results[11]["error"]["code"] == "panel.render_failed");
     }
     CHECK(results.back() == json{{"done", true}, {"commands", (int)script.size()}, {"failed", metal ? 0 : 2}});
+
+    const json api = json::parse(read_text(t.str("data") + "/api.json"));
+    const int port = api["port"].get<int>();
+    const std::string token = api["token"].get<std::string>();
+    json instrument_rows = json::array();
+    const auto active_deadline = std::chrono::steady_clock::now() + 20s;  // hang guard
+    bool active = false;
+    do {
+        cb::mcp::HttpRequest request;
+        request.method = "POST";
+        request.target = "/v0/commands/app.instruments";
+        request.body = "{}";
+        request.headers = {{"Authorization", "Bearer " + token}, {"Content-Type", "application/json"}};
+        cb::mcp::HttpLimits limits;
+        limits.total_timeout_ms = 10000;  // hang guard for one exchange
+        const auto response = cb::mcp::loopback_http_request("127.0.0.1", port, request, limits);
+        REQUIRE_MESSAGE(response.ok(), response.error.message);
+        REQUIRE(response.status == 200);
+        const json reply = json::parse(response.body);
+        REQUIRE(reply["ok"] == true);
+        instrument_rows = reply["result"]["instruments"];
+        active = std::any_of(instrument_rows.begin(), instrument_rows.end(), [](const auto& entry) {
+            return entry["id"] == "ai.caliperapp.hello-world" && entry["status"] == "ACTIVE";
+        });
+        if (!active) p.read_some(20);
+    } while (!active && std::chrono::steady_clock::now() < active_deadline);
+    CAPTURE(instrument_rows.dump());
+    CHECK(active);
 
     // SIGTERM closes the hidden window as a click would; the session closes
     // its journal and its database before the process ends.
