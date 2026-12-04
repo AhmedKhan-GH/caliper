@@ -3,9 +3,9 @@
 #include "builder/app_hooks.h"
 
 #if CALIPER_WITH_BUILDER
+#include "builder/save_prompt.h"
 #include "builder/workspace_files.h"
 #include "demo_workspace.h"
-#include "builder/save_prompt.h"
 #include <caliper_builder/blueprint/blueprint.h>
 #include <iostream>
 #endif
@@ -39,7 +39,7 @@ void remember_demo_workspace(const std::string& id) {
 
 // On a switch, check the document in each workspace before leaving or replacing it.
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
-                                   std::function<void()> launch) {
+                            std::function<void()> launch) {
     const auto target = std::filesystem::path(caliper::demo_workspaces_root()) / demo.id / "workspace";
     std::error_code ec;
     if (!std::filesystem::equivalent(current, target, ec))
@@ -49,7 +49,7 @@ void request_demo_workspace(SavePrompt& prompt, const std::string& current, cons
 }
 
 void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::string& requested,
-                               std::function<void(const std::string&)> open, std::function<void()> resume) {
+                        std::function<void(const std::string&)> open, std::function<void()> resume) {
     const auto part = requested.empty() ? demo.default_instrument : requested;
     prompt.ask("open " + demo.title, [open, part] { open(part); }, part, std::move(resume), requested.empty());
 }

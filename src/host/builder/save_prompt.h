@@ -95,7 +95,8 @@ public:
     // `keep` runs instead of the question (opening the open blueprint's own
     // dashboard shows it, changes and all). False, and `go` dropped, while
     // another question is open.
-    bool ask(std::string what, std::function<void()> go, std::string keep_id = {}, std::function<void()> keep = nullptr, bool resume_workspace = false) {
+    bool ask(std::string what, std::function<void()> go, std::string keep_id = {},
+             std::function<void()> keep = nullptr, bool resume_workspace = false) {
         if (state_ != State::idle) return false;
         what_ = std::move(what);
         go_ = std::move(go);

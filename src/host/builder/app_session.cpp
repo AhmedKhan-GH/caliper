@@ -15,9 +15,8 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/queue.h>
-#include <caliper_builder/session/session.h>
 #include <caliper_builder/session/program_host.h>
-#include <filesystem>
+#include <caliper_builder/session/session.h>
 
 #include "caliper/live_net.h"   // the ops and run states of wire protocol 3.1
 #include "live/live_attach.h"     // RunLink, Controls
@@ -28,6 +27,7 @@
 #include <atomic>
 #include <cctype>
 #include <condition_variable>
+#include <filesystem>
 #include <limits>
 #include <fstream>
 #include <optional>
@@ -781,10 +781,11 @@ struct AppSession::Impl {
             so.permissions_file = opt.permissions_file;
             so.protected_files = opt.protected_files;
             cb::Session::Open o = cb::Session::open(opt.workspace, std::move(so));
+            const bool recovered_document = o.session && o.session->displayed_open_blueprint().has_value();
             std::lock_guard<std::mutex> lock(m);
             open_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
             if (o.session) {
-                restored = o.session->displayed_open_blueprint().has_value();
+                restored = recovered_document;
                 opened = std::move(o.session);
                 if (state == State::opening) state = State::opened;
             } else {

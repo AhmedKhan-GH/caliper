@@ -1468,6 +1468,7 @@ private:
 #if CALIPER_WITH_BUILDER
         session_->set_program_host(nullptr);
         session_->set_draw_host(nullptr);
+        program_host_.reconcile({});
 #endif
         session_ = std::make_unique<caliper_host::AppSession>(std::move(session_));
 
