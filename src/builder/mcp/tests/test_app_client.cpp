@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 #include <unistd.h>
 
@@ -103,11 +104,17 @@ TEST_CASE("AppClient streams responses past silence limit and reports mcp.timeou
     const std::string table_body = command_table_to_json().dump();
     const std::string token = "abcdefghijklmnopqrstuvwxyz012345";
 
+    std::promise<void> handshake;
     std::atomic<bool> stall_info{false};
     FakeHttpServer server;
     REQUIRE(server.start([&](const FakeRequest& req, FakeConnection& c) {
         if (req.header("authorization") != "Bearer " + token) {
             c.write(test::http_response(401, "application/json", "{\"error\":\"unauthorized\"}"));
+            return;
+        }
+        if (req.target == "/v0/mcp/connection") {
+            handshake.set_value();
+            while (!c.peer_closed()) c.sleep_ms(10);
             return;
         }
         if (req.method == "GET" && req.target == "/v0/commands") {
@@ -164,4 +171,17 @@ TEST_CASE("AppClient streams responses past silence limit and reports mcp.timeou
     const std::string msg = err_body["error"]["message"].get<std::string>();
     CHECK(msg.find("0 seconds") == std::string::npos);
     CHECK(msg.find("1 second") != std::string::npos);
+
+    // Closing the client interrupts a credential request even without a per-call cancel flag.
+    json api_doc = json::parse(std::ifstream(api_path));
+    api_doc["mcp_connection"] = true;
+    std::ofstream(api_path) << api_doc;
+    AppClientOptions held_options;
+    held_options.api_file = api_path.string();
+    AppClient held(held_options, {});
+    auto call = std::async(std::launch::async, [&] { return held.call(*info, json::object()); });
+    REQUIRE(handshake.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    held.close_connection();
+    const json closed = call.get();
+    CHECK(json::parse(closed.at("content").at(0).at("text").get<std::string>()).at("error").at("code") == "mcp.cancelled");
 }

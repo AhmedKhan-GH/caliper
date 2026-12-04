@@ -91,7 +91,7 @@ Error check_request(const std::string& host, int port, const HttpRequest& r) {
 #ifdef _WIN32
 
 HttpResponse loopback_http_request(const std::string& host, int port, const HttpRequest& request,
-                                   const HttpLimits&, const std::atomic<bool>*, HttpConnection*) {
+                                   const HttpLimits&, const std::atomic<bool>*, HttpConnection*, const std::atomic<bool>*) {
     HttpResponse out;
     out.error = check_request(host, port, request);
     if (out.error) return out;
@@ -204,7 +204,8 @@ long long content_length(const HttpResponse& r) {
 }  // namespace
 
 HttpResponse loopback_http_request(const std::string& host, int port, const HttpRequest& request,
-                                   const HttpLimits& limits, const std::atomic<bool>* cancel, HttpConnection* hold) {
+                                   const HttpLimits& limits, const std::atomic<bool>* cancel, HttpConnection* hold,
+                                   const std::atomic<bool>* closing) {
     HttpResponse out;
     out.error = check_request(host, port, request);
     if (out.error) return out;
@@ -214,7 +215,7 @@ HttpResponse loopback_http_request(const std::string& host, int port, const Http
     const auto deadline =
         has_total_cap ? start + std::chrono::milliseconds(limits.total_timeout_ms) : Clock::time_point::max();
     caliper_host::ProgressWatchdog watchdog(static_cast<int64_t>(std::max(1, limits.read_timeout_ms)));
-    auto cancelled = [&] { return cancel && cancel->load(); };
+    auto cancelled = [&] { return (cancel && cancel->load()) || (closing && closing->load()); };
     auto fail = [&](const char* code, std::string message) {
         out.error = {code, std::move(message), where};
         return out;

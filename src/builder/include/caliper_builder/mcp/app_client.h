@@ -93,7 +93,7 @@ private:
     ApiEndpoint connection_endpoint_;
     HttpConnection connection_;
     std::string connection_token_;
-    bool closed_ = false;
+    std::atomic<bool> closed_{false};
     std::shared_ptr<const ToolTable> builtin_;
 
     mutable std::mutex mu_;   // the fields below

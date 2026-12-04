@@ -122,8 +122,8 @@ ApiFileRead AppClient::read_endpoint() {
 }
 
 void AppClient::close_connection() {
+    closed_.store(true);  // Interrupt a credential request before waiting for its socket.
     std::lock_guard<std::mutex> lock(connection_mu_);
-    closed_ = true;
     connection_.close();
     connection_token_.clear();
 }
@@ -133,7 +133,7 @@ bool AppClient::authorize(const ApiEndpoint& ep, const std::atomic<bool>* cancel
     token = ep.token;
     if (!ep.mcp_connection || options_.origin != "mcp") return true;
     std::lock_guard<std::mutex> lock(connection_mu_);
-    if (closed_) {
+    if (closed_.load()) {
         failure.error = {caliper_codes::kHttpCancelled, "The MCP connection closed.", ""};
         return false;
     }
@@ -145,7 +145,7 @@ bool AppClient::authorize(const ApiEndpoint& ep, const std::atomic<bool>* cancel
         open.headers.push_back({"Authorization", "Bearer " + ep.token});
         HttpLimits limits;
         limits.read_timeout_ms = options_.app_timeout_ms;
-        auto reply = loopback_http_request("127.0.0.1", ep.port, open, limits, cancel, &connection_);
+        auto reply = loopback_http_request("127.0.0.1", ep.port, open, limits, cancel, &connection_, &closed_);
         if (!reply.ok() || reply.status != 200) {
             failure = std::move(reply);
             return false;
