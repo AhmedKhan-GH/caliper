@@ -533,12 +533,13 @@ TEST_CASE("pieces: program.create pins a workspace piece with its hash and check
     fs::remove_all(broken);
     ok(*s, "instrument.open", {{"id", "field_view"}});
     CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}}) == "piece.in_use");
-    // A reopened session no longer holds the old blueprint in undo history.
+    // Restored undo history still pins version 1 after the workspace reopens.
     s.reset();
     s = open_session(ws);
-    ok(*s, "instrument.open", {{"id", "field_view"}});
-    ok(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}});
-    CHECK(err(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", 1}, {"from", "workspace"}}}}}}) ==
+    CHECK(err(*s, "piece.remove", {{"name", "uv_field"}, {"version", 1}}) == "piece.in_use");
+    const auto unused = ok(*s, "piece.update", {{"piece", next}}).at("version");
+    ok(*s, "piece.remove", {{"name", "uv_field"}, {"version", unused}});
+    CHECK(err(*s, "program.patch", {{"id", "field"}, {"patch", {{"piece", {{"name", "uv_field"}, {"version", unused}, {"from", "workspace"}}}}}}) ==
           "piece.missing");
 }
 
