@@ -119,9 +119,8 @@ public:
     // What an instrument.open from `origin` would meet now, by the command
     // layer's own condition for replacing an open blueprint (review on for that
     // origin, and an open blueprint with unsaved changes): `opens` at once,
-    // `waits` for the person's approval, or `unknown` while the session's
-    // worker runs a command and the open blueprint cannot be read. It is the state
-    // at the time of the call; the open runs a frame or two later.
+    // `waits` for the person's approval, or `unknown` while a worker command
+    // blocks the read. The queued open checks the document again when it runs.
     enum class OpenReview { opens, waits, unknown };
     static OpenReview open_review(AppSession& session, const std::string& origin);
     // An answer of the last request_open() or the last request_new(), once
