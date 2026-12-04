@@ -153,7 +153,7 @@ caliper --workspace examples/mnist
 Two additional parts in `examples/mnist/instruments/` evaluate custom inputs through `run.eval` with six versioned pieces in `examples/mnist/pieces/`:
 
 1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@2`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
-2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects source and target digits from the 512-digit probe set through `morph_digit_selector@1` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@1` interpolates between those digits across linear, aligned, or sharp modes. It evaluates the sweep through read-only `run.eval` with no review cards and marks the exact `alpha` value where the predicted class flips.
+2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects source and target digits from the 512-digit probe set through `morph_digit_selector@1` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@2` interpolates between those digits across linear, aligned, or sharp modes. It evaluates the sweep through read-only `run.eval` with no review cards and marks the exact `alpha` value where the predicted class flips. The live score bars appear when the model returns probabilities for the displayed blend.
 
 ## Execution Modes
 
@@ -250,7 +250,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `class_projection` | `mnist_class_axes@2` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@1` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@2`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
-| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@1` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |
+| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@2` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |
 
 ## Training Script Source
 
