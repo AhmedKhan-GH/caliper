@@ -33,14 +33,15 @@ Error saved_piece_usage(const std::string& workspace, PieceUsage& usage) {
         if (file_ec) return unreadable(manifest);
         if (!fs::exists(file)) return {};
         if (!fs::is_regular_file(file)) return unreadable(manifest);
-        const ManifestInfo info = read_manifest(manifest.u8string());
+        const ManifestInfo info = read_manifest(root.parent_path(), manifest);
         if (info.error) return info.error;
         if (info.kind != "blueprint") return {};
         if (!plain_file_name(info.blueprint)) return unreadable(manifest);
         const auto path = dir / fs::u8path(info.blueprint);
         if (!fs::is_regular_file(status(path, file_ec)) || file_ec) return unreadable(path);
         std::string text;
-        if (Error e = read_file_bounded(path.u8string(), blueprint::limits::kTextBytes, &text)) return e;
+        if (Error e = read_workspace_file(root.parent_path(), path, blueprint::limits::kTextBytes, text,
+                                          caliper_codes::kSessionTooLarge)) return e;
         const auto parsed = blueprint::parse_toml(text);
         if (!parsed.ok()) return Error(parsed.diagnostics.front().code, parsed.diagnostics.front().message);
         for (const auto& program : parsed.blueprint.programs) {

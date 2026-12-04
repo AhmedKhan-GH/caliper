@@ -291,14 +291,8 @@ CommandOutput Session::Impl::piece_cmd(const CommandContext& ctx) {
     const auto& args = ctx.invocation.args;
     if (ctx.invocation.name == "piece.remove") {
         // The registry serializes undo and edits. Release the document lock before the disk scan.
-        blueprint::Blueprint open;
-        bool retained;
-        {
-            std::lock_guard<std::mutex> lock(doc_mutex);
-            if (doc) open = doc->blueprint;
-            retained = history_pins_piece(args.at("name").get<std::string>(), args.at("version").get<std::uint32_t>());
-        }
-        return piece_command(ctx, open, workspace, PieceLibrary::builtin(), retained);
+        const bool retained = history_pins_piece(args.at("name").get<std::string>(), args.at("version").get<std::uint32_t>());
+        return piece_command(ctx, open_copy(), workspace, PieceLibrary::builtin(), retained);
     }
     if (ctx.invocation.name != "piece.update" || !args.contains("base_version"))
         return piece_command(ctx, open_copy(), workspace);
@@ -306,10 +300,7 @@ CommandOutput Session::Impl::piece_cmd(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     auto after = doc ? doc->blueprint : blueprint::Blueprint{};
     auto out = update_workspace_piece(args, workspace, PieceLibrary::builtin(), after, resolver());
-    if (!out.error && doc && after != doc->blueprint) {
-        const auto bytes = 2 * (blueprint::to_toml(doc->blueprint).size() + blueprint::to_toml(after).size()) + 512;
-        out.undo = change_blueprint(std::move(after), false, bytes);
-    }
+    if (!out.error && doc && after != doc->blueprint) out.undo = change_blueprint(std::move(after), false);
     return out;
 }
 
