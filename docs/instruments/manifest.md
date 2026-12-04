@@ -106,7 +106,7 @@ Each of these three commands requires approval when an agent requests it. Each c
 
 ### Bundled Originals
 
-When Caliper opens a built-in or installed demo, it refreshes the bundled files in the demo workspace. The file `.caliper-bundled-files.json` maps their relative paths to SHA-256 digests. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
+When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
 
 Each row of `instrument.list` has an `origin` of `bundled` or `user`. The `read_only` field is true for a bundled original. The `dirty` field is true when that instrument is open and has unsaved edits. A workspace without the bundled file list treats its instruments as user files. An unreadable or invalid list prevents the session from listing or changing saved instruments.
 
