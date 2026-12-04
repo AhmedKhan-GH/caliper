@@ -374,7 +374,7 @@ public:
     void set_draw_host(DrawStatusHost* host);
     DrawStatusHost* draw_host() const;
 
-    // Runs pending program and draw host reconciliation on the frame thread.
+    // Runs pending host reconciliation on the frame thread.
     // Journal callbacks on other threads only mark the hosts dirty.
     void reconcile_hosts();
 

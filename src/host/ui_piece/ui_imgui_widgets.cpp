@@ -799,7 +799,9 @@ void ImGuiUiBackend::table_setup_column(std::string_view label, float width) {
     if (width > 0.0f) {
         ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthFixed, width);
     } else {
-        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, 0.0f);
+        // A new proportional table has no measured content. A positive weight
+        // keeps ImGui from deriving 0 / 0 before the first rows arrive.
+        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     }
 }
 

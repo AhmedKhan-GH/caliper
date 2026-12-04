@@ -33,7 +33,7 @@ static bool names_a_fault(const std::string& fault) {
 }
 
 #ifndef _WIN32
-static bool names_termination_signal(int status) {
+static bool expected_termination_signal(int status) {
     const int signal = WTERMSIG(status);
     bool expected = signal == SIGSEGV || signal == SIGBUS;
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -509,7 +509,7 @@ TEST_CASE("guard: a fault outside any guarded region still terminates") {
     int status = 0;
     REQUIRE(waitpid(pid, &status, 0) == pid);
     CHECK(WIFSIGNALED(status));
-    CHECK(names_termination_signal(status));
+    CHECK(expected_termination_signal(status));
 }
 
 TEST_CASE("guard: a host-internal job that faults still takes the process down") {
@@ -544,7 +544,7 @@ TEST_CASE("guard: a host-internal job that faults still takes the process down")
     if (!exited) { kill(pid, SIGKILL); waitpid(pid, &status, 0); }
     REQUIRE(exited);
     CHECK(WIFSIGNALED(status));
-    CHECK(names_termination_signal(status));
+    CHECK(expected_termination_signal(status));
 }
 #endif
 

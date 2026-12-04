@@ -1199,9 +1199,14 @@ struct AppSession::Impl {
     void detach() {
         stop_pressure_monitor();
         // Commands the API still holds answer command.shutdown from now on.
-        if (gateway) {
-            std::lock_guard<std::mutex> lock(gateway->m);
-            gateway->im = nullptr;
+        std::shared_ptr<GatewayCore> current_gateway;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            current_gateway = gateway;
+        }
+        if (current_gateway) {
+            std::lock_guard<std::mutex> lock(current_gateway->m);
+            current_gateway->im = nullptr;
         }
         cb::Session* s = nullptr;
         {
