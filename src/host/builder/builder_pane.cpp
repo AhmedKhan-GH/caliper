@@ -244,9 +244,12 @@ void BuilderPane::update() {
     const uint64_t v = port_->version();
     if (v != seen_version_) {
         seen_version_ = v;
-        // A piece written or removed moves the version, as does any command.
-        pieces_dirty_ = true;
         reread();
+    }
+    const uint64_t files = options_.piece_files_revision ? options_.piece_files_revision() : v;
+    if (files != seen_piece_files_) {
+        seen_piece_files_ = files;
+        pieces_dirty_ = true;
     }
     update_piece_list();
 }
@@ -319,6 +322,9 @@ void BuilderPane::update_piece_list() {
 void BuilderPane::reread() {
     std::optional<cb::OpenBlueprint> next = port_->open_blueprint();
     const bool changed = !next != !open_ || (next && open_ && next->text != open_->text);
+    if (changed && (!next || !open_ || next->blueprint.pieces != open_->blueprint.pieces ||
+                    next->blueprint.programs != open_->blueprint.programs))
+        pieces_dirty_ = true;
     const std::string before = open_ ? open_->text : std::string();
     const std::optional<std::string> id_before = open_ ? open_->id : std::nullopt;
     open_ = std::move(next);

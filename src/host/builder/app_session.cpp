@@ -616,6 +616,7 @@ struct AppSession::Impl {
     std::vector<ActivityLog> activity_logs;   // from worker callbacks, flushed on the frame thread
     std::vector<AppSession::Applied> applied;   // under lines_m: what a mode or a rule let run, the newest 64
     std::atomic<uint64_t> journaled{0};        // every journaled command
+    std::atomic<uint64_t> piece_files_revision{0};
     std::atomic<uint64_t> blueprints_opened{0};       // every instrument.open, and an agent's blueprint.new or blueprint.open, that succeeded
     std::atomic<uint64_t> agent_blueprints_opened{0};   // of those, the ones an agent sent
     std::atomic<uint64_t> instruments_saved{0};  // saved file changes, including history
@@ -742,7 +743,10 @@ struct AppSession::Impl {
         run("workspace", [this] {
             const auto t0 = Clock::now();
             cb::SessionOptions so;
-            so.on_instruments_changed = [this] { instruments_saved.fetch_add(1, std::memory_order_acq_rel); };
+            so.on_instruments_changed = [this] {
+                instruments_saved.fetch_add(1, std::memory_order_acq_rel);
+                piece_files_revision.fetch_add(1, std::memory_order_acq_rel);
+            };
             so.on_instrument_warning = [this](const std::string& detail) {
                 queue_activity_log("instrument warning", "workspace", detail);
             };
@@ -845,6 +849,8 @@ struct AppSession::Impl {
             if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
             blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
         }
+        if (e.ok && (e.name == "piece.copy" || e.name == "piece.update" || e.name == "piece.save" || e.name == "piece.remove"))
+            piece_files_revision.fetch_add(1, std::memory_order_acq_rel);
         journaled.fetch_add(1, std::memory_order_acq_rel);
         Line l;
         l.name = e.name;
@@ -1387,6 +1393,7 @@ void AppSession::set_draw_host(caliper_builder::DrawStatusHost* host) {
 }
 
 uint64_t AppSession::journaled() const { return impl_->journaled.load(std::memory_order_acquire); }
+uint64_t AppSession::piece_files_revision() const { return impl_->piece_files_revision.load(std::memory_order_acquire); }
 
 uint64_t AppSession::blueprints_opened() const { return impl_->blueprints_opened.load(std::memory_order_acquire); }
 uint64_t AppSession::agent_blueprints_opened() const {
@@ -1516,6 +1523,7 @@ void AppSession::set_model_runner(caliper_builder::ModelRunner*) {}
 void AppSession::set_program_host(caliper_builder::ProgramHost*) {}
 void AppSession::set_draw_host(caliper_builder::DrawStatusHost*) {}
 uint64_t AppSession::journaled() const { return 0; }
+uint64_t AppSession::piece_files_revision() const { return 0; }
 uint64_t AppSession::blueprints_opened() const { return 0; }
 uint64_t AppSession::agent_blueprints_opened() const { return 0; }
 uint64_t AppSession::instruments_saved() const { return 0; }

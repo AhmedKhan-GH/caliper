@@ -354,6 +354,8 @@ public:
     // Every command the journal recorded: any of them may have changed the
     // open blueprint.
     uint64_t journaled() const;
+    // Changes to saved piece files or instrument usage.
+    uint64_t piece_files_revision() const;
     // Every instrument.open that succeeded, from any origin, and every blueprint.new
     // or blueprint.open of an agent (the origins agent and mcp) that succeeded:
     // the app shows the blueprint page for each, so that the person sees the blueprint

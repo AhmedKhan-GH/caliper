@@ -513,12 +513,6 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         else it = d.items.erase(it);
     }
     update();
-    if (build_ && (piece_list_ || piece_removal_)) {
-        const auto gate = caliper::source_gate({{"Workspace pieces", "", caliper::SourceState::pending, {}}});
-        caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
-        draw_piece_actions();
-        return;
-    }
     if (open_ && open_->text != d.plans_text) {
         d.plans.clear();
         d.plans_text = open_->text;
@@ -784,6 +778,13 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
 // ---- Sources ------------------------------------------------------------------------------
 
 void BuilderPane::draw_sources(const BlueprintRect& rect) {
+    if (piece_list_ || piece_removal_) {
+        const auto gate = caliper::source_gate({{"Workspace pieces", "", caliper::SourceState::pending, {}}});
+        const ImRect area = rr(rect);
+        caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+        draw_piece_actions();
+        return;
+    }
     Draw& d = *draw_;
     const BlueprintLook& L = d.look;
     const float s = L.text_scale;

@@ -265,6 +265,8 @@ public:
         // The prefix of the pane's groups; "builder-<hex>" by default. Groups
         // match [A-Za-z0-9._:/-]{1,128}.
         std::string group_prefix;
+        // Without a file revision, refresh pieces when the port version changes.
+        std::function<uint64_t()> piece_files_revision;
     };
     explicit BuilderPane(std::unique_ptr<BuilderPort> port, Options options = {});
     ~BuilderPane();
@@ -596,6 +598,7 @@ private:
     std::optional<caliper_builder::OpenBlueprint> open_;
     uint64_t seen_version_ = ~uint64_t(0);
     uint64_t seen_catalog_ = ~uint64_t(0);
+    uint64_t seen_piece_files_ = ~uint64_t(0);
     nlohmann::json catalog_ = nlohmann::json::array();   // catalog.list's entries
     bool pieces_dirty_ = true, piece_removed_ = false;
     std::optional<std::future<caliper_builder::CommandResult>> piece_list_, piece_removal_;
