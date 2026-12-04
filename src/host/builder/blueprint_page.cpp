@@ -24,11 +24,13 @@
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
 #endif
+#include "pages/view_loading.h"
 #include "pages/instrument_page.h"      // begin_page_bar, JobsTray
 #include "pages/landing_screen.h"   // draw_host_status_items
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
+#include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/context_bundle.h>
@@ -227,6 +229,7 @@ struct BlueprintPage::Impl {
     size_t panels = 0, sources = 0;
     bool has_blueprint = false;
     bool dirty = false;
+    bool restore_loading = false;
     bool layout_locked = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
@@ -715,6 +718,7 @@ struct BlueprintPage::Impl {
             panels = sources = 0;
             return;
         }
+        if (app.activate_restored_document(open->blueprint)) restore_loading = true;
         show(open->blueprint, open->id);
         dirty = open->dirty;
         saved_id = open->id.value_or("");
@@ -905,6 +909,12 @@ struct BlueprintPage::Impl {
         ImGui::PopStyleVar(3);
         for (auto it = items.begin(); it != items.end();)
             it = it->first == "menu:remove" ? std::next(it) : items.erase(it);
+        if (open && !from_file && app && (app->opening() || app->restored_document())) {
+            const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            return;
+        }
         if (open) {
             const BlueprintLook look = house_blueprint_look();
             // Instruments (design/instruments.md): the session's event ring and
@@ -919,6 +929,9 @@ struct BlueprintPage::Impl {
             }
             // The page routes ⌘K and Escape (blueprint_key_action); the surface
             // takes Enter on its card and polls its agent.
+            const bool recovering = restore_loading && !building();
+            ViewLoading loading(recovering);
+            ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
@@ -932,6 +945,21 @@ struct BlueprintPage::Impl {
                 runtime->set_empty_hint({});
                 runtime->draw(area, look);
                 focus_and_frame();
+            }
+            ImGui::EndDisabled();
+            if (recovering) {
+                if (app->worker_busy())
+                    ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
+                if (const auto* gate = loading.gate()) {
+                    ImGui::SetCursorScreenPos(area.Min);
+                    ImGui::BeginChild("##restore_status", area.GetSize(), ImGuiChildFlags_None,
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                    caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
+                    ImGui::EndChild();
+                    ImGui::End();
+                    return;
+                }
+                restore_loading = false;
             }
             if (cb::Session* ses = app ? app->session() : nullptr) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
@@ -1160,6 +1188,7 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     Impl& im = *impl_;
     im.bind(session);
     im.from_file = true;
+    im.restore_loading = false;
     im.dirty = false;
     im.show(file.blueprint, std::nullopt);
     return true;

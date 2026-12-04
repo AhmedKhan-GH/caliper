@@ -15,6 +15,7 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/queue.h>
+#include <caliper_builder/session/program_host.h>
 #include <caliper_builder/session/session.h>
 
 #include "caliper/live_net.h"   // the ops and run states of wire protocol 3.1
@@ -26,6 +27,7 @@
 #include <atomic>
 #include <cctype>
 #include <condition_variable>
+#include <filesystem>
 #include <limits>
 #include <fstream>
 #include <optional>
@@ -611,6 +613,7 @@ struct AppSession::Impl {
     std::unique_ptr<cb::Session> opened;    // made on the worker, not adopted yet
     std::unique_ptr<cb::Session> session;   // adopted by the frame thread
     std::string error;
+    bool restored = false;
     double open_ms = 0.0;
     bool failure_reported = false;
     int in_flight = 0;   // worker jobs that make or use the session
@@ -778,9 +781,11 @@ struct AppSession::Impl {
             so.permissions_file = opt.permissions_file;
             so.protected_files = opt.protected_files;
             cb::Session::Open o = cb::Session::open(opt.workspace, std::move(so));
+            const bool recovered_document = o.session && o.session->displayed_open_blueprint().has_value();
             std::lock_guard<std::mutex> lock(m);
             open_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
             if (o.session) {
+                restored = recovered_document;
                 opened = std::move(o.session);
                 if (state == State::opening) state = State::opened;
             } else {
@@ -824,7 +829,7 @@ struct AppSession::Impl {
         s->set_run_control(&run_ctl);
         run_ctl.set_model_runner(runner.load());
         s->set_model_runner(runner.load());
-        s->set_program_host(program_host.load());
+        if (!restored) s->set_program_host(program_host.load());
         s->set_draw_host(draw_host.load());
         cb::Session* raw = s.get();
         {
@@ -975,7 +980,12 @@ struct AppSession::Impl {
         }
         ++frames;
         // A chosen workspace opens once the first frame has been drawn.
-        if (frames == 2 && (opt.chosen || !opt.script.empty())) ensure_open();
+        if (frames == 2) {
+            std::error_code ec;
+            if (opt.chosen || !opt.script.empty() ||
+                std::filesystem::is_regular_file(std::filesystem::path(opt.workspace) / "session/state.json", ec))
+                ensure_open();
+        }
         adopt();
         flush_lines();
         cb::Session* s = nullptr;
@@ -1395,6 +1405,29 @@ caliper_builder::Session* AppSession::session() {
     return impl_->state == Impl::State::ready ? impl_->session.get() : nullptr;
 }
 
+bool AppSession::opening() const {
+    std::lock_guard<std::mutex> lock(impl_->m);
+    return impl_->state == Impl::State::opening || impl_->state == Impl::State::opened;
+}
+
+bool AppSession::restored_document() const {
+    std::lock_guard<std::mutex> lock(impl_->m);
+    return impl_->state == Impl::State::ready && impl_->restored;
+}
+
+bool AppSession::activate_restored_document(const cb::blueprint::Blueprint& blueprint) {
+    cb::ProgramHost* host;
+    {
+        std::lock_guard<std::mutex> lock(impl_->m);
+        if (!impl_->restored || !impl_->session) return false;
+        impl_->restored = false;
+        host = impl_->program_host.load();
+        impl_->session->set_program_host(host);
+    }
+    if (host) host->reconcile(blueprint);
+    return true;
+}
+
 std::string AppSession::open_error() const {
     std::lock_guard<std::mutex> lock(impl_->m);
     return impl_->error;
@@ -1437,7 +1470,7 @@ void AppSession::set_model_runner(caliper_builder::ModelRunner* runner) {
 void AppSession::set_program_host(caliper_builder::ProgramHost* host) {
     impl_->program_host.store(host);
     std::lock_guard<std::mutex> lock(impl_->m);
-    if (impl_->session) impl_->session->set_program_host(host);
+    if (impl_->session && !impl_->restored) impl_->session->set_program_host(host);
 }
 
 void AppSession::set_draw_host(caliper_builder::DrawStatusHost* host) {
@@ -1572,6 +1605,8 @@ void AppSession::on_memory_pressure(MemoryPressureLevel level) { impl_->on_memor
 void AppSession::ensure_open() {}
 caliper_builder::Session* AppSession::wait_open(std::chrono::milliseconds) { return nullptr; }
 caliper_builder::Session* AppSession::session() { return nullptr; }
+bool AppSession::opening() const { return false; }
+bool AppSession::restored_document() const { return false; }
 std::string AppSession::open_error() const { return "the builder is not in this build"; }
 const std::string& AppSession::workspace() const { return impl_->opt.workspace; }
 bool AppSession::worker_busy() const { return false; }

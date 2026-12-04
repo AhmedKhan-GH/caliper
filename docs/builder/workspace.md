@@ -32,6 +32,16 @@ An original permits both copy actions. Its Inspector explains why Rename and Rem
 
 In Build mode, **Save** on an original offers **Save as Copy**. Enter an unused ID to save the current edits and open the copy. Home keeps the draft open. If you replace the modified original or quit the app, the save prompt offers **Save as Copy**.
 
+## Session Recovery
+
+Caliper App starts on the landing screen. If you last used a demo and its checkpoint is readable, the app opens that workspace again. Otherwise, the app opens the default workspace. An explicit workspace selection takes precedence. Each workspace keeps its own document and history.
+
+The **unsaved** mark identifies the instrument with recovered edits. Select its row and choose **Open**. The page opens the working copy. A progress bar shows while a panel waits for data or its first frame. If a source is unavailable, its panel shows how to supply the data.
+
+In Build mode, use **Undo** and **Redo** to move through the recovered edits. For a dashboard without a saved row, press F6 to open it.
+
+If you quit with **Don’t Save**, the instrument file keeps its saved contents. The session keeps your edits for the next time you open the workspace. After a crash, Caliper uses the last complete checkpoint. [Workspace Session Folder](../reference/folders-and-environment.md#workspace-session-folder)
+
 ## Blueprint Page
 
 Use `instrument.list` to see each saved instrument and its origin, read-only status, and unsaved changes. Use `instrument.copy`, `instrument.rename`, or `instrument.remove` to manage the files. To edit a bundled original, copy it and open the copy. [Saved Instrument Commands](../instruments/manifest.md#saved-instrument-commands)

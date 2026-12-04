@@ -839,6 +839,60 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
 }
 
+TEST_CASE("app restore: a landing row opens the recovered edits and both history stacks") {
+    const Env env = test_env();
+    if (!env.ok) return;
+    TempDir t("restore");
+    fs::create_directories(t.str("data"));
+    fs::create_directories(t.str("user-instruments"));
+
+    SaveApp first;
+    if (!first.start(env, t, "page landing", t.str(""))) return;
+    ok(first.port, first.token, "blueprint.new", {{"title", "Board"}});
+    ok(first.port, first.token, "source.add", {{"id", "entropy"}, {"catalog", "live:attn.entropy"}});
+    ok(first.port, first.token, "panel.create",
+       {{"id", "heads"}, {"primitive", "heatmap"}, {"bind", {{"values", "entropy"}}}});
+    ok(first.port, first.token, "instrument.save");
+    const size_t saved_steps = ok(first.port, first.token, "history.list").at("undo").size();
+    const json saved = first.blueprint();
+    retitle(first, "Board", "First edit");
+    const json edited = first.blueprint();
+    retitle(first, "First edit", "Second edit");
+    const json second_edit = first.blueprint();
+    ok(first.port, first.token, "history.undo");
+    const auto stacks = ok(first.port, first.token, "history.list");
+    REQUIRE_FALSE(stacks.at("undo").empty());
+    REQUIRE(stacks.at("redo").size() == 1);
+    REQUIRE(::kill(first.app.pid, SIGTERM) == 0);
+    REQUIRE(first.app.wait(30000) == 0);
+
+    SaveApp resumed;
+    const std::string script = "page landing;setup dismiss;landing status board READY · unsaved;wait-file " +
+        t.str("open") + ";click instrument:board;key enter;page blueprint;click panel:heads;click bar:build;touch " + t.str("opened") +
+        ";wait-file " + t.str("undo") + ";key cmd+z;touch " + t.str("undone");
+    if (!resumed.start(env, t, script, t.str(""))) return;
+    auto history = [&] { return ok(resumed.port, resumed.token, "history.list"); };
+    REQUIRE(history() == stacks);
+    go_on(t, "open");
+    resumed.reach(t, "opened");
+    REQUIRE(resumed.blueprint() == edited);
+    REQUIRE(history() == stacks);
+    auto step = [&](const char* direction) { ok(resumed.port, resumed.token, direction); };
+    go_on(t, "undo");
+    resumed.reach(t, "undone");
+    CHECK(resumed.blueprint() == saved);
+    for (size_t i = 0; i < saved_steps; ++i) step("history.undo");
+    CHECK(history().at("undo").empty());
+    for (size_t i = 0; i < saved_steps; ++i) step("history.redo");
+    step("history.redo");
+    CHECK(resumed.blueprint() == edited);
+    step("history.redo");
+    CHECK(resumed.blueprint() == second_edit);
+    CHECK(history().at("redo").empty());
+    REQUIRE(::kill(resumed.app.pid, SIGTERM) == 0);
+    CHECK(resumed.app.wait(30000) == 0);
+}
+
 TEST_CASE("app save: closing the window over unsaved changes asks first; Cancel keeps the app running, Don't Save "
           "quits") {
     const Env env = test_env();

@@ -14,6 +14,7 @@
 #include "blueprint_runtime/blueprint_entities.h"
 #include "scene/label_layout.h"   // fit_with_ellipsis
 #include "draw/draw_host.h"
+#include "pages/view_loading.h"
 #include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
 
@@ -109,6 +110,7 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 // card over a translucent scrim while existing content updates.
 void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const BlueprintLook& L) {
     if (!prog.active || c.GetWidth() < 16.0f || c.GetHeight() < 16.0f) return;
+    if (!prog.error && !prog.translucent) ViewLoading::observe({});
     ImGui::SetCursorScreenPos(c.Min);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::BeginChild("##panel_progress", c.GetSize(), ImGuiChildFlags_None,
@@ -1577,7 +1579,7 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
         return f;
     }
-    const bool has_progress = view.progress && view.progress->active;
+    bool has_progress = view.progress && view.progress->active;
     if (has_progress && !view.progress->translucent && view.data.primitive != blueprint::Primitive::scene) {
         draw_progress_overlay(*view.progress, f.content, L);
         ImGui::SetCursorScreenPos(f.content.Min);
@@ -1598,9 +1600,15 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
             case blueprint::Primitive::points:
             case blueprint::Primitive::table:
             case blueprint::Primitive::text:
-            case blueprint::Primitive::scene:
                 draw_panel_component(view, f.content, L, textures, has_progress);
                 break;
+            case blueprint::Primitive::scene: {
+                ViewLoading scene(true);
+                draw_panel_component(view, f.content, L, textures, has_progress);
+                // A missing source supplies its own action, even before a program draws.
+                if (scene.has_status()) has_progress = false;
+                break;
+            }
             case blueprint::Primitive::ui:
                 if (view.ui) {
                     if (!view.ui(f.content, L))

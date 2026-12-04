@@ -93,6 +93,7 @@
 #endif
 
 namespace caliper_builder {
+namespace blueprint { struct Blueprint; }
 class Session;
 class RunControl;
 class ModelRunner;
@@ -308,6 +309,12 @@ public:
     caliper_builder::Session* session();
     // Why the workspace could not be opened; "" otherwise.
     std::string open_error() const;
+    bool opening() const;
+    // The recovery worker found a document that the person has yet to open.
+    bool restored_document() const;
+#if CALIPER_WITH_BUILDER
+    bool activate_restored_document(const caliper_builder::blueprint::Blueprint& blueprint);
+#endif
     const std::string& workspace() const;
 
     // A long command runs on the worker: the frame thread must leave the
