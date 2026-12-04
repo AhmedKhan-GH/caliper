@@ -34,7 +34,6 @@ std::error_code previous_digests(const fs::path& root, const fs::path& workspace
     std::string text;
     auto ec = caliper_workspace::read_regular(root, workspace / caliper_workspace::kBundledFiles,
                                               caliper_workspace::kBundledFilesBytes, text);
-    if (ec == std::errc::no_such_file_or_directory) return {};
     if (ec) return ec;
     caliper_net::Json list;
     if (!caliper_net::Json::parse(text.data(), text.size(), &list, nullptr) || !list.is_object())
@@ -62,12 +61,15 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     WorkspaceLock lock(demos_root, ec, workspace);
     if (ec) return fail(workspace, ec);
     std::map<std::string, std::string> previous;
-    if (auto error = previous_digests(demos_root, workspace, previous)) return fail(kBundledFiles, error);
+    const auto list_error = previous_digests(demos_root, workspace, previous);
+    const bool missing_list = list_error == std::errc::no_such_file_or_directory;
+    if (list_error && !missing_list) return fail(kBundledFiles, list_error);
     std::set<fs::path> skipped;
     for (const auto& rel : files) {
         if (*rel.begin() == ".caliper-files.lock" || *rel.begin() == kBundledFiles ||
             (*rel.begin() == "instruments" && std::next(rel.begin()) != rel.end() && *std::next(rel.begin()) == ".staging"))
             return fail(rel, std::make_error_code(std::errc::invalid_argument));
+        if (missing_list) continue;
         const auto old = previous.find(relative_name(rel));
         ec = read_regular(demos_root, workspace / rel, [&](FILE* in, std::uintmax_t size) -> std::error_code {
             if (old != previous.end()) {

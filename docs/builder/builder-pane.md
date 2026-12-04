@@ -65,7 +65,8 @@ Select **Use Clipboard** to preview the replacement. Select **Create Version** t
 Each program in the open blueprint that used the selected version now uses the new one.
 One Undo restores all its previous pins. Save the instrument to keep its new pins on disk.
 
-If a demo update includes a piece version you created, Caliper keeps your version and its files.
+When a demo workspace has no list of bundled files, Caliper replaces the files at all bundled paths and writes the list.
+If a later update includes a piece version you created, Caliper keeps your version and its files.
 Activity lists the path that the update skipped.
 
 **Remove** deletes one workspace version. If a saved instrument pins that version, the refusal names the instrument.
