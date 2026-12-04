@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <string>
 
 namespace caliper_builder::session_detail {
 
@@ -12,7 +13,7 @@ constexpr std::size_t kSessionStateBytes = std::size_t(256) << 20;
 
 // The manifest is the commit point. All referenced blobs exist before its rename.
 void publish_state(const std::filesystem::path& folder, nlohmann::json manifest);
-nlohmann::json load_state(const std::filesystem::path& folder);
+nlohmann::json load_state(const std::filesystem::path& folder, std::string& cleanup_error);
 void quarantine_state(const std::filesystem::path& folder);
 
 }  // namespace caliper_builder::session_detail

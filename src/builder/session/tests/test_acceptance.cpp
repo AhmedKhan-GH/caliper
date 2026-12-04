@@ -296,13 +296,16 @@ TEST_CASE("a host killed during a checkpoint restores the last complete document
         CHECK(status.signal == SIGKILL);
         request.get();
     }
-    const auto complete = json::parse(read_text(manifest)).at("undo").size();
+    const auto checkpoint = read_text(manifest);
+    const auto complete = json::parse(checkpoint).at("undo").size();
     REQUIRE((complete == 1 || complete == 2));  // SIGKILL can race the manifest rename.
     Host reopened(ws, root + "/new-api");
     const auto document = reopened.ok_call("blueprint.get", json::object());
     CHECK(document.at("open") == true);
     CHECK((document.at("text").get<std::string>().find("SELECT 1") != std::string::npos) == (complete == 2));
     CHECK(reopened.ok_call("history.list", json::object()).at("undo").size() == complete);
+    for (const auto& blob : fs::directory_iterator(fs::path(ws) / "session" / "blobs"))
+        CHECK(checkpoint.find("@" + blob.path().filename().string()) != std::string::npos);
 }
 
 TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host from the mcp origin") {

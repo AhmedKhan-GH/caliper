@@ -7,6 +7,7 @@
 #include <caliper_builder/loaders/paths.h>
 
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -55,6 +56,27 @@ void consume(std::size_t& left, std::size_t bytes) {
     left -= bytes;
 }
 
+// write_file_atomic leaves its sibling temporary file behind if the process dies before rename.
+template<typename References>
+void collect_unused(const fs::path& folder, const References& referenced) {
+    static const std::regex manifest_temp(R"(^\.state\.json\.tmp-[0-9]+-[0-9]+$)");
+    static const std::regex blob_temp(R"(^\.[0-9a-f]{64}\.tmp-[0-9]+-[0-9]+$)");
+    const auto blobs = folder / "blobs";
+    for (const auto& dir : {folder, blobs}) {
+        regular_path(dir);
+        if (!fs::exists(dir)) continue;
+        for (const auto& item : fs::directory_iterator(dir)) {
+            if (!fs::is_regular_file(item.symlink_status())) continue;
+            const auto name = item.path().filename().u8string();
+            const bool unused = dir == blobs && digest_name(name) && !referenced.count(name);
+            if (unused || std::regex_match(name, dir == blobs ? blob_temp : manifest_temp)) {
+                regular_path(item.path());
+                fs::remove(item.path());
+            }
+        }
+    }
+}
+
 }  // namespace
 
 void publish_state(const fs::path& folder, json manifest) {
@@ -82,20 +104,25 @@ void publish_state(const fs::path& folder, json manifest) {
     const std::string text = manifest.dump();
     consume(left, text.size());
     write(folder / "state.json", text);
-    for (const auto& item : fs::directory_iterator(blobs)) {
-        const auto name = item.path().filename().u8string();
-        if (digest_name(name) && !used.count(name) && fs::is_regular_file(item.symlink_status())) {
-            regular_path(item.path());
-            fs::remove(item.path());
-        }
-    }
+    collect_unused(folder, used);
 }
 
-json load_state(const fs::path& folder) {
+json load_state(const fs::path& folder, std::string& cleanup_error) {
     regular_path(folder);
     const fs::path path = folder / "state.json";
     regular_path(path);
-    if (!fs::exists(path)) return nullptr;
+    std::map<std::string, std::string> cache;
+    auto clean = [&] {
+        try {
+            collect_unused(folder, cache);
+        } catch (const std::exception& e) {
+            cleanup_error = e.what();  // Cleanup does not invalidate the last complete checkpoint.
+        }
+    };
+    if (!fs::exists(path)) {
+        if (fs::exists(folder)) clean();  // An interruption can precede the first manifest.
+        return nullptr;
+    }
     std::size_t left = kSessionStateBytes;
     const std::string text = read(path, left);
     consume(left, text.size());
@@ -111,7 +138,6 @@ json load_state(const fs::path& folder) {
         throw std::runtime_error("Unsupported session state version.");
     const fs::path blobs = folder / "blobs";
     regular_path(blobs);
-    std::map<std::string, std::string> cache;
     visit_text(manifest, [&](std::string& s) {
         if (s.empty() || s[0] != '@') return;
         if (s.size() > 1 && s[1] == '@') {
@@ -130,6 +156,7 @@ json load_state(const fs::path& folder) {
         consume(left, it->second.size());
         s = it->second;
     });
+    clean();
     return manifest;
 }
 

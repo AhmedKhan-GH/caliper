@@ -201,7 +201,9 @@ void Session::Impl::restore_preview(const json& item) {
 bool Session::Impl::restore_state() {
     const auto folder = ws() / "session";
     try {
-        const auto state = session_detail::load_state(folder);
+        std::string cleanup_error;
+        const auto state = session_detail::load_state(folder, cleanup_error);
+        if (!cleanup_error.empty()) state_problem(caliper_codes::kSessionStateWrite, cleanup_error);
         if (state.is_null()) return false;
         auto restored = read_document(state.at("document"));
         const auto doc_counter = positive(state.at("next_document"));
