@@ -15,6 +15,7 @@
 #include "host_services.h"
 #include "job_system.h"
 #include "instrument_process/service_proxy.h"
+#include "instrument_process/arrow_stream.h"
 #include "test_temp.h"
 
 #include <array>
@@ -319,6 +320,23 @@ TEST_CASE("service proxies: Arrow queries preserve datasets, schemas and rows") 
         CHECK(read_table(data.proxy->query, empty_sql)->num_rows() == 0);
         CHECK(data.proxy->last_error() == last_error);
     }).get();
+}
+
+TEST_CASE("service proxies: incomplete Arrow replies leave the output untouched") {
+    AppStores stores;
+    const ServiceTables<CaliperDataV1> data(CALIPER_DATA_V1);
+    StreamOutput input, output;
+    REQUIRE(data.direct->query("SELECT 1 AS value", &input.stream));
+    auto reply = ipc::encode_table(input.stream);
+    REQUIRE(reply.op == ipc::Op::ok);
+    std::string error;
+    auto wrong_op = reply;
+    wrong_op.op = ipc::Op::data_query;
+    CHECK_FALSE(ipc::decode_table(std::move(wrong_op), &output.stream, error));
+    // Remove one byte of the batch body but leave the standard IPC end marker.
+    reply.bytes.erase(reply.bytes.end() - 9);
+    CHECK_FALSE(ipc::decode_table(std::move(reply), &output.stream, error));
+    CHECK(output.stream.release == nullptr);
 }
 
 TEST_CASE("service proxies: data transactions end with the instrument") {
