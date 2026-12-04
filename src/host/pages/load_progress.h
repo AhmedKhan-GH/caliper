@@ -48,9 +48,8 @@ public:
             if (total > 0) {
                 fill_ = std::inner_product(weights_.begin(), weights_.end(), fractions_.begin(), 0.0) / total;
             } else {
-                // Without a prior load, use the first stage with real units as the scale.
-                if (!first_counted_) first_counted_ = id;
-                fill_ = fractions_[*first_counted_];
+                // A cold load has no measured weights. Any stage with real units can advance the bar.
+                fill_ = std::max(fill_, *fraction);
             }
         }
         return {"View Loading", stage.description(), fill_, std::chrono::duration<double>(now - start_).count(),
@@ -73,7 +72,7 @@ private:
     }
 
     Durations weights_{}, durations_{}, fractions_{};
-    std::optional<size_t> active_, first_counted_;
+    std::optional<size_t> active_;
     Clock::time_point start_{};
     double fill_ = 0;
 };

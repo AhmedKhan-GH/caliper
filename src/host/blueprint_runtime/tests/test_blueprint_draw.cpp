@@ -89,6 +89,10 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     CHECK(waiting.activity);
     CHECK(waiting.elapsed == 2);
     CHECK(waiting.fill == before.fill);
+    LoadProgress cold;
+    cold.report({LoadStageId::sources, "Receiving sources", LoadUnits{0, 4}}, start);
+    const auto compiled = cold.report({LoadStageId::ui_compile, "Compiling interface", LoadUnits{1, 2}}, start);
+    CHECK(compiled.fill == 0.5);
 }
 
 TEST_SUITE("gpu") {
