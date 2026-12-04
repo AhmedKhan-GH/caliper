@@ -207,6 +207,8 @@ public:
 
     void set_process_factory(caliper_surface::Factory factory) { process_factory_ = std::move(factory); }
     void poll_processes();
+    // The app keeps its event loop and Stop control until child cleanup ends.
+    bool close_processes_for_quit();
     bool stop_process(const std::string& id);
 
     // In a child host, the parent approves each required service before create().

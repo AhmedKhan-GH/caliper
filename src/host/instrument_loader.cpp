@@ -1193,6 +1193,17 @@ void InstrumentLoader::poll_processes() {
     }
 }
 
+bool InstrumentLoader::close_processes_for_quit() {
+    poll_processes();
+    bool closing = false;
+    for (int i = 0; i < count(); ++i) {
+        if (!entries_[i].process) continue;
+        teardown(i);
+        closing |= entries_[i].status == InstrumentStatus::Closing;
+    }
+    return closing;
+}
+
 bool InstrumentLoader::frame(int idx, const CaliperFrameInfo& info) {
     if (idx < 0 || idx >= count()) return false;
     InstrumentEntry& a = at(idx);

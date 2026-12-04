@@ -561,7 +561,7 @@ public:
             exit_after = std::atof(ea);
         const double t0 = glfwGetTime();
 
-        while (!glfwWindowShouldClose(window_)) {
+        while (!glfwWindowShouldClose(window_) || loader_->close_processes_for_quit()) {
             if (exit_after > 0.0 && glfwGetTime() - t0 >= exit_after)
                 glfwSetWindowShouldClose(window_, GLFW_TRUE);
             if (g_app_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -783,7 +783,7 @@ public:
                     // A failed job that caused it goes in Activity first.
                     note_failed_jobs(caliper_host::host_job_system().views());
                     const auto& a = loader_->at(active_instrument_);
-                    landing_.log("quarantined", a.manifest.name, a.status_text);
+                    landing_.log(caliper_host::instrument_status_word(a.status), a.manifest.name, a.status_text);
                 }
 
                 // Teardown is DEFERRED to after render() (see below): the

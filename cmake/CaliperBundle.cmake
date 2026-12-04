@@ -208,6 +208,7 @@ if(CALIPER_PACKAGE_BUILD)
         )
     endif()
     list(APPEND _bundle_commands
+        COMMAND /usr/bin/strip -x "${_bundle_contents}/MacOS/caliper-instrument-host"
         COMMAND /usr/bin/strip -x "${_bundle_contents}/MacOS/caliper"
     )
 endif()

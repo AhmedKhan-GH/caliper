@@ -61,6 +61,10 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
         if (tray) tray->draw();
     }
 
+    if (loader.at(instrument).status == InstrumentStatus::Closing) {
+        r.home = true;
+        return r;
+    }
     if (loader.at(instrument).process) {
         r.alive = loader.frame(instrument, fi);
         return r;

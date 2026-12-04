@@ -410,7 +410,7 @@ public:
             } else if (frame_cmd_) {
                 [frame_cmd_ commit];               // nothing to draw; flush
             }
-            last_submission_ = frame_cmd_;
+            if (frame_cmd_) last_submission_ = frame_cmd_;
             frame_enc_ = nil;
             frame_cmd_ = nil;
             drawable_ = nil;

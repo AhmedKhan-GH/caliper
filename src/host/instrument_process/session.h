@@ -27,7 +27,7 @@ public:
 };
 using Factory = std::function<std::unique_ptr<Session>(caliper_host::InstrumentEntry&)>;
 
-#ifdef CALIPER_INSTRUMENT_HOST
+#ifdef __APPLE__
 void configure(caliper_host::InstrumentLoader&, caliper_host::HostRenderer&, LandingScreen&,
                std::function<bool()> overlay_open);
 #else

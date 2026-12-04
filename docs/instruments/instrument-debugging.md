@@ -19,7 +19,7 @@ The child supports the UI, log, jobs, and device services. If the manifest requi
 
 If the child crashes, select **Restart** on the fault card in the Inspector. The new process loads the library from disk. You can replace the library with a new build before you select **Restart**. If the child stops sending frames, the app shows **Stop** and continues to accept commands. You can wait or stop the process. The app has no automatic timeout for a stalled frame.
 
-When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. Select **Stop** if cleanup stalls.
+When you return Home, the Inspector shows `CLOSING` until the child finishes cleanup. The app also waits for cleanup when you quit. Select **Stop** in the Inspector if cleanup stalls.
 
 The `app.stop_instrument` command stops the process for the specified manifest ID. The command uses the run permission and has no undo step. The `app.launch` command can restart the instrument after a process fault. It reports `PENDING` until the first complete frame arrives.
 

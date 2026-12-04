@@ -676,10 +676,8 @@ const Row kRows[] = {
         "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."}}})json",
      "{}"},
     {"app.instruments", false, false, true,
-     "Lists the instruments the app found, as caliper list shows them: each instrument's manifest id, its version, its "
-     "kind (library or blueprint), its folder, its status (READY, ACTIVE for the one open now, REFUSED, SHADOWED) and "
-     "the reason when it cannot run. "
-     "The id is what app.launch takes. It changes nothing.",
+     "Lists the instruments that the app found. Each entry includes its manifest id, version, kind, folder, and status. "
+     "The reason describes a refusal or a fault. Use the id with app.launch.",
      kNoArgs,
      R"json({"type": "object", "additionalProperties": false, "required": ["instruments"],
       "properties": {"instruments": {"type": "array", "description": "The instruments, in the app's search order.",
@@ -689,17 +687,15 @@ const Row kRows[] = {
             "kind": {"type": "string", "enum": ["library", "blueprint"], "description": "library for an instrument with a library, blueprint for an instrument written as a blueprint."},
             "id": {"type": "string", "description": "The instrument's manifest id."},
             "reason": {"type": "string", "description": "Why the instrument cannot run; empty for a READY instrument."},
-            "status": {"type": "string", "description": "READY, ACTIVE, REFUSED or SHADOWED, as caliper list prints it."},
+            "status": {"type": "string", "description": "READY, PENDING, ACTIVE, CLOSING, REFUSED, FAILED, QUARANTINED, or SHADOWED."},
             "version": {"type": "string", "description": "The instrument's version."}}}}}})json",
      "{}"},
     {"app.launch", false, false, true,
-     "Opens the page of one instrument, as a click on its row on the app's landing screen does; an attached live "
-     "session stays attached. The id is an instrument's manifest id from app.instruments. An instrument with a library "
-     "replaces the page shown at once. A separate process reports PENDING until its first frame. After a process fault, "
-     "this command starts a new process and loads the library again. An instrument written as a blueprint in the workspace opens with an instrument.open "
-     "from your origin, and the page changes only when that has run: when it would replace the open blueprint's unsaved "
-     "changes it waits for the person's approval, the status is PENDING_APPROVAL rather than ACTIVE, its note says how "
-     "to check whether it opened, and if the person denies it nothing changes.",
+     "Opens an instrument by its manifest id. An attached live session stays attached. A separate process reports "
+     "PENDING until its first frame. After a process fault, this command starts a new process and loads the library again. "
+     "A workspace blueprint opens with instrument.open from the caller's origin. If the open requires approval to replace "
+     "unsaved changes, the status is PENDING_APPROVAL. The note explains how to check the result. "
+     "If the person denies the open, the app keeps the current page.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
       "properties": {"id": {"type": "string", "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$", "minLength": 1, "maxLength": 128,
                             "description": "The instrument's manifest id, such as com.example.my-viewer, from app.instruments."}}})json",
@@ -707,9 +703,9 @@ const Row kRows[] = {
       "properties": {
         "already_open": {"type": "boolean", "description": "Whether the instrument's page was already open."},
         "id": {"type": "string", "description": "The instrument's manifest id."},
-        "status": {"type": "string", "description": "The instrument's status after the launch: ACTIVE when it opened; PENDING_APPROVAL when its open waits for the person's approval, because it would replace the open blueprint's unsaved changes; PENDING when the app cannot tell yet whether it will."},
+        "status": {"type": "string", "description": "ACTIVE when the instrument opens. PENDING_APPROVAL when a blueprint needs approval. PENDING while the app waits for the first frame or a blueprint command."},
         "version": {"type": "string", "description": "The instrument's version."},
-        "note": {"type": "string", "description": "With PENDING_APPROVAL or PENDING: what the launch waits for, and that blueprint.get names the open blueprint once it has opened."}}})json",
+        "note": {"type": "string", "description": "Describes what a pending launch needs. For a blueprint, blueprint.get names the open blueprint."}}})json",
      R"json({"id": "com.example.my-viewer"})json"},
 
     {"app.stop_instrument", false, false, true,
