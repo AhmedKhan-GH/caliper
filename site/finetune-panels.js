@@ -312,7 +312,8 @@ export function loadFinetuneBundle(baseUrl, { onProgress = null } = {}) {
   if (typeof onProgress === 'function') {
     entry.listeners.add(onProgress);
     onProgress(entry.getLatest());
-    entry.task.finally(() => entry.listeners.delete(onProgress));
+    const detach = () => { entry.listeners.delete(onProgress); };
+    entry.task.then(detach, detach);
   }
   return entry.task;
 }
