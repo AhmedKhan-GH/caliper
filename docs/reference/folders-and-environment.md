@@ -59,7 +59,7 @@ If the state is corrupt, uses an unsupported version, or refers to a missing blo
 
 ## Instrument Host Location
 
-The macOS bundle contains `Contents/MacOS/caliper-instrument-host` beside `caliper`. In a build folder, the two programs also share a folder. Set `CALIPER_INSTRUMENT_PROCESS=1` to use the separate host for eligible libraries. The child uses the same instrument data folder as the app. For service requirements, debugger attachment, and restart instructions, see [Instrument Host Process](../instruments/instrument-debugging.md#instrument-host-process).
+The macOS bundle contains `Contents/MacOS/caliper-instrument-host` beside `caliper`. In a build folder, the two programs also share a folder. Caliper App starts one separate host for each library instrument. The child uses the same instrument data folder as the app. For service requirements, debugger attachment, and restart instructions, see [Instrument Host Process](../instruments/instrument-debugging.md#instrument-host-process).
 
 ## Host Variables
 
@@ -79,7 +79,6 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_WORKSPACE` | `path` | Unset | Sets the [Workspace](cli.md#workspace) folder in place of `workspace/` when `--workspace` is absent. |
 | `CALIPER_USER_INSTRUMENTS_DIR` | `path` | Unset | Sets the user instruments folder in place of `instruments/` under the app-data folder. |
 | `CALIPER_INSTRUMENT_PATH` | `path_list` | Unset | Lists extra instrument folders with `:` delimiters, or `;` on Windows, before user and shipped folders. See [Build Folders](cli.md#build-folders). |
-| `CALIPER_INSTRUMENT_PROCESS` | `bool` | `0` | Set to `1` to open eligible library instruments in a separate process in Caliper App on macOS. |
 | `CALIPER_CHROMELESS` | `bool` | `0` | Set to `1` to hide the page bar, status bar, and jobs tray on the instrument page and in [`caliper shot`](shot-and-serve-commands.md#caliper-shot). |
 | `CALIPER_FONTS_DIR` | `path` | Unset | Sets the folder that Caliper App searches first for Sternbild UI fonts. |
 | `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `CaliperDisplay-Regular.otf`. |

@@ -1438,7 +1438,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures,
                           "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
-                     "CALIPER_WINDOW_SIZE=640x400", "CALIPER_INSTRUMENT_PROCESS=1"}));
+                     "CALIPER_WINDOW_SIZE=640x400"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
            p.pid > 0) {

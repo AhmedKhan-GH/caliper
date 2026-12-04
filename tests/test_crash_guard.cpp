@@ -533,6 +533,17 @@ TEST_CASE("guard: a host-internal job that faults still takes the process down")
 }
 #endif
 
+TEST_CASE("loader: a configured process host never falls back to the app process") {
+    InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
+    loader.set_process_factory([](InstrumentEntry&) -> std::unique_ptr<caliper_surface::Session> { return nullptr; });
+    loader.scan(CALIPER_TEST_FIXTURES_DIR);
+    const int instrument = loader.find("ai.caliperapp.test.throwing");
+    REQUIRE(instrument >= 0);
+    CHECK_FALSE(loader.launch(instrument, {}));
+    CHECK(loader.at(instrument).handle == nullptr);
+    CHECK(loader.at(instrument).instance == nullptr);
+}
+
 TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
     struct StalledCleanup final : caliper_surface::Session {
         void poll(InstrumentEntry& entry) override {

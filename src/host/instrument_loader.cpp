@@ -1070,12 +1070,10 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
     if (a.status != InstrumentStatus::Ready) return false;
     if (process_factory_) {
         a.process = process_factory_(a);
-        if (a.process) {
-            if (a.status != InstrumentStatus::Ready) return false;
-            a.status = InstrumentStatus::Active;
-            a.status_text.clear();
-            return true;
-        }
+        if (!a.process || a.status != InstrumentStatus::Ready) return false;
+        a.status = InstrumentStatus::Active;
+        a.status_text.clear();
+        return true;
     }
     if (!open_and_check(a)) return false;
     const auto* d = a.desc;

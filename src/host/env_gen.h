@@ -14,7 +14,6 @@ inline constexpr char kDataDir[] = "CALIPER_DATA_DIR";
 inline constexpr char kWorkspace[] = "CALIPER_WORKSPACE";
 inline constexpr char kUserInstrumentsDir[] = "CALIPER_USER_INSTRUMENTS_DIR";
 inline constexpr char kInstrumentPath[] = "CALIPER_INSTRUMENT_PATH";
-inline constexpr char kInstrumentProcess[] = "CALIPER_INSTRUMENT_PROCESS";
 inline constexpr char kChromeless[] = "CALIPER_CHROMELESS";
 inline constexpr char kFontsDir[] = "CALIPER_FONTS_DIR";
 inline constexpr char kDisplayFont[] = "CALIPER_DISPLAY_FONT";
