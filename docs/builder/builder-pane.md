@@ -18,6 +18,12 @@ The open blueprint stays open, with its unsaved changes, when you go Home. If th
 
 While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
 
+## Session Recovery
+
+Caliper App starts on the landing screen. When the builder opens a workspace, it restores the open blueprint, its unsaved edits, and both history stacks. Undo and Redo use the same groups as before. Each stacked preview keeps its edits and scope. The builder resolves its sources again and reports a preview it cannot restore in Activity.
+
+If another program changed the saved blueprint, the builder keeps the working copy and marks it unsaved. The next save uses the usual overwrite review. A restart ends open agent turns and clears live run values.
+
 ## Layout Regions
 
 Build mode keeps the page bar, the status bar, the jobs tray and the approval cards where they are. It divides the rest of the window:
