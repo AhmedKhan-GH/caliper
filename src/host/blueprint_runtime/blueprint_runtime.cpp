@@ -2526,6 +2526,7 @@ struct BlueprintRuntime::UiPanelStates {
     // SceneViews release their DrawFeed and Backend handles before teardown.
     std::unique_ptr<ProgramHost> isolated_host;
     std::string isolated_workspace;
+    bool can_evaluate = true;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
@@ -2585,7 +2586,7 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
     });
 }
 
-void BlueprintRuntime::set_isolated(std::string workspace) {
+void BlueprintRuntime::set_isolated(std::string workspace, bool can_evaluate) {
     if (!ui_states_) return;
     if (!ui_states_->isolated_host) {
         if (program_host().state_owner == this) {
@@ -2600,6 +2601,7 @@ void BlueprintRuntime::set_isolated(std::string workspace) {
     }
     ui_states_->scene_host.reset();
     ui_states_->isolated_workspace = std::move(workspace);
+    ui_states_->can_evaluate = can_evaluate;
     ui_states_->isolated_host = std::make_unique<ProgramHost>();
     std::string ws = ui_states_->isolated_workspace;
     ui_states_->isolated_host->workspace = [ws]() {
@@ -3697,12 +3699,13 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         }
                         if (!omit_legacy_hover) hovered = &hit->second;
                     }
-                    const caliper_ui::UiFrameInput input = build_ui_frame_input(
+                    auto input = build_ui_frame_input(
                         shown, panel_id, *prog, ce.resolved, content, ui_states_->frame_counter,
                         /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
                         &read_key_spaces, ui_states_->key_spaces.global_version,
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
+                    input.can_evaluate = ui_states_->can_evaluate;
 
                     // Scene uniforms use private values until the complete frame is visible.
                     ui_states_->scene_host.set_key_spaces(&input.key_spaces);

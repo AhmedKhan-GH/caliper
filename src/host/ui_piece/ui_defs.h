@@ -13,6 +13,7 @@ export type UiContext = {
     frame: number,
     step: number?,
     viewer_only: boolean,
+    can_evaluate: boolean,
     props: { [string]: any }?,
 }
 

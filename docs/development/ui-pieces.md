@@ -474,6 +474,8 @@ Each stage has a name. A stage can also report a completed count and a total. Fo
 
 A scan piece calls `ui.scan_progress(completed, total)` until it has a complete result. An adaptive scan calls `ui.scan_progress()` when later passes depend on earlier results. Caliper sends the evaluation requests and holds the scan display and state writes. The project presents the result after linked panels read the final values.
 
+A piece can test `ctx.can_evaluate` before it starts a model scan. This field is false in a frozen replay. Its controls can still use the stored inputs.
+
 The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. Time alone adds no fill.
 
 For each saved instrument, the app uses the stage durations from its last complete load on this machine. If the previous load has no duration for a stage, its own measured fraction can advance the bar. The app stores durations in its local data folder. A canceled load keeps the previous record.
@@ -740,7 +742,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 
 | Type Name | Fields |
 |---|---|
-| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean` |
+| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean`, `can_evaluate: boolean` |
 | `SliderOpts` | `logarithmic: boolean?`, `format: string?` |
 | `InputTextOpts` | `hint: string?`, `max_length: number?`, `enter_only: boolean?` |
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |

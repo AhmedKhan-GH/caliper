@@ -2039,6 +2039,8 @@ int call_draw_protected(lua_State* state) {
     lua_setfield(state, -2, "step");
     lua_pushboolean(state, in.viewer_only ? 1 : 0);
     lua_setfield(state, -2, "viewer_only");
+    lua_pushboolean(state, in.can_evaluate && !in.viewer_only);
+    lua_setfield(state, -2, "can_evaluate");
     if (!in.props.is_null()) {
         push_json_value(state, in.props, 0, /*freeze=*/true);
     } else {

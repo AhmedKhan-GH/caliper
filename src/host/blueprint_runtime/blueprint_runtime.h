@@ -384,7 +384,7 @@ public:
     void set_scene_layer(SceneLayer layer);
     // Isolates this runtime from the process-wide DrawHost singleton and sets an explicit
     // workspace path for resolving workspace pieces (used by offscreen gesture replay).
-    void set_isolated(std::string workspace = {});
+    void set_isolated(std::string workspace = {}, bool can_evaluate = false);
     // Returns true when any scene panel or UI scene viewport has a GPU click pick in flight.
     bool has_pending_scene_pick() const;
     // Per-frame link-write and geometry summary from the last draw().
