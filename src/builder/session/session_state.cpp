@@ -100,6 +100,38 @@ blueprint::Blueprint preview_blueprint(const json& v) {
     return std::move(parsed.blueprint);
 }
 
+// The retired folder of a blueprint that has no edits of its own and whose saved file is gone because a
+// demo update moved its instrument: .caliper-retired/instruments/<id> or <id>.<n>, the newest one.
+// Empty for any other blueprint, so that a person's own deletion keeps the document to save again.
+std::string retired_folder(const std::filesystem::path& workspace, const Document& d) {
+    namespace fs = std::filesystem;
+    if (!d.path || !d.instrument_id || d.staged || blueprint::to_toml(d.blueprint) != d.saved_text) return {};
+    const std::string& id = *d.instrument_id;
+    const auto path = fs::u8path(*d.path);
+    auto part = path.begin();
+    if (part == path.end() || *part != "instruments" || ++part == path.end() || part->u8string() != id) return {};
+    std::error_code ec;
+    if (fs::symlink_status(workspace / path, ec).type() != fs::file_type::not_found) return {};
+    std::string newest;
+    long best = 0;
+    for (fs::directory_iterator it(workspace / ".caliper-retired" / "instruments", ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code entry_ec;
+        if (!fs::is_directory(it->symlink_status(entry_ec))) continue;
+        const std::string name = it->path().filename().u8string();
+        long n = 0;
+        if (name == id) n = 1;
+        else if (name.size() > id.size() + 1 && name.size() <= id.size() + 7 && name.compare(0, id.size() + 1, id + ".") == 0 &&
+                 name.find_first_not_of("0123456789", id.size() + 1) == std::string::npos)
+            n = std::stol(name.substr(id.size() + 1));
+        if (n > best) {
+            best = n;
+            newest = name;
+        }
+    }
+    return newest.empty() ? std::string() : ".caliper-retired/instruments/" + newest;
+}
+
 }  // namespace
 
 SessionStateWriter::SessionStateWriter(std::function<void()> write, std::function<void(const std::string&)> report)
@@ -230,16 +262,16 @@ bool Session::Impl::restore_state() {
         const auto preview_counter = positive(state.at("next_preview"));
         require(!restored || restored->id < doc_counter, "Invalid next document ID.");
         if (restored) check_saved_file(*restored);
-        bool gone = false;
-        // A blueprint with no edits of its own whose saved file is gone, for example an instrument that a demo
-        // update retired, has nothing left to show. The session opens without it and without its previews.
-        if (restored && restored->path && !restored->staged &&
-            blueprint::to_toml(restored->blueprint) == restored->saved_text) {
-            std::error_code missing;
-            if (std::filesystem::symlink_status(ws() / std::filesystem::u8path(*restored->path), missing).type() ==
-                std::filesystem::file_type::not_found) {
+        // A blueprint with no edits of its own whose instrument a demo update retired has nothing left to show.
+        // The session opens without it and its previews.
+        std::optional<std::uint64_t> dropped;
+        std::string retired_note;
+        if (restored) {
+            if (const auto folder = retired_folder(ws(), *restored); !folder.empty()) {
+                retired_note = "The open blueprint of " + *restored->instrument_id +
+                               " was not restored, because a demo update moved the instrument to " + folder + ".";
+                dropped = restored->id;
                 restored.reset();
-                gone = true;
             }
         }
         const auto& limits = options.registry.history;
@@ -272,7 +304,7 @@ bool Session::Impl::restore_state() {
         require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
         doc = std::move(restored);
         for (const auto& item : items) {
-            if (gone) break;
+            if (dropped) break;
             try {
                 restore_preview(item);
             } catch (const std::exception& e) {
@@ -288,6 +320,10 @@ bool Session::Impl::restore_state() {
         if (doc) {
             reset_instruments();
             refuse_unresolved_pins(doc->blueprint);
+        }
+        if (!retired_note.empty()) {
+            if (options.on_instrument_warning) options.on_instrument_warning(retired_note);
+            else std::fprintf(stderr, "%s\n", retired_note.c_str());
         }
         return repaired;
     } catch (const std::exception& e) {
