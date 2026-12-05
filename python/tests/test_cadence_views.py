@@ -334,13 +334,13 @@ def test_the_last_single_step_is_a_pass_whatever_its_views_cost(loop, monkeypatc
     s.train(1, first=k + 1)
     assert s.ring.steps[-1] == k + 1
 
-def test_a_paced_run_passes_at_each_step_while_its_pass_fits_in_the_pace(loop, monkeypatch):
+def test_a_paced_run_passes_at_each_step_while_its_pass_fits_in_its_share(loop, monkeypatch):
     # caliper.watch(pace=0.5) holds each checkpoint for 0.5 s (the loop's wait after the checkpoint),
-    # and a pass of the views and the program takes about 2 ms. The pace is the base step time, thus
-    # the cadence needs no step without a pass: each step from the first decision on takes the views'
-    # snapshots, and the program runs at each step.
+    # and a pass of the views and the program takes about 8 ms, below VIEWS_SHARE * 0.5 s = 10 ms.
+    # The pace is the base step time, thus the cadence needs no step without a pass: each step from
+    # the first decision on takes the views' snapshots, and the program runs at each step.
     monkeypatch.setattr(P._CAD, "pace", 0.5)
-    s = loop(cpu=1e-3, gpu=1e-3, snap_s=2e-3, program=True, sleep=0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=8e-3, program=True, sleep=0.5)
     s.train(200)
     assert s.ring.steps == list(range(1, 200))
     assert P._PROGS["sim"].runs == 200
@@ -348,18 +348,16 @@ def test_a_paced_run_passes_at_each_step_while_its_pass_fits_in_the_pace(loop, m
     assert st["every"] == 1 and st["step_ms"] == 500.0
 
 
-def test_a_paced_run_backs_off_while_its_pass_costs_more_than_the_pace(loop, monkeypatch):
-    # A pass of the views costs 0.6 s, more than the pace of 0.5 s: the rule of an unpaced run applies
-    # with b = 0.5 s. It wants ceil(D / (VIEWS_SHARE * b)) = 60 steps between passes, above the ceiling
-    # of CEILING_S / b = 20 steps, and the passes keep to the ceiling.
+def test_a_paced_run_thins_its_passes_above_its_share(loop, monkeypatch):
+    # A pass of the views costs 12 ms, above VIEWS_SHARE * 0.5 s = 10 ms: the rule of an unpaced run
+    # applies with b = 0.5 s and wants ceil(D / (VIEWS_SHARE * b)) = 2 steps between passes.
     monkeypatch.setattr(P._CAD, "pace", 0.5)
-    s = loop(cpu=1e-3, gpu=1e-3, snap_s=0.6, sleep=0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
     s.train(400)
-    ceiling = math.ceil(P.CEILING_S / 0.5)
-    assert P._CAD.n == ceiling
-    assert [b - a for a, b in zip(s.ring.steps[-4:], s.ring.steps[-3:])] == [ceiling] * 3
-    # Once the median of the last passes fits in the pace again, each step is a pass again.
-    s.ring.snap_s = 1e-3
+    assert P._CAD.n == 2
+    assert [b - a for a, b in zip(s.ring.steps[-4:], s.ring.steps[-3:])] == [2] * 3
+    # Once the median of the last passes is within the share again, each step is a pass again.
+    s.ring.snap_s = 8e-3
     s.train(400, first=400)
     assert P._CAD.n == 1
     assert s.ring.steps[-10:] == list(range(790, 800))
