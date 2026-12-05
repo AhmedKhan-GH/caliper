@@ -13,13 +13,12 @@ in steps of ``stride``.
 MNIST grid: translations of at most 3 pixels and rotations of at most 30 degrees, with 5, 5 and 31
 equally spaced values, and empty space filled with zeros. The paper does not give the resampling,
 thus the order follows their reference code (MadryLab/adversarial_spatial, commit a1c9e36,
-resnet.py lines 44 to 48): a bilinear rotation about the image center, then a separate bilinear
-translation, each with zero fill. Each row thus takes two resamples. As in that code
+resnet.py lines 40 to 49): the image is padded by half its size on each side, rotated about its center
+with bilinear samples, translated with a separate bilinear resample, and cropped back to its center, with
+zero fill. Each row thus takes two resamples. As in that code
 (tf.contrib.image.rotate, and tf.contrib.image.transform with -dx and -dy in its matrix), a positive
 angle turns the image counterclockwise as displayed, and a positive ``dx`` and ``dy`` move it right
-and down. Samples outside the image take ``fill``. Unlike that code, the expansion does not pad the
-image before the rotation, thus content that a rotation moves out of the frame does not come back with
-the translation; the corners of an MNIST digit are empty, so its rows are the same.
+and down. Samples outside the padded image take ``fill``.
 
 ``fill`` is in model input space, thus a normalized model takes the normalized value of an empty
 pixel.
@@ -54,23 +53,30 @@ def _resample(images, theta, fill: float):
 
 def _affine(x, dx: list, dy: list, angles: list, fill: float):
     import torch
+    import torch.nn.functional as F
     _, channels, height, width = x.shape
+    # As the reference pads a 32-pixel image by 16 on each side, the canvas adds half the height and half the
+    # width on each side (14 pixels for MNIST), so that content a rotation moves out of the frame stays for
+    # the translation.
+    pad_h, pad_w = height // 2, width // 2
+    canvas_h, canvas_w = height + 2 * pad_h, width + 2 * pad_w
+    canvas = F.pad(x - fill, (pad_w, pad_w, pad_h, pad_h)) + fill
     # The output pixel (u', v'), in pixels from the center with v down, samples the input at
     # (c u' - s v', s u' + c v'), as tf.contrib.image.rotate does; affine_grid takes that map in
-    # coordinates normalized by half the width and half the height.
+    # coordinates normalized by half the canvas width and half the canvas height.
     rotations = []
     for degrees in angles:
         c = math.cos(math.radians(degrees))
         s = math.sin(math.radians(degrees))
-        rotations.append(((c, -s * height / width, 0.0), (s * width / height, c, 0.0)))
+        rotations.append(((c, -s * canvas_h / canvas_w, 0.0), (s * canvas_w / canvas_h, c, 0.0)))
     # The output pixel samples the input at (u' - dx, v' - dy), as the matrix [1, 0, -dx, 0, 1, -dy] of
     # tf.contrib.image.transform does.
-    shifts = [((1.0, 0.0, -2.0 * tx / width), (0.0, 1.0, -2.0 * ty / height)) for tx in dx for ty in dy]
+    shifts = [((1.0, 0.0, -2.0 * tx / canvas_w), (0.0, 1.0, -2.0 * ty / canvas_h)) for tx in dx for ty in dy]
     rotation = torch.tensor(rotations, dtype=x.dtype, device=x.device)
     shift = torch.tensor(shifts, dtype=x.dtype, device=x.device)
-    turned = _resample(x.expand(len(angles), channels, height, width), rotation, fill)
+    turned = _resample(canvas.expand(len(angles), channels, canvas_h, canvas_w), rotation, fill)
     moved = _resample(turned.repeat(len(shifts), 1, 1, 1), shift.repeat_interleave(len(angles), dim=0), fill)
-    return torch.cat((x, moved), dim=0)
+    return torch.cat((x, moved[:, :, pad_h:pad_h + height, pad_w:pad_w + width]), dim=0)
 
 
 def expand(x, expansion):

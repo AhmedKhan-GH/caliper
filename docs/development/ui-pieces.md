@@ -839,25 +839,26 @@ A panel that needs only the class scores of a batch sends `reply = "scores"`. Th
 
 `tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
 
-`expand` builds the batch from one input of shape `[1, C, H, W]` on the model device. Row 0 is always the input, and the batch holds at most `4,194,304` values (`eval_input_elements_max`). `fill` is in model input space, thus an empty pixel of the normalized MNIST model is `(0 - 0.1307) / 0.3081`.
+`expand` builds the batch from one input of shape `[1, C, H, W]` on the model device. Row 0 is always the input. A scores reply holds at most `4,096` rows (`eval_reply_rows_max`), the largest heatmap extent of the wire, so that `eval.reply` keeps every row, and the run refuses a longer request. The batch also holds at most `4,194,304` values (`eval_input_elements_max`). `fill` is in model input space. Thus `0` is the dataset mean of a normalized model, a gray square as in the occlusion of Zeiler and Fergus, and an empty pixel of the normalized MNIST model is `(0 - 0.1307) / 0.3081`.
 
 | Expansion | Keys | Rows After Row 0 |
 |---|---|---|
 | `occlude` | `size`, `stride`, `fill` | One row for each square origin, `oy` outer and `ox` inner, from `0` to `H - size` and `W - size` in steps of `stride`, with the square set to `fill` on every channel |
 | `affine` | `dx`, `dy`, `angles`, `fill` | One row for each grid point, `dx` outer, `dy` middle, and `angles` inner |
 
-Row 0 of an `affine` batch is the natural input, and it is not a grid point. Each next row rotates the input about its center by the angle in degrees, then translates it by `dx` and `dy` pixels, with two bilinear resamples. Engstrom and others, "Exploring the Landscape of Spatial Robustness" (ICML 2019), Section 5, give the MNIST grid: translations of at most 3 pixels and rotations of at most 30 degrees, with 5, 5 and 31 equally spaced values (775 grid points), and zero fill. The paper does not give the resampling. Thus the order and the two separate resamples follow the authors' reference code, `MadryLab/adversarial_spatial` at commit `a1c9e36` (`resnet.py`, lines 44 to 48). A positive angle turns the image counterclockwise as displayed, and a positive `dx` or `dy` moves it right or down, as in that code. Samples outside the image take `fill` in both resamples. The reference code also pads the image before the rotation and crops it after the translation, and Caliper does not pad. Thus content that a rotation moves out of the frame does not come back with the translation, which does not change MNIST rows, whose corners are empty.
+Row 0 of an `affine` batch is the natural input, and it is not a grid point. Each next row rotates the input about its center by the angle in degrees, then translates it by `dx` and `dy` pixels, with two bilinear resamples. Engstrom and others, "Exploring the Landscape of Spatial Robustness" (ICML 2019), Section 5, give the MNIST grid: translations of at most 3 pixels and rotations of at most 30 degrees, with 5, 5 and 31 equally spaced values (775 grid points), and zero fill. The paper does not give the resampling. Thus the resampling follows the authors' reference code, `MadryLab/adversarial_spatial` at commit `a1c9e36` (`resnet.py`, lines 40 to 49). The image is padded by half its size on each side (14 pixels for MNIST, as the code pads 16 for 32), rotated about its center, translated with a separate bilinear resample, and cropped back to its center. Thus content that the rotation moves out of the frame can come back with the translation. A positive angle turns the image counterclockwise as displayed, and a positive `dx` or `dy` moves it right or down, as in that code. Samples outside the padded image take `fill` in both resamples.
 
 The run serves a request at its next checkpoint, and at once while it is paused or finished. A script that calls `caliper.watch(model, optimizer, pace=seconds)` also serves requests while each checkpoint holds. A reply that is stamped after a held cursor does not stall the panel, because an evaluation answers the present model.
 
+This call occludes the digit with a gray square of the dataset mean (`fill = 0`), as the occlusion of Zeiler and Fergus does:
+
 ```luau
-local empty = (0.0 - 0.1307) / 0.3081
 cmd.run("run.eval", {
     shape = { 1, 1, 28, 28 },
     values = normalized,
     reply = "scores",
     tag = request_tag,
-    expand = { occlude = { size = 6, stride = 1, fill = empty } },
+    expand = { occlude = { size = 6, stride = 1, fill = 0 } },
 })
 ```
 
