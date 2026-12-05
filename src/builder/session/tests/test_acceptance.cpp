@@ -312,9 +312,9 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
     {
         Host host(ws, root + "/api");
         // The descriptor table, and the checks of a request.
-        // The token is mcp's, so the person's undo and redo are not listed.
+        // The token is mcp's, so the person's undo, redo and card decision are not listed.
         const json listed = http(host.port, "GET", "/v0/commands", host.token).json_body();
-        CHECK(listed["commands"].size() == command_table().size() - 2);
+        CHECK(listed["commands"].size() == command_table().size() - 3);
         CHECK(http(host.port, "GET", "/v0/commands", "").status == 401);
 
         // An agent imports files inside the workspace only.

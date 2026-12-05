@@ -944,10 +944,10 @@ TEST_CASE("api: the launch code opens only the page and its exchange") {
     const auto as_code = std::make_pair(std::string("authorization"), "Bearer " + kLaunch);
     CHECK(check(req("DELETE", "/v0/session", {as_code}), t).status == 403);
     CHECK(check(req("POST", "/v0/commands/panel.data", {as_code, {"content-type", "application/json"},
-                                                        {"content-length", "2"}}), t).status == 403);
+                                                        {"content-length", "2"}}), t, true).status == 403);
     for (const char* path : {"/v0/info", "/v0/instruments", "/v0/approvals/ap-1", "/v0/blueprint/caliper-views.js"}) {
         CAPTURE(path);
-        CHECK(check(req("GET", std::string(path) + "?token=" + kLaunch), t).status == 403);
+        CHECK(check(req("GET", std::string(path) + "?token=" + kLaunch), t, true).status == 403);
     }
     // /v0/session takes no other token.
     for (const std::string& other : {kToken, kAsset}) {
@@ -1080,6 +1080,8 @@ TEST_CASE("api: an expired launch code is refused") {
 
 TEST_CASE("api: the browser session ends at once when the page comes back to the app") {
     FakeApp app(page_options());
+    auto gw = std::make_shared<FakeGateway>();
+    app.server->set_command_gateway(gw);
     const uint16_t port = app.port();
     const std::string code = app.server->issue_launch_code();
     const Exchanged s = exchange_code(port, code);
@@ -1090,10 +1092,12 @@ TEST_CASE("api: the browser session ends at once when the page comes back to the
     CHECK(http(port, "GET", "/v0/approvals/ap-1", "Authorization: Bearer " + s.token + "\r\n").status == 401);
     CHECK(http(port, "DELETE", "/v0/session", "Authorization: Bearer " + s.token + "\r\n").status == 401);
     CHECK(http(port, "GET", "/v0/blueprint/caliper-views.js?token=" + s.asset_token).status == 401);
+    CHECK(gw->lookups.empty());
     // An unused code ends with it.
     const std::string unused = app.server->issue_launch_code();
     app.server->end_session("the page came back to the app");
     CHECK(exchange_code(port, unused).status == 401);
+    app.server->set_command_gateway(nullptr);
 }
 
 TEST_CASE("api: the page's DELETE /v0/session ends the browser session as the page closes") {

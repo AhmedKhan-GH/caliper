@@ -335,7 +335,7 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
         CHECK(names_of(t.value()) == expected);
         CHECK(names_of(t.value()).count("history.undo") == 0);
         CHECK(names_of(t.value()).count("history.redo") == 0);
-        CHECK(names_of(t.value()).size() == all.size() - 2);
+        CHECK(names_of(t.value()).size() == all.size() - 3);   // not history.undo, history.redo, approval.decide
     }
 
     // A read.
@@ -633,10 +633,11 @@ TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and v
     // The table an agent's token is shown leaves it out; the person's has it.
     auto names = [&](const std::string& origin) {
         std::set<std::string> out;
-        const Response r = read_response(send_request(port, "GET", "/v0/commands", bearer(origin)));
-        for (const auto& c : r.value()["commands"]) out.insert(c["name"].get<std::string>());
+        const json table = read_response(send_request(port, "GET", "/v0/commands", bearer(origin))).value();
+        for (const auto& c : table["commands"]) out.insert(c["name"].get<std::string>());
         return out;
     };
+    REQUIRE(names("api").size() == caliper_builder::command_table().size());
     CHECK(names("mcp").count("approval.decide") == 0);
     CHECK(names("agent").count("approval.decide") == 0);
     CHECK(names("api").count("approval.decide") == 1);

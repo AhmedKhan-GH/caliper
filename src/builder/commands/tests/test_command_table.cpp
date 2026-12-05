@@ -46,7 +46,7 @@ const char* const kV0[] = {
     "piece.show",      "piece.save",      "piece.copy",     "piece.update",  "piece.remove",     "program.read",
     "feature.dictionary", "feature.show", "feature.examples", "trace.run", "trace.status", "trace.read", "patch.sweep", "trace.validate",
     "intervene.points", "intervene.set",
-    "intervene.clear", "intervene.list",  "history.undo",   "history.redo",  "history.list",
+    "intervene.clear", "intervene.list",  "approval.decide", "history.undo",   "history.redo",  "history.list",
 };
 
 std::set<std::string> names_where(bool (*pred)(const CommandDescriptor&)) {
