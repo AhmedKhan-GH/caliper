@@ -17,7 +17,9 @@ resnet.py lines 44 to 48): a bilinear rotation about the image center, then a se
 translation, each with zero fill. Each row thus takes two resamples. As in that code
 (tf.contrib.image.rotate, and tf.contrib.image.transform with -dx and -dy in its matrix), a positive
 angle turns the image counterclockwise as displayed, and a positive ``dx`` and ``dy`` move it right
-and down. Samples outside the image take ``fill``.
+and down. Samples outside the image take ``fill``. Unlike that code, the expansion does not pad the
+image before the rotation, thus content that a rotation moves out of the frame does not come back with
+the translation; the corners of an MNIST digit are empty, so its rows are the same.
 
 ``fill`` is in model input space, thus a normalized model takes the normalized value of an empty
 pixel.
