@@ -1140,6 +1140,7 @@ void SessionImpl::handle_view_request(ConnId conn, const wire::ViewRequest& msg)
 }
 
 void SessionImpl::sync_views() {
+    std::lock_guard<std::mutex> publish(views_publish_mu_);
     Json plain = Json::array();
     {
         std::lock_guard<std::mutex> lk(mu_);
