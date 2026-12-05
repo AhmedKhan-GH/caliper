@@ -3127,6 +3127,12 @@ bool out_of_range(const caliper_builder::Error& e) { return e && e.code == calip
 }  // namespace
 
 void BlueprintRuntime::prepare(Entry& e, const PanelData& resolved, const blueprint::Blueprint* blueprint) {
+    // The hold rule: while a loader keeps the session busy, a panel that shows data keeps it. The
+    // panel resolves again when the loader is done (the source's revision grows then).
+    if (resolved.error.code == caliper_codes::kResolveBusy && e.view.version > 0 && e.view.data.state.ready()) {
+        e.stale = false;
+        return;
+    }
     e.view.source_gate = caliper::source_gate(resolved.sources);
     e.view.held_sources = false;
     if (e.panel.primitive != blueprint::Primitive::ui && !e.view.source_gate.complete() && e.last_good) {

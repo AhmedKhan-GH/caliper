@@ -4,6 +4,7 @@
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
 #include "pages/load_progress.h"
+#include "../../../caliper_codes.gen.h"
 #include "pages/view_loading.h"
 #include "../../env_gen.h"
 #include "ui_piece/ui_imgui.h"
@@ -364,6 +365,7 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
         int calls = 0;
         int framed_calls = 0;
         uint64_t rev = 1;
+        bool busy = false;
         caliper_builder::DataSources sources;
         std::weak_ptr<caliper_builder::DataSources::ReadFrame> frame;
         std::shared_ptr<caliper_builder::DataSources::ReadFrame> begin_frame() override {
@@ -375,6 +377,12 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
             ++calls;
             if (!frame.expired()) ++framed_calls;
             const std::string p(id);
+            if (busy) {
+                PanelData d;
+                d.panel = p;
+                d.error = caliper_builder::Error(caliper_codes::kResolveBusy, "A loader is running.", "worker");
+                return d;
+            }
             if (p == "curves") {
                 std::vector<double> step, loss, acc;
                 for (int i = 0; i < 200; ++i) {
@@ -457,6 +465,15 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
     rt->set_blueprint(changed);
     render(1440, 900, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
     CHECK(source.calls == 7);
+    // While a loader keeps the session busy, every panel keeps the data it shows (the hold rule).
+    source.busy = true;
+    source.rev = 3;
+    render(1440, 900, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+    for (const auto& lp : rt->layout().panels) {
+        CAPTURE(lp.id);
+        REQUIRE(rt->prepared(lp.id));
+        CHECK(rt->prepared(lp.id)->state.ready());
+    }
     c->with_context([&] { rt.reset(); });
 }
 
