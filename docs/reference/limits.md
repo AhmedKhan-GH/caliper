@@ -570,7 +570,6 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 |---|---|---|---|---|
 | `hub_series_retained_ring` | `1048576` | None | Per-series circular history target inside the hub before retained memory eviction. | HubOptions keeps up to 1,048,576 values per series view as documented in docs/python/stream-links.md. |
 | `session_event_ring` | `1024` | None | Event ring slot count for recent session notifications read by events.wait. | EventRing drops the oldest entries past 1,024 events and reports the dropped count in lost. |
-| `morph_live_request_ring` | `1024` | None | Recent Morph evaluation inputs retained for newest-first reply matching. | Matches the 1,024-slot CommandQueue bound in commands/queue.h. One 3,136-byte input per slot uses at most 3 MiB. |
 | `telemetry_feed_ring` | `4096` | None | Circular telemetry sample count per channel in the macOS and Windows providers. | Holds 4,096 samples per channel, covering more than 6 minutes at the 10 Hz sample rate. |
 | `side_chat_items_ring` | `4000` | None | Conversation item ring count kept in UI state by the side chat pane. | Drops the oldest chat items past 4,000 entries to keep ImGui list traversal fast. |
 | `landing_activity_log_ring` | `500` | None | Activity log line count shown on the landing screen of Caliper App. | Keeps the newest 500 activity lines for recent status display on the landing page. |
