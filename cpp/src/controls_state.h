@@ -130,8 +130,8 @@ public:
     void on_control(caliper_net::ConnId conn, const caliper_net::wire::Control& msg);
     void on_select_event(const caliper_net::wire::Event& ev);
 
-    // Initial state snapshot for newly attached viewer
-    caliper_net::wire::Controls build_controls_msg() const;
+    // Builds the CONTROLS snapshot for a newly attached viewer and hands it to `deliver` in publish order.
+    void deliver_controls_snapshot(const std::function<void(const caliper_net::wire::Controls&)>& deliver);
     std::vector<caliper_net::wire::Selection> build_selection_msgs() const;
 
 private:
@@ -147,6 +147,10 @@ private:
     void set_selection_internal(const std::string& space_name, const std::vector<int64_t>& raw_ids,
                                 std::optional<std::string> view, bool input_truncated);
 
+    // Held from the build of a CONTROLS frame to its hand-off, so that frames reach the transport in build order.
+    // The transport keeps only the newest unsent CONTROLS frame of a link, thus a frame built before a state
+    // change but handed off after a newer one would replace the newer state. Taken before mu_, never under it.
+    std::mutex publish_mu_;
     mutable std::mutex mu_;
     std::condition_variable cv_;
     ControlsTransportHooks hooks_;
