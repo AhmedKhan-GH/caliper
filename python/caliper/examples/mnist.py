@@ -149,7 +149,9 @@ def wait_for_app(timeout: float) -> bool:
         return False
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if getattr(server.transport, "n_attached", 0) > 0:
+        attached = getattr(server.transport, "n_attached", 0) > 0 and any(
+            getattr(link, "attached", False) for link in server.producer.links)
+        if attached:
             return True
         time.sleep(0.05)
     return False

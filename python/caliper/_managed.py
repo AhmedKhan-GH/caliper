@@ -542,7 +542,13 @@ class ManagedRun:
         """Keep the watched model and stream at the last step until stopped."""
         from ._net import current_server
 
-        if self._pkg is None or self.stopping or current_server() is None:
+        server = current_server()
+        ctl = self._pkg._CTL if self._pkg is not None else None
+        print(f"caliper: run {self.id} finish guard pkg={self._pkg is not None} "
+              f"stopping={self.stopping} server={server is not None} "
+              f"eval={ctl is not None and ctl.eval_service is not None} "
+              f"stop={ctl is not None and STOP in ctl.actions}", flush=True)
+        if self._pkg is None or self.stopping or server is None:
             return
         ctl = self._pkg._CTL
         if ctl.eval_service is not None and STOP in ctl.actions:

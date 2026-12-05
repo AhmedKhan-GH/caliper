@@ -523,8 +523,8 @@ def test_control_work_in_step_does_not_inflate_pass_cost(sim):
     s.train(2000, first=1001)
     item = P.status()[0]
     assert item["state"] == "running" and item["warning"] is None
-    # After the control work, the fake clock measures the simulated GPU step again.
-    assert item["step_ms"] == pytest.approx(s.gpu * 1000)
+    # Exact on the fake clock: after control work, the cadence measures the GPU's 0.42 ms step.
+    assert item["step_ms"] == 0.4200000000052291
     # The injected 5.0 s (5,000 ms) pause in s.t above does not enter pass cost, so last_cost_ms
     # stays well below 5.0 ms (pass_s is 0.1 ms).
     assert item["last_cost_ms"] < 5.0

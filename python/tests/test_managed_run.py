@@ -235,13 +235,31 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
         assert "stops at step" in r.output()
 
 
-def test_finished_model_can_fork_from_its_last_update(tmp_path, runs):
+def test_mnist_waits_for_a_processed_app_attachment(monkeypatch):
+    import caliper
+    from caliper.examples import mnist
+
+    link = types.SimpleNamespace(attached=False)
+    server = types.SimpleNamespace(transport=types.SimpleNamespace(n_attached=1),
+                                   producer=types.SimpleNamespace(links=[link]))
+    monkeypatch.setattr(caliper, "_server", server)
+    slept = []
+    def sleep(seconds):
+        slept.append(seconds)
+        link.attached = True
+    monkeypatch.setattr(mnist.time, "sleep", sleep)
+    assert mnist.wait_for_app(0.2)
+    assert slept == [0.05]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_finished_model_can_fork_from_its_last_update(tmp_path, runs, mode):
     script = TRAIN.replace("range(20000)", "range(1)") + "\ncaliper.finish()"
-    parent = Run(tmp_path, script, "parent", "python")
+    parent = Run(tmp_path, script, "parent", mode)
     runs.append(parent)
     state, reply = _act(parent.link(), M.CHECKPOINT, "finished")
     assert state.run["step"] == 1 and reply.status == "ok"
-    child = Run(tmp_path, script, "child", "python", resume=reply.message, parent="parent")
+    child = Run(tmp_path, script, "child", mode, resume=reply.message, parent="parent")
     runs.append(child)
     state, reply = _act(child.link(), M.STOP, "finished")
     assert state.run["step"] == 2 and reply.status == "ok"

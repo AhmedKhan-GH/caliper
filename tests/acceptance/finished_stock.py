@@ -319,6 +319,52 @@ def drive(s: Session, work: Path, run: dict, run_dir: Path, captures: Path, hist
     return results
 
 
+def early_finish_drive(s: Session, run: dict, run_dir: Path, captures: Path) -> dict:
+    rid = run["id"]
+    records = [{"time": time.time(), "run": run}]
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        current = s.runs()[rid]
+        records.append({"time": time.time(), "run": current})
+        if current["state"] in ("finished", "exited", "failed"):
+            break
+        s.pace(.1)
+    if current["state"] != "finished" or current.get("step") != 400:
+        raise Fail(f"early packaged run did not stay finished: {current}")
+    output = (run_dir / "output.log").read_text()
+    if "done  steps=400" not in output:
+        raise Fail(f"early packaged run has no final output: {output}")
+    match = re.search(r"stream \S+ \(pid (\d+)\)", output)
+    if not match:
+        raise Fail("early packaged run has no producer PID")
+    pid = int(match.group(1))
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        current = s.runs()[rid]
+        records.append({"time": time.time(), "run": current})
+        if current["state"] != "finished" or current.get("step") != 400:
+            raise Fail(f"early finished run changed state: {current}")
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError as error:
+            raise Fail(f"early finished producer {pid} exited") from error
+        s.pace(.5)
+    direct = evaluate(s, [0.0] * 784)
+    if direct["step"] != 400:
+        raise Fail(f"early finished evaluation has wrong step: {direct}")
+    capture = s.capture("early-finished")
+    child = s.call("run_fork", {"run": rid, "id": "early-finished-fork"})["run"]["id"]
+    s.until("early fork advances", lambda: (s.runs().get(child, {}).get("step") or 0) > 400, 90)
+    if not (run_dir / "checkpoint-400.pt").is_file():
+        raise Fail("early fork did not write checkpoint 400")
+    s.call("run_stop", {"run": child})
+    s.until("early fork stopped", lambda: s.runs()[child]["state"] == "exited", 45)
+    s.call("run_stop", {"run": rid})
+    s.until("early parent stopped", lambda: s.runs()[rid]["state"] == "exited", 45)
+    (captures / "early-run-record.json").write_text(json.dumps(records, indent=2))
+    return {"check": True, "capture": capture, "records": len(records), "step": 400}
+
+
 def packaged_app(args, work: Path) -> tuple[Path, Path]:
     app = Path(args.app).resolve()
     resources = app.parent.parent / "Resources"
@@ -396,6 +442,11 @@ def main(args) -> dict:
         run = s.until("stock run approved", lambda: next((r for r in s.runs().values() if r.get("attached")), None), 90)
         rid = run["id"]
         run_dir = work / "data/demos/mnist/workspace/runs" / rid
+        if args.early_finish:
+            results = {"early_finished": early_finish_drive(s, run, run_dir, captures)}
+            (work / "finished").touch()
+            (captures / "results.json").write_text(json.dumps(results, indent=2))
+            return results
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
         s.call("instrument_open", {"id": "draw"})
         s.call("state_set", {"id": "stamp_digit", "value": 7})
@@ -459,7 +510,9 @@ def main(args) -> dict:
 
 
 if __name__ == "__main__":
-    arguments = build_parser().parse_args()
+    parser = build_parser()
+    parser.add_argument("--early-finish", action="store_true")
+    arguments = parser.parse_args()
     if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
         raise Skip("cached MNIST dataset not found")
     report = main(arguments)

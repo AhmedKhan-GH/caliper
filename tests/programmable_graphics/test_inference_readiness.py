@@ -184,7 +184,7 @@ def test_activation_changes_stay_pending_through_cadence(producer, kind, every):
                                   extra=[{"name": "label_text", "optional": True}])
     assert installed["state"] == "waiting" and not P.inference_pending()
     producer.model.main(torch.tensor([1.]))
-    assert P.inference_pending()
+    assert P.inference_pending() and not producer.runtime.runs
     producer.step(9)
     assert producer.runtime.runs == [9] and not P.inference_pending()
     publish("trace.edge_f", torch.ones(1))
