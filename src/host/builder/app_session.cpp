@@ -733,7 +733,8 @@ struct AppSession::Impl {
     void say(const std::string& line) {
         std::lock_guard<std::mutex> lock(err_m);
         std::ostream& o = hooks.err ? *hooks.err : std::cerr;
-        o << "[session] " << line << std::endl;
+        o << ("[session] " + line + "\n");   // one write for the whole line; the app's own lines do the same
+        o.flush();
     }
 
     void log(const std::string& event, const std::string& object, const std::string& detail) {
