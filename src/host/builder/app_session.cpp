@@ -422,10 +422,6 @@ cb::CommandOutput AppRunControl::interpret_with_binary(
     return cb::CommandOutput::ok(result);
 }
 
-bool AppRunControl::interpretation_supported() {
-    return link_ && link_->attached() && link_->interpretation_supported();
-}
-
 bool AppRunControl::interventions_supported() {
     return link_ && link_->attached() && interventions_json(link_->controls()).is_object();
 }

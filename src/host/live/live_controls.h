@@ -90,7 +90,6 @@ public:
         uint32_t request,
         const std::vector<int64_t>& section_shape = {},
         std::shared_ptr<const std::vector<uint8_t>> section_bytes = {});
-    bool interpretation_supported() { return src_ && src_->supports_interpretation(); }
 
     // What a parameter's control shows: the value set here until the script
     // confirms it, else the script's pending value, else its value.
@@ -305,7 +304,6 @@ public:
     std::string script() const override;
     const Controls* controls() const override;
     ControlAccess access() const override;
-    bool interpretation_supported() override;
     std::string send(const std::string& op, const std::string& name, const caliper_net::Json& value,
                      uint32_t count) override;
     ActionResult action_result(const std::string& name) const override;

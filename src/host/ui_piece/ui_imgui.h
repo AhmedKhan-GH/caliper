@@ -256,7 +256,6 @@ public:
 
 struct UiPanelCommit {
     std::function<bool()> ready;
-    std::uint64_t generation = 0;
     const std::set<std::string>* sources = nullptr;
 };
 
@@ -287,7 +286,6 @@ public:
         const UiPanelCommit* commit = nullptr);
 
     std::uint64_t publication_generation() const;
-    bool publication_eligible() const;
     bool publication_ready(std::uint64_t generation);
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;

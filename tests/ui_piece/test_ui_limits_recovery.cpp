@@ -1540,7 +1540,7 @@ end }
     for (int frame = 0; frame < 3; ++frame) {
         const auto out = draw();
         CHECK(out.loading);
-        CHECK(out.state_writes.size() == (frame == 0 ? 1u : 0u));
+        CHECK(out.state_writes.empty());
         CHECK(host.frames_drawn() == 0);
         CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
     }
@@ -1548,7 +1548,7 @@ end }
     const auto out = draw();
     CHECK_FALSE(out.loading);
     CHECK(out.shown_step == 4);
-    CHECK(out.state_writes.empty());
+    CHECK(out.state_writes.size() == 1);
     CHECK(host.frames_drawn() == 1);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
     CHECK_FALSE(out.clipped_text.empty());

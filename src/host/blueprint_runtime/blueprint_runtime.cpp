@@ -2533,8 +2533,6 @@ struct BlueprintRuntime::UiPanelStates {
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
     std::set<std::string> publication_group;
     std::set<std::string> publication_sources;
-    std::uint64_t publication_generation = 0;
-    bool publication_ready_ = false;
     std::map<std::string, CacheEntry> cache;
     std::map<std::string, SceneReviewEntry> scene_review_cache;
     std::map<std::string, nlohmann::json> last_hovered;
@@ -2557,18 +2555,16 @@ struct BlueprintRuntime::UiPanelStates {
     std::string active_workspace() const {
         return !isolated_workspace.empty() ? isolated_workspace : current_program_workspace();
     }
-    void settle_publication() {
-        for (auto it = publication_group.begin(); it != publication_group.end();) {
-            const auto host = hosts.find(*it);
-            if (host == hosts.end() || !host->second || !host->second->publication_eligible()) it = publication_group.erase(it);
-            else ++it;
+    bool publication_ready() {
+        std::uint64_t generation = 0;
+        for (const auto& id : publication_group) {
+            const auto host = hosts.find(id);
+            if (host == hosts.end() || !host->second) return false;
+            generation = std::max(generation, host->second->publication_generation());
         }
-        publication_generation = 0;
         for (const auto& id : publication_group)
-            publication_generation = std::max(publication_generation, hosts[id]->publication_generation());
-        publication_ready_ = true;
-        for (const auto& id : publication_group)
-            publication_ready_ &= hosts[id]->publication_ready(publication_generation);
+            if (!hosts[id]->publication_ready(generation)) return false;
+        return true;
     }
 
     ~UiPanelStates() {
@@ -3446,7 +3442,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     ui_states_->active_program_host().host.set_attachment(
         run_snapshot ? std::optional<bool>(run_snapshot->attached) : std::nullopt);
     if (run_snapshot) {
-        ui_states_->can_evaluate = run_snapshot->attached && run_ && run_->interpretation_supported() &&
+        ui_states_->can_evaluate = run_snapshot->attached && run_snapshot->state != "none" &&
             run_snapshot->state != "exited" && run_snapshot->state != "failed" &&
             run_snapshot->state != "disconnected";
     } else if (!ui_states_->isolated_host) {
@@ -3495,7 +3491,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     }
     for (const auto& [source, uses] : on_demand_uses)
         if (uses == ui_states_->publication_group.size()) ui_states_->publication_sources.insert(source);
-    ui_states_->settle_publication();
     const nlohmann::json run_prog = run_ ? run_->progress_state() : nlohmann::json();
     const double run_elapsed = caliper_builder::progress_elapsed_seconds(run_prog);
     const std::string run_state = run_prog.is_object() ? run_prog.value("state", std::string()) : std::string();
@@ -3758,8 +3753,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     const bool coordinated = ui_states_->publication_group.size() > 1 &&
                         ui_states_->publication_group.count(panel_id);
                     if (coordinated) {
-                        commit.ready = [this] { return ui_states_->publication_ready_; };
-                        commit.generation = ui_states_->publication_generation;
+                        commit.ready = [this] { return ui_states_->publication_ready(); };
                         commit.sources = &ui_states_->publication_sources;
                     }
 

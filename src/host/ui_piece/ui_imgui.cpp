@@ -2329,10 +2329,6 @@ std::uint64_t UiPanelHost::publication_generation() const {
     return impl_->desired_generation;
 }
 
-bool UiPanelHost::publication_eligible() const {
-    return impl_->last_good_frame.valid || impl_->pending_frame.valid;
-}
-
 bool UiPanelHost::publication_ready(std::uint64_t generation) {
     if (impl_->pending_frame.valid) {
         return impl_->pending_generation == generation &&
@@ -2562,7 +2558,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     const bool superseded = commit && impl_->pending_frame.valid &&
-        impl_->pending_generation != impl_->desired_generation;
+        (impl_->pending_generation != impl_->desired_generation || impl_->pending_revision != input.source_revision);
     if (impl_->pending_frame.valid && (superseded || out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
         (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
         // A cursor move to a retained step must not wait for another step's upload.
@@ -2576,7 +2572,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
     if (impl_->pending_frame.valid) {
         if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready() &&
-            (!commit || (commit->ready() && impl_->pending_generation == commit->generation))) {
+            (!commit || commit->ready())) {
             if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
             impl_->image_pool.promote_pending();
             impl_->last_good_frame = std::move(impl_->pending_frame);
@@ -2884,15 +2880,9 @@ UiPanelDrawOutput UiPanelHost::draw(
                 out.cursor_writes = std::move(res.cursor_writes);
                 out.commands = std::move(res.commands);
                 out.commands_queued = res.commands_queued;
-                auto state_writes = std::move(out.state_writes);
-                auto commands = std::move(out.commands);
-                const std::size_t commands_queued = out.commands_queued;
                 impl_->pending_output = out;
                 unwind_attempt(*backend);
                 hold_frame();
-                out.state_writes = std::move(state_writes);
-                out.commands = std::move(commands);
-                out.commands_queued = commands_queued;
                 return out;
             }
             impl_->pending_frame.clear();

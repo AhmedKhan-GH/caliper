@@ -1305,11 +1305,6 @@ bool AttachmentRunLink::attached() const { return att_.attached(); }
 
 std::string AttachmentRunLink::script() const { return att_.status().script; }
 
-bool AttachmentRunLink::interpretation_supported() {
-    RunControls* controls = att_.controls();
-    return controls && controls->interpretation_supported();
-}
-
 Json AttachmentRunLink::interpret(const std::string& method, const Json& params, uint32_t request) {
     auto* rc = att_.controls();
     return rc ? rc->interpret(method, params, request) : RunLink::interpret(method, params, request);
