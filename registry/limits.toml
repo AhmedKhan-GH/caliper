@@ -316,16 +316,6 @@ copies = [
 # Waits (Progress Watchdogs and Bounded Protocol or Lifecycle Timeouts)
 # ---------------------------------------------------------------------------
 
-[limit.load_stage_hint_seconds]
-summary = "Stage wait before the long-wait hint appears above a retained complete frame."
-source = "Estimate without a measurement for a long wait in the staged loading model; the held mark, not this hint, shows a wait at once."
-status = "active"
-class = "wait"
-value = 1.0
-copies = [
-    { file = "src/host/pages/load_progress.h", pattern = 'inline constexpr double kLoadStageHintSeconds = (?P<value>\d+\.\d+);' },
-]
-
 [limit.progress_watchdog_default]
 summary = "Default silence window shared by progress watchdogs across C++ and Caliper Py."
 source = "Three missed 10 s heartbeats of the Caliper Net wire protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS."

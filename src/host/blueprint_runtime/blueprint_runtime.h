@@ -457,6 +457,11 @@ public:
     void collect_loading_sources() const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    // Whether every visible panel has shown a complete frame in this run. Until then the page covers
+    // the instrument with one loading surface; after it, a panel without a frame loads in place.
+    bool first_complete() const;
+    // Called after a frame: notes the first frame in which every visible panel is complete.
+    void note_complete_frame();
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 

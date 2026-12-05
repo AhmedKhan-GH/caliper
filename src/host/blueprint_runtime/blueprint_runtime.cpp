@@ -2565,6 +2565,7 @@ struct BlueprintRuntime::UiPanelStates {
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     // The run whose frames the panels keep. Another run replaces every panel's input.
     std::optional<std::string> frames_run;
+    bool first_complete = false;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
     std::map<std::string, CacheEntry> cache;
     std::map<std::string, SceneReviewEntry> scene_review_cache;
@@ -3280,6 +3281,24 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
     }
 }
 
+bool BlueprintRuntime::first_complete() const { return ui_states_ && ui_states_->first_complete; }
+
+void BlueprintRuntime::note_complete_frame() {
+    if (!ui_states_ || ui_states_->first_complete || layout_.panels.empty()) return;
+    for (const auto& lp : layout_.panels) {
+        const auto it = entries_.find(lp.id);
+        if (it == entries_.end()) return;
+        const Entry& e = it->second;
+        if (e.view.data.primitive == blueprint::Primitive::ui) {
+            const auto uo = ui_panel_output(lp.id);
+            if (!uo || uo->loading || uo->frames == 0) return;
+        } else if (!e.view.data.state.ready() || (!e.view.source_gate.complete() && !e.view.held_sources)) {
+            return;
+        }
+    }
+    ui_states_->first_complete = true;
+}
+
 const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) const {
     auto it = entries_.find(panel_id);
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
@@ -3496,6 +3515,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 entry.last_good.reset();
                 entry.stale = true;
             }
+            ui_states_->first_complete = false;
         }
         ui_states_->frames_run = run;
     }

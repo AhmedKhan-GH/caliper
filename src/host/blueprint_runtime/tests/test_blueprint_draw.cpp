@@ -89,7 +89,6 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     const auto waiting = load.report(upload, start + std::chrono::seconds(2));
     CHECK(waiting.activity);
     CHECK(waiting.elapsed == 2);
-    CHECK(waiting.hint());
     CHECK(waiting.fill == before.fill);
     const auto now = start + std::chrono::seconds(2);
     const auto scan = load.report({LoadStageId::scan, "Scanning", LoadUnits{3, 4}}, now);

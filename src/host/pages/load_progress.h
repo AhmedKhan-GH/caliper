@@ -9,8 +9,6 @@
 
 namespace caliper_host {
 
-inline constexpr double kLoadStageHintSeconds = 1.0;
-
 struct LoadSurface {
     std::string title;
     std::string detail;
@@ -19,8 +17,6 @@ struct LoadSurface {
     bool activity = false;
     bool stopped = false;
     bool can_evaluate = false;
-
-    bool hint() const { return elapsed >= kLoadStageHintSeconds; }
 };
 
 inline std::optional<LoadSurface> run_action(std::string_view state) {

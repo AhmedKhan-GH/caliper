@@ -62,7 +62,6 @@ void ProjectLoading::select(const std::string& workspace, const std::string& ins
     real_load_ = false;
     scan_pending_ = false;
     scan_pending_held_ = false;
-    held_status_.reset();
     file_ = instrument.empty() ? std::filesystem::path{} : std::filesystem::path("load-durations") /
             (cb::command_sha256_hex(workspace + '\0' + instrument) + ".json");
     previous_durations_ = last_durations(file_);
@@ -76,7 +75,6 @@ void ProjectLoading::finish(bool complete) {
     real_load_ = false;
     progress_.reset();
     wait_step_.reset();
-    held_status_.reset();
     if (!record || !complete || file_.empty()) return;
     nlohmann::json values = nlohmann::json::object();
     for (size_t i = 0; i < durations.size(); ++i)
@@ -156,11 +154,6 @@ std::optional<LoadSurface> ProjectLoading::settle_scan() {
     if (held) return {};
     // Panels before the scan producer read its final state writes on the next frame.
     return progress_->report({caliper::LoadStageId::frame, "Updating linked panels"});
-}
-
-void ProjectLoading::hold(const LoadSurface& surface, bool held) {
-    if (held && surface.hint()) held_status_ = surface;
-    else held_status_.reset();
 }
 
 void ProjectLoading::cover(const ImRect& area, const LoadSurface& surface) {

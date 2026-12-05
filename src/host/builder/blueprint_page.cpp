@@ -978,8 +978,10 @@ struct BlueprintPage::Impl {
             const auto& status = run_status;
             const auto full_area = area;
             if (status) load.strip(area, *status);
-            else if (const auto* hint = load.hint()) load.strip(area, *hint);
-            ViewLoading loading(!building(), true);
+            // One page cover until every panel has shown a complete frame in this run; after it, a panel
+            // without a frame shows its own loading surface and the others keep full strength.
+            const bool page_cover = !runtime->first_complete();
+            ViewLoading loading(!building(), page_cover);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
@@ -994,6 +996,7 @@ struct BlueprintPage::Impl {
                 runtime->set_empty_hint({});
                 const auto draw_start = caliper_load::file ? load_frame().draw_start() : 0;
                 runtime->draw(area, look);
+                runtime->note_complete_frame();
                 if (draw_start) load_frame().drew(draw_start);
                 focus_and_frame();
             }
@@ -1028,23 +1031,17 @@ struct BlueprintPage::Impl {
             }
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
             bool holding = false;
-            if (const auto stage = loading.stage()) {
+            if (const auto stage = page_cover ? loading.stage() : std::nullopt) {
                 const auto& blueprint = runtime->blueprint();
                 holding = loading.held();
                 const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status, holding);
-                // The long-wait hint joins only a marked hold. A newer live step that is still arriving
-                // is the normal flow, so the hint does not come and go with each step.
-                bool marked = false;
-                for (const auto& lp : runtime->layout().panels)
-                    if (const auto uo = runtime->ui_panel_output(lp.id); uo && uo->held_mark) marked = true;
-                load.hold(surface, holding && !status && marked);
                 if (!holding) {
                     load.cover(surface.stopped ? full_area : area, surface);
                     ImGui::End();
                     return;
                 }
             }
-            if (!holding) {
+            if (!holding && page_cover) {
                 if (const auto surface = load.settle_scan()) {
                     load.cover(area, *surface);
                     ImGui::End();

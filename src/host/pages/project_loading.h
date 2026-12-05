@@ -22,8 +22,6 @@ public:
                        const caliper_builder::blueprint::Blueprint* blueprint,
                        const std::optional<LoadSurface>& status = {}, bool held = false);
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
-    const LoadSurface* hint() const { return held_status_ ? &*held_status_ : nullptr; }
-    void hold(const LoadSurface& surface, bool held);
     static void cover(const ImRect& area, const LoadSurface& surface);
     static void strip(ImRect& area, const LoadSurface& status);
 
@@ -39,7 +37,6 @@ private:
     bool scan_pending_ = false;
     bool scan_pending_held_ = false;
     std::optional<std::int64_t> wait_step_;
-    std::optional<LoadSurface> held_status_;
 };
 
 }  // namespace caliper_host
