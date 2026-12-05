@@ -558,7 +558,7 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
         const CommandResult r = invoke(*session, "run.eval", args, CommandOrigin::mcp);
         REQUIRE_FALSE(r.ok);
         CHECK(r.error.code == "command.invalid_args");
-        CHECK(r.error.message.find("4096 rows, and this request makes 4097") != std::string::npos);
+        CHECK(r.error.message == "This evaluation asks for 4,097 rows. The limit is 4,096.");
     }
     CHECK(run.interpretations.size() == 6);
     session->set_run_control(nullptr);

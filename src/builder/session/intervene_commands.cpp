@@ -43,6 +43,16 @@ constexpr std::int64_t kEvalReplyTagMax = 16777215;
 // A scores reply keeps every row in its view only up to the largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT.
 constexpr std::uint64_t kEvalReplyRowsMax = 4096;
 
+// A count with a comma between each group of three digits, as people read it: 4,096.
+std::string grouped(std::uint64_t n) {
+    std::string digits = std::to_string(n), out;
+    for (std::size_t i = 0; i < digits.size(); ++i) {
+        if (i > 0 && (digits.size() - i) % 3 == 0) out += ',';
+        out += digits[i];
+    }
+    return out;
+}
+
 // The rows of a scores evaluation: the batch of the input, or 1 + the points of its expansion. None when the
 // expansion is malformed, which the wire check of the request then refuses.
 std::optional<std::uint64_t> scores_rows(const json& options, const std::vector<std::int64_t>& dims) {
@@ -786,8 +796,8 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             if (const auto rows = scores_rows(reply_options, resolved_dims); rows && *rows > kEvalReplyRowsMax) {
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs,
-                         "A scores reply holds at most " + std::to_string(kEvalReplyRowsMax) +
-                             " rows, and this request makes " + std::to_string(*rows) + ".",
+                         "This evaluation asks for " + grouped(*rows) + " rows. The limit is " +
+                             grouped(kEvalReplyRowsMax) + ".",
                          "args"),
                     recorded_args);
             }
