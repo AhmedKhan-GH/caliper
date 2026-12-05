@@ -200,16 +200,19 @@ public:
         using Key = std::tuple<std::string, std::uint64_t, std::uint64_t, std::uint64_t>;
 
         DataSources& sources_;
-        std::shared_ptr<ReadFrame> previous_;
         std::thread::id owner_ = std::this_thread::get_id();
-        std::mutex mutex_;
         std::map<Key, ServedData> cache_;
+        std::map<std::string, std::uint64_t> generations_;
     };
 
-    // One frame's complete served values. Reads on its opening thread reuse
-    // the first answer for each source and request bound until the scope ends.
+    // One frame's complete served values. The frame belongs to its opening thread: reads on that
+    // thread reuse the first answer for each source and request bound until the scope ends, and
+    // reads on other threads never see it. The frame must end on the thread that opened it.
     std::shared_ptr<ReadFrame> begin_frame();
     ServedData read(const std::string& catalog_id, const ServedRequest& request);
+    // The generation of a served catalog id. Inside a frame of this thread, the first answer for
+    // each id holds until the frame ends, so a chain cached from a newer generation is not mixed in.
+    std::uint64_t frame_generation(const std::string& catalog_id, CatalogDataSource& source);
 
     struct CacheStats {
         std::uint64_t computed = 0;  // chains whose transforms ran
@@ -238,7 +241,6 @@ private:
     Options options_;
     mutable std::mutex mutex_;
     std::shared_ptr<CatalogDataSource> live_, feed_, metric_, run_;
-    std::weak_ptr<ReadFrame> frame_;
     std::map<std::string, Cached> cache_;
     std::list<std::string> uses_;  // keys, most recently used first
     std::uint64_t cache_bytes_ = 0;

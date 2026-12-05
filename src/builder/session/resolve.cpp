@@ -689,7 +689,7 @@ private:
         bool cached_form = true;
         for (const ChainStep& s : steps) cached_form = cached_form && !is_operator(s.op());
         const std::string key = cached_form ? chain_key(chain, chain_) : std::string();
-        const std::uint64_t now = source->generation(chain.catalog);
+        const std::uint64_t now = sources_->frame_generation(chain.catalog, *source);
         if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->snapshot_step)) {
             *generation = now;
             return {};
@@ -1041,17 +1041,39 @@ std::uint64_t DataSources::generation(std::string_view catalog_id) const {
     }
 }
 
+namespace {
+// The open read frames of this thread, innermost last. A frame never crosses threads.
+thread_local std::vector<std::pair<const DataSources*, DataSources::ReadFrame*>> t_read_frames;
+}  // namespace
+
 DataSources::ReadFrame::~ReadFrame() {
-    std::lock_guard<std::mutex> lock(sources_.mutex_);
-    sources_.frame_ = previous_;
+    for (auto it = t_read_frames.rbegin(); it != t_read_frames.rend(); ++it)
+        if (it->second == this) {
+            t_read_frames.erase(std::next(it).base());
+            break;
+        }
 }
 
 std::shared_ptr<DataSources::ReadFrame> DataSources::begin_frame() {
     auto frame = std::shared_ptr<ReadFrame>(new ReadFrame(*this));
-    std::lock_guard<std::mutex> lock(mutex_);
-    frame->previous_ = frame_.lock();
-    frame_ = frame;
+    t_read_frames.emplace_back(this, frame.get());
     return frame;
+}
+
+namespace {
+DataSources::ReadFrame* current_read_frame(const DataSources* sources) {
+    for (auto it = t_read_frames.rbegin(); it != t_read_frames.rend(); ++it)
+        if (it->first == sources) return it->second;
+    return nullptr;
+}
+}  // namespace
+
+std::uint64_t DataSources::frame_generation(const std::string& catalog_id, CatalogDataSource& source) {
+    ReadFrame* frame = current_read_frame(this);
+    if (!frame) return source.generation(catalog_id);
+    const auto [it, inserted] = frame->generations_.emplace(catalog_id, 0);
+    if (inserted) it->second = source.generation(catalog_id);
+    return it->second;
 }
 
 ServedData DataSources::read(const std::string& catalog_id, const ServedRequest& request) {
@@ -1062,14 +1084,8 @@ ServedData DataSources::read(const std::string& catalog_id, const ServedRequest&
         out.error = Error(caliper_codes::kResolveUnavailable, "The source " + catalog_id + " is unavailable.", catalog_id);
         return out;
     }
-    std::shared_ptr<ReadFrame> frame;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        frame = frame_.lock();
-        if (frame && frame->owner_ != std::this_thread::get_id()) frame.reset();
-    }
+    ReadFrame* frame = current_read_frame(this);
     if (!frame) return source->read(catalog_id, request);
-    std::lock_guard<std::mutex> lock(frame->mutex_);
     const ReadFrame::Key key{catalog_id, request.max_rows, request.max_cells, request.max_bytes};
     if (const auto it = frame->cache_.find(key); it != frame->cache_.end()) return it->second;
     ServedData out = source->read(catalog_id, request);

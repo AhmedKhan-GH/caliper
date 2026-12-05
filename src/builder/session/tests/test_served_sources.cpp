@@ -16,6 +16,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <thread>
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -285,17 +286,27 @@ TEST_CASE("a frame reuses one complete served snapshot across source reads") {
         const auto frame = sources.begin_frame();
         const TensorResult first = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
         REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        const auto pinned = sources.frame_generation("live:attn.weights", *f.live);
         f.live->put_tensor("live:attn.weights", {2, 2, 2, 3}, next);
         const TensorResult second = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
         REQUIRE_MESSAGE(second.error.ok(), second.error.message);
         CHECK(values_of(first.tensor) == values_of(second.tensor));
         CHECK(second.tensor.element(0) == kAttention[0]);
         CHECK(f.live->reads == 1);
+        // The frame pins the generation it first saw, so a chain cached from the newer one stays out.
+        CHECK(sources.frame_generation("live:attn.weights", *f.live) == pinned);
+        CHECK(pinned != f.live->generation("live:attn.weights"));
+        // A reader on another thread, such as the session worker, never sees this thread's frame.
+        TensorResult worker;
+        std::thread([&] { worker = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources); }).join();
+        REQUIRE_MESSAGE(worker.error.ok(), worker.error.message);
+        CHECK(worker.tensor.element(0) == next[0]);
+        CHECK(resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources).tensor.element(0) == kAttention[0]);
     }
     const TensorResult third = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
     REQUIRE_MESSAGE(third.error.ok(), third.error.message);
     CHECK(third.tensor.element(0) == next[0]);
-    CHECK(f.live->reads == 2);
+    CHECK(f.live->reads == 3);
 }
 
 TEST_CASE("a served table gives columns like a catalog table") {
