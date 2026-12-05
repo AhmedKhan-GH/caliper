@@ -67,6 +67,8 @@
 // POST /v0/session with the code in the Authorization header, which uses it up
 // and answers {"token", "asset_token", "origin": "ui"}. A used code, an expired
 // one (Options::launch_code_life_ms) and the code of an earlier link are 401.
+// The read-only link's page asks with the viewer token, which gets
+// {"origin": "viewer"} and nothing else, so that it reads as before.
 // The session token has the origin ui of the app's own UI. It comes only in
 // the Authorization header, never in a query, so the page keeps it in memory
 // and never puts it in an address. It runs the commands of kSessionCommands
@@ -252,7 +254,8 @@ struct TokenTable {
 // origin viewer only, and anything else is 403. The browser session's three
 // tokens are refused outside what THE BROWSER SESSION lists (403), the session
 // token also in a query (401), and with an Origin header other than the
-// server's own (403); /v0/session takes them only (403). status 0 means it
+// server's own (403); /v0/session takes them and a POST with the viewer token
+// only (403). status 0 means it
 // may be served; the body itself is checked once it has arrived.
 struct Verdict {
     int status = 0;

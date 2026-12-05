@@ -302,7 +302,7 @@ An id must have 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, and
 {"asset_token":"<asset token>","origin":"ui","token":"<browser session token>"}
 ```
 
-A code that is used, older than 60 seconds or replaced by a newer link answers 401. Any other token answers 403. The page keeps the session token in its memory, removes the code from its address, and sends `DELETE /v0/session` with the session token when it closes. That request ends the session and answers `{"ended":true}`.
+A code that is used, older than 60 seconds or replaced by a newer link answers 401. The viewer token gets `{"origin":"viewer"}` and opens no session, thus the page of the read-only link learns that it reads as before. Any other token answers 403. The page keeps the session token in its memory, removes the code from its address, and sends `DELETE /v0/session` with the session token when it closes. That request ends the session and answers `{"ended":true}`.
 
 ### `GET /v0/blueprint`
 

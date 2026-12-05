@@ -949,11 +949,20 @@ TEST_CASE("api: the launch code opens only the page and its exchange") {
         CAPTURE(path);
         CHECK(check(req("GET", std::string(path) + "?token=" + kLaunch), t, true).status == 403);
     }
-    // /v0/session takes no other token.
+    // /v0/session takes no other token, but tells the read-only link's page
+    // that its viewer token reads as the viewer (on_request answers it).
     for (const std::string& other : {kToken, kAsset}) {
         CAPTURE(other);
         CHECK(check(req("POST", "/v0/session", {{"authorization", "Bearer " + other}}), t).status == 403);
     }
+    caliper_api::TokenTable with_viewer = t;
+    with_viewer.entries.push_back({"api_viewer_token-0123456789abcdefgh", "viewer"});
+    const caliper_api::Verdict asks =
+        check(req("POST", "/v0/session", {{"authorization", "Bearer api_viewer_token-0123456789abcdefgh"}}), with_viewer);
+    CHECK(asks.status == 0);
+    CHECK(asks.viewer);
+    CHECK(check(req("DELETE", "/v0/session", {{"authorization", "Bearer api_viewer_token-0123456789abcdefgh"}}),
+                with_viewer).status == 403);
 }
 
 TEST_CASE("api: the browser session token runs only the commands of the person's own instrument page, Runs panel, tabs and cards") {
@@ -1059,6 +1068,18 @@ TEST_CASE("api: an exchange with a wrong Host or another page's Origin is refuse
     CHECK(http(port, "GET", "/v0/blueprint?token=" + code, {}, "evil.example:" + std::to_string(port)).status == 403);
     CHECK_FALSE(app.server->session_open());
     CHECK(exchange_code(port, code, "Origin: http://localhost:" + std::to_string(port) + "\r\n").status == 200);
+}
+
+TEST_CASE("api: the read-only link's page learns at /v0/session that its viewer token reads as the viewer") {
+    caliper_api::Options o = page_options();
+    o.viewer_token = "api_viewer_token-0123456789abcdefgh";
+    FakeApp app(o);
+    const Response r = http(app.port(), "POST", "/v0/session",
+                            "Authorization: Bearer " + o.viewer_token + "\r\nContent-Length: 0\r\n");
+    CHECK(r.status == 200);
+    CHECK(r.body == "{\"origin\":\"viewer\"}");
+    CHECK_FALSE(app.server->session_open());
+    CHECK(http(app.port(), "DELETE", "/v0/session", "Authorization: Bearer " + o.viewer_token + "\r\n").status == 403);
 }
 
 TEST_CASE("api: an expired launch code is refused") {

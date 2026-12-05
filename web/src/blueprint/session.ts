@@ -3,8 +3,8 @@
 // exchanges it once at POST /v0/session for the session token, which stays in
 // this page's memory and never goes into an address or into storage, and an
 // asset token for the addresses of the views' files. The read-only preview's
-// link carries the viewer token instead, which /v0/session refuses, and the
-// page then reads with it as before.
+// link carries the viewer token instead, for which /v0/session answers the
+// origin viewer and nothing else, and the page then reads with it as before.
 
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PageCredentials } from './page.js';
@@ -16,8 +16,8 @@ const sessionUrl = (base: URL) => new URL(`/${HTTP_API_PREFIX}/session`, base);
 
 /**
  * Exchanges the link's token. A launch code gives the session's credentials;
- * a used or expired code is refused; any other answer (the viewer token, an
- * app without the route) keeps the token as the viewer's.
+ * a used or expired code is refused; any other answer (the viewer token's
+ * {"origin": "viewer"}, an app without the route) keeps the token as the viewer's.
  */
 export async function exchangeLinkToken(base: URL, link: string): Promise<Exchange> {
   const viewer: Exchange = { credentials: { token: link, assetToken: link, origin: 'viewer' } };

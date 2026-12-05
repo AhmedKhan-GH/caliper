@@ -382,7 +382,9 @@ Verdict check_browser_session(const HttpRequest& r, const Routed& routed, const 
         return v;
     };
     if (!launch && !session && !asset) {
-        if (rt == Route::Session)
+        // The read-only link's page asks too, with the viewer token, and learns
+        // that it reads as the viewer (on_request), without a refused request.
+        if (rt == Route::Session && !(origin == "viewer" && r.method == "POST"))
             return refuse("/v0/session takes the launch code of a browser link (POST) or the browser session token (DELETE)");
         return v;
     }
@@ -455,7 +457,8 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     if (token_origin == "viewer") {
         // The viewer token opens the blueprint page and its read-only commands only.
         v.viewer = true;
-        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && !(rt == Route::Command && viewer_command(v.routed.name))) {
+        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && !(rt == Route::Command && viewer_command(v.routed.name)) &&
+            !(rt == Route::Session && r.method == "POST")) {
             v.status = 403;
             v.message = "the viewer token opens only the blueprint page, its views' files and the commands blueprint.get, "
                         "instrument.list and panel.data";
@@ -720,7 +723,12 @@ struct Server::Impl {
                 answer(c, 200, "application/json", opt.info_json);
                 return;
             case Route::Session: {
-                // check() passed: a POST carries the launch code, a DELETE the session token.
+                // check() passed: a POST carries the launch code or the viewer
+                // token, a DELETE the session token.
+                if (v.viewer) {
+                    answer(c, 200, "application/json", "{\"origin\":\"viewer\"}");
+                    return;
+                }
                 if (r.method == "DELETE") {
                     server->end_session_of(v.session_credential, "the page closed");
                     answer(c, 200, "application/json", "{\"ended\":true}");
