@@ -9,6 +9,7 @@
 // when a check fails.
 #include "builder/runs_panel.h"
 #include "builder/demo_launch.h"
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
 #include "runs_panel_fake_runner.h"
@@ -17,8 +18,12 @@
 
 #include <doctest/doctest.h>
 
+#include <imgui_internal.h>
+
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -59,6 +64,36 @@ void tick(cb::Session& s, RunsPanel& panel, cb::ModelRunner* runner) {
 
 // Six pixels a character, as a monospace face would measure.
 float measure(const std::string& t) { return 6.0f * static_cast<float>(t.size()); }
+
+struct HeadlessUi {
+    ImGuiContext* context = ImGui::CreateContext();
+
+    HeadlessUi() {
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.DisplaySize = ImVec2(900, 420);
+        io.DeltaTime = 1.0f / 60.0f;
+    }
+
+    ~HeadlessUi() { ImGui::DestroyContext(context); }
+
+    void frame(const std::function<void()>& draw) {
+        ImGui::NewFrame();
+        draw();
+        ImGui::Render();
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                tex->SetTexID((ImTextureID)(intptr_t)1);
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                tex->SetTexID(ImTextureID_Invalid);
+                tex->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+};
 
 }  // namespace
 
@@ -404,6 +439,90 @@ TEST_CASE("runs panel: the layout at two window sizes") {
 
     // The minimum grows with the text scale.
     CHECK(caliper_host::RunsPanelMetrics::for_text_scale(2.0f).min_w == 2 * m.min_w);
+}
+
+TEST_CASE("runs panel: scrolling makes all 30 runs reachable") {
+    FakeRunner runner;
+    auto metrics = std::make_shared<caliper_host::MetricsRunSnapshot>();
+    std::vector<std::string> ids;
+    constexpr int run_count = 30;
+    for (int i = 1; i <= run_count; ++i) {
+        const std::string id = "run-" + std::to_string(i);
+        ids.push_back(id);
+        cb::RunEntry run;
+        run.id = id;
+        run.state = "running";
+        run.script = "train.py";
+        run.managed = true;
+        runner.runs.push_back(run);
+        metrics->rows.push_back({static_cast<std::uint64_t>(i), "metrics-" + id, "train/loss", {}});
+    }
+    RunsPanel panel;
+    panel.frame(nullptr, &runner, false, metrics);
+    panel.set_open(true);
+    const std::vector<std::string> shown = panel.visible_text();
+    for (const std::string& id : ids) {
+        CHECK(std::count(shown.begin(), shown.end(), id) == 1);
+        CHECK(std::count(shown.begin(), shown.end(), "metrics-" + id) == 1);
+    }
+
+    HeadlessUi ui;
+    const caliper_host::BlueprintLook look;
+    const caliper_host::RunsRect area{0, 0, 900, 420};
+    const auto draw = [&] { panel.draw(area.x, area.y, area.w, area.h, look); };
+    ui.frame(draw);
+    ui.frame(draw);
+    ImGuiWindow* popup = ImGui::FindWindowByName("##runs.panel");
+    REQUIRE(popup != nullptr);
+    const auto find_child = [popup](const char* name) {
+        const std::string prefix = std::string(popup->Name) + "/" + name + "_";
+        for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows)
+            if (window->ParentWindow == popup && std::string(window->Name).compare(0, prefix.size(), prefix) == 0)
+                return window;
+        return static_cast<ImGuiWindow*>(nullptr);
+    };
+    ImGuiWindow* hosted = find_child("##runs.hosted");
+    ImGuiWindow* metric_rows = find_child("##runs.metrics");
+    REQUIRE(hosted != nullptr);
+    REQUIRE(metric_rows != nullptr);
+    CHECK(hosted->ScrollMax.y > 0.0f);
+    CHECK(metric_rows->ScrollMax.y > 0.0f);
+
+    caliper_host::RunsPanelMetrics m = caliper_host::RunsPanelMetrics::for_text_scale(look.text_scale);
+    m.scrollbar = ImGui::GetStyle().ScrollbarSize;
+    m.pad = std::max(m.pad, m.scrollbar);
+    const auto ui_measure = [&look](const std::string& text) {
+        ImFont* font = look.ui ? look.ui : ImGui::GetFont();
+        return font->CalcTextSizeA(look.ui_size, FLT_MAX, 0.0f, text.c_str()).x;
+    };
+    const caliper_host::RunsPanelLayout layout =
+        caliper_host::layout_runs_panel(panel.layout_input(area), m, ui_measure);
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent((metric_rows->InnerClipRect.Min.x + metric_rows->InnerClipRect.Max.x) * 0.5f,
+                        (metric_rows->InnerClipRect.Min.y + metric_rows->InnerClipRect.Max.y) * 0.5f);
+    ui.frame(draw);
+    io.AddMouseWheelEvent(0.0f, -metric_rows->ScrollMax.y);
+    ui.frame(draw);
+    CHECK(metric_rows->Scroll.y == doctest::Approx(metric_rows->ScrollMax.y));
+    const float last_metric_y = metric_rows->DC.CursorStartPos.y + (run_count - 1) * m.row;
+    CHECK(last_metric_y >= metric_rows->InnerClipRect.Min.y);
+    CHECK(last_metric_y + m.row <= metric_rows->InnerClipRect.Max.y + 0.5f);
+
+    io.AddMousePosEvent((hosted->InnerClipRect.Min.x + hosted->InnerClipRect.Max.x) * 0.5f,
+                        (hosted->InnerClipRect.Min.y + hosted->InnerClipRect.Max.y) * 0.5f);
+    ui.frame(draw);
+    io.AddMouseWheelEvent(0.0f, -hosted->ScrollMax.y);
+    ui.frame(draw);
+    CHECK(hosted->Scroll.y == doctest::Approx(hosted->ScrollMax.y));
+
+    const float last_row_y = hosted->DC.CursorStartPos.y + (run_count - 1) * m.row;
+    io.AddMousePosEvent(layout.fork.x + layout.fork.w * 0.5f, last_row_y + layout.fork.y + layout.fork.h * 0.5f);
+    ui.frame(draw);
+    io.AddMouseButtonEvent(0, true);
+    ui.frame(draw);
+    io.AddMouseButtonEvent(0, false);
+    ui.frame(draw);
+    CHECK(panel.fork_of() == ids.back());
 }
 
 TEST_CASE("runs panel: instrument metrics show a run name, tag, step and value") {
