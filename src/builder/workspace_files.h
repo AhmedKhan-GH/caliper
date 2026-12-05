@@ -13,6 +13,9 @@ namespace caliper_workspace {
 inline constexpr char kBundledFiles[] = ".caliper-bundled-files.json";
 // Estimate for the compact path/digest map of a demo with thousands of files.
 inline constexpr std::size_t kBundledFilesBytes = 2 * 1024 * 1024;
+// Top-level key of the list: the ids of instruments that an update deleted from a demo workspace. A saved
+// session reads it to tell that deletion from a person's own deletion outside Caliper.
+inline constexpr char kRemovedInstruments[] = ".removed-instruments";
 bool valid_bundled_file(const std::string& name, const std::string& digest);
 
 // Serializes workspace file changes across processes. The system releases

@@ -1702,7 +1702,7 @@ private:
             session_->ensure_open();
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
-        // An instrument that this update retired is gone from the workspace: the demo opens its default instrument.
+        // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
         const bool requested_present = instrument.empty() || std::filesystem::is_directory(target / "instruments" / instrument, ec);
         caliper_host::open_demo_document(save_prompt_, *active_demo_, requested_present ? instrument : std::string(),
             {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},
