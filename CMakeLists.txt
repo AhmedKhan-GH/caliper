@@ -94,7 +94,7 @@ option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
 # A sanitizer build runs a test many times slower than a release build, and a test TIMEOUT is a hang guard
-# that a sanitizer run must not exceed. The sanitizer gate (tools/sanitize.sh) sets this factor to 4. A test
+# that a sanitizer run must not exceed. The sanitizer gate sets this factor to 4. A test
 # whose bound a sanitizer run exceeds takes its TIMEOUT through caliper_scaled_timeout(). The factor is 1 in
 # every other build, thus a release timeout does not change.
 set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor that caliper_scaled_timeout() applies to a test TIMEOUT (sanitizer builds)")
