@@ -111,32 +111,6 @@ static uint64_t tensor_extent_bytes(const CaliperTensor& t, uint64_t elem_size) 
     return (maxidx + 1) * elem_size;
 }
 
-std::string utf8(NSString* s) { return s != nil && s.UTF8String != nullptr ? std::string(s.UTF8String) : std::string(); }
-
-// Why a command buffer did not complete: its status, its error's domain, code and description,
-// and the state of each encoder when the buffer was made to record them
-// (MTLCommandBufferErrorOptionEncoderExecutionStatus). Runs on a completion thread.
-std::string command_buffer_failure(id<MTLCommandBuffer> cb) {
-    @autoreleasepool {
-        static const char* const kStatus[] = {"not enqueued", "enqueued", "committed", "scheduled", "completed", "error"};
-        const NSUInteger status = (NSUInteger)cb.status;
-        std::string out = "the frame's command buffer ended with status " +
-                          (status < 6 ? std::string(kStatus[status]) : std::to_string(status));
-        NSError* e = cb.error;
-        if (e == nil) return out + " and no error";
-        out += ", error " + utf8(e.domain) + " " + std::to_string((long)e.code) + ": " + utf8(e.localizedDescription);
-        static const char* const kEncoder[] = {"unknown", "completed", "affected", "pending", "faulted"};
-        NSArray* infos = e.userInfo[MTLCommandBufferEncoderInfoErrorKey];
-        if ([infos isKindOfClass:[NSArray class]])
-            for (id<MTLCommandBufferEncoderInfo> info in infos) {
-                const NSInteger state = info.errorState;
-                out += "; encoder " + (info.label.length ? utf8(info.label) : std::string("without a label")) + " " +
-                       (state >= 0 && state < 5 ? std::string(kEncoder[state]) : std::to_string((long)state));
-            }
-        return out;
-    }
-}
-
 class MetalRenderer final : public HostRenderer {
 public:
     const char* name() const override { return "metal"; }
@@ -548,7 +522,8 @@ public:
                 cap->state.store(kCapReady);
                 return;
             }
-            cap->failure = command_buffer_failure(cb);
+            cap->failure = "the frame's command buffer ended with " +
+                           caliper_gfx::metal_command_buffer_failure((__bridge void*)cb);
             cap->state.store(kCapFailed);
         }];
     }
