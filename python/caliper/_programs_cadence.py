@@ -48,9 +48,16 @@ class _Cadence:
     ``N_MIN`` and the ceiling. N moves up as soon as it is below that value, by at most a factor
     ``GROW``, and down only when it is more than ``CHANGE`` above it, by at most a factor
     ``SHRINK``. Thus N rests between the wanted value and ``1 + CHANGE`` times it.
+
+    Under a library pace (``caliper.watch(pace=p)``, :attr:`pace`), the run holds each checkpoint
+    for ``p`` seconds, thus ``b`` is ``p`` and the cadence needs no steps without a pass to time it.
+    ``D`` is then the measured time of each pass, as in an interpretability run, and N is 1 while
+    the median of the last ``D`` is below ``p``, so that every step is a pass. Above it, the rule
+    above applies with ``b = p`` and a smallest N of 1. A run without a pace keeps the rule above.
     """
 
     def __init__(self):
+        self.pace = 0.0             # the library pace in seconds, 0 without one; reset() keeps it
         self.reset()
 
     def reset(self) -> None:
@@ -103,8 +110,26 @@ class _Cadence:
         training-step timing or cadence throttling."""
         self.cost.append(max(0.0, float(cost_s)))
 
+    def n_min(self) -> int:
+        """The smallest N: 1 under a library pace, else ``N_MIN``, which keeps two steps without a
+        pass in each cycle for the measurement of ``b``."""
+        from . import _programs as _mod
+
+        return 1 if self.pace > 0 else _mod.N_MIN
+
+    def paced_pass(self, step: int, cost_s: float) -> None:
+        """Under a library pace, the pass at ``step`` took ``cost_s`` seconds: N follows the new
+        ``D``, and the passes before the pass are forgotten, as a completed cycle forgets them."""
+        self.record_pass_cost(cost_s)
+        self._update()
+        self.passes = {s for s in self.passes if s >= step - 1}
+        self.view_cost = {s: v for s, v in self.view_cost.items() if s >= step}
+
     def step_s(self):
-        """The base step time ``b`` in seconds, or None before the first stretch."""
+        """The base step time ``b`` in seconds, or None before the first stretch: the pace under a
+        library pace."""
+        if self.pace > 0:
+            return self.pace
         return _median(self.base) if self.base else None
 
     def cost_s(self):
@@ -120,15 +145,13 @@ class _Cadence:
         from . import _programs as _mod
 
         b, d = self.step_s(), self.cost_s()
-        return None if b is None or d is None or b <= 0 else d / ((self.n or _mod.N_MIN) * b)
+        return None if b is None or d is None or b <= 0 else d / ((self.n or self.n_min()) * b)
 
     def due(self, step: int) -> bool:
         """Whether ``step`` may run a pass: N steps after the last one, or before it when the
         script numbered its steps again."""
-        from . import _programs as _mod
-
         last = self.last_pass
-        return last is None or step < last or step - last >= (self.n or _mod.N_MIN)
+        return last is None or step < last or step - last >= (self.n or self.n_min())
 
     def passed(self, step: int) -> None:
         """Step ``step`` runs a pass."""
@@ -154,7 +177,7 @@ class _Cadence:
         """The steps between two passes of a program: max(N, every), rounded up to a multiple of N."""
         from . import _programs as _mod
 
-        n = self.n or _mod.N_MIN
+        n = self.n or self.n_min()
         return min(n * math.ceil(max(n, every_min) / n), _mod.EVERY_MAX)
 
     def completed(self, step: int, t: float) -> None:
@@ -203,10 +226,16 @@ class _Cadence:
         b, d = self.step_s(), self.cost_s()
         if b is None or d is None:
             return
-        self.ceiling = max(_mod.N_MIN, min(_mod.EVERY_MAX, math.ceil(_mod.CEILING_S / b))) if b > 0 else _mod.N_MIN
+        floor = self.n_min()
+        if self.pace > 0 and _median(self.cost) < self.pace:
+            # The run waits for the pace at each step anyway: a pass that takes less keeps each
+            # step a pass.
+            self.want, self.n, self.over = 1, 1, 0
+            return
+        self.ceiling = max(floor, min(_mod.EVERY_MAX, math.ceil(_mod.CEILING_S / b))) if b > 0 else floor
         self.want = math.ceil(d / (self.target * b)) if b > 0 else _mod.EVERY_MAX
-        n = self.n or _mod.N_MIN
-        want = min(max(self.want, _mod.N_MIN), self.ceiling)
+        n = self.n or floor
+        want = min(max(self.want, floor), self.ceiling)
         if want > n:
             n = min(want, math.ceil(n * _mod.GROW))
         elif want * (1 + _mod.CHANGE) < n:
@@ -302,7 +331,7 @@ def _views_status(ring, floor: bool) -> dict:
 
     cad = _mod._CAD
     b, d, share = cad.step_s(), cad.cost_s(), cad.share()
-    n = cad.n or _mod.N_MIN
+    n = cad.n or cad.n_min()
     rate = ring.pass_rate()
     asked = ring.asked_interval()
     if floor:

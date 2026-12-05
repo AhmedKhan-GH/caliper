@@ -119,6 +119,9 @@ class RunHooks:
         self.managed = managed          # caliper._managed.ManagedRun or None
         self.pace = float(pace)          # seconds each checkpoint holds while it serves requests
         self._closed = False
+        if self.pace > 0.0:
+            from . import _programs
+            _programs.set_pace(self.pace)    # the cadence's base step time
         self.factor = 1.0
         self._saved = None               # the scheduler's rates while the step runs
         self._written = None
@@ -330,6 +333,9 @@ class RunHooks:
         and stop announcing ``programs`` and ``interventions`` when no other watch with an
         optimizer is on."""
         self._closed = True
+        if self.pace > 0.0:
+            from . import _programs
+            _programs.set_pace(0.0)
         self._drop_caps()
         self._restore()
         if self.lr is not None:

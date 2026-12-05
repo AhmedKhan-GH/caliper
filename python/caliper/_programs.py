@@ -758,6 +758,17 @@ def _reap() -> None:
         _ABANDONED.clear()
 
 
+def set_pace(seconds: float) -> None:
+    """The library pace of ``caliper.watch(pace=)`` in seconds, or 0 without one: under a pace, the
+    cadence takes the pace as the base step time and may pass at each step (``_Cadence``). A change
+    starts the measurement again."""
+    seconds = float(seconds)
+    with _LOCK:
+        if _CAD.pace != seconds:
+            _CAD.pace = seconds
+            _CAD.reset_mode()
+
+
 def views(ring) -> None:
     """The network route's ring has snapshots or series values to take (``ring``), or none
     (``None``): from then on the shared cadence gates its snapshots at the checkpoint. Called on

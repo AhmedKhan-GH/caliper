@@ -1538,6 +1538,7 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         caliper.watch(model, activations=False, groups=False, pace=1.0)
     # The hold outlasts every wait of this test; removing the watch ends it.
     handle = caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=3600.0)
+    assert _programs._CAD.pace == 3600.0               # the cadence's base step time
     stepped = threading.Event()
     weight = model.head.weight.detach().clone()
 
@@ -1567,3 +1568,4 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         handle.remove()
         thread.join(30)
     assert stepped.is_set()
+    assert _programs._CAD.pace == 0.0

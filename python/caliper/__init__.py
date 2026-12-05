@@ -627,7 +627,8 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
             weights change, in place of a `time.sleep` in the training loop. During the hold the
             run serves model evaluations, actions and new parameter values as it does in a pause,
             so a viewer gets its reply without waiting for the next step. A pause that arrives ends
-            the hold. `0`, the default, holds nothing.
+            the hold. `0`, the default, holds nothing. While the views and GPU programs take less
+            than the pace, each step publishes their data, so a viewer keeps every step.
 
     Returns:
         WatchHandle: The handle of the hooks. Its `remove()` takes them off, with the parameter

@@ -118,6 +118,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 changed.extend(_mod._clear_over_budget_warnings())
         if _mod._ABANDONED:
             _mod._reap()
+        # Under a library pace, the pace is the base step time and each pass is timed by itself.
+        paced = cad.pace > 0 and not interp
         now = _mod._clock()
         marks = None if interp else _mod._marks()
         ring = _mod._VIEWS["ring"]
@@ -169,7 +171,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 state["long"] = 0 if empty else state["long"] + 1
             else:
                 _mod._torch_adapter().framework_done()
-            if interp:
+            if interp or paced:
                 prog_t0 = _mod._clock()
             ran, published = _run_programs(due, step, now, capture, changed)
     _mod._publish_pass(published)
@@ -188,20 +190,26 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 state["view_s"].append(ring.gate_cost)
                 if is_pass:
                     cad.view_cost[step] = ring.gate_cost
-        if interp and (ran or taken):
+        if (interp or paced) and (ran or taken):
             prog_s = (max(0.0, _mod._clock() - prog_t0) if prog_t0 is not None else 0.0) + work + cad.extra
             cad.extra = 0.0
-            cad.record_pass_cost(prog_s)
+            if paced:
+                cad.paced_pass(step, prog_s)
+            else:
+                cad.record_pass_cost(prog_s)
         if is_pass and budget and not ran and not taken:        # nothing was due after all
             cad.unpass(step)
         ring = _mod._VIEWS["ring"]
         state["pass"] = None
         nxt = step + 1
+        # Under a library pace, the next step's view calls come after the hold of this checkpoint,
+        # thus a view's rate is judged at that time.
+        calls_t = now + cad.pace if paced else now
         if cad.due(nxt):                             # the decision for the next step
             if any(_mod._every_ok(p, nxt) and
                    (not inference or p.kind != "piece" or _inference_work(p, links, ready=True))
                    for p in live) or \
-                    (ring is not None and ring.wants_pass(now)):
+                    (ring is not None and ring.wants_pass(calls_t)):
                 cad.passed(nxt)
                 state["pass"] = nxt
                 state["pass_budget"] = True
@@ -209,7 +217,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                     ring.cadence = _mod._views_status(ring, False)
                     ring.open_pass(nxt)
         elif ring is not None and (_mod._floor_due(ring, now) or _mod._last_single_step()) and \
-                ring.wants_pass(now):
+                ring.wants_pass(calls_t):
             # The floor: a pass of the views alone, which the cadence does not count, because
             # their own work is cheap, or because the run pauses after the next step; the
             # programs keep to N.
@@ -221,8 +229,9 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         if not interp:
             if not state["dense"]:                   # the loop waits by itself: the clock times it
                 done = [(step, now, now)]
-            for k, _lo, hi in done:
-                cad.completed(k, hi)
+            if not paced:                            # a paced run times its passes, not cycles
+                for k, _lo, hi in done:
+                    cad.completed(k, hi)
             changed.extend(_mod._update_over_budget())
         else:
             changed.extend(_mod._clear_over_budget_warnings())
