@@ -1083,6 +1083,15 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-early-work" --early-finish --ctest)
     set_tests_properties(caliper_finished_stock_early_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    # Every probe frame of the paced stock run is kept, first to last (the paced run alone takes about 200 s).
+    add_test(NAME caliper_kept_frames_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/kept_frames.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/kept-frames-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/kept-frames-work" --ctest)
+    set_tests_properties(caliper_kept_frames_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 1200
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 if(TARGET mnist_train)
