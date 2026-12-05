@@ -591,6 +591,7 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
     }
 
     wire::Selection msg;
+    uint64_t seq = 0;
     std::function<void(const std::vector<int64_t>&)> cb;
     std::function<std::string(const std::vector<int64_t>&)> details_cb;
     std::function<void(const wire::Message&, const std::string&)> broadcast_fn;
@@ -610,6 +611,7 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
         sp->selection = sorted;
         sp->truncated = cut;
         sp->last_view = view;
+        seq = ++selection_seq_;
         cb = sp->on_select;
         details_cb = sp->details_json;
         broadcast_fn = hooks_.broadcast;
@@ -660,7 +662,18 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
         }
     }
 
-    if (broadcast_fn) broadcast_fn(msg, CALIPER_NET_CAP_SELECTION);
+    // Another thread can set and hand off a newer selection of this space while the details callback runs. The
+    // transport keeps the last frame that it receives for a space, thus a frame older than the last hand-off stays
+    // here, and the viewers keep the newer selection.
+    {
+        std::lock_guard<std::mutex> publish(publish_mu_);
+        PublishedSelection& last = published_selections_[space_name];
+        if (seq > last.seq) {
+            last.seq = seq;
+            last.msg = std::move(msg);
+            if (broadcast_fn) broadcast_fn(last.msg, CALIPER_NET_CAP_SELECTION);
+        }
+    }
     if (cb) cb(sorted);
 }
 
@@ -1197,13 +1210,13 @@ wire::Selection ControlsState::build_selection_msg_locked(const ItemSpaceImpl& s
     return m;
 }
 
-std::vector<wire::Selection> ControlsState::build_selection_msgs() const {
-    std::lock_guard<std::mutex> lk(mu_);
-    std::vector<wire::Selection> out;
-    for (const auto& [name, sp] : spaces_) {
-        if (!sp->selection.empty()) out.push_back(build_selection_msg_locked(*sp));
+void ControlsState::deliver_selection_snapshot(const std::function<void(const wire::Selection&)>& deliver) {
+    // The frames that every other viewer got last. A selection whose details callback still runs reaches this
+    // viewer when its publisher hands it off, which happens under the same lock.
+    std::lock_guard<std::mutex> publish(publish_mu_);
+    for (const auto& [name, last] : published_selections_) {
+        if (last.msg.items.size() > 0) deliver(last.msg);
     }
-    return out;
 }
 
 void ControlsState::broadcast_controls() {

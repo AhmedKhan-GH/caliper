@@ -213,6 +213,10 @@ private:
                           const std::function<SceneBatch(int dims, const std::string& prog_id, uint64_t seq,
                                                          uint64_t stamp_ns, uint64_t step)>& builder);
 
+    // Held by sync_views from the read of the views to their hand-off. The sender keeps only the last views list
+    // that it receives, thus a list read before a view change but handed off after the newer list would hide the
+    // change. Taken before mu_ and the ControlsState locks, never under them.
+    std::mutex views_publish_mu_;
     mutable std::mutex mu_;
     LocalShmClient local_;
     std::unique_ptr<caliper_net::NetSender> net_;
