@@ -2550,10 +2550,7 @@ TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coa
     // Stop reading on `slow` and fill its TCP buffer plus hub send queue with 48 KiB snapshots
     // (each fits inside the 64 KiB max_queued_bytes individually, leaving ~15 KiB of queue room).
     w.peers.erase(std::find(w.peers.begin(), w.peers.end(), slow.get()));
-    // Hang guard. The fill is by bytes: snapshots go out until the hub queue holds 32 KiB and has superseded
-    // three. The kernel buffer of the stalled socket takes several thousand 48 KiB snapshots to fill, which took
-    // up to 5.1 s of 12 TSan runs under CPU load (about 3500 snapshots), and the former guard of 10 s expired in CI.
-    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
     for (int i = 0;
          (h.stats().queued_bytes < 32 * 1024 || h.stats().snapshots_superseded < 3) &&
          std::chrono::steady_clock::now() < stall_limit;
