@@ -158,7 +158,7 @@ bool plain_file_name(const std::string& name) {
 }
 
 
-Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids) {
+Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids, std::set<std::string>* removed) {
     const auto path = workspace / caliper_workspace::kBundledFiles;
     std::error_code ec;
     auto status = fs::symlink_status(path, ec);
@@ -172,6 +172,13 @@ Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids)
     for (const auto& item : files.items()) {
         const auto& name = item.key();
         const auto& digest = item.value();
+        if (name == caliper_workspace::kRemovedInstruments) {
+            if (!digest.is_array()) return invalid;
+            for (const auto& id : digest)
+                if (!id.is_string()) return invalid;
+                else if (removed) removed->insert(id.get<std::string>());
+            continue;
+        }
         if (!digest.is_string() || !caliper_workspace::valid_bundled_file(name, digest.get_ref<const std::string&>()))
             return invalid;
         const auto rel = fs::u8path(name);

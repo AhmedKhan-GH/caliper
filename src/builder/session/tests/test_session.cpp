@@ -1395,25 +1395,25 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
     }
 }
 
-TEST_CASE("a restart after a demo update retired the unedited open blueprint opens none, notes it, and undo reaches earlier steps") {
-    Fixture f("restore-retired");
+TEST_CASE("a restart after a demo update deleted the unedited open blueprint opens none, notes it, and undo reaches earlier steps") {
+    Fixture f("restore-deleted");
     ok(*f.s, "blueprint.new", {{"title", "Other"}});
     ok(*f.s, "instrument.save", {{"id", "other"}});
     ok(*f.s, "instrument.copy", {{"from", "other"}, {"id", "other_copy"}});
-    ok(*f.s, "blueprint.new", {{"title", "Retired"}});
-    ok(*f.s, "instrument.save", {{"id", "retired"}});
+    ok(*f.s, "blueprint.new", {{"title", "Cut"}});
+    ok(*f.s, "instrument.save", {{"id", "cut"}});
     f.s.reset();
-    const auto folder = fs::path(f.ws) / "instruments/retired";
-    const auto moved = fs::path(f.ws) / ".caliper-retired/instruments/retired";
-    fs::create_directories(moved.parent_path());
-    fs::rename(folder, moved);
+    const auto folder = fs::path(f.ws) / "instruments/cut";
+    fs::remove_all(folder);
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".removed-instruments", json::array({"cut"})}}.dump());
     std::vector<std::string> notes;
     SessionOptions options;
     options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
     f.reopen(std::move(options));
     CHECK_FALSE(f.s->open_blueprint());
     REQUIRE(notes.size() == 1);
-    CHECK(notes[0].find(".caliper-retired/instruments/retired") != std::string::npos);
+    CHECK(notes[0].find("cut") != std::string::npos);
+    CHECK(notes[0].find("deleted the instrument") != std::string::npos);
     ok(*f.s, "history.undo");
     CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/other_copy"));
     CHECK_FALSE(fs::exists(folder));
@@ -1432,16 +1432,29 @@ TEST_CASE("a restart after an unedited blueprint's folder was deleted outside Ca
     CHECK(f.s->open_blueprint()->dirty);
 }
 
-TEST_CASE("a restart after a demo update retired an edited open blueprint keeps the edits as unsaved changes") {
-    Fixture f("restore-retired-edited");
-    ok(*f.s, "blueprint.new", {{"title", "Retired"}});
-    ok(*f.s, "instrument.save", {{"id", "retired"}});
+TEST_CASE("a restart after another instrument was deleted by a demo update keeps a blueprint whose folder the person deleted") {
+    Fixture f("restore-other-removed");
+    ok(*f.s, "blueprint.new", {{"title", "Mine"}});
+    ok(*f.s, "instrument.save", {{"id", "mine"}});
+    const auto text = f.s->open_blueprint()->text;
+    f.s.reset();
+    fs::remove_all(fs::path(f.ws) / "instruments/mine");
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".removed-instruments", json::array({"other"})}}.dump());
+    f.reopen();
+    REQUIRE(f.s->open_blueprint());
+    CHECK(f.s->open_blueprint()->text == text);
+    CHECK(f.s->open_blueprint()->dirty);
+}
+
+TEST_CASE("a restart after a demo update deleted the instrument of an edited open blueprint keeps the edits as unsaved changes") {
+    Fixture f("restore-deleted-edited");
+    ok(*f.s, "blueprint.new", {{"title", "Cut"}});
+    ok(*f.s, "instrument.save", {{"id", "cut"}});
     ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
     const auto edited = f.s->open_blueprint()->text;
     f.s.reset();
-    const auto moved = fs::path(f.ws) / ".caliper-retired/instruments/retired";
-    fs::create_directories(moved.parent_path());
-    fs::rename(fs::path(f.ws) / "instruments/retired", moved);
+    fs::remove_all(fs::path(f.ws) / "instruments/cut");
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".removed-instruments", json::array({"cut"})}}.dump());
     f.reopen();
     REQUIRE(f.s->open_blueprint());
     CHECK(f.s->open_blueprint()->text == edited);
