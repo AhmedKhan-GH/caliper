@@ -287,6 +287,7 @@ return {
             end
             was_held = held
         end
+        if latest_request == 0 and not awaiting_reply then submit_eval(false) end
         local result = sources.tensor("eval_result")
         result_generation = if result then result.generation or 0 else 0
         local decoded = decode_result(result)

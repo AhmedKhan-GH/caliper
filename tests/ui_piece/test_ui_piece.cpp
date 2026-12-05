@@ -7107,6 +7107,53 @@ return {
     CHECK(frame().state_writes[0].value == nlohmann::json::array({2, 20}));
 }
 
+TEST_CASE("ui_piece: cold evaluation primes commands without a partial frame") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("cold_result", "sha256:cold_result", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        cmd.run("run.eval", { shape = { 1 }, values = { 0.0 } })
+        ui.text("complete graph")
+    end,
+}
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.width = 320;
+    input.height = 200;
+    input.bound_sources = {
+        {"eval_result", "eval_result", caliper::SourceState::pending, std::nullopt, true, true},
+    };
+    auto frame = [&]() {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(320, 200));
+        ImGui::Begin("Cold Result");
+        ++input.frame;
+        ++input.source_revision;
+        const auto out = host.draw(ImVec2(0, 0), ImVec2(320, 200), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto cold = frame();
+    CHECK(cold.loading);
+    CHECK_FALSE(cold.kept_last_good_frame);
+    CHECK_FALSE(cold.partial_frame);
+    CHECK(cold.widgets.empty());
+    REQUIRE(cold.commands.size() == 1);
+    CHECK(cold.commands[0].name == "run.eval");
+    input.bound_sources[0].state = caliper::SourceState::ready;
+    input.tensors["eval_result"] = {{1}, "f64", {1}};
+    const auto ready = frame();
+    CHECK_FALSE(ready.loading);
+    CHECK(ready.source_gate.complete());
+    CHECK_FALSE(ready.partial_frame);
+}
+
 namespace {
 
 caliper_ui::UiTensorData mnist_classification_reply(
@@ -7536,15 +7583,18 @@ TEST_CASE("ui_piece: MNIST Draw version 5 shares one request across scoring and 
         return std::find(backend.labels.begin(), backend.labels.end(), text) != backend.labels.end();
     };
 
+    auto initial = mnist_result_reply(frame(), 12, 1, 3, 0.75, 1);
+    input.tensors["eval_result"] = initial;
+    frame();
     input.states["stamp_digit"] = 3;
-    auto older = mnist_result_reply(frame(), 12, 1, 3, 0.75, 1);
+    auto older = mnist_result_reply(frame(), 12, 2, 3, 0.75, 2);
     input.tensors["eval_result"] = older;
     frame();
     REQUIRE(displays("75.0%"));
     const auto old_ink = backend.ink;
 
     input.states["stamp_digit"] = 7;
-    auto current = mnist_result_reply(frame(), 12, 2, 7, 0.875, 2);
+    auto current = mnist_result_reply(frame(), 12, 3, 7, 0.875, 3);
     const auto edited_ink = backend.ink;
     REQUIRE(edited_ink.size() == 784);
     REQUIRE(edited_ink != old_ink);
@@ -7553,28 +7603,28 @@ TEST_CASE("ui_piece: MNIST Draw version 5 shares one request across scoring and 
     CHECK(backend.ink == edited_ink);
     CHECK(displays_exact("Scoring"));
     CHECK_FALSE(displays("75.0%"));
-    CHECK(input.states["draw_latest_request"] == 2);
-    CHECK(input.states["draw_result_request"] == 1);
+    CHECK(input.states["draw_latest_request"] == 3);
+    CHECK(input.states["draw_result_request"] == 2);
     CHECK(input.states["draw_updating"] == true);
 
     input.tensors["eval_result"] = current;
     frame();
     CHECK(displays("87.5%"));
-    CHECK(input.states["draw_result_request"] == 2);
+    CHECK(input.states["draw_result_request"] == 3);
     CHECK(input.states["draw_result_step"] == 12);
     CHECK(input.states["draw_updating"] == false);
 
     input.cursor.latest = 13;
-    auto repeated = mnist_result_reply(frame(), 13, 2, 7, 0.625, 3);
+    auto repeated = mnist_result_reply(frame(), 13, 3, 7, 0.625, 4);
     input.tensors["eval_result"] = current;
     frame();
     CHECK(displays_exact("Scoring"));
     CHECK_FALSE(displays("87.5%"));
-    CHECK(input.states["draw_latest_request"] == 2);
+    CHECK(input.states["draw_latest_request"] == 3);
     input.tensors["eval_result"] = repeated;
     frame();
     CHECK(displays("62.5%"));
-    CHECK(input.states["draw_result_request"] == 2);
+    CHECK(input.states["draw_result_request"] == 3);
     CHECK(input.states["draw_result_step"] == 13);
 
     input.tensors["eval_result"] = older;
@@ -7590,7 +7640,7 @@ TEST_CASE("ui_piece: MNIST Draw version 5 shares one request across scoring and 
     const auto retry = frame();
     REQUIRE(retry.commands.size() == 1);
     CHECK(retry.commands[0].name == "run.eval");
-    CHECK(retry.commands[0].args["request_tag"] == 3);
+    CHECK(retry.commands[0].args["request_tag"] == 4);
     CHECK(*retry.commands[0].buffers.at("values") == *lost.commands[0].buffers.at("values"));
 }
 

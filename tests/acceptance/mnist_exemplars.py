@@ -491,7 +491,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             s.until("probe publications", lambda: s.run_step(run) >= before + 24)
             required = {
                 "grand_tour": ["labels", "logits", "trajectory"],
-                "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+                "draw": ["eval_result"],
                 "morph": ["bank", "meta", "eval_probs"],
             }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
             def sources_ready():

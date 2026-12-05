@@ -20,10 +20,15 @@ struct BoundSource {
     SourceState state = SourceState::ready;
     std::optional<std::int64_t> step;
     bool on_demand = false;
+    bool evaluation_result = false;
 };
 
 inline bool is_on_demand_catalog(std::string_view catalog) {
-    return catalog.rfind("live:eval.", 0) == 0 && catalog != "live:eval.single.result";
+    return catalog.rfind("live:eval.", 0) == 0;
+}
+
+inline bool is_evaluation_result_catalog(std::string_view catalog) {
+    return catalog == "live:eval.single.result";
 }
 
 struct SourceGate {
@@ -45,7 +50,9 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources, std::opti
         const std::string& key = s.source.empty() ? s.slot : s.source;
         auto& state = out.sources[key];
         const bool in_range = !cursor || !s.step || *s.step <= *cursor;
-        if (!s.on_demand && s.state == SourceState::unavailable) state = SourceState::unavailable;
+        if (s.evaluation_result && state == SourceState::ready && s.state != SourceState::ready)
+            state = SourceState::pending;
+        else if (!s.on_demand && s.state == SourceState::unavailable) state = SourceState::unavailable;
         else if (state == SourceState::ready && !s.on_demand && (!in_range || s.state != SourceState::ready))
             state = SourceState::pending;
     }
