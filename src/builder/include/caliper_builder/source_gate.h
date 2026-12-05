@@ -42,7 +42,8 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources, std::opti
     for (const auto& s : sources) {
         const std::string key = s.source.empty() ? s.slot : s.source;
         auto [it, inserted] = states.try_emplace(key, true, false);
-        const bool in_range = !cursor || !s.step || *s.step <= *cursor;
+        // An on-demand evaluation answers the present model, thus its reply is in range at any cursor.
+        const bool in_range = s.on_demand || !cursor || !s.step || *s.step <= *cursor;
         const bool ready = in_range && (s.state == SourceState::ready || s.on_demand);
         const bool unavail = !s.on_demand && s.state == SourceState::unavailable;
         it->second.first &= ready;
