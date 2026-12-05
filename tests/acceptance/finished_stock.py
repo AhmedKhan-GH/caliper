@@ -258,9 +258,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     ["states"][0]["value"] == expected, 180)
         if name == "grand_tour":
             def final_accuracy_ready():
-                values = values_snapshot(s, "grand_tour")
-                steps = values["accuracy_x"][1]
-                return steps.size and int(steps[-1]) == 400
+                cursor = s.call("cursor_get", {})
+                return any(source["id"] == "accuracy" and source.get("last") == 400
+                           for source in cursor.get("sources", []))
             try:
                 s.until("Grand Tour final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -269,6 +269,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 cursor = s.call("cursor_get", {})
                 raise Fail(f"{error}; live={json.dumps(live)[:1200]}; run={json.dumps(kept)[:1200]}; "
                            f"cursor={json.dumps(cursor)[:1800]}") from error
+            s.call("cursor_set", {"step": 400})
+            s.until("Grand Tour held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+                    (values_snapshot(s, "grand_tour")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "grand_tour":
@@ -539,11 +542,23 @@ def main(args) -> dict:
         transcript.close()
 
 
+def run_acceptance(arguments) -> int:
+    try:
+        if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
+            raise Skip("cached MNIST dataset not found")
+        report = main(arguments)
+    except Skip as exc:
+        print(f"caliper_finished_stock_acceptance skipped: {exc}", flush=True)
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if arguments.ctest else 2)
+    except Fail as exc:
+        print(f"caliper_finished_stock_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
+        return 1
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 if __name__ == "__main__":
     parser = build_parser()
     parser.add_argument("--early-finish", action="store_true")
     arguments = parser.parse_args()
-    if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
-        raise Skip("cached MNIST dataset not found")
-    report = main(arguments)
-    print(json.dumps(report, indent=2))
+    raise SystemExit(run_acceptance(arguments))

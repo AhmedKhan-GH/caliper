@@ -263,7 +263,7 @@ def test_finished_model_can_fork_from_its_last_update(tmp_path, runs, mode):
     assert final.is_file()
     saved = torch.load(final, weights_only=True)
     assert saved["step"] == 1 and saved["finished"] is True
-    child = Run(tmp_path, script, "child", mode, resume=str(final), parent="parent")
+    child = Run(tmp_path, script, "child", mode, resume=reply.message, parent="parent")
     runs.append(child)
     state, reply = _act(child.link(), M.STOP, "finished")
     assert state.run["step"] == 2 and reply.status == "ok"

@@ -564,10 +564,6 @@ class ManagedRun:
         if self._pkg is None or self.stopping or server is None:
             return
         ctl = self._pkg._CTL
-        print(f"caliper: run {self.id} finish guard pkg=True "
-              f"stopping=False server=True "
-              f"eval={ctl.eval_service is not None} "
-              f"stop={STOP in ctl.actions}", flush=True)
         if ctl.eval_service is not None and STOP in ctl.actions:
             if self._model is not None and self._optimizer is not None:
                 step = ctl.n

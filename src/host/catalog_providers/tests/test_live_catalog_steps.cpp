@@ -140,6 +140,26 @@ TEST_CASE("a finished run keeps the stamp of an unchanged series") {
     CHECK(f.history.kept_steps() == std::vector<std::int64_t>{350});
 }
 
+TEST_CASE("a held run does not re-stamp an older unstamped frame") {
+    for (const std::uint32_t kind : {CALIPER_LIVE_KIND_SERIES, CALIPER_LIVE_KIND_HISTOGRAM}) {
+        CAPTURE(kind);
+        Fixture f("history = 2\n");
+        const std::vector<float> values{1, 2};
+        auto view = frame("act", 1, values, std::nullopt);
+        view.kind = kind;
+        f.run_step = 350;
+        f.catalog->apply(true, "s1", {view});
+        f.run_step = 400;
+        f.finished = true;
+        f.catalog->apply(true, "s1", {view});
+        CHECK(f.catalog->step("live:act") == 350);
+        const ServedData served = f.catalog->read("live:act", {});
+        REQUIRE(served.error.ok());
+        CHECK(served.step == 350);
+        CHECK(f.history.kept_steps() == std::vector<std::int64_t>{350});
+    }
+}
+
 TEST_CASE("a held series adds its aligned checkpoint without changing the copy stamp") {
     Fixture f("history = 2\n");
     const std::vector<float> values(161, 0.25f);

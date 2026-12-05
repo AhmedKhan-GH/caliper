@@ -425,7 +425,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
             const bool held = options_.run_held ? options_.run_held() : publication_.ended;
             const std::optional<std::int64_t> run_step = options_.run_step ? options_.run_step() : std::nullopt;
-            if (series && held && run_step && !f.step) v.step = run_step;
+            if (series && held && run_step && !f.step && v.step && *v.step + 1 == *run_step) v.step = run_step;
             std::optional<std::int64_t> history_step = v.step;
             // One value per optimizer step has series indices 0 through step-1. Keep its last
             // value at the held step without changing the stamped catalog copy.

@@ -223,13 +223,6 @@ def train(
     step = 0
     last_loss = float("nan")
     last_lr: float | None = None
-    last_accuracy = None
-
-    def publish_held_accuracy() -> None:
-        if last_accuracy is not None:
-            caliper.series(last_accuracy, "accuracy")
-
-    caliper._CTL.wait_hooks.insert(0, publish_held_accuracy)
     t0 = time.perf_counter()
     model.train()
     try:
@@ -242,7 +235,6 @@ def train(
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 accuracy = (output.argmax(dim=1) == target).float().mean()
-                last_accuracy = accuracy
                 caliper.series(accuracy, "accuracy")
                 optimizer.step()
 
@@ -286,10 +278,6 @@ def train(
                 flush=True,
             )
     finally:
-        try:
-            caliper._CTL.wait_hooks.remove(publish_held_accuracy)
-        except ValueError:
-            pass
         h_conv1.remove()
         h_fc1.remove()
 
@@ -305,7 +293,6 @@ def train(
         "train_loss": last_loss,
         "test_loss": test_loss,
         "test_acc": test_acc,
-        "accuracy": last_accuracy,
     }
 
 
@@ -441,8 +428,6 @@ def main(argv: list[str] | None = None) -> int:
             f"test_loss={result['test_loss']:.4f}  test_acc={100.0 * result['test_acc']:.2f}%",
             flush=True,
         )
-        if result["accuracy"] is not None:
-            caliper.series(result["accuracy"], "accuracy")
         caliper.finish()
     finally:
         watch.remove()

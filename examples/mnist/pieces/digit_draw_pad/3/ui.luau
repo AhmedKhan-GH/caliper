@@ -315,6 +315,10 @@ return {
         -- The banner and pad above show the same frame. Apply edits to the next one.
         if gesture.started then
             cursor.follow()
+            if was_held then
+                table.move(live_pixels, 1, 784, 1, pixels)
+                was_held = false
+            end
             table.move(pixels, 1, 784, 1, stroke_pixels)
         end
         if gesture.cancelled then
