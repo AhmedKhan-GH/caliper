@@ -639,8 +639,8 @@ test.describe('standalone browser UI pieces', () => {
     const graphIds = ['conv_layers', 'pool_inspector', 'dense_layers'];
     for (const id of ['draw_pad', ...graphIds])
       await waitUiStats(page, id, { minFrames: 3, expectErrorCard: false }, []);
-    const originals = new Map(graphIds.map(id => [id, structuredClone(mock.data.draw[id])]));
-    const frames: { name: string; panels: Record<string, Buffer> }[] = [];
+    const originals = new Map(['draw_pad', ...graphIds].map(id => [id, structuredClone(mock.data.draw[id])]));
+    const frames: { name: string; panels: Record<string, Buffer>; graphsHeld: boolean }[] = [];
     let minFrames = 1;
     const capture = async (name: string) => {
       for (const id of ['draw_pad', ...graphIds])
@@ -653,11 +653,16 @@ test.describe('standalone browser UI pieces', () => {
         const snaps = (window as any).__uiParity.snaps as Map<string, HTMLCanvasElement>;
         return Object.fromEntries([...snaps].map(([id, canvas]) => [id, canvas.toDataURL('image/png')]));
       });
-      frames.push({ name, panels: Object.fromEntries(Object.entries(panels).map(([id, url]) =>
-        [id, Buffer.from((url as string).split(',')[1], 'base64')])) });
+      for (const [id, url] of Object.entries(panels))
+        fs.writeFileSync(path.join(output, `${name}-${id}.png`), Buffer.from((url as string).split(',')[1], 'base64'));
+      frames.push({ name, graphsHeld: graphIds.every(id => shot.uiStats[id].keptLastGoodFrame),
+        panels: Object.fromEntries(Object.entries(panels).map(([id, url]) =>
+          [id, Buffer.from((url as string).split(',')[1], 'base64')])) });
       for (const id of graphIds) {
         expect(shot.uiStats[id].partialFrame).toBe(false);
-        expect(shot.uiStats[id].state).toBe('ready');
+        const ready = shot.uiStats[id].state === 'ready';
+        const retained = shot.uiStats[id].state === 'loading' && shot.uiStats[id].keptLastGoodFrame;
+        expect(ready || retained).toBe(true);
       }
     };
     await capture('0000-ready');
@@ -667,8 +672,34 @@ test.describe('standalone browser UI pieces', () => {
       expect(mock.requests.some(r =>
         r.name === 'panel.data' && r.args.panel === id && r.responseVersion === current.version)).toBe(true);
     };
+    const decodeWireValues = (bytes: Buffer, dtype: string): number[] => {
+      if (dtype === 'f64')
+        return Array.from(new Float64Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 8));
+      return Array.from(new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4));
+    };
+    const encodeWireValues = (values: number[], dtype: string): string => {
+      const typed = dtype === 'f64' ? new Float64Array(values) : new Float32Array(values);
+      return Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength).toString('base64');
+    };
+    const tensorValues = (tensor: any): number[] => {
+      if (Array.isArray(tensor.values)) return tensor.values;
+      return decodeWireValues(Buffer.from(tensor.values.base64, 'base64'), tensor.values.dtype ?? tensor.dtype);
+    };
+    const writeTensorValues = (tensor: any, values: number[]) => {
+      if (Array.isArray(tensor.values)) tensor.values = values;
+      else tensor.values.base64 = encodeWireValues(values, tensor.values.dtype ?? tensor.dtype);
+    };
+    const matchClearedPad = (current: any, step: number) => {
+      const values = tensorValues(current.data.tensors.eval_result);
+      values[0] = step;
+      const empty = new Float32Array([-0.1307 / 0.3081])[0];
+      for (let i = 1; i <= 784; ++i) values[i] = empty;
+      writeTensorValues(current.data.tensors.eval_result, values);
+      const raw = current.data.raw_sources?.eval_result;
+      if (raw) raw.base64 = encodeWireValues(values, raw.dtype);
+    };
     for (let cycle = 0; cycle < 3; ++cycle) {
-      for (const id of graphIds) {
+      for (const id of ['draw_pad', ...graphIds]) {
         const current = structuredClone(originals.get(id)!);
         current.version = `pending-${cycle}`;
         for (const source of current.data.bound_sources) {
@@ -689,37 +720,42 @@ test.describe('standalone browser UI pieces', () => {
       await page.mouse.move(pad.left + pad.width * .48, pad.top + pad.height * .36);
       await page.mouse.up();
       await capture(`${cycle * 2 + 2}-ink-pending`);
-      for (const id of graphIds) {
+      const clear = await page.evaluate(() => {
+        const widgets = (window as any).caliperBlueprint.debugState().uiPieces.draw_pad.stats.widgets;
+        return widgets.find((w: any) => w.label === 'Clear').rect;
+      });
+      await page.mouse.click(pad.left + clear[0] + clear[2] * .5, pad.top + clear[1] + clear[3] * .5);
+      await settled(page, 4);
+      for (const id of ['draw_pad', ...graphIds]) {
         const current = structuredClone(originals.get(id)!);
         current.version = `ready-${cycle}`;
+        const padStep = id === 'draw_pad' ? mock.data.draw.draw_pad.data.cursor_info.latest : 0;
         for (const [key, tensor] of Object.entries<any>(current.data.tensors)) {
           if (!key.startsWith('eval_')) continue;
           tensor.generation = Number(tensor.generation ?? 0) + 1;
           const scale = .65 + cycle * .1;
-          if (Array.isArray(tensor.values)) {
-            tensor.values = tensor.values.map((v: number) => v * scale);
-          } else {
-            const bytes = Buffer.from(tensor.values.base64, 'base64');
-            const values = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
-            for (let i = 0; i < values.length; ++i) values[i] *= scale;
-            tensor.values.base64 = Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('base64');
-          }
+          const values = tensorValues(tensor);
+          for (let i = 0; i < values.length; ++i) values[i] *= scale;
+          writeTensorValues(tensor, values);
           const raw = current.data.raw_sources?.[key];
           if (raw) {
-            const bytes = Buffer.from(raw.base64, 'base64');
-            const values = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+            const values = decodeWireValues(Buffer.from(raw.base64, 'base64'), raw.dtype);
             for (let i = 0; i < values.length; ++i) values[i] *= scale;
-            raw.base64 = Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('base64');
+            raw.base64 = encodeWireValues(values, raw.dtype);
           }
         }
+        if (id === 'draw_pad') matchClearedPad(current, padStep);
         await publish(id, current);
         originals.set(id, current);
       }
+      await settled(page, 4);
       await capture(`${cycle * 2 + 2}-ready`);
     }
     const panelIds = ['draw_pad', ...graphIds];
     let previous: Record<string, Buffer> | null = null;
     let baselineInk: Record<string, number> = {};
+    let padPlate: number | null = null;
+    let padGround: number | null = null;
     let atomicSwaps = 0;
     const changes: string[][] = [];
     for (const frame of frames) {
@@ -738,17 +774,35 @@ test.describe('standalone browser UI pieces', () => {
         // One tenth of baseline chroma admits darker valid activations with unchanged graph geometry.
         expect(ink * 10, `${frame.name}: ${id}`).toBeGreaterThanOrEqual(baselineInk[id]);
         if (id === 'draw_pad') {
+          const counts = new Map<number, number>();
+          for (let i = 0; i < current[id].length; i += 4) {
+            const key = (current[id][i] * 256 + current[id][i + 1]) * 256 + current[id][i + 2];
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+          if (padPlate === null) {
+            const ordered = [...counts].sort((a, b) => b[1] - a[1]);
+            padGround = ordered[0][0];
+            const sum = (key: number) => key % 256 + Math.floor(key / 256) % 256 + Math.floor(key / 65536) % 256;
+            padPlate = ordered.find(item => sum(item[0]) < sum(padGround!))?.[0] ?? padGround;
+          }
+          const pr = Math.floor(padPlate / 65536) % 256, pg = Math.floor(padPlate / 256) % 256, pb = padPlate % 256;
+          const gr = Math.floor(padGround / 65536) % 256, gg = Math.floor(padGround / 256) % 256, gb = padGround % 256;
           const mask = Buffer.alloc(current[id].length / 4);
           for (let i = 0; i < current[id].length; i += 4) {
-            const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
-            mask[i / 4] = Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70 ? 1 : 0;
+            const onPlate = current[id][i] === pr && current[id][i + 1] === pg && current[id][i + 2] === pb;
+            const onGround = current[id][i] === gr && current[id][i + 1] === gg && current[id][i + 2] === gb;
+            mask[i / 4] = !onPlate && !onGround ? 1 : 0;
           }
           current[id] = mask;
         }
       }
       if (previous) {
         const changed = panelIds.filter(id => !current[id].equals(previous[id]));
-        expect(changed.length === 0 || changed.length === panelIds.length, `${frame.name}: ${changed}`).toBe(true);
+        const pendingPad = changed.length === 1 && changed[0] === 'draw_pad' &&
+          frame.graphsHeld;
+        // Ink and retained marks can precede the result. A later graph-only swap still fails.
+        expect(changed.length === 0 || changed.length === panelIds.length || pendingPad,
+          `${frame.name}: ${changed}`).toBe(true);
         if (changed.length === panelIds.length) ++atomicSwaps;
         changes.push(changed);
       }
