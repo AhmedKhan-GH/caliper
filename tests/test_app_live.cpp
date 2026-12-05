@@ -286,6 +286,24 @@ bool eventually(Proc& app, F pred, int ms = 20000) {
     return pred();
 }
 
+// The input script's "[ui] stopped: <why>" line, or "" while it has not stopped.
+std::string script_stop(const Proc& app) {
+    const size_t at = app.text.find("[ui] stopped");
+    return at == std::string::npos ? std::string() : app.text.substr(at, app.text.find('\n', at) - at);
+}
+
+// Waits until the input script touches `file`. A script that stopped touches no more files, so the
+// wait then fails at once with the script's reason, in place of running out its `ms`.
+void script_touches(Proc& app, const std::string& file, int ms) {
+    std::string stop;
+    const bool touched =
+        eventually(app, [&] { return fs::exists(file) || !(stop = script_stop(app)).empty(); }, ms) && fs::exists(file);
+    const std::string why = stop.empty() ? "the input script did not touch " + file + " within " + std::to_string(ms) + " ms"
+                                         : "the input script stopped before it touched " + file + " (a wait of up to " +
+                                               std::to_string(ms) + " ms): " + stop;
+    REQUIRE_MESSAGE(touched, why << "\n" << app.text);
+}
+
 }  // namespace
 
 TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and Enter attaches it without its link") {
@@ -372,7 +390,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
 
     // Home from the live page: the stream stays attached, and its sources stay
     // in the catalog and keep arriving on the landing screen.
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("home")); }, 60000), app.text);
+    script_touches(app, t.str("home"), 60000);
     std::string updated;
     REQUIRE(eventually(app, [&] {
         const auto live = live_entries(port, token);
@@ -404,7 +422,7 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     };
     CHECK(renders_change());
     std::ofstream(t.str("blueprint-ready")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("home2")); }, 60000), app.text);
+    script_touches(app, t.str("home2"), 60000);
     CHECK(app.text.find("[live] detached") == std::string::npos);
     CHECK(live_entries(port, token).count("live:attn.entropy") == 1);
     CHECK(ok(port, token, "instrument.open", {{"id", "entropy"}})["title"] == "Entropy");
@@ -414,10 +432,10 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     // Detach there ends it, and the blueprint's live panel goes offline.
     const Image last_live = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 320}, {"height", 200}}));
     std::ofstream(t.str("back")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("live2")); }, 60000), app.text);
+    script_touches(app, t.str("live2"), 60000);
     CHECK(app.text.find("[live] detached") == std::string::npos);
     std::ofstream(t.str("detach")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("detached")); }, 60000), app.text);
+    script_touches(app, t.str("detached"), 60000);
     CHECK(app_says(app, "[live] detached: attention_train.py", 10000));
     CHECK(eventually(app, [&] { return live_entries(port, token).empty(); }));
     CHECK(ok(port, token, "instrument.open", {{"id", "entropy"}})["title"] == "Entropy");
@@ -482,13 +500,13 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
 
     // The second stream ends while the landing shows: the session ended, its
     // sources keep their last data, and nothing detaches.
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("home")); }, 60000), app.text);
+    script_touches(app, t.str("home"), 60000);
     ::kill(second.pid, SIGTERM);
     CHECK(second.wait(10000) == 0);
     REQUIRE_MESSAGE(app_says(app, "[live] session ended: attention_train.py"), app.text);
     CHECK(live_entries(port, token).count("live:attn") == 1);
     std::ofstream(t.str("ended")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("shot")); }, 60000), app.text);
+    script_touches(app, t.str("shot"), 60000);
     const size_t ended_at = app.text.find("[live] session ended");
     CHECK(app.text.find("[live] detached: attention_train.py (pid " + std::to_string(second_pid) + ")") ==
           std::string::npos);
@@ -558,7 +576,7 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
     }
     fs::permissions(stale, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
     std::ofstream(t.str("r0")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("r1")); }, 60000), app.text);
+    script_touches(app, t.str("r1"), 60000);
     CHECK(app_says(app, "attach failed", 10000));
     // The first stream is still attached, and its sources still arrive.
     CHECK(eventually(app, [&] { return live_entries(port, token).count("live:attn") == 1; }));
@@ -589,7 +607,7 @@ TEST_CASE("app live: CALIPER_HOME_AFTER goes Home once, and the live page opened
         app.wait(30000);
         return;
     }
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("stayed")); }, 90000), app.text);
+    script_touches(app, t.str("stayed"), 90000);
     CHECK(app.text.find("[ui] stopped") == std::string::npos);
     ::kill(app.pid, SIGTERM);
     CHECK_MESSAGE(app.wait(30000) == 0, app.text);
@@ -638,7 +656,7 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     const std::string token = start_token(app);
     REQUIRE(token.size() >= 22);
 
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("first")); }, 90000), app.text);
+    script_touches(app, t.str("first"), 90000);
     CHECK(app.text.find("drop refused") == std::string::npos);
     auto new_count = [&] {
         size_t n = 0;
@@ -652,7 +670,7 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     CHECK(first["dirty"] == true);
     const size_t news_first = new_count();
     CHECK(news_first >= 1);
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("second")); }, 90000), app.text);
+    script_touches(app, t.str("second"), 90000);
     const json second = ok(port, token, "blueprint.get");
     CHECK(second["id"].is_null());
     CHECK(second["dirty"] == true);
@@ -661,7 +679,7 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     const std::string saved_id = saved["id"].get<std::string>();
     CHECK(ok(port, token, "blueprint.get")["id"] == saved_id);
     std::ofstream(t.str("saved")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("third")); }, 90000), app.text);
+    script_touches(app, t.str("third"), 90000);
     const json third = ok(port, token, "blueprint.get");
     CHECK(third["id"].is_null());   // a new blueprint this time
     CHECK(third["id"] != saved_id);
@@ -704,7 +722,7 @@ struct SaveApp {
     }
     json blueprint() { return ok(port, token, "blueprint.get"); }
     void reach(const TempDir& t, const std::string& file) {
-        REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str(file)); }, 90000), app.text);
+        script_touches(app, t.str(file), 90000);
     }
     size_t count(const std::string& needle) const {
         size_t n = 0;
@@ -1520,12 +1538,12 @@ TEST_CASE("app live: a right-button pan of a scene panel opens no menu, and the 
     std::ofstream(t.str("blueprint-ready")).put('\n');
 
     // The first pan and orbit while the stream runs, the second after it ended.
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("streaming")); }, 90000), app.text);
+    script_touches(app, t.str("streaming"), 90000);
     ::kill(producer.pid, SIGTERM);
     CHECK(producer.wait(10000) == 0);
     CHECK(app_says(app, "[live] session ended", 20000));
     std::ofstream(t.str("ended")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("menu")); }, 90000), app.text);
+    script_touches(app, t.str("menu"), 90000);
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     ::kill(app.pid, SIGTERM);
@@ -1641,7 +1659,7 @@ TEST_CASE("app live: an orbit and a pan whose press comes before the pointer's m
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "stale"}});
     std::ofstream(t.str("blueprint-ready")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("dragged")); }, 90000), app.text);
+    script_touches(app, t.str("dragged"), 90000);
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     ::kill(app.pid, SIGTERM);
@@ -1782,7 +1800,7 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     ok(port, token, "instrument.save");
     ok(port, token, "instrument.open", {{"id", "slow"}});
     std::ofstream(t.str("blueprint-ready")).put('\n');
-    REQUIRE_MESSAGE(eventually(app, [&] { return fs::exists(t.str("menu")); }, 90000), app.text);
+    script_touches(app, t.str("menu"), 90000);
     REQUIRE(script_ended(app, 30000));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     // The click on the tab's × removed the scene panel.
