@@ -224,6 +224,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
     ]
     results = {}
+    accuracy_flush_trace = []
     for name, panel, gesture in specs:
         s.log_step(f"finished stock {name}")
         s.call("instrument_open", {"id": name})
@@ -259,8 +260,15 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         if name == "grand_tour":
             def final_accuracy_ready():
                 cursor = s.call("cursor_get", {})
-                return any(source["id"] == "accuracy" and source.get("last") == 400
-                           for source in cursor.get("sources", []))
+                try:
+                    sample = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
+                    shape = sample.get("shape")
+                except Fail:
+                    shape = None
+                accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
+                accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
+                                             "accuracy": accuracy, "live_shape": shape})
+                return any(source.get("last") == 400 for source in accuracy)
             try:
                 s.until("Grand Tour final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -269,6 +277,11 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 cursor = s.call("cursor_get", {})
                 raise Fail(f"{error}; live={json.dumps(live)[:1200]}; run={json.dumps(kept)[:1200]}; "
                            f"cursor={json.dumps(cursor)[:1800]}") from error
+            finally:
+                (captures / "finished-grand-tour-flush.json").write_text(json.dumps({
+                    "trace": accuracy_flush_trace,
+                    "producer_output": (run_dir / "output.log").read_text(),
+                }, indent=2))
             s.call("cursor_set", {"step": 400})
             s.until("Grand Tour held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
                     (values_snapshot(s, "grand_tour")), 45)

@@ -427,10 +427,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             const std::optional<std::int64_t> run_step = options_.run_step ? options_.run_step() : std::nullopt;
             if (series && held && run_step && !f.step && v.step && *v.step + 1 == *run_step) v.step = run_step;
             std::optional<std::int64_t> history_step = v.step;
-            // One value per optimizer step has series indices 0 through step-1. Keep its last
-            // value at the held step without changing the stamped catalog copy.
+            // One value per optimizer step has series indices 0 through step-1. Its last value
+            // belongs at the held step even after a delayed snapshot, without changing copy_step.
             if (f.kind == CALIPER_LIVE_KIND_SERIES && held && run_step && v.step && f.has_payload &&
-                f.shape.size() == 1 && f.shape[0] == *run_step && *v.step + 1 == *run_step) {
+                f.shape.size() == 1 && f.shape[0] == *run_step &&
+                (!f.step || *v.step + 1 == *run_step) && *v.step <= *run_step) {
                 history_step = run_step;
             }
             const bool needs_history = series && options_.history && history_step && !f.retained &&
