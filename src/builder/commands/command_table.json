@@ -13278,13 +13278,14 @@
             "type": "string"
           },
           "state": {
-            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused or stepping.",
+            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step.",
             "enum": [
               "none",
               "running",
               "pausing",
               "paused",
-              "stepping"
+              "stepping",
+              "finished"
             ],
             "type": "string"
           },
@@ -13499,13 +13500,14 @@
             "type": "string"
           },
           "state": {
-            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused or stepping.",
+            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step.",
             "enum": [
               "none",
               "running",
               "pausing",
               "paused",
-              "stepping"
+              "stepping",
+              "finished"
             ],
             "type": "string"
           }
@@ -13618,11 +13620,12 @@
                   "type": "string"
                 },
                 "state": {
-                  "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                  "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                   "enum": [
                     "starting",
                     "running",
                     "paused",
+                    "finished",
                     "exited",
                     "failed"
                   ],
@@ -13857,11 +13860,12 @@
                 "type": "string"
               },
               "state": {
-                "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                 "enum": [
                   "starting",
                   "running",
                   "paused",
+                  "finished",
                   "exited",
                   "failed"
                 ],
@@ -14079,7 +14083,7 @@
             "type": "array"
           },
           "run": {
-            "description": "The parent: a managed run that runs or is paused.",
+            "description": "The parent: a managed run in the running, paused, or finished state.",
             "maxLength": 40,
             "minLength": 1,
             "pattern": "^[a-z0-9-]{1,40}$",
@@ -14195,11 +14199,12 @@
                 "type": "string"
               },
               "state": {
-                "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                 "enum": [
                   "starting",
                   "running",
                   "paused",
+                  "finished",
                   "exited",
                   "failed"
                 ],
@@ -14239,7 +14244,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a new managed run from the next checkpoint of a running run, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs."
+      "summary": "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs."
     },
     {
       "agents": true,
@@ -14360,11 +14365,12 @@
                 "type": "string"
               },
               "state": {
-                "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended.",
+                "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends.",
                 "enum": [
                   "starting",
                   "running",
                   "paused",
+                  "finished",
                   "exited",
                   "failed"
                 ],

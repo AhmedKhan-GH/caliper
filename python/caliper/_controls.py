@@ -80,6 +80,7 @@ from ._controls_spec import (
     OP_INTERVENE,
     PARAM_TEXT_MAX,
     POINT_MAX,
+    RUN_FINISHED,
     RUN_NONE,
     RUN_PAUSED,
     RUN_PAUSING,
@@ -389,11 +390,13 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             return False, text
         return True, "" if r is None else _cut(str(r), TEXT_MAX)
 
-    def _wait(self) -> None:
+    def _wait(self, *, finished_run=None) -> None:
+        held_state = RUN_FINISHED if finished_run is not None else RUN_PAUSED
         with self.lock:
-            if self.state != RUN_PAUSING:
+            if finished_run is None and self.state != RUN_PAUSING:
                 return
-            self.state = RUN_PAUSED
+            self.state = held_state
+            self.steps_left = 0
         for hook in list(self.wait_hooks):
             try:
                 hook()
@@ -402,29 +405,31 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self._publish(after_data=True)
         from . import _programs
 
-        programs = _programs.PausedPrograms(self.n)
+        programs = _programs.PausedPrograms(self.n, preserve_published=finished_run is not None)
         absent_since = None
         try:
             while True:
                 self._service()
-                if _programs.ACTIVE and self.state == RUN_PAUSED:
+                if finished_run is not None and finished_run.stopping:
+                    return
+                if _programs.ACTIVE and self.state == held_state:
                     programs.service(self)
                 with self.lock:
-                    if self.state != RUN_PAUSED:
+                    if self.state != held_state:
                         return
                     routes = list(self.routes)
-                count = sum(r._controllers() for r in routes) if routes else 0
-                now = time.monotonic()
-                if count > 0:
-                    absent_since = None
-                elif not routes or (absent_since is not None
-                                    and now - absent_since >= RELEASE_GRACE_S):
-                    self._release()
-                    return
-                elif absent_since is None:
-                    absent_since = now
+                if finished_run is None:
+                    count = sum(r._controllers() for r in routes)
+                    now = time.monotonic()
+                    if count > 0:
+                        absent_since = None
+                    elif not routes or (absent_since is not None and now - absent_since >= RELEASE_GRACE_S):
+                        self._release()
+                        return
+                    elif absent_since is None:
+                        absent_since = now
                 with self.lock:
-                    if self.state != RUN_PAUSED:
+                    if self.state != held_state:
                         return
                     if (not self.queue and not self._npending
                             and not (self.interpretation_service is not None
@@ -438,7 +443,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
 
     def can_run_paused(self) -> bool:
         with self.lock:
-            routes = tuple(self.routes) if self.state == RUN_PAUSED else ()
+            routes = tuple(self.routes) if self.state in (RUN_PAUSED, RUN_FINISHED) else ()
         return any(r._controllers() for r in routes)
 
     def wait_paused_fence(self, fence) -> bool:
@@ -446,7 +451,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             if not self.can_run_paused():
                 return False
             with self.lock:
-                if self.state != RUN_PAUSED or self.queue or self._npending or (
+                if self.state not in (RUN_PAUSED, RUN_FINISHED) or self.queue or self._npending or (
                     self.eval_service is not None and self.eval_service.pending
                 ) or (self.interpretation_service is not None and self.interpretation_service.pending):
                     return False
@@ -641,6 +646,10 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         with self.lock:
             if getattr(self.interpretation_service, "failure", None) is not None:
                 return error(INTERPRET_STOPPED, "The interpretation run stopped.")
+            if self.state == RUN_FINISHED:
+                from ._managed import CHECKPOINT, STOP
+                if op != w.OP_RUN or name not in (CHECKPOINT, STOP):
+                    return error(w.ERR_UNSUPPORTED, "The run finished. Start a new run or fork this run.")
             if op in (w.OP_PAUSE, w.OP_STEP) and self.state == RUN_NONE:
                 return error(w.ERR_UNSUPPORTED, "the script has called no checkpoint "
                                                 "(caliper.step()) yet")

@@ -10,6 +10,9 @@ While a run is attached, Caliper also retains snapshots of live views that no in
 Each view retains up to 64 steps by default, within the same memory budget as source history.
 An active source can request more steps through `history`.
 When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
+Each saved instrument recovers its own evaluation source rings after another instrument opens.
+Other sources rebuild from raw snapshots and include the steps kept while the instrument was closed.
+This keeps evaluations with different batch shapes separate without making training history stale.
 An ended run retains this history until detachment or a workspace change.
 
 The Stable Diffusion capture retains source snapshots and GPU resources for all 51 evaluations.
@@ -28,6 +31,7 @@ transform = [
 ```
 
 The app keeps the value after the longest run of steps from the start that read no reference. A source without references thus keeps its final value. It keeps one value for each step, and a later value of a step replaces an earlier one. The step comes from the stamp of the snapshot. The network transport retains stamped snapshots and published resources before the next display frame.
+Point history keeps older values when a source changes shape. A window uses only the newest contiguous run with one shape.
 Thus arrivals between frames remain available within the history limits.
 
 While the script calls `caliper.step()` in Caliper Py, a live source updates only on the pass steps of the shared cadence, a few times a second on a fast run. The gaps between kept steps are thus as wide as the steps between two passes. A watched series still delivers every value. See [Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence).
@@ -39,6 +43,7 @@ While the script calls `caliper.step()` in Caliper Py, a live source updates onl
 | Reset | A managed run has separate history. A new blueprint or changed chain reads retained live snapshots to fill its source history. |
 
 When a finished demo instrument reopens, Caliper restores its run history and published resources.
+Inactive instrument rings share the same source budget, and the oldest rings leave first when the data exceeds it.
 Inactive runs share the same total budget and resource limit with the active run.
 When that data exceeds either limit, Caliper evicts the oldest inactive run.
 Caliper retains at most 16 inactive runs and releases them when the system reports memory pressure.

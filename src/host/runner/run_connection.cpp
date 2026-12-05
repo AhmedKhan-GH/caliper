@@ -146,7 +146,7 @@ bool RunConnection::poll(int timeout_ms) {
                 hello.role = CALIPER_NET_ROLE_VIEWER;
                 hello.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS,
                                       CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
-                                      CALIPER_NET_CAP_TIMELINES};
+                                      CALIPER_NET_CAP_TIMELINES, CALIPER_NET_CAP_FINISHED_RUNS};
                 Json software = Json::object();
                 software.set("name", "caliper-runner");
                 software.set("version", "1");

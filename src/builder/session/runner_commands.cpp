@@ -484,7 +484,7 @@ Error runner_precheck(const CommandInvocation& inv, ModelRunner* runner, const s
             if (Error e = fork_args(args, runner, &req)) return e;
             for (const RunEntry& e : runner->list())
                 if (e.id == parent && e.managed)
-                    return e.state == "running" || e.state == "paused"
+                    return e.state == "running" || e.state == "paused" || e.state == "finished"
                                ? Error()
                                : fail(kRunNotReady, "The run " + parent + " is " + e.state + ".", "args.run");
             return fail(kRunNotFound, "There is no run " + parent + ".", "args.run");

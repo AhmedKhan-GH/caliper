@@ -429,6 +429,9 @@ std::string LandingScreen::demo_missing_feature_message(const std::string& title
     if (missing_features.empty()) return {};
     if (missing_features.size() == 1) {
         const std::string& f = missing_features.front();
+        if (f == "examples")
+            return title + " requires PyTorch, torchvision, and Caliper Py with caliper.finish in the selected Python. "
+                   "Reinstall Caliper Py and the Examples feature with caliper setup examples.";
         return title + " requires the " + f + " Python feature (caliper setup " + f + ")";
     }
     return title + " requires Python features: " + join_strings(missing_features, ", ") +

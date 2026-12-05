@@ -36,6 +36,11 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
     live.set_tensor("live:eval.classification", make_f32_tensor({static_cast<int64_t>(rows), 795}, paired));
     live.set_tensor("live:eval.input", make_f32_tensor({static_cast<int64_t>(rows), 28, 28}, input));
     live.set_tensor("live:eval.probs", make_f32_tensor({static_cast<int64_t>(rows), 10}, probs));
+    if (rows == 1) {
+        live.set_tensor("live:eval.single.classification", make_f32_tensor({1, 795}, paired));
+        live.set_tensor("live:eval.single.input", make_f32_tensor({1, 28, 28}, input));
+        live.set_tensor("live:eval.single.probs", make_f32_tensor({1, 10}, probs));
+    }
 }
 } // namespace
 

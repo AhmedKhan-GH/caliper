@@ -302,11 +302,12 @@ typedef enum CaliperNetEncoding {
 #define CALIPER_NET_CAP_CONTROLS  "controls"   /* 3.1: run state, parameters and actions    */
 #define CALIPER_NET_CAP_SELECTION "selection"  /* 3.1: item spaces and linked selection     */
 
-/* 3.1: CONTROLS "run.state" */
+/* 3.1: CONTROLS "run.state"; "finished" requires finished_runs in 3.2 */
 #define CALIPER_NET_RUN_NONE      "none"       /* the script has called no checkpoint yet   */
 #define CALIPER_NET_RUN_RUNNING   "running"
 #define CALIPER_NET_RUN_PAUSING   "pausing"    /* a pause waits for the next checkpoint     */
 #define CALIPER_NET_RUN_PAUSED    "paused"     /* the training thread waits in a checkpoint */
+#define CALIPER_NET_RUN_FINISHED  "finished"   /* the managed run holds its final model     */
 #define CALIPER_NET_RUN_STEPPING  "stepping"   /* runs steps_left steps, then pauses        */
 
 /* 3.1: CONTROL "op" */
@@ -411,6 +412,7 @@ static inline uint32_t caliper_net_align(uint32_t n) {
  * no CALIPER_DT_U16 yet: the SDK owns it, so the draft depends on a later SDK addition.
  * ===========================================================================*/
 #define CALIPER_NET_MINOR_3_2            2u
+#define CALIPER_NET_CAP_FINISHED_RUNS    "finished_runs" /* CONTROLS run state "finished" */
 #define CALIPER_NET_CAP_SCENES           "scenes"     /* kind scene and its messages      */
 #define CALIPER_NET_KIND_SCENE           6            /* the scene messages                */
 #define CALIPER_NET_MSG_SCENE_UPDATE     0x0070u      /* P -> V/H, H -> V   one part of one entity */

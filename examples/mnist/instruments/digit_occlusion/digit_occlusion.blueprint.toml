@@ -16,6 +16,7 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
+history = 64
 
 [[source]]
 id = "images_0"
@@ -201,7 +202,7 @@ bind = { loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 =
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 2, hash = "sha256:66b7b2adc1ab1d8c1e4b1032c2a05a1c9d0fb66af01c218a70c2854d3b75bacb" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 3, hash = "sha256:5d906a91e026ee91d27566525fd28a3b10b7513fc99d6400ae76a8d4ab5da946" }
 
 [[panel]]
 id = "probe_scores"
@@ -387,13 +388,13 @@ title = "Probe Labels Bridge"
 entry = "copy_labels"
 inputs = [{ source = "live:probe.labels", var = "src" }]
 output = { kind = "tensor", shape = [512] }
-limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
-workgroups = [2, 1, 1]
+limits = { every = 10, memory_mb = 16, time_ms = 4.0 }
+workgroups = [8, 1, 1]
 wgsl = """
-@group(0) @binding(0) var<storage, read> src: array<i32>;
+@group(0) @binding(0) var<storage, read> src: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(64, 1, 1)
 fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i < 512u) {

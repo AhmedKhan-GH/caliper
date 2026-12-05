@@ -1448,8 +1448,7 @@ void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
     v.tex_h = (int)sc->height();
     v.creates = sc->target_creates();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (const uint64_t id = sc->imgui_texture())
-        dl->AddImage((ImTextureID)id, p0, ImVec2(p0.x + avail.x, p0.y + avail.y));
+    draw_scene_image(*sc, *dl, p0, ImVec2(p0.x + avail.x, p0.y + avail.y));
     std::string bar_text;   // where the bar is, for the UI driver's `where` and the module's geometry
     std::fill(v.geo_bar, v.geo_bar + 4, 0.0f);
     std::vector<caliper_host::LabelRect> keep_clear;   // the view's own texts, which no label covers

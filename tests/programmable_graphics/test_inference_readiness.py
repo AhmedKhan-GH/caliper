@@ -123,12 +123,6 @@ def install_program(source="live:main.act", *, pid="activation", every=1):
                           "limits": {"every": every}}, "fake program")
 
 
-def warmup(producer):
-    for number in range(1, P.WARMUP_STEPS + 1):
-        producer.step(number)
-        assert not producer.runtime.runs
-
-
 @pytest.mark.parametrize("extra", [
     [{"name": "label_text", "optional": True}],
     [{"name": "viewer_data", "kind": "buffer"}],
@@ -137,7 +131,6 @@ def warmup(producer):
 def test_unbound_piece_inputs_wait_for_required_publication(producer, extra):
     assert install_piece(extra=extra)["state"] == "waiting"
     assert not P.inference_pending()
-    warmup(producer)
     producer.step(9)
     assert not producer.runtime.runs and not P.inference_pending()
     publish("trace.edge_f", torch.ones(1))
@@ -175,7 +168,6 @@ def test_unknown_bound_source_still_reaches_a_terminal_refusal(producer):
     program.inputs.append(("unknown", "live:unknown"))
     program.types["unknown"] = ("tensor", "f32")
     assert P.inference_pending()
-    warmup(producer)
     producer.step(9)
     assert program.state == "refused"
     assert program.error["code"] == "program.unknown_input"
@@ -192,9 +184,7 @@ def test_activation_changes_stay_pending_through_cadence(producer, kind, every):
                                   extra=[{"name": "label_text", "optional": True}])
     assert installed["state"] == "waiting" and not P.inference_pending()
     producer.model.main(torch.tensor([1.]))
-    assert P.inference_pending()
-    warmup(producer)
-    assert P.inference_pending()
+    assert P.inference_pending() and not producer.runtime.runs
     producer.step(9)
     assert producer.runtime.runs == [9] and not P.inference_pending()
     publish("trace.edge_f", torch.ones(1))
@@ -219,7 +209,6 @@ def test_same_activation_storage_and_shared_consumers_keep_separate_evidence(pro
     install_program(pid="slow", every=5)
     tensor = torch.tensor([1.])
     producer.model.main(tensor)
-    warmup(producer)
     producer.step(9)
     tensor.add_(6)
     producer.model.main((None, tensor))
@@ -242,7 +231,6 @@ def test_activation_change_still_waits_for_a_bound_optional_publication(producer
                   bindings={"labels": "live:trace.label_text"})
     producer.model.main(torch.ones(1))
     assert not P.inference_pending()
-    warmup(producer)
     producer.step(9)
     assert not producer.runtime.runs and not P.inference_pending()
     publish("trace.label_text", torch.ones(1))
@@ -254,7 +242,6 @@ def test_activation_change_still_waits_for_a_bound_optional_publication(producer
 def test_dispatch_without_a_successful_pass_retains_activation_evidence(producer):
     install_program()
     producer.model.main(torch.ones(1))
-    warmup(producer)
     producer.step(9)
     producer.model.main(torch.tensor([7.]))
     producer.runtime.ran = False
@@ -278,7 +265,6 @@ def test_resource_delivery_retry_retains_pending_work(producer, monkeypatch, del
     monkeypatch.setattr(P, "_controls_ports", lambda: [control])
     install_piece(source="live:main.act")
     producer.model.main(torch.ones(1))
-    warmup(producer)
     producer.step(9)
     assert not P.inference_pending()
     producer.model.main(torch.tensor([7.]))
@@ -306,7 +292,6 @@ def test_resource_delivery_retry_retains_pending_work(producer, monkeypatch, del
 def test_activation_evidence_ends_with_its_program_or_watch(producer, monkeypatch, action):
     install_program()
     producer.model.main(torch.ones(1))
-    warmup(producer)
     producer.step(9)
     program = P._PROGS["activation"]
     old_hook = next(iter(producer.model.main._forward_hooks.values()))
@@ -358,7 +343,6 @@ def test_hosted_readiness_follows_service_registration(producer, monkeypatch):
     try:
         install_piece()
         publish("trace.node_f", torch.tensor([7.]))
-        warmup(producer)
         producer.step(9)
         assert producer.runtime.runs == [9]
         for number in range(10, 16):
@@ -398,7 +382,6 @@ def test_new_watch_starts_without_closed_hosted_budget_history(producer, monkeyp
     assert install_program()["state"] == "waiting"
     assert not P._CAD.base and not P._CAD.cost and not P._CAD.over_budget(1)
     producer.model.main(torch.ones(1))
-    warmup(producer)
     producer.step(9)
     assert producer.runtime.runs == [9]
     assert P._PROGS["activation"].state == "running"

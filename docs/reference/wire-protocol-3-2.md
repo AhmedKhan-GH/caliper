@@ -9,7 +9,7 @@ This page specifies the built parts of Caliper Net wire protocol version 3.2. Pr
 
 | Piece | Built |
 |---|---|
-| Capability | `scenes`, `scene_pieces`, `programs`, `interventions`, `resources`, `text_params`, and `interpretation` |
+| Capability | `scenes`, `scene_pieces`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, and `finished_runs` |
 | Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera` |
 | Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (color, depth, segmentation and encoded) and `camera`. Also SCENE_TRANSFORMS, SCENE_CLEAR, SCENE_CLASSES, the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
 | Dtype | `u16` (6) |
@@ -548,12 +548,13 @@ A producer keeps at most one unsent RESOURCE for each resource of each program a
 | `CALIPER_NET_PIECE_COMMON_MAX` | 589,824 | Bytes of the section `common`: eight lib modules and `common.wgsl` of 64 KiB each |
 | `CALIPER_NET_PIECE_SEGMENTS_MAX` | 16 | Items of `segments` |
 
-## Text Parameters and Interpretation
+## Control Extensions
 
-Two capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without adding new message type IDs (`include/caliper/live_net.h`):
+Three capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without adding new message type IDs (`include/caliper/live_net.h`):
 
 - **`text_params` (`CALIPER_NET_CAP_TEXT_PARAMS`):** Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`). Free-text parameter values hold valid UTF-8 without NUL characters and at most `CALIPER_NET_PARAM_TEXT_MAX` (4,096) bytes. Codecs enforce the same rules on both outbound and inbound `set` frames (`src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`, and `web/src/protocol/param-text.ts`).
 - **`interpretation` (`CALIPER_NET_CAP_INTERPRETATION`):** Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`). Both peers must announce `interpretation`. Requests carry `interpretation = {"version": 1, "method": ..., "params": ...}`. The producer queues work for a step boundary, replies `queued` at once, and later sends one deferred `CONTROL_REPLY` with the original `request_id` and status `ok` (with a structured `result` object) or `error`.
+- **`finished_runs` (`CALIPER_NET_CAP_FINISHED_RUNS`):** Adds run state `finished` to CONTROLS. A producer or hub sends `paused` to a peer without this capability. The wire minor version does not change.
 
 | Constant | Value | Meaning |
 |---|---|---|

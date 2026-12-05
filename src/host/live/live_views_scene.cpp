@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 #endif
 #include "renderer/host_renderer.h"
+#include "ui/frame_textures.h"
 
 #if defined(__EMSCRIPTEN__)
 #include "gfx/shaders/generated/programs_webgpu.h"
@@ -34,6 +35,14 @@
 #include <cstdio>
 
 namespace caliper_live_views {
+
+bool draw_scene_image(const SceneView& scene, ImDrawList& draw_list, ImVec2 p0, ImVec2 p1) {
+    const auto texture = scene.imgui_texture();
+    if (!texture) return false;
+    caliper_ui::frame_textures().try_emplace(texture, scene.retain_color_target());
+    draw_list.AddImage(static_cast<ImTextureID>(texture), p0, p1);
+    return true;
+}
 
 #if defined(CALIPER_HAVE_DRAW)
 struct SceneProgramHover {
@@ -630,7 +639,7 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
     if (!sc->render(uint32_t(want_w), uint32_t(want_h), scale, clear, &why) && !why.empty()) sc->note(why);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    if (const uint64_t tex = sc->imgui_texture()) dl->AddImage((ImTextureID)tex, p0, p1);
+    draw_scene_image(*sc, *dl, p0, p1);
     std::vector<caliper_host::LabelRect> keep_clear;   // the view's own texts, which no label covers
     if (!sc->notes().empty()) {
         const auto& message = sc->notes().back();

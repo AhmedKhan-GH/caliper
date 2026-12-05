@@ -158,6 +158,7 @@ CAP_EVENTS = "events"
 CAP_ARROW_IPC = "arrow_ipc"
 CAP_CONTROLS = "controls"                  # 3.1
 CAP_SELECTION = "selection"                # 3.1
+CAP_FINISHED_RUNS = "finished_runs"        # 3.2: CONTROLS run state "finished"
 
 PART_POINTS, PART_LINES, PART_ARROWS, PART_BOXES = "points", "lines", "arrows", "boxes"
 PART_MESH, PART_IMAGE, PART_CAMERA = "mesh", "image", "camera"

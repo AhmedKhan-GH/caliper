@@ -129,9 +129,14 @@ TEST_CASE("one value per step, the newest at or before a step, and a window by s
     REQUIRE(w.size() == 2);
     CHECK(w[0].first == 20);
     CHECK(w[1].first == 30);
-    // A new shape starts the ring over.
+    // A new shape keeps older point values but starts a new stacked window.
     h.append("live:act", 40, filled({2}, 1));
-    CHECK(h.kept_steps() == std::vector<std::int64_t>{40});
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{10, 20, 30, 40});
+    CHECK(h.at("act", 30)->second.shape() == std::vector<std::int64_t>{1});
+    CHECK(h.at("act", 30)->second.element(0) == 31);
+    const auto reshaped = h.window("act", 15, 40);
+    REQUIRE(reshaped.size() == 1);
+    CHECK(reshaped.front().first == 40);
 }
 
 TEST_CASE("a change of a source's chain clears its steps, and an unrelated edit keeps them") {
@@ -148,6 +153,68 @@ TEST_CASE("a change of a source's chain clears its steps, and an unrelated edit 
     h.clear();
     CHECK(h.kept_steps().empty());
     CHECK(h.cursor().live);
+}
+
+TEST_CASE("saved instruments keep their own source shapes at the same step") {
+    const blueprint::Blueprint s = parse(std::string(kHead) +
+                                         "[[source]]\nid = \"eval_result\"\ncatalog = \"live:eval.classification\"\nhistory = 64\n");
+    StepHistory h;
+    h.configure(s, "digit_occlusion");
+    h.append_view("live:eval.classification", 3, filled({2, 2}, 1));
+    h.configure(s, "spatial_invariance");
+    h.append_view("live:eval.classification", 3, filled({3, 2}, 2));
+    h.append_view("live:eval.classification", 400, filled({3, 2}, 3));
+
+    h.configure(s, "digit_occlusion");
+    auto kept = h.at("eval_result", 3);
+    REQUIRE(kept);
+    CHECK(kept->second.shape() == std::vector<std::int64_t>{2, 2});
+    CHECK(kept->second.element(0) == 1);
+    h.append_view("live:eval.classification", 400, filled({2, 2}, 4));
+    CHECK(h.at("eval_result", 400)->second.element(0) == 4);
+
+    h.configure(s, "spatial_invariance");
+    kept = h.at("eval_result", 3);
+    REQUIRE(kept);
+    CHECK(kept->second.shape() == std::vector<std::int64_t>{3, 2});
+    CHECK(kept->second.element(0) == 2);
+    CHECK(h.at("eval_result", 400)->second.element(0) == 3);
+}
+
+TEST_CASE("a new instrument never inherits raw evaluations from another instrument") {
+    const blueprint::Blueprint morph = parse(std::string(kHead) +
+        "[[source]]\nid = \"eval_result\"\ncatalog = \"live:eval.classification\"\nhistory = 64\n");
+    const blueprint::Blueprint draw = parse(std::string(kHead) +
+        "[[source]]\nid = \"eval_result\"\ncatalog = \"live:eval.single.classification\"\nhistory = 64\n");
+    StepHistory h;
+    h.configure(morph, "morph");
+    h.append_view("live:eval.single.classification", 400, filled({1, 2}, 7));
+    h.configure(draw, "draw");
+    CHECK_FALSE(h.at("eval_result", 400));
+    REQUIRE(h.at("live:eval.single.classification", 400));
+
+    h.append_view("live:eval.single.classification", 400, filled({1, 2}, 9));
+    h.configure(morph, "morph");
+    h.configure(draw, "draw");
+    const auto kept = h.at("eval_result", 400);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 9);
+}
+
+TEST_CASE("saved instruments rebuild training sources from newer raw snapshots") {
+    const blueprint::Blueprint s = parse(std::string(kHead) +
+                                         "[[source]]\nid = \"accuracy_history\"\ncatalog = \"live:accuracy\"\nhistory = 64\n");
+    StepHistory h;
+    h.configure(s, "grand_tour");
+    h.append_view("live:accuracy", 10, filled({1}, 10));
+    h.configure(s, "draw");
+    h.append_view("live:accuracy", 20, filled({1}, 20));
+    h.append_view("live:accuracy", 30, filled({1}, 30));
+    h.configure(s, "grand_tour");
+    const auto values = h.window("accuracy_history", 0, 30);
+    REQUIRE(values.size() == 3);
+    CHECK(values.back().first == 30);
+    CHECK(values.back().second.element(0) == 30);
 }
 
 TEST_CASE("the budget shortens the largest rings first") {

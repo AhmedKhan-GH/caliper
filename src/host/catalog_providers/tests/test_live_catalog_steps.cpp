@@ -47,6 +47,7 @@ struct Fixture {
     StepHistory history;
     Recorder events;
     std::optional<std::int64_t> run_step;
+    bool finished = false;
     std::shared_ptr<LiveCatalog> catalog;
     std::uint64_t clock = 1;
     Fixture(const std::string& depth = "") {
@@ -58,6 +59,7 @@ struct Fixture {
         o.history = &history;
         o.events = &events;
         o.run_step = [this] { return run_step; };
+        o.run_held = [this] { return finished; };
         o.clock = [this] { return clock; };
         catalog = std::make_shared<LiveCatalog>(o);
     }
@@ -95,6 +97,86 @@ TEST_CASE("each snapshot of a kept view is copied, also while no reader wants it
     }
     CHECK(f.history.kept_steps() == std::vector<std::int64_t>{10, 20, 30, 40, 50});
     CHECK(f.catalog->copies() == 5);
+}
+
+TEST_CASE("an unchanged live series refills a missing history step") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values{1, 2};
+    auto series = frame("act", 1, values, 1);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    auto kept = f.history.at("act", 1);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 2);
+    f.history.clear();
+    CHECK(f.history.kept_steps().empty());
+    f.catalog->apply(true, "s1", {series});
+    kept = f.history.at("act", 1);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 2);
+    f.history.clear();
+    f.run_step = 2;
+    f.finished = true;
+    series.step.reset();
+    f.catalog->apply(true, "s1", {series});
+    kept = f.history.at("act", 2);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 2);
+}
+
+TEST_CASE("a finished run keeps the stamp of an unchanged series") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values{1, 2};
+    auto series = frame("act", 1, values, 350);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    f.run_step = 400;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {series});
+    CHECK(f.catalog->step("live:act") == 350);
+    const ServedData served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.step == 350);
+    CHECK(f.history.kept_steps() == std::vector<std::int64_t>{350});
+}
+
+TEST_CASE("a held run does not re-stamp an older unstamped frame") {
+    for (const std::uint32_t kind : {CALIPER_LIVE_KIND_SERIES, CALIPER_LIVE_KIND_HISTOGRAM}) {
+        CAPTURE(kind);
+        Fixture f("history = 2\n");
+        const std::vector<float> values{1, 2};
+        auto view = frame("act", 1, values, std::nullopt);
+        view.kind = kind;
+        f.run_step = 350;
+        f.catalog->apply(true, "s1", {view});
+        f.run_step = 400;
+        f.finished = true;
+        f.catalog->apply(true, "s1", {view});
+        CHECK(f.catalog->step("live:act") == 350);
+        const ServedData served = f.catalog->read("live:act", {});
+        REQUIRE(served.error.ok());
+        CHECK(served.step == 350);
+        CHECK(f.history.kept_steps() == std::vector<std::int64_t>{350});
+    }
+}
+
+TEST_CASE("a held series adds its aligned checkpoint without changing the copy stamp") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values(161, 0.25f);
+    auto series = frame("act", 1, values, 160);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    f.run_step = 161;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {series});
+    CHECK(f.catalog->step("live:act") == 160);
+    const ServedData served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.step == 160);
+    CHECK(f.history.kept_steps() == std::vector<std::int64_t>{160, 161});
+    const auto kept = f.history.at("act", 161);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == doctest::Approx(0.25));
 }
 
 TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls out says clamped") {

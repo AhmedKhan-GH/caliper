@@ -68,7 +68,7 @@ params = { smoothing = { state = "ema_alpha", default = 0.25 } }
 ### Capture History
 
 The diffusion capture calls the internal `caliper._programs.at_step(step, capture=True)` after it publishes each evaluation.
-This option bypasses scheduler warmup and cadence to retain a resource version at each new step.
+This option bypasses the program cadence to retain a resource version at each new step.
 A repeated step does not duplicate its version, and program memory and time limits still apply.
 Training uses the default adaptive cadence.
 
@@ -802,7 +802,7 @@ A classification evaluation also publishes `live:eval.classification` as one ten
 
 A grayscale evaluation batch exposes every sample in the tiled `live:eval.input` source. A single sample keeps its two-dimensional image shape.
 
-Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
+Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. A single-sample evaluation also publishes `live:eval.single.*` sources. Batch evaluations leave these sources unchanged, so their shapes and retained steps remain stable. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
 
 ```luau
 --!strict
@@ -836,7 +836,7 @@ return {
 The built-in MNIST workspace (`examples/mnist/`) ships three blueprint instruments in `examples/mnist/instruments/` backed by eight versioned pieces in `examples/mnist/pieces/`:
 
 1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@2` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
-2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@2` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
+2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@3` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
 3. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@2` to trace class flips across probe digits.
 
 Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web. [Instrument Design](../agents/instrument-design.md) explains the design method, reference breakdowns, readability budgets, and UI lint rules for UI pieces.

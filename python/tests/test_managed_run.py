@@ -32,7 +32,7 @@ from caliper import _managed as M
 from caliper import _wire as w
 
 pytest.importorskip("websockets")
-from test_net_controls import MODES, Viewer, run  # noqa: E402
+from test_net_controls import CAPS, MODES, Viewer, run  # noqa: E402
 
 PYTHONPATH = str(pathlib.Path(caliper.__file__).parent.parent)
 
@@ -169,15 +169,15 @@ def _stream(link: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(stream_url=f"ws://{u.netloc}{w.PATH}?{w.TOKEN_PARAM}={token}")
 
 
-def _act(link: str, name: str):
+def _act(link: str, name: str, run_state="running"):
     """Run the action ``name`` as the runner does; returns (CONTROLS before it, its last reply).
 
     The final reply is part of the protocol (a ``run`` answered ``queued`` is answered again when
     the action returned), also for ``caliper.stop``: the script closes its server after the reply
     went out and before it exits."""
     async def go():
-        async with Viewer(_stream(link)) as v:
-            state = await v.state(lambda m: m.run["state"] == "running" and {
+        async with Viewer(_stream(link), CAPS + [w.CAP_FINISHED_RUNS]) as v:
+            state = await v.state(lambda m: m.run["state"] == run_state and {
                 a["name"] for a in m.actions} >= {M.CHECKPOINT, M.STOP}, timeout=30)  # hang guard
             r = await v.control("run", name=name)
             assert r.status == "queued", r
@@ -233,6 +233,43 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
         assert done.status == "ok" and done.message.startswith("stopping at step"), done
         assert r.proc.wait(30) == 0, r.output()  # hang guard
         assert "stops at step" in r.output()
+
+
+def test_mnist_waits_for_a_processed_app_attachment(monkeypatch):
+    import caliper
+    from caliper.examples import mnist
+
+    link = types.SimpleNamespace(attached=False)
+    server = types.SimpleNamespace(transport=types.SimpleNamespace(n_attached=1),
+                                   producer=types.SimpleNamespace(links=[link]))
+    monkeypatch.setattr(caliper, "_server", server)
+    slept = []
+    def sleep(seconds):
+        slept.append(seconds)
+        link.attached = True
+    monkeypatch.setattr(mnist.time, "sleep", sleep)
+    assert mnist.wait_for_app(0.2)
+    assert slept == [0.05]
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_finished_model_can_fork_from_its_last_update(tmp_path, runs, mode):
+    script = TRAIN.replace("range(20000)", "range(1)") + "\ncaliper.finish()"
+    parent = Run(tmp_path, script, "parent", mode)
+    runs.append(parent)
+    state, reply = _act(parent.link(), M.CHECKPOINT, "finished")
+    assert state.run["step"] == 1 and reply.status == "ok"
+    final = parent.dir / "kept" / "checkpoint-1.pt"
+    assert final.is_file()
+    saved = torch.load(final, weights_only=True)
+    assert saved["step"] == 1 and saved["finished"] is True
+    child = Run(tmp_path, script, "child", mode, resume=reply.message, parent="parent")
+    runs.append(child)
+    state, reply = _act(child.link(), M.STOP, "finished")
+    assert state.run["step"] == 2 and reply.status == "ok"
+    _, reply = _act(parent.link(), M.STOP, "finished")
+    assert reply.status == "ok"
+    assert parent.proc.wait(timeout=30) == child.proc.wait(timeout=30) == 0
 
 
 @pytest.mark.parametrize("mode", MODES)

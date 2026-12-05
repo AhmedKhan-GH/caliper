@@ -765,11 +765,11 @@ TEST_CASE("agent settings: Python Features probe, layout, install success and fa
         py,
         "#!/bin/sh\n"
         "if [ -f '" + torch_flag.string() + "' ]; then\n"
-        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":false,"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":false,\"caliper.finish\":false,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
         "else\n"
-        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,\"caliper.finish\":false,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
         "fi\n");
@@ -928,7 +928,7 @@ TEST_CASE("agent settings: shutdown kills active feature install quickly") {
     write_executable_script(
         py,
         "#!/bin/sh\n"
-        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,\"caliper.finish\":false,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
 
@@ -1006,11 +1006,11 @@ TEST_CASE("agent settings: First-Launch Setup offer, skip persistence, installer
         "  cat <<'PYEOF' > \"$CALIPER_DATA_DIR/venv/bin/python\"\n"
         "#!/bin/sh\n"
         "if [ -f '" + examples_flag.string() + "' ]; then\n"
-        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,\"caliper.finish\":true,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
         "else\n"
-        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "  printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,\"caliper.finish\":false,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n"
         "fi\n"
@@ -1384,9 +1384,9 @@ TEST_CASE("agent settings: Python Features Remove layout, Removing... state, uv 
         "t=false; tv=false\n"
         "[ -f '" + torch_flag.string() + "' ] && t=true\n"
         "[ -f '" + tv_flag.string() + "' ] && tv=true\n"
-        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":%s,\"torchvision\":%s,"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":%s,\"torchvision\":%s,\"caliper.finish\":%s,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
-        "\"circuit_tracer\":false,\"anywidget\":false}\\n' \"$t\" \"$tv\"\n");
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n' \"$t\" \"$tv\" \"$tv\"\n");
 
     write_executable_script(
         uv,
@@ -1530,7 +1530,7 @@ TEST_CASE("agent settings: Demos layout, all 4 statuses, inline license prompt, 
     write_executable_script(
         py,
         "#!/bin/sh\n"
-        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,\"caliper.finish\":true,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
 
@@ -1797,7 +1797,7 @@ TEST_CASE("agent settings: shutdown kills active demo subprocess quickly") {
     write_executable_script(
         py,
         "#!/bin/sh\n"
-        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":false,\"torchvision\":false,\"caliper.finish\":false,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
 
@@ -1860,9 +1860,9 @@ TEST_CASE("agent settings: ImGui clicks drive Python feature Remove and Demos in
         py,
         "#!/bin/sh\n"
         "tv=false; [ -f '" + tv_flag.string() + "' ] && tv=true\n"
-        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":%s,"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":%s,\"caliper.finish\":%s,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
-        "\"circuit_tracer\":false,\"anywidget\":false}\\n' \"$tv\"\n");
+        "\"circuit_tracer\":false,\"anywidget\":false}\\n' \"$tv\" \"$tv\"\n");
     write_executable_script(
         uv,
         "#!/bin/sh\n"

@@ -114,7 +114,9 @@ N_max  = max(3, min(10000, ceil(10 s / b)))
 target = min(max(N_want, 3), N_max)
 ```
 
-N moves up by at most a factor of 2 for each update. It moves down by at most a factor of 1.5, and only when it is more than 25 % above the target. N is at least 3, and it is 3 before the first measured pass. The first pass of a program runs 8 steps after its install.
+N moves up by at most a factor of 2 for each update. It moves down by at most a factor of 1.5, and only when it is more than 25 % above the target. N is at least 3, and it is 3 before the first measured pass. A new program runs at the first step boundary after its inputs and compiled program are ready. Later passes follow the measured cadence.
+
+A paused checkpoint runs the programs of the open instrument once at that step. A new instrument can install programs during the pause. A viewer that subscribes to a tensor or pixel output receives the result from the paused step. Training resumes at its usual cadence.
 
 At a pause, the producer runs each ready program once, including programs that a new instrument installs. Each snapshot carries the step number of that pause. A later pause gets fresh results even if the script uses the same step number again.
 

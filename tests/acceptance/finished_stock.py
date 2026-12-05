@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+"""Serve and inspect every stock MNIST instrument after the default run finishes."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import numpy as np
+
+from agent_instrument import Fail, Mcp, ROOT, Session, Skip, build_parser
+from mnist_exemplars import check_morph_frames, decode_values
+
+
+def evaluate(s: Session, values: list[float], shape: list[int] | None = None) -> dict:
+    reply = s.call("run_eval", {"shape": shape or [1, 1, 28, 28], "values": values})
+    def done():
+        nonlocal reply
+        if reply.get("pending"):
+            reply = s.call("run_eval", {"request_id": reply["request_id"]})
+        return reply.get("result")
+    return s.until("direct run.eval", done, 45)
+
+
+def check_direct_evaluation(s: Session, name: str, values: list[float], probabilities: np.ndarray,
+                            prediction: int) -> None:
+    direct = evaluate(s, values)
+    if direct["step"] != 400 or direct["prediction"] != prediction:
+        raise Fail(f"{name} and direct evaluation differ: {prediction} vs {direct}")
+
+    observed = None
+
+    def published_probabilities():
+        nonlocal observed
+        try:
+            sample = s.call("catalog_sample", {"id": "live:eval.probs", "start": [0, 0], "count": [1, 10]})
+            values = np.asarray(sample["slice"]["values"], dtype=np.float32)
+            observed = values.reshape(-1).tolist()
+            if values.size == 10 and np.allclose(values.reshape(1, 10)[0], probabilities,
+                                                rtol=0, atol=1e-6):
+                return True
+        except (Fail, KeyError, TypeError) as sample_error:
+            observed = f"{type(sample_error).__name__}: {sample_error}"
+        return None
+
+    try:
+        s.until(f"{name} direct eval.probs source", published_probabilities, 45)
+    except Fail as error:
+        raise Fail(f"{error}; expected={probabilities.tolist()}; observed={observed}; "
+                   f"direct={direct}") from error
+
+
+def draw_complete(s: Session) -> bool:
+    required = {
+        "draw_pad": ["eval_input", "eval_result", "eval_probs"],
+        "conv_layers": ["eval_conv1", "eval_conv2", "eval_probs"],
+        "pool_inspector": ["eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"],
+        "dense_layers": ["eval_conv1", "eval_conv2", "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"],
+    }
+    for panel, names in required.items():
+        tensors = (s.call("panel_data", {"panel": panel}).get("data") or {}).get("tensors", {})
+        if any(name not in tensors for name in names):
+            return False
+    return True
+
+
+def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
+    tensor = data["tensors"][name]
+    if tensor.get("truncated"):
+        raise Fail(f"{name} is truncated")
+    return tuple(tensor["shape"]), decode_values(tensor["values"]).copy()
+
+
+def values_snapshot(s: Session, name: str) -> dict:
+    if name == "grand_tour":
+        projection = s.call("panel_data", {"panel": "class_projection"})["data"]
+        inspector = s.call("panel_data", {"panel": "digit_inspector"})["data"]
+        series = inspector["series"]["accuracy"]
+        x = decode_values(series["x"]).copy()
+        y = decode_values(series["y"]).copy()
+        return {
+            "accuracy_x": ((x.size,), x),
+            "accuracy_y": ((y.size,), y),
+            "logits": tensor_value(projection, "logits"),
+        }
+    if name == "draw":
+        pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
+        dense = s.call("panel_data", {"panel": "dense_layers"})["data"]
+        return {
+            "eval_result": tensor_value(pad, "eval_result"),
+            "eval_input": tensor_value(pad, "eval_input"),
+            "eval_probs": tensor_value(pad, "eval_probs"),
+            "eval_fc1_pre": tensor_value(dense, "eval_fc1_pre"),
+            "eval_fc1": tensor_value(dense, "eval_fc1"),
+            "eval_fc2": tensor_value(dense, "eval_fc2"),
+        }
+    panel = "morph_stage" if name == "morph" else "probe_stage"
+    data = s.call("panel_data", {"panel": panel})["data"]
+    names = ["eval_result", "eval_probs"] if name == "morph" else ["eval_result"]
+    return {key: tensor_value(data, key) for key in names}
+
+
+def check_recorded_values(s: Session, name: str, expected: dict) -> None:
+    actual = values_snapshot(s, name)
+    if actual.keys() != expected.keys():
+        raise Fail(f"{name} historical values have different fields")
+    for key in expected:
+        shape, values = actual[key]
+        old_shape, old_values = expected[key]
+        if shape != old_shape:
+            raise Fail(f"{name}/{key} historical shape {shape} differs from {old_shape}")
+        try:
+            np.testing.assert_array_equal(values, old_values)
+        except AssertionError as error:
+            raise Fail(f"{name}/{key} historical values differ: {error}") from error
+
+
+def check_occlusion_map(s: Session) -> None:
+    s.call("cursor_set", {"live": True})
+    s.until("occlusion live scan before direct validation", lambda: s.call("state_get", {"ids": ["completed"]})
+            ["states"][0]["value"] == 529, 180)
+    data = s.call("panel_data", {"panel": "probe_stage"})["data"]
+    pages = [tensor_value(data, key)[1] for key in sorted(data["tensors"]) if key.startswith("images_")]
+    bank = np.concatenate(pages).reshape(512, 28, 28)
+    digit = int(data["states"]["probe_digit"])
+    cover = (3, 5, 6, 28)[int(data["states"]["cover_index"]) - 1]
+    side = 29 - cover
+    total = side * side
+    base = bank[digit]
+    expected = np.empty((total, 10), dtype=np.float32)
+    for first in range(0, total, 32):
+        count = min(32, total - first)
+        images = []
+        for case in range(first, first + count):
+            x, y = case % side, case // side
+            image = base.copy()
+            image[y:y + cover, x:x + cover] = .1307
+            images.append(((image - .1307) / .3081).astype(np.float32).ravel())
+        batch = np.stack(images)
+        evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
+        def matching():
+            current = s.call("panel_data", {"panel": "probe_stage"})["data"]
+            if "eval_result" not in current["tensors"]:
+                return None
+            shape, flat = tensor_value(current, "eval_result")
+            if shape != (count, 795):
+                return None
+            rows = flat.reshape(shape)
+            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch.reshape(count, 784)):
+                return None
+            return {"rows": rows}
+        reply = s.until(f"direct occlusion batch {first}", matching, 45)
+        rows = reply["rows"]
+        expected[first:first + count] = rows[:, 785:]
+
+    ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
+    for case in range(total):
+        s.call("state_set", {"id": "probe_x", "value": case % side})
+        s.call("state_set", {"id": "probe_y", "value": case // side})
+        observed = {}
+        def selected():
+            nonlocal observed
+            states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
+            observed = states
+            return states if states["score_case"] == case + 1 and states["score_step"] == 400 else None
+        try:
+            states = s.until(f"occlusion map value {case}", selected, 45)
+        except Fail as error:
+            raise Fail(f"{error}; observed={json.dumps(observed)}") from error
+        shown = np.array([states[f"score_{i}"] for i in range(10)])
+        np.testing.assert_allclose(shown, expected[case], rtol=0, atol=1e-6)
+
+
+def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
+    blueprint = s.call("blueprint_get")["json"]
+    for item in blueprint["panel"]:
+        data = s.call("panel_data", {"panel": item["id"]}).get("data") or {}
+        gate = data.get("source_gate") or {}
+        if gate.get("unavailable") or data.get("loading"):
+            raise Fail(f"{name}/{item['id']} is incomplete: {json.dumps(data)[:600]}")
+        piece = data.get("ui_piece")
+        if piece and (piece.get("state") != "ready" or piece.get("error")):
+            raise Fail(f"{name}/{item['id']} has a UI error: {json.dumps(piece)}")
+    if name == "morph":
+        check_morph_frames(s, [])
+        return {"ok": True, "panels": []}
+    check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": [gesture]})
+    if not check.get("ok") or check.get("empty_sources"):
+        history = s.call("cursor_get", {})
+        raise Fail(f"{name} replay failed: {json.dumps(check)[:1000]}; history={json.dumps(history)[:2000]}")
+    for item in check.get("panels", []):
+        if item.get("loading") or item.get("partial_frame") or item.get("missing_sources"):
+            raise Fail(f"{name} replay has an incomplete panel: {json.dumps(item)}")
+    return check
+
+
+def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: int | None,
+          early_values: dict) -> dict:
+    rid = run["id"]
+    if run["state"] != "finished" or run.get("step") != 400:
+        raise Fail(f"stock run did not finish at 400: {run}; {(run_dir / 'output.log').read_text()[-1200:]}")
+    if not (run_dir / "kept" / "checkpoint-400.pt").is_file():
+        raise Fail("finished run did not retain its final weights at step 400")
+    output = (run_dir / "output.log").read_text()
+    match = re.search(r"stream \S+ \(pid (\d+)\)", output)
+    if not match:
+        raise Fail("stock output has no producer PID")
+    pid = int(match.group(1))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError as error:
+        raise Fail(f"finished producer {pid} exited") from error
+
+    specs = [
+        ("grand_tour", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .50, "fy": .437, "fx2": .66, "fy2": .56, "frames": 4}),
+        ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("morph", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
+        ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
+    ]
+    results = {}
+    for name, panel, gesture in specs:
+        s.log_step(f"finished stock {name}")
+        s.call("instrument_open", {"id": name})
+        if name == "draw":
+            s.call("state_set", {"id": "stamp_digit", "value": 7})
+        if name == "digit_occlusion":
+            s.call("state_set", {"id": "probe_digit", "value": 7})
+            s.call("state_set", {"id": "cover_index", "value": 3})
+        if name == "morph":
+            s.call("state_set", {"id": "morph_alpha", "value": .35})
+        required = {
+            "grand_tour": ["labels", "logits", "trajectory"],
+            "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+            "morph": ["bank", "meta", "eval_probs"],
+        }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
+        def ready():
+            data = s.call("panel_data", {"panel": panel}).get("data") or {}
+            return data if all(k in data.get("tensors", {}) for k in required) else None
+        s.until(f"{name} complete model data", ready, 90)
+        if name == "draw":
+            s.until("complete Draw evaluations", lambda: draw_complete(s), 60)
+        if name == "morph":
+            def final_morph_ready():
+                data = s.call("panel_data", {"panel": panel}).get("data") or {}
+                tensor = data.get("tensors", {}).get("eval_result")
+                return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                        and tensor is not None and tensor.get("shape") == [1, 795])
+            s.until("Morph sweep and live scores", final_morph_ready, 90)
+        if panel == "probe_stage":
+            expected = 23 * 23 if name == "digit_occlusion" else 512 * 9
+            s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
+                    ["states"][0]["value"] == expected, 180)
+        if name == "grand_tour":
+            def final_accuracy_ready():
+                cursor = s.call("cursor_get", {})
+                return any(source["id"] == "accuracy" and source.get("last") == 400
+                           for source in cursor.get("sources", []))
+            try:
+                s.until("Grand Tour final accuracy flush", final_accuracy_ready, 45)
+            except Fail as error:
+                live = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
+                kept = s.call("catalog_sample", {"id": f"run:{rid}/accuracy", "start": [0], "count": [1]})
+                cursor = s.call("cursor_get", {})
+                raise Fail(f"{error}; live={json.dumps(live)[:1200]}; run={json.dumps(kept)[:1200]}; "
+                           f"cursor={json.dumps(cursor)[:1800]}") from error
+            s.call("cursor_set", {"step": 400})
+            s.until("Grand Tour held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+                    (values_snapshot(s, "grand_tour")), 45)
+        final_values = values_snapshot(s, name)
+        direct_input = direct_prediction = None
+        if name == "grand_tour":
+            steps = final_values["accuracy_x"][1]
+            accuracy = final_values["accuracy_y"][1]
+            if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
+                raise Fail(f"Grand Tour final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
+        else:
+            shape, flat = final_values["eval_result"]
+            if len(shape) != 2 or shape[1] != 795:
+                raise Fail(f"{name} final classification shape is {shape}")
+            rows = flat.reshape(shape)
+            if np.any(rows[:, 0] != 400):
+                raise Fail(f"{name} final classification has a non-400 step")
+            probabilities = rows[:, 785:]
+            if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
+                raise Fail(f"{name} final probabilities are invalid")
+            direct_input = rows[0, 1:785].tolist()
+            direct_prediction = int(probabilities[0].argmax())
+            if name in ("draw", "morph"):
+                probs = final_values["eval_probs"][1].reshape(-1, 10)
+                np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
+            if name == "draw":
+                image = final_values["eval_input"][1]
+                np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
+            if name == "morph":
+                data = s.call("panel_data", {"panel": panel})["data"]
+                _, bank_values = tensor_value(data, "bank")
+                atlas = bank_values.reshape(10, 28, 8, 28)
+                state = data["states"]
+                left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
+                expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
+                np.testing.assert_allclose(rows[0, 1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
+        s.call("cursor_set", {"live": True})
+        final_check = complete_frame(s, name, panel, gesture)
+        final_capture = s.capture(f"finished-{name}")
+        history_capture = None
+        replay = {"ok": True}
+        if history_step is not None:
+            held = s.call("cursor_set", {"step": history_step})["cursor"]
+            if held.get("live") is not False or held.get("step", 400) >= 400:
+                raise Fail(f"{name} did not scrub: {held}")
+            held_step = held["step"]
+            s.until(f"{name} cursor at {held_step}",
+                    lambda: s.call("cursor_get", {})["cursor"].get("step") == held_step, 45)
+            s.until(f"{name} historical frame", lambda: all(
+                not ((s.call("panel_data", {"panel": p["id"]}).get("data") or {}).get("loading"))
+                for p in s.call("blueprint_get")["json"]["panel"]), 45)
+            history_capture = s.capture(f"finished-{name}-history")
+            replay = complete_frame(s, name, panel, gesture)
+            if name != "grand_tour":
+                check_recorded_values(s, name, early_values[name])
+            if name == "grand_tour":
+                actual = values_snapshot(s, name)
+                final_steps = final_values["accuracy_x"][1]
+                final_accuracy = final_values["accuracy_y"][1]
+                kept = final_steps <= held_step
+                np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
+                np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
+                shape, logits = actual["logits"]
+                old_shape, old_logits = early_values[name]["logits"]
+                if shape != old_shape:
+                    raise Fail("Grand Tour historical logits changed shape")
+                np.testing.assert_array_equal(logits, old_logits)
+        if name == "digit_occlusion":
+            check_occlusion_map(s)
+        elif direct_input is not None:
+            check_direct_evaluation(s, name, direct_input, probabilities[0], direct_prediction)
+        s.call("cursor_set", {"live": True})
+        results[name] = {"final": final_capture, "history": history_capture,
+                         "check": final_check.get("ok") and replay.get("ok"), "step": 400}
+    child = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"})["run"]["id"]
+    s.until("fork advances past final weights", lambda: (s.runs().get(child, {}).get("step") or 0) > 400, 90)
+    if not (run_dir / "checkpoint-400.pt").is_file():
+        raise Fail("fork did not write the final checkpoint at step 400")
+    s.call("run_stop", {"run": child})
+    s.until("fork stopped", lambda: s.runs()[child]["state"] == "exited", 45)
+    s.call("run_stop", {"run": rid})
+    s.until("parent stopped", lambda: s.runs()[rid]["state"] == "exited", 45)
+    return results
+
+
+def early_finish_drive(s: Session, run: dict, run_dir: Path, captures: Path) -> dict:
+    rid = run["id"]
+    records = [{"time": time.time(), "run": run}]
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        current = s.runs()[rid]
+        records.append({"time": time.time(), "run": current})
+        if current["state"] in ("finished", "exited", "failed"):
+            break
+        s.pace(.1)
+    if current["state"] != "finished" or current.get("step") != 400:
+        raise Fail(f"early packaged run did not stay finished: {current}")
+    output = (run_dir / "output.log").read_text()
+    if "done  steps=400" not in output:
+        raise Fail(f"early packaged run has no final output: {output}")
+    match = re.search(r"stream \S+ \(pid (\d+)\)", output)
+    if not match:
+        raise Fail("early packaged run has no producer PID")
+    pid = int(match.group(1))
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        current = s.runs()[rid]
+        records.append({"time": time.time(), "run": current})
+        if current["state"] != "finished" or current.get("step") != 400:
+            raise Fail(f"early finished run changed state: {current}")
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError as error:
+            raise Fail(f"early finished producer {pid} exited") from error
+        s.pace(.5)
+    capture = s.capture("early-finished")
+    instruments = drive(s, current, run_dir, captures, None, {})
+    (captures / "early-run-record.json").write_text(json.dumps(records, indent=2))
+    return {"check": True, "capture": capture, "records": len(records), "step": 400,
+            "instruments": instruments}
+
+
+def packaged_app(args, work: Path) -> tuple[Path, Path]:
+    app = Path(args.app).resolve()
+    resources = app.parent.parent / "Resources"
+    if list((resources / "python").glob("caliper-*.whl")):
+        return app, Path(args.mcp).resolve()
+
+    bundle = app.parent / "Caliper.app"
+    if not bundle.is_dir():
+        raise Fail(f"packaged acceptance needs Caliper.app beside {app}")
+    uv = shutil.which("uv")
+    if uv is None:
+        raise Fail("packaged acceptance needs uv to build the bundled wheel")
+    package = work / "package"
+    wheels = package / "wheels"
+    wheels.mkdir(parents=True)
+    command = [uv, "build", "--wheel", "--python", "3.12", "--out-dir", str(wheels)]
+    for name in ("tomlplusplus", "nlohmann_json", "sternbild_tokens", "luau"):
+        source = app.parent / "_deps" / f"{name}-src"
+        if source.is_dir():
+            command += ["--config-setting", f"cmake.define.FETCHCONTENT_SOURCE_DIR_{name.upper()}={source}"]
+    command.append(str(ROOT))
+    with (package / "wheel.log").open("w") as log:
+        subprocess.run(command, cwd=ROOT, env=dict(os.environ, MACOSX_DEPLOYMENT_TARGET="14.0"),
+                       stdout=log, stderr=subprocess.STDOUT, check=True)
+    wheel = next(wheels.glob("caliper-*.whl"))
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import package_macos
+    staged = package_macos.stage_bundle(bundle, wheel, package / "stage")
+    return staged / "Contents/MacOS/caliper", staged / "Contents/MacOS/caliper-mcp"
+
+
+def main(args) -> dict:
+    work = Path(args.work).resolve()
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    captures = Path(args.capture_dir).resolve()
+    captures.mkdir(parents=True, exist_ok=True)
+    approvals = work / "approvals.txt"
+    approvals.touch()
+    ui = "; ".join([
+        "setup until offered 30", "setup skip cli", "setup install python", "setup until done 300",
+        "setup install feature examples", "setup until done 600", "setup dismiss",
+        f"patience {args.limit_s:g}", "click demo:mnist", "click demo-launch:mnist",
+        "page blueprint", "tab grand_tour", "cards 1", f"append {approvals} approve run.start ui",
+        "key cmd+shift+r", f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
+    ])
+    env = dict(os.environ, CALIPER_AGENT_OFFLINE="1", CALIPER_HIDDEN="1", CALIPER_TEST_NO_WINDOW="1",
+               CALIPER_TEST_RUN="1", CALIPER_DATA_DIR=str(work / "data"), CALIPER_USER_INSTRUMENTS_DIR=str(work / "user"),
+               CALIPER_WINDOW_SIZE="1440x900",
+               CALIPER_MNIST_DATA_DIR=str(Path(args.data_dir).expanduser()),
+               CALIPER_TEST_APPROVALS=str(approvals), CALIPER_TEST_BLUEPRINT_UI=ui)
+    env.pop("CALIPER_RUN_PYTHON", None)
+    env.pop("PYTHONPATH", None)
+    app_log = work / "app.log"
+    app_fh = app_log.open("w")
+    transcript = (work / "transcript.jsonl").open("w")
+    app_path, mcp_path = packaged_app(args, work)
+    app = mcp = None
+    try:
+        app = subprocess.Popen([str(app_path), "--hidden", "--api", "--api-port", "0"], env=env,
+                               stdout=app_fh, stderr=subprocess.STDOUT)
+        api = work / "data/api.json"
+        end = time.monotonic() + 90
+        while not api.exists():
+            if app.poll() is not None or time.monotonic() > end:
+                raise Fail(f"stock app did not start: {app_log.read_text()[-1200:]}")
+            time.sleep(.05)
+        end = time.monotonic() + 90
+        while not approvals.stat().st_size and time.monotonic() < end:
+            time.sleep(.05)
+        mcp = Mcp([str(mcp_path), "--api-file", str(api)], env)
+        mcp.request("server/discover", {})
+        s = Session(mcp, approvals, captures, transcript)
+        run = s.until("stock run approved", lambda: next((r for r in s.runs().values() if r.get("attached")), None), 90)
+        rid = run["id"]
+        run_dir = work / "data/demos/mnist/workspace/runs" / rid
+        if args.early_finish:
+            results = {"early_finished": early_finish_drive(s, run, run_dir, captures)}
+            (work / "finished").touch()
+            (captures / "results.json").write_text(json.dumps(results, indent=2))
+            return results
+        s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
+        s.call("instrument_open", {"id": "draw"})
+        s.call("state_set", {"id": "stamp_digit", "value": 7})
+        s.call("instrument_open", {"id": "grand_tour"})
+        left_step = s.run_step(rid)
+        s.until("training after Grand Tour closed", lambda: s.run_step(rid) >= left_step + 12, 45)
+        if s.runs()[rid]["state"] != "running":
+            raise Fail("stock run finished before the instrument-switch pause")
+        s.call("run_pause", {"op": "pause", "run": rid})
+        s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
+        history_step = s.run_step(rid)
+        early_values = {}
+        for instrument in ("grand_tour", "draw", "morph", "digit_occlusion", "spatial_invariance"):
+            s.call("instrument_open", {"id": instrument})
+            if instrument == "draw":
+                s.call("state_set", {"id": "stamp_digit", "value": 7})
+                s.until("early Draw evaluation", lambda: draw_complete(s), 45)
+            if instrument == "morph":
+                s.call("state_set", {"id": "morph_alpha", "value": .35})
+                def early_morph_ready():
+                    data = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
+                    tensor = data.get("tensors", {}).get("eval_result")
+                    return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                            and tensor is not None and tensor.get("shape") == [1, 795])
+                s.until("early Morph sweep and live scores", early_morph_ready, 90)
+            if instrument in ("digit_occlusion", "spatial_invariance"):
+                expected = 23 * 23 if instrument == "digit_occlusion" else 512 * 9
+                s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
+                        ["states"][0]["value"] == expected, 180)
+            early_values[instrument] = values_snapshot(s, instrument)
+            early_history = s.call("cursor_get", {})
+            (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))
+        s.call("instrument_open", {"id": "grand_tour"})
+        def reopened_history():
+            values = values_snapshot(s, "grand_tour")
+            steps = values["accuracy_x"][1]
+            return values if steps.size and int(steps[-1]) == history_step else None
+        try:
+            early_values["grand_tour"] = s.until("reopened Grand Tour reaches the pause", reopened_history, 45)
+        except Fail as error:
+            values = values_snapshot(s, "grand_tour")
+            steps = values["accuracy_x"][1]
+            cursor = s.call("cursor_get", {})
+            raise Fail(f"{error}; wanted={history_step}; steps={steps[-10:]}; "
+                       f"cursor={json.dumps(cursor)[:1800]}") from error
+        if early_values["grand_tour"]["accuracy_x"][1][-1] <= left_step:
+            raise Fail("reopened Grand Tour retained only the pre-switch step")
+        s.call("run_pause", {"op": "resume", "run": rid})
+        run = s.until("stock finished state", lambda: (lambda r: r if r["state"] in ("finished", "exited", "failed") else None)
+                      (s.runs()[rid]), 180)
+        results = drive(s, run, run_dir, captures, history_step, early_values)
+        (work / "finished").touch()
+        (captures / "results.json").write_text(json.dumps(results, indent=2))
+        return results
+    finally:
+        if mcp is not None:
+            mcp.p.terminate()
+            mcp.p.wait(10)
+        (work / "end").touch()
+        if app is not None:
+            try:
+                app.wait(20)
+            except subprocess.TimeoutExpired:
+                app.terminate()
+                app.wait(10)
+        app_fh.close()
+        transcript.close()
+
+
+def run_acceptance(arguments) -> int:
+    try:
+        if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
+            raise Skip("cached MNIST dataset not found")
+        report = main(arguments)
+    except Skip as exc:
+        print(f"caliper_finished_stock_acceptance skipped: {exc}", flush=True)
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if arguments.ctest else 2)
+    except Fail as exc:
+        print(f"caliper_finished_stock_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
+        return 1
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    parser = build_parser()
+    parser.add_argument("--early-finish", action="store_true")
+    arguments = parser.parse_args()
+    raise SystemExit(run_acceptance(arguments))

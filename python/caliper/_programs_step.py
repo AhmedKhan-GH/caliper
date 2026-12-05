@@ -23,7 +23,7 @@ def _is_builtin_library_piece(p: _Program) -> bool:
 
 
 def at_step(step: int, *, control_work: bool = False, capture: bool = False) -> None:
-    """Publish program outputs at ``step``. Capture bypasses warmup and cadence for each new step."""
+    """Publish program outputs at ``step``. Capture bypasses cadence for each new step."""
     from . import _programs as _mod
 
     if not _mod.ACTIVE:
@@ -143,15 +143,16 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         budget = capture or state.get("pass_budget", True)
         live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
         due = ([p for p in live if p.last_step != step] if capture else
-               [p for p in live if p.warm <= 0 and _mod._every_ok(p, step)] if is_pass and budget else [])
+               [p for p in live if (is_pass and budget and _mod._every_ok(p, step)) or
+                (p.last_step is None and (p.state == "compiled" or _inference_work(p, ())))])
         links = [(ctl, ln) for ctl in _mod._controls_ports() for ln in _mod._resource_links(ctl)] if inference else []
         if inference:
             due = [p for p in due if p.kind != "piece" or _inference_work(p, links, ready=True)]
-        for p in live:
-            if p.warm > 0:
-                p.warm -= 1
-                if _mod._load_log.enabled and p.warm == 0:
-                    _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
+        if due and not capture and not (is_pass and budget):
+            cad.passed(step)
+            is_pass = budget = True
+            if ring is not None and not ring.gate_open:
+                ring.open_pass(step)
         work = ring.gate_cost if ring is not None and is_pass and ring.gate_open else 0.0
         done = [] if interp else _mod._mark(marks, step, now, is_pass)
         if work > 0.0 and done:
@@ -197,7 +198,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         state["pass"] = None
         nxt = step + 1
         if cad.due(nxt):                             # the decision for the next step
-            if any(p.warm <= 0 and _mod._every_ok(p, nxt) and
+            if any(_mod._every_ok(p, nxt) and
                    (not inference or p.kind != "piece" or _inference_work(p, links, ready=True))
                    for p in live) or \
                     (ring is not None and ring.wants_pass(now)):
@@ -251,6 +252,8 @@ def _run_programs(due, step, now, immediate, changed):
                 continue
             if before != p.state:
                 changed.append(p)
+            if p.last_step is None and _mod._load_log.enabled:
+                _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
             every = 1 if immediate else _mod._CAD.period(p.every_min)
             res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
             if res.get("ran"):
@@ -299,10 +302,11 @@ def _run_programs(due, step, now, immediate, changed):
 
 
 class PausedPrograms:
-    """Program runs and deliveries for one entry into the paused checkpoint."""
+    """Program runs and deliveries for one entry into a held checkpoint."""
 
-    def __init__(self, step):
+    def __init__(self, step, *, preserve_published=False):
         self.step = step
+        self.preserve_published = preserve_published
         self.ran = set()
         self.subscriptions = set()
         self.delivered = {}
@@ -324,7 +328,14 @@ class PausedPrograms:
             if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
                 return
             live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
-            due = {p for p in live if p not in self.ran and (p.state != "waiting" or _inference_work(p, ()))}
+            if self.preserve_published:
+                for p in live:
+                    if p.last_step == self.step:
+                        self.ran.add(p)
+                        self.delivered.setdefault(p, set())
+            due = {p for p in live if p not in self.ran and
+                   (not self.preserve_published or p.last_step != self.step) and
+                   (p.state != "waiting" or _inference_work(p, ()))}
         self.ran.intersection_update(live)
         self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
         if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):
@@ -387,6 +398,7 @@ class PausedPrograms:
                 for ring in rings:
                     stack.enter_context(ring.immediate_publish(step=self.step))
                 _mod._publish_output(p, outs)
+
 
 
 def _refresh(p: _Program) -> None:

@@ -305,6 +305,18 @@ TEST_CASE("blueprint controls: a button queues its action, and run:pause pauses 
     blueprint::Control eval = make("eval", blueprint::ControlKind::button, "action:evaluate");
     ui.click(200, 15, [&] { return caliper_host::draw_blueprint_control(eval, kRow, look, host); });
     CHECK(run.sent.size() == 3);
+
+    run.run = training();
+    run.run.state = "finished";
+    ui.click(200, 15, [&] { return caliper_host::draw_blueprint_control(save, kRow, look, host); });
+    CHECK(run.sent.size() == 3);
+    cb::RunAction checkpoint;
+    checkpoint.name = "caliper.checkpoint";
+    run.run.actions.push_back(checkpoint);
+    blueprint::Control fork = make("checkpoint", blueprint::ControlKind::button, "action:caliper.checkpoint");
+    ui.click(200, 15, [&] { return caliper_host::draw_blueprint_control(fork, kRow, look, host); });
+    REQUIRE(run.sent.size() == 4);
+    CHECK(run.sent.back().first == "run caliper.checkpoint");
 }
 
 TEST_CASE("blueprint controls: action buttons show plain labels and their current status") {

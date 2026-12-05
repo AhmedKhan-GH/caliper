@@ -62,7 +62,7 @@ inline constexpr std::size_t kRunMaxParamsBytes = 1024;
 struct RunEntry {
     std::string id;
     bool managed = true;
-    std::string state = "starting";         // starting, running, paused, exited, failed
+    std::string state = "starting";         // starting, running, paused, finished, exited, failed
     std::string script;                     // relative to the workspace for a managed run
     std::vector<std::string> args;
     nlohmann::json params = nlohmann::json::object();

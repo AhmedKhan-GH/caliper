@@ -50,7 +50,8 @@ from ._codes_gen import INTERPRET_UNSUPPORTED
 __all__ = ["ControlsPort", "capabilities"]
 
 _CAPS = frozenset((_wire.CAP_CONTROLS, _wire.CAP_SELECTION, _wire.CAP_PROGRAMS,
-                   _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS))
+                   _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS,
+                   _wire.CAP_FINISHED_RUNS))
 ORDER_WAIT_S = _wire.ORDER_WAIT_MS / 1000    # the longest a pause's run state waits for data
 COPY_WAIT_S = 1.0                            # the longest a pause waits for the device's copies
 RECHECK_S = 0.002                            # how often a held run state looks again
@@ -63,7 +64,8 @@ def capabilities(controls: bool) -> list:
         return [_wire.CAP_EVENTS]
     has_interpretation = (_controls.CONTROLS.interpretation_service is not None
                           or _controls.CONTROLS.eval_service is not None)
-    return sorted([_wire.CAP_CONTROLS, _wire.CAP_EVENTS, _wire.CAP_SELECTION, _wire.CAP_TEXT_PARAMS]
+    return sorted([_wire.CAP_CONTROLS, _wire.CAP_EVENTS, _wire.CAP_SELECTION, _wire.CAP_TEXT_PARAMS,
+                   _wire.CAP_FINISHED_RUNS]
                   + _net_programs.capabilities()
                   + ([_wire.CAP_INTERPRETATION] if has_interpretation else []))
 
@@ -74,13 +76,15 @@ def peer_caps(announced) -> frozenset:
 
 
 def _for_peer(meta: dict, link) -> dict:
-    """A CONTROLS meta for ``link``: without the key ``interventions`` when the peer did not
-    announce the capability (any other meta unchanged)."""
+    """A CONTROLS meta limited to the capabilities that ``link`` announced."""
     out = meta
     if "interventions" in meta and _wire.CAP_INTERVENTIONS not in link.caps:
         out = {k: v for k, v in out.items() if k != "interventions"}
     if "params" in out and _wire.CAP_TEXT_PARAMS not in link.caps:
         out = {**out, "params": [p for p in out["params"] if p["type"] != _wire.PARAM_TEXT]}
+    if (out.get("run", {}).get("state") == _wire.RUN_FINISHED and
+            _wire.CAP_FINISHED_RUNS not in link.caps):
+        out = {**out, "run": {**out["run"], "state": _wire.RUN_PAUSED}}
     return out
 
 
@@ -255,7 +259,8 @@ class ControlsPort:
             for ln in links:
                 if _wire.CAP_CONTROLS in ln.caps:
                     meta = _for_peer(controls, ln)
-                    key = (_wire.CAP_INTERVENTIONS in ln.caps, _wire.CAP_TEXT_PARAMS in ln.caps)
+                    key = (_wire.CAP_INTERVENTIONS in ln.caps, _wire.CAP_TEXT_PARAMS in ln.caps,
+                           _wire.CAP_FINISHED_RUNS in ln.caps)
                     if key not in frames:
                         frames[key] = _wire.encode_frame(_wire.MsgType.CONTROLS, meta)
                     self._send(ln, frames[key])

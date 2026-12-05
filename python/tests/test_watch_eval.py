@@ -541,6 +541,30 @@ def test_special_model_outputs_dtypes_and_module_cap(eval_env):
         assert len(replies[0][1]["sources"]) <= 64
 
 
+def test_single_sample_views_survive_batch_evaluation(eval_env):
+    model = MnistNet()
+    with caliper.watch(model, activations=False, groups=False):
+        replies = []
+        single = torch.linspace(-0.4, 2.5, 784).reshape(1, 1, 28, 28)
+        eval_env.eval_service.submit(_eval_request(single), lambda *a: replies.append(a))
+        eval_env.eval_service.step(1)
+        assert replies[-1][0] == "ok"
+        names = [
+            "input", "output", "probs", "classification", "conv1.act", "conv2.act",
+            "dropout1.act", "dropout2.act", "fc1.act", "fc2.act",
+        ]
+        kept = {name: _publish._TENSORS[f"eval.single.{name}"].clone() for name in names}
+        assert not any(name.startswith("eval.single.") for name in replies[-1][1]["sources"])
+
+        batch = torch.cat((single, torch.full_like(single, 1.75)))
+        eval_env.eval_service.submit(_eval_request(batch), lambda *a: replies.append(a))
+        eval_env.eval_service.step(2)
+        assert replies[-1][0] == "ok"
+        assert _publish._TENSORS["eval.classification"].shape == (2, 795)
+        for name, expected in kept.items():
+            assert torch.equal(_publish._TENSORS[f"eval.single.{name}"], expected)
+
+
 # ---------------------------------------------------------------------------
 # 4. Immediate snapshot delivery while paused + MNIST Net + latency
 # ---------------------------------------------------------------------------

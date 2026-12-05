@@ -43,9 +43,9 @@ _interventions = _p._interventions
 # ---------------------------------------------------------------------------
 # 3.1: controls (capability "controls") and linked selection ("selection")
 # ---------------------------------------------------------------------------
-RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING = (
-    "none", "running", "pausing", "paused", "stepping")
-RUN_STATES = (RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING)
+RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING, RUN_FINISHED = (
+    "none", "running", "pausing", "paused", "stepping", "finished")
+RUN_STATES = (RUN_NONE, RUN_RUNNING, RUN_PAUSING, RUN_PAUSED, RUN_STEPPING, RUN_FINISHED)
 OP_PAUSE, OP_RESUME, OP_STEP, OP_SET, OP_RUN = "pause", "resume", "step", "set", "run"
 OP_INTERVENE = "intervene"                 # 3.2 draft, capability "interventions"
 OP_INTERPRET = "interpret"

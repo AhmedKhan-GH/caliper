@@ -369,11 +369,13 @@ ChainContext Session::Impl::chain_context() const {
 void Session::Impl::reset_instruments() {
     blueprint::Blueprint now;
     std::uint64_t doc_id = 0;
+    std::string instrument_id;
     {
         std::lock_guard<std::mutex> doc_lock(doc_mutex);
         if (doc) {
             now = doc->blueprint;
             doc_id = doc->id;
+            instrument_id = doc->instrument_id.value_or("");
         }
     }
     std::lock_guard<std::mutex> lock(instrument_mutex);
@@ -382,7 +384,7 @@ void Session::Impl::reset_instruments() {
     instrumented_doc_id = doc_id;
     values.reset(now, doc_id);
     deps.rebuild(now);
-    history.configure(now);
+    history.configure(now, instrument_id);
 }
 
 // The intervention commands (design/gpu-programs.md).

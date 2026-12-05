@@ -103,6 +103,7 @@ const cb::RunAction* find_action(const cb::RunState& st, const std::string& name
 std::string why_disabled(const BlueprintLiveHost& host, const cb::RunState& st) {
     if (!host.run || !st.attached) return "No script is attached.";
     if (!st.control) return st.why_not.empty() ? "The stream takes no control." : st.why_not;
+    if (st.state == "finished") return "The run finished. Start a new run or fork this run.";
     return "";
 }
 
@@ -355,10 +356,13 @@ bool draw_button_component(const blueprint::Control& c, const blueprint::Control
     if (t.kind == blueprint::ControlTarget::Kind::action) {
         bind_kind = "action";
         bind_name = t.name;
+        if (why == "The run finished. Start a new run or fork this run." &&
+            (t.name == "caliper.checkpoint" || t.name == "caliper.stop")) why.clear();
         if (why.empty() && !find_action(st, t.name)) why = "The script " + st.script + " has no action " + t.name + ".";
     } else if (t.kind == blueprint::ControlTarget::Kind::run_pause) {
         bind_kind = "run_pause";
         bind_name = pause ? "pause" : "resume";
+        if (why.empty() && st.state == "finished") why = "The run finished. Start a new run or fork this run.";
         if (why.empty() && (st.state == "none" || !st.step))
             why = "The script has not made its first step; a run pauses only at a step.";
     } else {

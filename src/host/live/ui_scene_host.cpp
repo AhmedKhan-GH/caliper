@@ -4067,9 +4067,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
             impl_->try_immediate_staged_pick(vp, *view, canvas_inp, p0, p1);
 
         if (dl) {
-            if (const std::uint64_t tex = view->imgui_texture()) {
-                dl->AddImage(static_cast<ImTextureID>(tex), p0, p1);
-            } else {
+            if (!draw_scene_image(*view, *dl, p0, p1)) {
                 const ImU32 bg = impl_->active.look.deep ? impl_->active.look.deep : sternbild::col::deep;
                 dl->AddRectFilled(p0, p1, bg);
             }

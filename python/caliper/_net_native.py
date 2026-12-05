@@ -405,7 +405,7 @@ class NativeServer(NetServer):
                 link.caps = frozenset(c for c in (_wire.CAP_CONTROLS, _wire.CAP_SELECTION,
                                                   _wire.CAP_SCENES, _wire.CAP_PROGRAMS,
                                                   _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS, _wire.CAP_RESOURCES,
-                                                  _wire.CAP_SCENE_PIECES)
+                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS)
                                       if info.get(c))
                 link.may_control = bool(info.get("control"))
             p.by_conn[conn] = link

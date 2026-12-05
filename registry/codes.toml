@@ -390,6 +390,7 @@ copies = [
 "caliper.controls" = "Python logger and thread name for run controls in python/caliper/_controls.py."
 "caliper.details" = "Python worker thread name for selection detail callbacks in python/caliper/_controls_selection.py."
 "caliper.events" = "Python worker thread name for live event callbacks in python/caliper/_net.py."
+"caliper.finish" = "Python API attribute checked by Examples feature probes in cli_setup.cpp and main.cpp."
 "caliper.inference" = "Hosted inference checkpoint format identifier in python/caliper/interp/_hosted_resources.py."
 "caliper.net" = "Python logger and pump thread name for the Caliper Net wire protocol in python/caliper/_net.py."
 "caliper.programs" = "Python worker thread name for GPU program execution in python/caliper/_net_programs.py."

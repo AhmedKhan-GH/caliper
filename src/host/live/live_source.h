@@ -108,7 +108,7 @@ struct ControlAction {
     bool running = false, queued = false;
 };
 struct Controls {
-    std::string run_state = "none";           // none, running, pausing, paused, stepping
+    std::string run_state = "none";           // none, running, pausing, paused, stepping, finished
     bool has_step = false;
     uint64_t step = 0, steps_left = 0;
     std::vector<ControlParam> params;

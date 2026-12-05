@@ -195,7 +195,7 @@ TEST_CASE("cli setup: feature catalog lists torch, examples, interp and notebook
 
     CHECK(features[1].id == "examples");
     CHECK(features[1].title == "Examples");
-    CHECK(features[1].probe_modules == std::vector<std::string>{"torch", "torchvision"});
+    CHECK(features[1].probe_modules == std::vector<std::string>{"torch", "torchvision", "caliper.finish"});
     CHECK(features[1].pip_requirements == std::vector<std::string>{"torch>=2.15.0", "torchvision"});
     CHECK(features[1].uninstall_packages == std::vector<std::string>{"torch", "torchvision"});
 
@@ -229,6 +229,7 @@ TEST_CASE("cli setup: build_feature_install_argv handles bundled wheels and raw 
     const auto with_wheel = build_feature_install_argv(state, {"torch", "interp"});
     CHECK(with_wheel ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--reinstall-package", "caliper",
                                    "/runtime/wheels/caliper-0.1.0-py3-none-any.whl[torch,interp]"});
 
     const auto dedup_wheel = build_feature_install_argv(state, {"torch", "torch", "interp"});
@@ -604,6 +605,8 @@ TEST_CASE("cli setup: run_setup installs notebook via mock uv with UV_PYTHON_INS
               "ARG=install",
               "ARG=--python",
               "ARG=" + py.string(),
+              "ARG=--reinstall-package",
+              "ARG=caliper",
               "ARG=" + wheel.string() + "[notebook]",
           });
 

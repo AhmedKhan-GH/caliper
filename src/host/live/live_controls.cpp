@@ -208,7 +208,7 @@ void draw_param(RunControls& rc, const ControlsLook& look, const ControlParam& p
 void draw_action(RunControls& rc, const ControlsLook& look, const ControlAction& a, float result_w) {
     ImGui::PushID(a.name.c_str());
     const bool busy = rc.action_busy(a);
-    std::string why = rc.why_not(CALIPER_NET_OP_RUN);
+    std::string why = rc.why_not(CALIPER_NET_OP_RUN, a.name.c_str());
     if (why.empty() && busy) why = a.running ? "it runs now" : "it waits for the script's next checkpoint";
     if (look_button(look, a.name.c_str(), why.empty(), why.c_str())) rc.run(a.name);
     remember("action:" + a.name);
@@ -240,13 +240,13 @@ typename Map::iterator find_evictable_interpretation(Map& interpretations) {
 
 // The run object's `step` is the step at which the state last changed (wire
 // protocol 3.1), not the script's current step: a running loop sends no
-// CONTROLS from one step to the next. Only a paused run stands at that step,
-// so only "paused" names it, as the browser's header does.
+// CONTROLS from one step to the next. Paused and finished runs stand at the reported step.
 std::string run_state_text(const Controls& c) {
     const std::string& st = c.run_state;
     if (st == CALIPER_NET_RUN_NONE) return "no checkpoint yet";
     if (st == CALIPER_NET_RUN_STEPPING) return "stepping, " + std::to_string(c.steps_left) + " left";
-    if (st == CALIPER_NET_RUN_PAUSED && c.has_step) return "paused at step " + std::to_string(c.step);
+    if ((st == CALIPER_NET_RUN_PAUSED || st == CALIPER_NET_RUN_FINISHED) && c.has_step)
+        return st + " at step " + std::to_string(c.step);
     return st;
 }
 
@@ -483,13 +483,18 @@ void RunControls::on_controls(const Controls& before) {
     }
 }
 
-std::string RunControls::why_not(const char* op) const {
+std::string RunControls::why_not(const char* op, const char* action) const {
     if (!access_.allowed) return access_.why;
     if (!have_) return "the script has sent no controls";
     const bool needs_checkpoint = std::strcmp(op, CALIPER_NET_OP_PAUSE) == 0 ||
                                   std::strcmp(op, CALIPER_NET_OP_STEP) == 0 ||
                                   std::strcmp(op, CALIPER_NET_OP_RESUME) == 0 ||
                                   std::strcmp(op, CALIPER_NET_OP_RUN) == 0;
+    const bool held_action = std::strcmp(op, CALIPER_NET_OP_RUN) == 0 &&
+                             (std::strcmp(action, "caliper.checkpoint") == 0 ||
+                              std::strcmp(action, "caliper.stop") == 0);
+    if (controls_.run_state == CALIPER_NET_RUN_FINISHED && !held_action)
+        return "The run finished. Start a new run or fork this run.";
     if (needs_checkpoint && controls_.run_state == CALIPER_NET_RUN_NONE)
         return "the script has called no checkpoint yet";
     return "";
@@ -501,7 +506,7 @@ void RunControls::refuse(const std::string& what, const std::string& why) {
 }
 
 uint32_t RunControls::send(const char* op, const std::string& name, const Json& value, uint32_t count) {
-    const std::string why = why_not(op);
+    const std::string why = why_not(op, name.c_str());
     const std::string what = name.empty() ? std::string(op) : std::string(op) + " " + name;
     if (!why.empty()) {
         refuse(what, why);

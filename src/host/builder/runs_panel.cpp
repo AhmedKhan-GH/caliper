@@ -734,11 +734,11 @@ bool RunsPanel::send(const char* name, json args) {
 }
 
 bool RunsPanel::can_fork(const cb::RunEntry& e) {
-    return e.managed && !e.stopping && (e.state == "running" || e.state == "paused");
+    return e.managed && !e.stopping && (e.state == "running" || e.state == "paused" || e.state == "finished");
 }
 
 bool RunsPanel::can_stop(const cb::RunEntry& e) {
-    return e.managed && !e.stopping && (e.state == "starting" || e.state == "running" || e.state == "paused");
+    return e.managed && !e.stopping && (e.state == "starting" || e.state == "running" || e.state == "paused" || e.state == "finished");
 }
 
 std::vector<std::string> RunsPanel::visible_text() const {

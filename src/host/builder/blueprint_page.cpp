@@ -26,6 +26,7 @@
 #include "gfx/shaders/generated/programs_metal.h"
 #endif
 #include "pages/load_frame.h"
+#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "pages/instrument_page.h"      // begin_page_bar, JobsTray
 #include "pages/landing_screen.h"   // draw_host_status_items
@@ -931,7 +932,7 @@ struct BlueprintPage::Impl {
         ImGui::PopStyleVar(3);
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
             const auto gate = caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}});
-            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look());
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look(), false);
             ImGui::End();
             return;
         }
@@ -940,7 +941,9 @@ struct BlueprintPage::Impl {
             // Instruments (design/instruments.md): the session's event ring and
             // the app's run control, which the app sets and takes back while
             // a script is attached, so they are read at each frame.
-            if (cb::Session* ses = app ? app->session() : nullptr) {
+            cb::Session* ses = app ? app->session() : nullptr;
+            LoadingRun loading_run(ses ? ses->run_control() : nullptr);
+            if (ses) {
                 runtime->set_instruments(&ses->events(), ses->run_control());
                 runtime->set_instrument_state(&ses->values(), &ses->history());
             } else {
@@ -973,7 +976,7 @@ struct BlueprintPage::Impl {
                 ViewLoading::observe(caliper::source_gate({{"Workspace", "", caliper::SourceState::pending, {}}}));
             if (caliper_load::file) load_frame().gate(loading.gate() != nullptr, loading.has_status(), ImGui::GetFrameCount());
             if (recovering && !loading.gate()) restore_loading = false;
-            if (cb::Session* ses = app ? app->session() : nullptr) {
+            if (ses) {
                 // Continuous UI piece writes (state.set, picks.select, cursor.*) apply directly
                 // during runtime->draw(); flush_ui_state_writes() is an idempotent fallback and
                 // never submits state.set through CommandQueue.

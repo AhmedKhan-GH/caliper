@@ -96,7 +96,7 @@ bool run_obj(const Json& r) {
     const Json* left = r.find("steps_left");
     return state &&
            one_of(*state, {CALIPER_NET_RUN_NONE, CALIPER_NET_RUN_RUNNING, CALIPER_NET_RUN_PAUSING,
-                           CALIPER_NET_RUN_PAUSED, CALIPER_NET_RUN_STEPPING}) &&
+                           CALIPER_NET_RUN_PAUSED, CALIPER_NET_RUN_STEPPING, CALIPER_NET_RUN_FINISHED}) &&
            (!present(step) || is_uint(*step)) && (!present(left) || is_uint(*left));
 }
 

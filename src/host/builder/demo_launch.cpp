@@ -1,11 +1,14 @@
 #include "demo_launch.h"
+#include "../instrument_loader.h"
+#include "../../builder/workspace_files.h"
+#include "../sha256.h"
 
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/piece_commands.h>
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
 
 namespace caliper_host {
 namespace cb = caliper_builder;
@@ -13,11 +16,6 @@ namespace fs = std::filesystem;
 using nlohmann::json;
 
 namespace {
-std::string read(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
-}
-
 void replace_all(std::string& text, const std::string& from, const std::string& to) {
     std::size_t at = 0;
     while ((at = text.find(from, at)) != std::string::npos) {
@@ -42,42 +40,76 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
         }
         const auto& library = cb::PieceLibrary::builtin();
         std::set<std::string> captured;
-        for (const auto& run : demo.runs) {
-            for (const auto& instrument : run.instruments) {
-                const fs::path folder = fs::path(workspace) / "instruments" / instrument;
-                for (const auto& file : fs::directory_iterator(folder)) {
-                    if (file.path().filename().string().find(".blueprint.toml") == std::string::npos) continue;
-                    std::string text = read(file.path());
-                    for (const auto& [from, to] : ids) replace_all(text, "run:" + from + "/", "run:" + to + "/");
-                    auto parsed = cb::blueprint::parse_toml(text);
-                    if (!parsed.ok()) {
-                        *error = "The demo instrument does not parse: " + instrument;
-                        return false;
-                    }
-                    for (auto& program : parsed.blueprint.programs) {
-                        if (!program.piece) continue;
+        std::vector<std::string> instruments = demo.part_ids;
+        for (const auto& run : demo.runs)
+            for (const auto& id : run.instruments)
+                if (std::find(instruments.begin(), instruments.end(), id) == instruments.end())
+                    instruments.push_back(id);
+        for (const auto& instrument : instruments) {
+            const fs::path folder = fs::path(workspace) / "instruments" / instrument;
+            for (const auto& file : fs::directory_iterator(folder)) {
+                const auto manifest_path = file.path().lexically_relative(workspace);
+                if (manifest_path.stem().extension() != ".caliper" || manifest_path.extension() != ".toml") continue;
+                std::string manifest_text;
+                if (auto ec = caliper_workspace::read_regular(workspace, manifest_path, kMaxBlueprintManifestBytes, manifest_text)) {
+                    *error = "Cannot read the manifest of " + instrument + ": " + ec.message();
+                    return false;
+                }
+                const auto manifest = parse_manifest_text(manifest_text);
+                if (!manifest.ok) { *error = manifest.error; return false; }
+                if (manifest.manifest.kind != InstrumentKind::Blueprint) continue;
+                const auto relative = manifest_path.parent_path() / manifest.manifest.blueprint;
+                std::string original;
+                if (auto ec = caliper_workspace::read_regular(workspace, relative, kMaxBlueprintFileBytes, original)) {
+                    *error = "Cannot read demo instrument " + instrument + ": " + ec.message();
+                    return false;
+                }
+                std::string text = original;
+                for (const auto& [from, to] : ids)
+                    if (from != to) replace_all(text, "run:" + from + "/", "run:" + to + "/");
+                auto parsed = cb::blueprint::parse_toml(text);
+                if (!parsed.ok()) {
+                    *error = "The demo instrument does not parse: " + instrument;
+                    return false;
+                }
+                bool changed = text != original;
+                for (auto& program : parsed.blueprint.programs) {
+                    std::string hash;
+                    if (program.piece) {
                         auto piece = cb::find_piece(library, workspace, parsed.blueprint, program.piece->from,
                                                     program.piece->name, program.piece->version);
                         if (piece.error) { *error = piece.error.message; return false; }
-                        const auto checked = cb::check_piece_json(cb::blueprint::to_json(piece.piece), false, nullptr);
-                        if (!checked.value("ok", false)) {
-                            *error = "The demo piece failed validation: " + program.piece->name + ". " + checked.dump();
-                            return false;
-                        }
-                        // The installed copy owns the checked hash. The source
-                        // repository stays unchanged, as in piece registration.
-                        program.piece->hash = piece.piece.hash;
-                        if (piece.piece.derive && captured.insert(program.id).second) {
-                            capture->programs.push_back(program);
-                            if (program.panel) {
-                                const auto* panel = parsed.blueprint.find_panel(*program.panel);
-                                if (panel && !capture->find_panel(panel->id)) capture->panels.push_back(*panel);
+                        if (!demo.runs.empty()) {
+                            const auto checked = cb::check_piece_json(cb::blueprint::to_json(piece.piece), false, nullptr);
+                            if (!checked.value("ok", false)) {
+                                *error = "The demo piece failed validation: " + program.piece->name + ". " + checked.dump();
+                                return false;
                             }
+                            changed |= program.piece->hash != piece.piece.hash;
+                            program.piece->hash = piece.piece.hash;
                         }
+                        if (!piece.piece.derive && !piece.piece.draw) continue;
+                        hash = piece.piece.hash.substr(piece.piece.hash.find(':') + 1);
+                        if (program.piece->from == cb::blueprint::PieceFrom::inline_piece &&
+                            std::none_of(capture->pieces.begin(), capture->pieces.end(), [&](const auto& existing) {
+                                return existing.name == piece.piece.name && existing.version == piece.piece.version;
+                            }))
+                            capture->pieces.push_back(piece.piece);
+                    } else {
+                        hash = sha256_hex(program.wgsl.data(), program.wgsl.size());
                     }
-                    std::ofstream out(file.path(), std::ios::binary | std::ios::trunc);
-                    out << cb::blueprint::to_toml(parsed.blueprint);
-                    if (!out) { *error = "Cannot save demo instrument " + instrument + "."; return false; }
+                    if (!cb::programs::check_provenance(parsed.blueprint.provenance,
+                            cb::blueprint::program_target(program), hash).ok() || !captured.insert(program.id).second)
+                        continue;
+                    capture->programs.push_back(program);
+                    const auto* panel = parsed.blueprint.find_panel(program.panel.value_or(program.output.panel));
+                    if (panel && !capture->find_panel(panel->id)) capture->panels.push_back(*panel);
+                }
+                if (changed) {
+                    if (auto ec = caliper_workspace::write_regular(workspace, relative, cb::blueprint::to_toml(parsed.blueprint))) {
+                        *error = "Cannot save demo instrument " + instrument + ": " + ec.message();
+                        return false;
+                    }
                 }
             }
         }
@@ -136,7 +168,7 @@ std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,
         if (spec.fork_id.empty() || attempted.count(spec.fork_id)) continue;
         for (const auto& parent : runs) {
             if (parent.id != spec.id || !parent.step || *parent.step < spec.fork_step ||
-                (parent.state != "running" && parent.state != "paused")) continue;
+                (parent.state != "running" && parent.state != "paused" && parent.state != "finished")) continue;
             const auto id = parent.params.find("fork_id");
             const auto step = parent.params.find("fork_step");
             if (id == parent.params.end() || !id->is_string() || *id != spec.fork_id ||

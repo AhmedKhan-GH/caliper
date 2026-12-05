@@ -127,14 +127,14 @@ The run bar is under the page bar and above the views.
 
 | Part | Shows and does |
 |---|---|
-| Run state | `running`, `pausing`, `paused at step N`, `stepping, N left` or `no checkpoint yet` |
+| Run state | `running`, `pausing`, `paused at step N`, `stepping, N left`, `finished at step N` or `no checkpoint yet` |
 | Pause, Resume | Pause holds the training loop at its next checkpoint, and Resume releases it |
 | Step | Runs one step and pauses again |
 | Parameters | One control for each registered parameter, by its type |
 | Actions | One button for each registered action, then `queued` or `running`, and the result for 15 s after it ends, or `FAILED:` and the reason |
 | Right edge | The last refused request and its reason for 10 s, or the reason why the controls are off |
 
-Only a paused run names a step, the one at which the loop waits. The script sends its run state when the state changes, not at each step, and thus the bar does not know the current step of a running loop. A parameter with a number or an integer with a range is a slider, on a log scale if the script asks for one, with a field beside it that shows and takes the exact value. A parameter without a range is a field, a boolean is a box and a choice is a menu.
+Paused and finished runs name their current step. The script sends its run state when the state changes, not at each step, and thus the bar does not know the current step of a running loop. A parameter with a number or an integer with a range is a slider, on a log scale if the script asks for one, with a field beside it that shows and takes the exact value. A parameter without a range is a field, a boolean is a box and a choice is a menu.
 
 A value that you set shows at once with the mark `pending`. The script reads a new value at its next checkpoint. The mark stays until a CONTROLS message that the script sent after its reply carries the value. A value out of range comes back clamped. A refused value returns to the value of the script, with the reason at the right edge. While you drag a slider, at most 30 values each second go to the script, and the value where the drag stops always goes last.
 

@@ -217,7 +217,7 @@ The major version is 3. The default wire minor version is 1 (`CALIPER_NET_PROTOC
 - A receiver that sees another major version closes with code 4001 and sends nothing else. The close reason may say which major version it speaks.
 - Within major 3, a receiver ignores message types, metadata keys, capabilities, frame flags and sections it does not know. A minor version only adds such things and never changes the meaning of existing ones.
 - A sender uses an addition only when the peer knows it. The peer announces support with its capabilities in HELLO or WELCOME. A flag that changes how a frame decodes goes out only after a capability announced it.
-- Capabilities are strings in HELLO, WELCOME and the session list. Version 3.0 defines `events` and reserves `arrow_ipc`. Version 3.1 defines `controls` and `selection`. Version 3.2 adds `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, and `interpretation`.
+- Capabilities are strings in HELLO, WELCOME and the session list. Version 3.0 defines `events` and reserves `arrow_ipc`. Version 3.1 defines `controls` and `selection`. Version 3.2 adds `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, and `finished_runs`.
 - A viewer and a hub announce what they understand. A producer and a hub announce what they implement.
 
 Version 3.1 adds two groups of features:
@@ -225,10 +225,11 @@ Version 3.1 adds two groups of features:
 - [Controls](run-control-messages.md#controls), under the capability `controls`: the messages CONTROLS, CONTROL and CONTROL_REPLY, and the key `control` of WELCOME.
 - [Linked selection](linked-selection-messages.md#linked-selection), under the capability `selection`: the message SELECTION, the key `items` of a source dim and of a series view in VIEWS, and the keys `space` and `items` in the detail of a select event.
 
-Version 3.2 extends controls with two capabilities over `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` frames ([Caliper Net 3.2](wire-protocol-3-2.md#text-parameters-and-interpretation)):
+Version 3.2 extends controls with three capabilities over `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` frames ([Caliper Net 3.2](wire-protocol-3-2.md#control-extensions)):
 
 - `text_params`: Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`) for valid UTF-8 strings up to `CALIPER_NET_PARAM_TEXT_MAX` (4,096 bytes) without NUL characters.
 - `interpretation`: Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`) with structured metadata `interpretation = {version: 1, method, params}` and `CONTROL_REPLY` `result` objects capped at `CALIPER_NET_INTERPRET_MAX_BYTES` (262,144 bytes). A producer returns `queued` at once and sends one deferred `ok` or `error` reply with the same `request_id`.
+- `finished_runs`: Adds run state `finished` to CONTROLS. A sender uses `paused` instead when its peer or hub path does not announce this capability.
 
 ## Wire Colormaps
 

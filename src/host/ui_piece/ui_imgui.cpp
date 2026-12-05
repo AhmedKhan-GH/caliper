@@ -1,9 +1,11 @@
 #include "../pages/load_frame.h"
 #include "ui_piece/ui_clock.h"
+#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
+#include "ui/frame_textures.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/ui_recovery.h"
@@ -1429,7 +1431,8 @@ UiLookColors sternbild_ui_look() {
 }
 
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
-                           const caliper::SourceGate& gate, const UiLookColors& look) {
+                           const caliper::SourceGate& gate, const UiLookColors& look,
+                           bool include_run_state) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (!dl) return;
     caliper_host::ViewLoading::observe(gate);
@@ -1443,11 +1446,19 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const ImU32 secondary = look.secondary ? look.secondary : sternbild::col::secondary;
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(rect_min, rect_max, ground);
-    const char* title = caliper::source_gate_title(gate);
+    const std::string_view state = include_run_state ? caliper_host::LoadingRun::state() : "";
+    const bool paused = state == "paused", finished = state == "finished";
+    const bool held = !gate.unavailable && (paused || finished);
+    const char* state_title = paused ? "Run Paused" : "Run Finished";
+    const char* title = held ? state_title : caliper::source_gate_title(gate);
     dl->AddText(font, size, ImVec2(x, y), text, title);
-    const std::string detail = gate.complete() && gate.total == 0 ? "Waiting for the first frame."
-                                                                  : caliper::source_gate_detail(gate);
-    if (!gate.unavailable) {
+    if (gate.unavailable && (paused || finished))
+        dl->AddText(font, look.small_size, ImVec2(x, y + 30), secondary, state_title);
+    const std::string detail = paused && held ? "Resume the run for more steps." :
+                               finished && held ? "Scrub the retained steps, start a new run, or fork this run." :
+                               gate.complete() && gate.total == 0 ? "Waiting for the first frame." :
+                               caliper::source_gate_detail(gate);
+    if (!held && !gate.unavailable) {
         const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
         dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),
                           look.rule ? look.rule : sternbild::col::rule);
@@ -1973,6 +1984,7 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
 struct CachedDrawList {
     bool valid = false;
     std::vector<ImDrawCmd> cmds;
+    FrameTextures textures;
     std::vector<ImDrawIdx> indices;
     std::vector<ImDrawVert> vertices;
     unsigned int vtx_current_idx = 0;
@@ -1981,6 +1993,7 @@ struct CachedDrawList {
     void clear() {
         valid = false;
         cmds.clear();
+        textures.clear();
         indices.clear();
         vertices.clear();
         vtx_current_idx = 0;
@@ -2031,6 +2044,11 @@ void capture_cached_draw_list(
             }
             if (cmd.ElemCount == 0 && cmd.UserCallback == nullptr)
                 continue;
+            if (!cmd.TexRef._TexData && cmd.TexRef._TexID != ImTextureID_Invalid) {
+                const auto& frame = frame_textures();
+                const auto it = frame.find(cmd.TexRef._TexID);
+                if (it != frame.end()) out.textures.insert(*it);
+            }
             ImDrawCmd rel = cmd;
             rel.VtxOffset += vtx_base;
             rel.IdxOffset += idx_base;
@@ -2093,6 +2111,9 @@ bool replay_cached_draw_list(
     if (dl->VtxBuffer.Size != 0 || dl->IdxBuffer.Size != 0 || dl->CmdBuffer.Size <= 0)
         return false;
 
+    // The panel can replace its cache before this frame reaches the renderer.
+    if (!cached.textures.empty())
+        frame_textures().insert(cached.textures.begin(), cached.textures.end());
     const ImDrawCmd tail_template = dl->CmdBuffer.back();
     const int n_vtx = static_cast<int>(cached.vertices.size());
     const int n_idx = static_cast<int>(cached.indices.size());

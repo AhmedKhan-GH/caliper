@@ -175,7 +175,6 @@ PROGRAM_STATE uses them. An error in a listener is warned once and never stops t
 SHARE = 0.04            # the runtime's share of the step time (design/producer-runtime.md, Budget)
 VIEWS_SHARE = 0.02      # the share while views are attached: the sender's and the viewer's own work
                         # on the snapshots costs the run about as much again as the measured passes
-WARMUP_STEPS = 8        # steps after an install before the program's first pass
 N_MIN = 3               # a cycle keeps two steps without a pass, which the measurement needs
 BASE_SAMPLES = 9        # stretches without a pass in the median of the base step time b
 COST_SAMPLES = 8        # cycles in the trimmed mean of the overhead D

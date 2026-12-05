@@ -281,7 +281,7 @@ def test_the_cadence_converges_on_a_gpu_bound_run(sim):
     st = P.stats()
     # The fake clock makes the run deterministic, thus the test pins the exact b that it gives:
     # below the GPU's 0.42 ms, because the late middle mark also makes b smaller.
-    assert st["step_ms"] == 0.4128399999973098
+    assert st["step_ms"] == 0.4163124999964213
     assert 0.40 <= st["cost_ms"] <= 0.40 + 0.60
     low, high = _bounds(0.40, 0.60, 0.42)            # 24 and 75
     assert low <= st["every"] <= high
@@ -343,7 +343,7 @@ def test_a_step_without_a_pass_never_waits(sim):
             assert s.sleeps == before, k              # no wait on a step without a pass
         else:
             passes.append(k)
-    assert len(passes) == 8                          # the fake clock: N = 52, passes at 205, 257, ... 569
+    assert len(passes) == 9                          # the simulated run passes at 214, 261, ... 590
     assert all(b - a >= P.N_MIN for a, b in zip(passes, passes[1:]))
 
 
@@ -523,9 +523,8 @@ def test_control_work_in_step_does_not_inflate_pass_cost(sim):
     s.train(2000, first=1001)
     item = P.status()[0]
     assert item["state"] == "running" and item["warning"] is None
-    # Exact on the fake clock: below the GPU's 0.42 ms, because the late middle mark also makes b
-    # smaller.
-    assert item["step_ms"] == 0.4128000000043741
+    # Exact on the fake clock: after control work, the cadence measures the GPU's 0.42 ms step.
+    assert item["step_ms"] == 0.4200000000052291
     # The injected 5.0 s (5,000 ms) pause in s.t above does not enter pass cost, so last_cost_ms
     # stays well below 5.0 ms (pass_s is 0.1 ms).
     assert item["last_cost_ms"] < 5.0
@@ -541,7 +540,7 @@ def test_timeout_hang_guard_still_stops_builtin_library_pieces(sim, monkeypatch)
         raise RuntimeError("program.timeout", "The pass timed out on the GPU.", 0, 0)
 
     monkeypatch.setattr(P._STATE["rt"], "run", hang)
-    s.train(P.WARMUP_STEPS + 5)
+    s.train(5)
     item = P.status()[0]
     assert item["state"] == "stopped" and item["error"]["code"] == "program.timeout"
     assert item["warning"] is None and not P.ACTIVE
@@ -631,13 +630,12 @@ def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(r
     assert P.loaded() and P.ACTIVE
     assert item["memory_bytes"] == 4 * 12 + 4 * 4 + 4 + 4 * 8 * 4
     assert item["memory_limit_bytes"] == 64 << 20 and item["sha256"] == "abc"
-    _train(net, opt, P.WARMUP_STEPS)                 # T is measured; no pass yet
     assert P.status()[0]["runs"] == 0 and not calls
     w = net.fc.weight.detach().clone()               # the weight the pass reads: before the update
-    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    _train(net, opt, 1)
     st = P.status()[0]
-    assert st["state"] == "running" and st["runs"] == 1 and st["last_step"] == P.WARMUP_STEPS
-    assert st["every"] >= 1 and st["step_ms"] > 0      # D needs the step after a pass
+    assert st["state"] == "running" and st["runs"] == 1 and st["last_step"] == 0
+    assert st["every"] >= 1 and st["step_ms"] is None
     assert st["last_pass_ms"] is not None and st["last_pass_ms"] >= 0
     kind, path, pos, kw = calls[-1]
     assert kind == "points" and path == "programs/norms"
@@ -646,11 +644,11 @@ def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(r
     rows = pos[:, 0].long()
     assert sorted(rows.tolist()) == [0, 1, 2, 3]
     torch.testing.assert_close(pos[:, 1], w.norm(dim=1).cpu()[rows], rtol=1e-5, atol=1e-6)
-    assert torch.all(pos[:, 2] == P.WARMUP_STEPS)
+    assert torch.all(pos[:, 2] == 0)
     torch.testing.assert_close(kw["values"].cpu(), pos[:, 1])
     assert [s["state"] for s in seen] == ["compiled", "running"]
     # The optimizer changed the weight in place: the same import reads the new values.
-    _train(net, opt, 4, first=P.WARMUP_STEPS + 1)
+    _train(net, opt, 4, first=1)
     st = P.status()[0]
     assert st["runs"] == 5 and st["every"] == 1
     stats = P.stats()
@@ -696,7 +694,7 @@ def test_an_input_declared_read_write_is_refused_and_never_runs(run):
     decl, src = _geometry(4, writes=True)
     item = P.install("bad", decl, src, scene="s")
     assert item["state"] == "refused" and item["error"]["code"] == "program.writes_input"
-    _train(net, opt, P.WARMUP_STEPS + 3)
+    _train(net, opt, 3)
     assert P.status()[0]["runs"] == 0 and not calls and not P.ACTIVE
 
 
@@ -706,9 +704,8 @@ def test_a_pixels_program_reaches_the_live_view(run):
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
             "output": {"kind": "pixels", "width": 8, "height": 4, "format": "rgba8unorm"}}
     assert P.install("img", decl, PIXELS)["state"] == "compiled"
-    _train(net, opt, P.WARMUP_STEPS)
     w = net.fc.weight.detach().cpu().flatten()       # the weight the pass reads: before the update
-    _train(net, opt, 1, first=P.WARMUP_STEPS)
+    _train(net, opt, 1)
     name, img = shown[-1]
     assert name == "program.img" and img.shape == (4, 8, 4) and img.dtype == torch.uint8
     v = w.abs().clamp(0, 1).view(4, 8)
@@ -724,12 +721,17 @@ def test_the_declared_every_is_a_floor(run):
     decl, src = _geometry(4, every=5)
     P.install("slow", decl, src, scene="s")
     steps = []
-    for i in range(P.WARMUP_STEPS + 30):
-        before = P.status()[0]["runs"]
+    for i in range(30):
+        if i == 1:
+            # Install between two passes of the first program.
+            P.install("late", decl, src, scene="s")
         _train(net, opt, 1, first=i)
-        if P.status()[0]["runs"] > before:
+        items = {item["id"]: item for item in P.status()}
+        if items["slow"]["last_step"] == i:
             steps.append(i)
-    assert len(steps) >= 3
+        if i == 1:
+            assert items["late"]["last_step"] == i and items["late"]["runs"] == 1
+    assert steps[0] == 0 and len(steps) >= 3
     assert all(b - a >= 5 for a, b in zip(steps, steps[1:]))
     assert P.status()[0]["every_min"] == 5 and P.status()[0]["every"] >= 5
 
@@ -744,7 +746,7 @@ def test_a_program_over_its_time_limit_stops_and_training_continues(run):
     assert loop in src
     src = src.replace(loop, "c < 200000u; c++) { let v = w[row * 8u + c % 8u];")   # every pass is over it
     P.install("slow", decl, src, scene="s")
-    for i in range(P.WARMUP_STEPS + 10):
+    for i in range(10):
         _train(net, opt, 1, first=i)
         if P.status()[0]["state"] == "stopped":
             break
@@ -762,7 +764,7 @@ def test_a_gradient_input_waits_for_the_first_backward_pass(run):
     decl, src = _geometry(4, source="live:fc.weight.grad")
     item = P.install("g", decl, src, scene="s")
     assert item["state"] == "waiting"
-    _train(net, opt, P.WARMUP_STEPS + 1)
+    _train(net, opt, 1)
     st = P.status()[0]
     assert st["state"] == "running" and st["runs"] == 1 and calls
 
@@ -804,7 +806,7 @@ def test_outputs_pass_the_argument_checks_of_the_real_scene_calls(monkeypatch):
         P.install("seg", decl, LINES, scene="progtest")
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            _train(net, opt, P.WARMUP_STEPS + 2)
+            _train(net, opt, 2)
         assert not [w for w in caught if "program" in str(w.message)], [str(w.message) for w in caught]
         assert [s["runs"] for s in P.status()] == [2, 2]
         assert not any(k[0] == "publish" for k in P._WARNED)
@@ -823,10 +825,10 @@ def test_programs_that_share_a_moving_gradient_both_keep_running(run):
     decl, src = _geometry(4, source="live:fc.weight.grad")
     assert P.install("a", decl, src, scene="s")["state"] == "waiting"
     assert P.install("b", decl, src, scene="s")["state"] == "waiting"
-    _train(net, opt, P.WARMUP_STEPS + 4)             # zero_grad sets the gradient to None each step
+    _train(net, opt, 4)             # zero_grad sets the gradient to None each step
     st = P.status()
     assert [s["state"] for s in st] == ["running", "running"], st
-    assert [s["runs"] for s in st] == [4, 4]          # steps 8 to 11
+    assert [s["runs"] for s in st] == [4, 4]          # steps 0 to 3
     assert P.stats()["imports"] == 1                 # the older imports were released
 
 
@@ -849,7 +851,7 @@ def test_activation_hooks_leave_the_model_when_the_last_program_stops(run):
     decl, src = _geometry(4, source="live:fc.act")
     P.install("acts", decl, src, scene="s")
     assert set(P._ACT_HOOKS) == {"fc"} and len(net.fc._forward_hooks) == 1
-    _train(net, opt, P.WARMUP_STEPS + 2)
+    _train(net, opt, 2)
     assert P.status()[0]["state"] == "running"
     P._STATE["rt"] = _TimesOut(P._STATE["rt"])
     _train(net, opt, 1, first=50)
@@ -928,7 +930,7 @@ def test_training_keeps_its_step_rate_after_a_pass_times_out(run):
                        "arrays": ["positions"]},
             "limits": {"time_ms": 50}, "workgroups": [1, 1, 1]}
     assert P.install("spin", decl, SPIN, scene="s")["state"] == "compiled"
-    _train(net, opt, P.WARMUP_STEPS + 1, first=10)   # one pass of 100,000 iterations
+    _train(net, opt, 1, first=10)   # one pass of 100,000 iterations
     st = P.status()[0]
     assert st["state"] == "running" and st["last_pass_ms"]
     target_ms = 10000.0                              # 20 times the timeout of max(100, 10 x 50) ms
@@ -978,7 +980,7 @@ def test_a_gradient_in_new_storage_at_each_step_binds_again_without_a_compile(ru
     net, opt, calls, _ = run
     decl, src = _geometry(4, source="live:fc.weight.grad")
     assert P.install("g", decl, src, scene="s")["state"] == "waiting"
-    _train(net, opt, P.WARMUP_STEPS + 1)             # the first compile, at the first pass
+    _train(net, opt, 1)             # the first compile, at the first pass
     counting = P._STATE["rt"] = _Counting(P._STATE["rt"])
     _train(net, opt, 6, first=20)
     assert counting.programs == 0, "a pass compiled the program again"

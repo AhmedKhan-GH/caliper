@@ -31,6 +31,8 @@ When no control request waits, `caliper.step()` increments its step counter, che
 
 While paused inside `caliper.step()`, the checkpoint continues to apply new parameter changes, interventions, and actions as they arrive. Before the first `caliper.step()` call of a script, parameters take effect immediately, while pause, single-step, and actions wait until the first checkpoint executes.
 
+A finished managed run holds the weights from its last update. Call `caliper.finish()` before explicit cleanup if your script removes its watch. The app can evaluate or fork the model at that step. The call also writes `kept/checkpoint-<step>.pt` after the last update. This final checkpoint records the finished state, and a fork resumes at the next step. The MNIST Draw instrument binds stable `eval.single.*` sources and retains one evaluation per step for up to 64 steps. Batch evaluations from other instruments do not erase its history.
+
 ## Parameters and Actions
 
 `caliper.param()` registers a typed live value: `bool` (`boolean`), `int` (`integer`), `float` (`number`), or `str` with `choices` (`choice`), up to 64 parameters per script. When a viewer sends a new value, the control layer validates its type, clamps numbers to `[min, max]`, and stores the value in `Param._pending`. Multiple viewer updates before the next checkpoint coalesce so the newest value wins. At `caliper.step()`, pending values move atomically into `Param.value`, and every viewer receives an updated `CONTROLS` snapshot.
@@ -39,7 +41,7 @@ While paused inside `caliper.step()`, the checkpoint continues to apply new para
 
 ## Run State Machine
 
-A script's run state transitions through five states tracked by `caliper._controls.Controls`:
+`caliper._controls.Controls` tracks the state of the script.
 
 ```mermaid
 stateDiagram-v2
@@ -51,6 +53,8 @@ stateDiagram-v2
     paused --> stepping : Step N
     stepping --> pausing : N reaches 0
     paused --> [*] : caliper.stop or interrupt
+    running --> finished : last managed update
+    finished --> [*] : stop or app exit
     running --> [*] : caliper.stop or exit
 ```
 
@@ -59,6 +63,7 @@ stateDiagram-v2
 - **`pausing` (`RUN_PAUSING`):** A viewer or `caliper.pause()` requested a halt, and the next checkpoint flushes pending views and enters `paused`.
 - **`paused` (`RUN_PAUSED`):** The training thread waits on a condition variable while it still serves parameters, actions, and interventions.
 - **`stepping` (`RUN_STEPPING`):** A viewer requested `N` single steps, and each checkpoint decrements `steps_left` and returns to `pausing` at zero.
+- **`finished` (`RUN_FINISHED`)** keeps the final managed model available until the person stops the run or closes the app.
 
 A paused script never deadlocks permanently if all controlling viewers disappear. If no connection with control permission stays attached for 10 seconds, `caliper.step()` automatically releases the pause so training resumes. Closing the server or sending `KeyboardInterrupt` also ends the wait immediately.
 

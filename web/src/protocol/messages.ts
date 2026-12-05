@@ -96,7 +96,7 @@ export const LIMITS = {
 /** Capabilities in HELLO and WELCOME. */
 export const CAP = {
   events: 'events', controls: 'controls', selection: 'selection', textParams: 'text_params',
-  interventions: 'interventions', interpretation: 'interpretation',
+  interventions: 'interventions', interpretation: 'interpretation', finishedRuns: 'finished_runs',
 } as const;
 
 /** 3.1 limits of controls and linked selection. */
@@ -292,8 +292,8 @@ export interface EventMsg extends Omit<ViewerEvent, 'type'> {
 
 // --- 3.1: controls -------------------------------------------------------------
 
-export type RunState = 'none' | 'running' | 'pausing' | 'paused' | 'stepping';
-export const RUN_STATES: readonly RunState[] = ['none', 'running', 'pausing', 'paused', 'stepping'];
+export type RunState = 'none' | 'running' | 'pausing' | 'paused' | 'stepping' | 'finished';
+export const RUN_STATES: readonly RunState[] = ['none', 'running', 'pausing', 'paused', 'stepping', 'finished'];
 export const PARAM_TEXT_MAX = 4096;
 export type ParamType = 'number' | 'integer' | 'boolean' | 'choice' | 'text';
 export type ParamValue = number | boolean | string;

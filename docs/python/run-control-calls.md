@@ -23,6 +23,14 @@ Both travel on the stream as messages of the Caliper Net wire protocol version 3
       show_root_heading: false
       show_root_toc_entry: false
 
+[](){#caliper.finish}
+### Final Checkpoint
+
+::: caliper.finish
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+
 [](){#caliper.pause}
 ### `pause`
 
@@ -115,6 +123,6 @@ The app's model runner starts a script as a managed run and sets `CALIPER_RUN_DI
 4. It registers the actions `caliper.checkpoint` and `caliper.stop`.
 5. It writes the link file that `CALIPER_RUN_LINK_FILE` names, with the stream link and no newline. The file comes last, thus the app that attaches finds the parameters and the actions.
 
-The action `caliper.checkpoint` writes `checkpoint-<step>.pt` in the run folder at the next checkpoint and returns its path. The file holds the model state, the optimizer state, the step and the parameter values. The action `caliper.stop` makes the script end with `SystemExit(0)` at its next checkpoint, after it sends what is pending and before the weights change. It also ends a pause.
+The action `caliper.checkpoint` writes `checkpoint-<step>.pt` in the run folder at the next checkpoint and returns its path. The file holds the model state, the optimizer state, the step and the parameter values. A finished run also writes `kept/checkpoint-<step>.pt` after its last update. A fork from this final file resumes at the next step. The action `caliper.stop` makes the script end with `SystemExit(0)` at its next checkpoint, after it sends what is pending and before the weights change. It also ends a pause.
 
 Without an optimizer, each forward pass of the model is the checkpoint, thus an inference loop with `caliper.watch(model)` takes the actions too. Such a script must not also call `caliper.step()`. Outside a managed run, `caliper.watch` does none of this.

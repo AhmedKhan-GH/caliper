@@ -149,7 +149,9 @@ def wait_for_app(timeout: float) -> bool:
         return False
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if getattr(server.transport, "n_attached", 0) > 0:
+        attached = getattr(server.transport, "n_attached", 0) > 0 and any(
+            getattr(link, "attached", False) for link in tuple(server.producer.links))
+        if attached:
             return True
         time.sleep(0.05)
     return False
@@ -232,12 +234,12 @@ def train(
                 loss = F.nll_loss(output, target)
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
+                accuracy = (output.argmax(dim=1) == target).float().mean()
+                caliper.series(accuracy, "accuracy")
                 optimizer.step()
 
                 step += 1
                 # --8<-- [start:views]
-                accuracy = (output.argmax(dim=1) == target).float().mean()
-                caliper.series(accuracy, "accuracy")
                 caliper.show(
                     model.conv1.weight.squeeze(1),
                     "conv1.filters",
@@ -419,17 +421,17 @@ def main(argv: list[str] | None = None) -> int:
             result = train(model, optimizer, scheduler, train_loader, test_loader,
                            probe_x, probe_y, proj, device, **run_kwargs)
         # --8<-- [end:modes]
+        rate = result["steps"] / max(result["elapsed_s"], 1e-9)
+        print(
+            f"done  steps={result['steps']}  elapsed={result['elapsed_s']:.2f}s  "
+            f"rate={rate:.1f} steps/s  train_loss={result['train_loss']:.4f}  "
+            f"test_loss={result['test_loss']:.4f}  test_acc={100.0 * result['test_acc']:.2f}%",
+            flush=True,
+        )
+        caliper.finish()
     finally:
         watch.remove()
         caliper.close()
-
-    rate = result["steps"] / max(result["elapsed_s"], 1e-9)
-    print(
-        f"done  steps={result['steps']}  elapsed={result['elapsed_s']:.2f}s  "
-        f"rate={rate:.1f} steps/s  train_loss={result['train_loss']:.4f}  "
-        f"test_loss={result['test_loss']:.4f}  test_acc={100.0 * result['test_acc']:.2f}%",
-        flush=True,
-    )
     return 0
 
 

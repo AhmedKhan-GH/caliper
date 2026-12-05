@@ -70,7 +70,10 @@ test('Socket Interpretation Handshake and Payloads', (t) => {
   const { client, peer } = connected(t);
   const hello = peer.sent[0];
   assert.equal(hello.type, 'hello');
-  if (hello.type === 'hello') assert.ok(hello.capabilities.includes(CAP.interpretation));
+  if (hello.type === 'hello') {
+    assert.ok(hello.capabilities.includes(CAP.interpretation));
+    assert.ok(hello.capabilities.includes(CAP.finishedRuns));
+  }
   const requests: InterpretationRequest[] = [
     { version: 1, method: 'trace.status', params: {} },
     { version: 1, method: 'trace.run', params: { prompt: 'é\nnext', max_targets: 8 } },

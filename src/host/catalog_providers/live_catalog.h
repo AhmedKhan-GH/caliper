@@ -46,7 +46,8 @@
 // copies, as the live page keeps its last frames.
 //
 // Network snapshots enter StepHistory on receipt through retain_snapshot().
-// The frame thread updates the catalog without appending those steps twice.
+// Series and histograms append on the frame thread because that callback does
+// not receive them. The frame thread does not append snapshot steps twice.
 // Restored runs keep their catalog data after the live attachment ends.
 // Thread-safe (update() from one thread at a time).
 #pragma once
@@ -95,6 +96,9 @@ public:
         // The run's step now, for a snapshot that carries no step stamp;
         // empty or nullopt: such a snapshot is not kept.
         std::function<std::optional<std::int64_t>()> run_step;
+        // Whether the managed run is held at a paused or final checkpoint. Its last series can
+        // arrive before the held control state and need that checkpoint's step.
+        std::function<bool()> run_held;
         // Where a `cursor` event goes when a new step moves a held cursor
         // that fell out of every source (the change "clamped").
         caliper_builder::EventSink* events = nullptr;

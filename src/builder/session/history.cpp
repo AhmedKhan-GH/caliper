@@ -221,7 +221,7 @@ struct StepHistory::Impl {
         std::int64_t depth = 0;               // after the budget
         std::map<std::int64_t, TensorData> values;
         std::uint64_t bytes = 0;
-        std::uint64_t step_bytes = 0;         // of one value, once one arrived
+        std::uint64_t step_bytes = 0;         // largest value in the mixed-shape ring
         std::string note;                     // why the budget shortened it
         std::vector<std::int64_t> shape;
         DType dtype = DType::f32;
@@ -257,6 +257,8 @@ struct StepHistory::Impl {
 
     std::string run;
     blueprint::Blueprint blueprint;
+    std::string instrument_id;
+    std::deque<std::pair<std::string, std::map<std::string, Ring>>> saved_instruments;
     std::deque<std::pair<std::string, std::unique_ptr<Impl>>> inactive;
 
     std::uint64_t bytes() const {
@@ -265,21 +267,35 @@ struct StepHistory::Impl {
         return total;
     }
 
+    std::uint64_t saved_instrument_bytes() const {
+        std::uint64_t total = 0;
+        for (const auto& [_, saved] : saved_instruments)
+            for (const auto& [id, ring] : saved) total += ring.bytes;
+        return total;
+    }
+
     void swap_run(Impl& other) {
         rings.swap(other.rings);
         resources.swap(other.resources);
         pins.swap(other.pins);
         newest.swap(other.newest);
+        saved_instruments.swap(other.saved_instruments);
+        std::swap(instrument_id, other.instrument_id);
         std::swap(resource_bytes, other.resource_bytes);
         std::swap(cursor, other.cursor);
         std::swap(play, other.play);
     }
 
     void fit_inactive() {
-        std::uint64_t total = bytes(), published = resource_bytes;
+        std::uint64_t total = bytes() + saved_instrument_bytes(), published = resource_bytes;
         for (const auto& [_, saved] : inactive) {
             total += saved->bytes();
             published += saved->resource_bytes;
+        }
+        while (!saved_instruments.empty() && total > budget_bytes) {
+            const auto& oldest = saved_instruments.front().second;
+            for (const auto& [id, ring] : oldest) total -= ring.bytes;
+            saved_instruments.pop_front();
         }
         while (!inactive.empty() && (total > budget_bytes || published > kHistoryResourceBytes || inactive.size() > 16)) {
             total -= inactive.front().second->bytes();
@@ -305,7 +321,9 @@ struct StepHistory::Impl {
     void apply_budget() {
         std::vector<std::int64_t> requested;
         std::vector<std::uint64_t> step_bytes;
-        for (const auto& [id, r] : rings) {
+        for (auto& [id, r] : rings) {
+            r.step_bytes = 0;
+            for (const auto& [step, value] : r.values) r.step_bytes = std::max(r.step_bytes, value.nbytes());
             // One source keeps at most its share, so that one raw activation
             // never takes the whole budget from the others.
             std::int64_t want = r.plan.requested;
@@ -485,6 +503,7 @@ struct StepHistory::Impl {
         }
         resource_bytes = 0;
         newest.clear();
+        saved_instruments.clear();
         cursor.step = cursor.first = cursor.latest = 0;
         cursor.live = true;
         cursor.playing = false;
@@ -512,6 +531,12 @@ struct StepHistory::Impl {
             }
         }
         for (auto& [id, n] : newest) n = std::min(n, step);
+        for (auto& [instrument, saved] : saved_instruments)
+            for (auto& [id, ring] : saved)
+                for (auto it = ring.values.upper_bound(step); it != ring.values.end();) {
+                    ring.bytes -= it->second.nbytes();
+                    it = ring.values.erase(it);
+                }
         if (!cursor.live && cursor.step > step) {
             cursor.live = true;
             cursor.playing = false;
@@ -540,6 +565,7 @@ std::uint64_t StepHistory::budget_bytes() const {
 void StepHistory::shrink_for_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->inactive.clear();
+    impl_->saved_instruments.clear();
     const bool held = !impl_->cursor.live;
     const std::int64_t held_step = impl_->cursor.step;
 
@@ -586,9 +612,34 @@ void StepHistory::shrink_for_pressure() {
     impl_->bounds();
 }
 
-void StepHistory::configure(const blueprint::Blueprint& blueprint) {
+void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->blueprint = blueprint;
+    const bool switching = instrument_id != impl_->instrument_id;
+    if (switching) {
+        if (!impl_->instrument_id.empty()) {
+            std::map<std::string, Impl::Ring> saved;
+            for (auto& [id, ring] : impl_->rings)
+                if (!ring.raw_view && ring.bytes > 0 && ring.plan.catalog.rfind("live:eval.", 0) == 0)
+                    saved.emplace(id, std::move(ring));
+            if (!saved.empty()) {
+                const auto old = std::find_if(impl_->saved_instruments.begin(), impl_->saved_instruments.end(),
+                                              [&](const auto& item) { return item.first == impl_->instrument_id; });
+                if (old != impl_->saved_instruments.end()) impl_->saved_instruments.erase(old);
+                impl_->saved_instruments.emplace_back(impl_->instrument_id, std::move(saved));
+            }
+        }
+        impl_->instrument_id = instrument_id;
+    }
+    std::map<std::string, Impl::Ring> restored;
+    if (switching && !instrument_id.empty()) {
+        const auto saved = std::find_if(impl_->saved_instruments.begin(), impl_->saved_instruments.end(),
+                                        [&](const auto& item) { return item.first == instrument_id; });
+        if (saved != impl_->saved_instruments.end()) {
+            restored = std::move(saved->second);
+            impl_->saved_instruments.erase(saved);
+        }
+    }
     std::map<std::string, Impl::Ring> next;
     for (const auto& [id, ring] : impl_->rings)
         if (ring.raw_view) next[id] = ring;
@@ -597,9 +648,13 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
         if (!plan) continue;
         Impl::Ring ring;
         const auto old = impl_->rings.find(source.id);
+        const auto saved = restored.find(source.id);
         if (old != impl_->rings.end() && old->second.plan.catalog == plan->catalog &&
             old->second.plan.prefix == plan->prefix) {
             ring = std::move(old->second);   // the same chain keeps its steps
+        } else if (saved != restored.end() && saved->second.plan.catalog == plan->catalog &&
+                   saved->second.plan.prefix == plan->prefix) {
+            ring = std::move(saved->second);
         } else {
             for (const json& record : plan->prefix) {
                 TensorTransform t;
@@ -607,7 +662,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
                 ring.steps.push_back(t);
             }
             const auto raw = next.find(plan->catalog);
-            if (raw != next.end() && (!raw->second.series || plan->declared)) {
+            const bool evaluation = plan->catalog.rfind("live:eval.", 0) == 0;
+            if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
                 for (const auto& [step, value] : raw->second.values) {
                     TensorData kept = value;
                     if (!ring.steps.empty()) {
@@ -662,6 +718,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint) {
 
 void StepHistory::select_run(const std::string& run) {
     blueprint::Blueprint blueprint;
+    std::string instrument_id;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (run == impl_->run) return;
@@ -677,8 +734,9 @@ void StepHistory::select_run(const std::string& run) {
         impl_->run = run;
         impl_->fit_inactive();
         blueprint = impl_->blueprint;
+        instrument_id = impl_->instrument_id;
     }
-    configure(blueprint);
+    configure(blueprint, instrument_id);
 }
 
 std::string StepHistory::run() const {
@@ -688,7 +746,7 @@ std::string StepHistory::run() const {
 
 std::uint64_t StepHistory::retained_bytes() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    auto total = impl_->bytes();
+    auto total = impl_->bytes() + impl_->saved_instrument_bytes();
     for (const auto& [_, saved] : impl_->inactive) total += saved->bytes();
     return total;
 }
@@ -793,14 +851,9 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
             if (t.error) continue;   // a value this chain cannot reduce is not kept
             kept = std::move(t.tensor);
         }
-        // One ring holds values of one shape: a new shape starts it over.
-        if (!r.values.empty() && (kept.shape() != r.shape || kept.dtype() != r.dtype)) {
-            r.values.clear();
-            r.bytes = 0;
-        }
         r.shape = kept.shape();
         r.dtype = kept.dtype();
-        if (r.step_bytes != kept.nbytes()) {
+        if (kept.nbytes() > r.step_bytes) {
             r.step_bytes = kept.nbytes();
             resized = true;
         }
@@ -915,7 +968,22 @@ std::vector<std::pair<std::int64_t, TensorData>> StepHistory::window(const std::
     const auto it = impl_->rings.find(source);
     if (it == impl_->rings.end() || lo > hi) return out;
     const auto& values = it->second.values;
-    for (auto v = values.lower_bound(lo); v != values.end() && v->first <= hi; ++v) out.emplace_back(v->first, v->second);
+    auto newest = values.upper_bound(hi);
+    if (newest == values.begin()) return out;
+    --newest;
+    if (newest->first < lo) return out;
+    auto first = newest;
+    while (first != values.begin()) {
+        const auto previous = std::prev(first);
+        if (previous->first < lo || previous->second.shape() != newest->second.shape() ||
+            previous->second.dtype() != newest->second.dtype())
+            break;
+        first = previous;
+    }
+    for (auto v = first;; ++v) {
+        out.emplace_back(v->first, v->second);
+        if (v == newest) break;
+    }
     return out;
 }
 
@@ -1025,6 +1093,7 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.blueprint_speed = src.blueprint_speed;
     dst.play = src.play;
     dst.newest = src.newest;
+    dst.instrument_id = src.instrument_id;
     dst.publish_ids();
     return copy;
 }

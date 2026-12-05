@@ -47,6 +47,10 @@ cb::Error fail(std::string code, std::string message, std::string where = {}) {
     return cb::Error(std::move(code), std::move(message), std::move(where));
 }
 
+std::string connected_state(const std::string& state) {
+    return state == "paused" || state == "finished" ? state : "running";
+}
+
 bool finished(const std::string& state) { return state == "exited" || state == "failed"; }
 
 // The base of a default id: the script's file name in a-z, 0-9 and '-'.
@@ -817,7 +821,20 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         spec.args = {"-E", "-P", "-u", "-m", "caliper.interp._entry", "--model=" + r.model,
                      "--dictionary=" + r.dictionary};
     } else {
-        spec.args.push_back(r.script_path);
+        // Keep a watched model alive after a successful script return. Standalone
+        // scripts and older producer packages retain their own exit behavior.
+        spec.args = {"-c", R"py(import os, runpy, sys
+sys.argv = sys.argv[1:]
+sys.path[0] = os.path.dirname(sys.argv[0])
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit as exit:
+    if exit.code not in (None, 0):
+        raise
+finish = getattr(sys.modules.get("caliper"), "finish", None)
+if finish is not None:
+    finish()
+)py", r.script_path};
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
     for (auto& kv : current_environment())
@@ -953,7 +970,7 @@ std::vector<cb::RunEntry> ModelRunner::list() {
             cb::RunEntry e;
             e.id = cb::kUserRunId;
             e.managed = false;
-            e.state = st.state == "paused" ? "paused" : "running";
+            e.state = connected_state(st.state);
             e.script = st.script;
             if (st.step && *st.step >= 0) e.step = static_cast<std::uint64_t>(*st.step);
             e.attached = true;
@@ -1046,7 +1063,7 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
         if (finished(parent->entry.state) || (!request.step && !open))
             return fail(cb::kRunNotReady,
                         "The run " + request.parent + " is " + parent->entry.state +
-                            ", and a fork needs a run that runs or is paused, with its stream connected.",
+                            ". A fork needs a connected parent or a retained checkpoint.",
                         "args.run");
         const fs::path runs = fs::u8path(s.options.workspace) / "runs";
         std::error_code ec;
@@ -1506,8 +1523,8 @@ void ModelRunner::loop() {
                 if (c.is_object()) {
                     const json run = c.value("run", json::object());
                     if (run.contains("step") && run["step"].is_number_unsigned()) r.entry.step = run["step"].get<std::uint64_t>();
-                    if (r.entry.state == "running" || r.entry.state == "paused")
-                        set_state(r, run.value("state", std::string()) == "paused" ? "paused" : "running");
+                    if (r.entry.state == "running" || r.entry.state == "paused" || r.entry.state == "finished")
+                        set_state(r, connected_state(run.value("state", std::string())));
                 }
                 take_checkpoints(r, id);
                 sync_sources(r);

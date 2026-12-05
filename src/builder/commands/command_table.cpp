@@ -311,7 +311,7 @@ const std::pair<const char*, const char*> kFragments[] = {
         "queued": {"type": "boolean", "description": "Whether a run of the action waits for the script's next step."},
         "help": {"type": "string", "description": "The script's one-line help for the action."}}})json"},
 
-    {"run_state_name", R"json({"type": "string", "enum": ["none", "running", "pausing", "paused", "stepping"], "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused or stepping."})json"},
+    {"run_state_name", R"json({"type": "string", "enum": ["none", "running", "pausing", "paused", "stepping", "finished"], "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step."})json"},
     {"run_id", R"json({"type": "string", "pattern": "^[a-z0-9-]{1,40}$", "minLength": 1, "maxLength": 40, "description": "A run's id, from run.list: a managed run's id, or user for the person's own attached script."})json"},
     {"run_params", R"json({"type": "array", "maxItems": 64, "description": "Parameter values by name, at most 64, whose names and string values have at most 1024 bytes in all, so that the review card shows them in full; the script applies each one when it registers that parameter with caliper.param.",
       "items": {"type": "object", "additionalProperties": false, "required": ["name", "value"],
@@ -324,7 +324,7 @@ const std::pair<const char*, const char*> kFragments[] = {
       "properties": {
         "id": {"type": "string", "description": "The run's id; user for the person's own attached script."},
         "managed": {"type": "boolean", "description": "Whether the model runner started the run."},
-        "state": {"type": "string", "enum": ["starting", "running", "paused", "exited", "failed"], "description": "starting until the script's stream answers, then running or paused, then exited or failed when its process ended."},
+        "state": {"type": "string", "enum": ["starting", "running", "paused", "finished", "exited", "failed"], "description": "starting until the script's stream answers, then running, paused or finished. The process enters exited or failed when it ends."},
         "script": {"type": "string", "description": "The script: its path in the workspace for a managed run, its name for the person's script."},
         "args": {"type": "array", "items": {"type": "string"}, "description": "The script's arguments."},
         "params": {"$use": "run_params", "description": "The parameter values the run started with, or for a fork the values it changed."},
@@ -2102,11 +2102,11 @@ const Row kRows[] = {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
      R"json({"script": "train.py", "args": ["--epochs", "5"], "params": [{"name": "lr", "value": 0.01}]})json"},
     {"run.fork", false, false, true,
-     "Starts a new managed run from the next checkpoint of a running run, with changed parameters, beside its "
-     "parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script "
+     "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, "
+     "beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script "
      "and arguments from it. It always waits for the person's approval on a review card. The result comes at once, "
      "in the state starting; a run event of change runner or run.list says when the fork runs.",
-     R"json({"type": "object", "additionalProperties": false, "required": ["run"], "properties": {"run": {"$use": "run_id", "description": "The parent: a managed run that runs or is paused."}, "params": {"$use": "run_params", "description": "The parameters that change in the fork; the checkpoint holds the others."}, "id": {"$use": "run_id", "description": "The fork's id, unique in the workspace; the parent's script name and a number when absent."}, "step": {"type": "integer", "minimum": 0, "description": "Start from the parent's newest kept checkpoint at or before this step, in place of its next checkpoint."}, "interventions": {"type": "array", "maxItems": 16, "description": "Interventions that the fork applies before its first step, each as intervene.set takes it.", "items": {"$use": "intervention_spec"}}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": ["run"], "properties": {"run": {"$use": "run_id", "description": "The parent: a managed run in the running, paused, or finished state."}, "params": {"$use": "run_params", "description": "The parameters that change in the fork; the checkpoint holds the others."}, "id": {"$use": "run_id", "description": "The fork's id, unique in the workspace; the parent's script name and a number when absent."}, "step": {"type": "integer", "minimum": 0, "description": "Start from the parent's newest kept checkpoint at or before this step, in place of its next checkpoint."}, "interventions": {"type": "array", "maxItems": 16, "description": "Interventions that the fork applies before its first step, each as intervene.set takes it.", "items": {"$use": "intervention_spec"}}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["run"],
       "properties": {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
