@@ -275,6 +275,29 @@ TEST_CASE("the panel's generation is predicted by panel_generation and changes w
     CHECK(panel_generation(blueprint, "line", sources) != line.generation);
 }
 
+TEST_CASE("a frame reuses one complete served snapshot across source reads") {
+    Fixture f("served-frame-snapshot");
+    f.s->data_sources().set(CatalogKind::live, f.live);
+    DataSources& sources = f.s->data_sources();
+    std::vector<float> next = kAttention;
+    next[0] = 9;
+    {
+        const auto frame = sources.begin_frame();
+        const TensorResult first = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+        REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        f.live->put_tensor("live:attn.weights", {2, 2, 2, 3}, next);
+        const TensorResult second = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+        REQUIRE_MESSAGE(second.error.ok(), second.error.message);
+        CHECK(values_of(first.tensor) == values_of(second.tensor));
+        CHECK(second.tensor.element(0) == kAttention[0]);
+        CHECK(f.live->reads == 1);
+    }
+    const TensorResult third = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+    REQUIRE_MESSAGE(third.error.ok(), third.error.message);
+    CHECK(third.tensor.element(0) == next[0]);
+    CHECK(f.live->reads == 2);
+}
+
 TEST_CASE("a served table gives columns like a catalog table") {
     Fixture f("served-table");
     f.s->data_sources().set(CatalogKind::feed, f.feed);

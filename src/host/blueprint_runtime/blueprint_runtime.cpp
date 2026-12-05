@@ -391,6 +391,10 @@ PanelData SessionPanelSource::resolve(const blueprint::Blueprint& s, std::string
     return caliper_builder::resolve_panel(s, panel_id, session_.store(), limits_, &session_.data_sources(), &chain);
 }
 
+std::shared_ptr<caliper_builder::DataSources::ReadFrame> SessionPanelSource::begin_frame() {
+    return session_.data_sources().begin_frame();
+}
+
 uint64_t SessionPanelSource::revision() const { return session_.catalog().revision(); }
 
 uint64_t SessionPanelSource::generation(const blueprint::Blueprint& s, std::string_view panel_id) {
@@ -3210,6 +3214,33 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
         prepare(e, data);
         if (!source_) e.view.data.state = {PanelStateKind::offline, "No data source", ""};
     }
+    if (shown && blueprint_preview_) {
+        for (const auto& lp : shown->panels) {
+            if (previews_.count(lp.id)) continue;
+            const blueprint::Panel* pp = blueprint_preview_->find_panel(lp.id);
+            const auto current = entries_.find(lp.id);
+            const bool added = blueprint_preview_added_.count(lp.id) != 0;
+            if (!pp || (!added && current != entries_.end() && current->second.panel == *pp)) continue;
+            Entry& e = blueprint_preview_entries_[lp.id];
+            if (e.panel != *pp) {
+                e.panel = *pp;
+                e.stale = true;
+            }
+            if (!e.stale) continue;
+            PanelData data;
+            if ((pp->primitive == blueprint::Primitive::scene && pp->entities.empty()) ||
+                (pp->primitive == blueprint::Primitive::ui && pp->bind.empty())) {
+                data.panel = lp.id;
+                data.primitive = pp->primitive;
+            } else if (source_) {
+                data = source_->resolve(*blueprint_preview_, lp.id);
+            } else {
+                data.panel = lp.id;
+                data.error = caliper_builder::Error(caliper_codes::kResolveUnavailable, "No source of data is attached.", "");
+            }
+            prepare(e, data, &*blueprint_preview_);
+        }
+    }
 }
 
 const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) const {
@@ -3424,6 +3455,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     dl->AddRectFilled(area.Min, area.Max, L.rule);
     layout_ = {};
     if (!blueprint_) return;
+    const auto source_frame = source_ ? source_->begin_frame() : nullptr;
     // The blueprint shown: the open one, or a preview of the whole blueprint.
     ui_states_->active_program_host().host.set_attachment(run_ ? std::optional<bool>(run_->state().attached) : std::nullopt);
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;

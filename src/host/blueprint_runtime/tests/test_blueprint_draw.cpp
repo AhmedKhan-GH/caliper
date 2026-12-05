@@ -362,9 +362,18 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
     // A source of known data for the three panels, counting its calls.
     struct Source : BlueprintPanelSource {
         int calls = 0;
+        int framed_calls = 0;
         uint64_t rev = 1;
+        caliper_builder::DataSources sources;
+        std::weak_ptr<caliper_builder::DataSources::ReadFrame> frame;
+        std::shared_ptr<caliper_builder::DataSources::ReadFrame> begin_frame() override {
+            auto out = sources.begin_frame();
+            frame = out;
+            return out;
+        }
         PanelData resolve(const blueprint::Blueprint&, std::string_view id) override {
             ++calls;
+            if (!frame.expired()) ++framed_calls;
             const std::string p(id);
             if (p == "curves") {
                 std::vector<double> step, loss, acc;
@@ -401,6 +410,8 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
         rt->draw(area, c->look());
     });
     CHECK(source.calls == 3);   // once each, not once a frame
+    CHECK(source.framed_calls == 3);
+    CHECK(source.frame.expired());
     REQUIRE(rt->layout().panels.size() == 3);
     REQUIRE(frames.size() == 3);
     // Every panel draws something of its own in its rectangle.

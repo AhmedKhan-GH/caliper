@@ -698,7 +698,7 @@ private:
         request.max_rows = limits_.max_rows;
         request.max_cells = limits_.max_cells;
         request.max_bytes = limits_.max_tensor_bytes;
-        ServedData data = source->read(chain.catalog, request);
+        ServedData data = sources_->read(chain.catalog, request);
         if (data.error) {
             Error err = data.error;
             if (err.code == caliper_codes::kResolveWaiting && !waiting_is_declared_program(blueprint_, chain.catalog))
@@ -762,7 +762,7 @@ private:
                 if (err.code == caliper_codes::kResolveUnavailable && chain.kind == RootKind::served_tensor &&
                     chain_.history && sources_ && waiting_is_declared_program(blueprint_, chain.catalog)) {
                     if (std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind)) {
-                        const ServedData probe = source->read(chain.catalog, {});
+                        const ServedData probe = sources_->read(chain.catalog, {});
                         if (probe.error && probe.error.code == caliper_codes::kResolveWaiting)
                             return Error(caliper_codes::kResolveWaiting, err.message, err.where);
                     }
@@ -916,7 +916,7 @@ private:
             request.max_rows = std::max<std::uint64_t>(1, limits_.max_rows);
             request.max_cells = std::max<std::uint64_t>(1, limits_.max_cells);
             request.max_bytes = limits_.max_tensor_bytes;
-            ServedData data = source->read(*root.catalog, request);
+            ServedData data = sources_->read(*root.catalog, request);
             if (data.error) {
                 Error err = data.error;
                 if (err.where.empty()) err.where = root.id;
@@ -1039,6 +1039,42 @@ std::uint64_t DataSources::generation(std::string_view catalog_id) const {
     } catch (...) {
         return 0;
     }
+}
+
+DataSources::ReadFrame::~ReadFrame() {
+    std::lock_guard<std::mutex> lock(sources_.mutex_);
+    sources_.frame_ = previous_;
+}
+
+std::shared_ptr<DataSources::ReadFrame> DataSources::begin_frame() {
+    auto frame = std::shared_ptr<ReadFrame>(new ReadFrame(*this));
+    std::lock_guard<std::mutex> lock(mutex_);
+    frame->previous_ = frame_.lock();
+    frame_ = frame;
+    return frame;
+}
+
+ServedData DataSources::read(const std::string& catalog_id, const ServedRequest& request) {
+    const CatalogIdParse parsed = parse_catalog_id(catalog_id);
+    std::shared_ptr<CatalogDataSource> source = parsed.error ? nullptr : get(parsed.kind);
+    if (!source) {
+        ServedData out;
+        out.error = Error(caliper_codes::kResolveUnavailable, "The source " + catalog_id + " is unavailable.", catalog_id);
+        return out;
+    }
+    std::shared_ptr<ReadFrame> frame;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        frame = frame_.lock();
+        if (frame && frame->owner_ != std::this_thread::get_id()) frame.reset();
+    }
+    if (!frame) return source->read(catalog_id, request);
+    std::lock_guard<std::mutex> lock(frame->mutex_);
+    const ReadFrame::Key key{catalog_id, request.max_rows, request.max_cells, request.max_bytes};
+    if (const auto it = frame->cache_.find(key); it != frame->cache_.end()) return it->second;
+    ServedData out = source->read(catalog_id, request);
+    frame->cache_.emplace(key, out);
+    return out;
 }
 
 DataSources::CacheStats DataSources::cache_stats() const {
@@ -1237,7 +1273,7 @@ TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::s
                     req.max_rows = limits.max_rows;
                     req.max_cells = limits.max_cells;
                     req.max_bytes = limits.max_tensor_bytes;
-                    ServedData served = ds->read(id, req);
+                    ServedData served = sources->read(id, req);
                     if (served.error) {
                         out.error = std::move(served.error);
                         return out;
@@ -1263,7 +1299,7 @@ TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::s
                 req.max_rows = limits.max_rows;
                 req.max_cells = limits.max_cells;
                 req.max_bytes = limits.max_tensor_bytes;
-                ServedData served = live->read(live_id, req);
+                ServedData served = sources->read(live_id, req);
                 if (!served.error && !served.tabular && served.tensor.valid()) {
                     out.tensor = std::move(served.tensor);
                     return out;
