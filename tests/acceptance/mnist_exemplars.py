@@ -63,20 +63,29 @@ def morph_replay(work: Path, timeout: int, captures: Path) -> None:
 
 def review_draw_frames(files: list[Path]) -> dict:
     boxes = {
-        "draw_pad": (10, 600, 250, 760),
-        "conv_layers": (266, 92, 1268, 426),
-        "pool_inspector": (266, 434, 606, 774),
-        "dense_layers": (616, 434, 1268, 774),
+        "draw_pad": (20, 630, 500, 730),
+        "conv_layers": (276, 130, 1258, 410),
+        "pool_inspector": (276, 630, 596, 720),
+        "dense_layers": (626, 630, 1258, 720),
     }
     previous = None
     previous_ink = None
     baseline_ink = None
+    bar_ground = None
+    bar_plate = None
     changes = []
     for file in files:
         with Image.open(file) as shot:
             pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST)).astype(int)
         current = {name: pixels[y0:y1, x0:x1] for name, (x0, y0, x1, y1) in boxes.items()}
         ink = {name: ((np.ptp(panel, axis=2) > 20) & (panel.max(axis=2) > 70)) for name, panel in current.items()}
+        if bar_plate is None:
+            colors, counts = np.unique(current["draw_pad"].reshape(-1, 3), axis=0, return_counts=True)
+            bar_ground = colors[counts.argmax()]
+            darker = np.where(colors.sum(axis=1) < bar_ground.sum())[0]
+            bar_plate = colors[darker[np.argmax(counts[darker])]]
+        pad = current["draw_pad"]
+        ink["draw_pad"] = np.any(pad != bar_plate, axis=2) & np.any(pad != bar_ground, axis=2)
         if baseline_ink is None:
             baseline_ink = {name: int(mask.sum()) for name, mask in ink.items()}
             assert all(count > 0 for count in baseline_ink.values()), f"Draw graph is empty in {file}"
@@ -85,13 +94,13 @@ def review_draw_frames(files: list[Path]) -> dict:
             assert int(mask.sum()) * 10 >= baseline_ink[name], f"Draw graph blanked or covered in {file}: {name}"
         if previous is not None:
             # A result changes the graph field. Isolated pending labels below 1% of a panel are not a swap.
-            # The pad's chroma mask ignores dimming but retains the bar geometry.
+            # The pad's background mask ignores dimming but retains the bar geometry.
             changed = []
             for name, panel in current.items():
                 now = ink[name] if name == "draw_pad" else panel
                 before = previous_ink[name] if name == "draw_pad" else previous[name]
                 different = np.count_nonzero(now != before)
-                if different * 100 > panel.shape[0] * panel.shape[1]:
+                if different and (name == "draw_pad" or different * 100 > panel.shape[0] * panel.shape[1]):
                     changed.append(name)
             assert not changed or len(changed) == len(boxes), f"Draw panels swapped separately in {file}: {changed}"
             changes.append(changed)
