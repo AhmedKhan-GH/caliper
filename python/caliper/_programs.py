@@ -68,6 +68,7 @@ otherwise it compiles the program again.
 from __future__ import annotations
 
 from collections import deque
+import math
 import sys
 import threading
 import time
@@ -763,8 +764,11 @@ def _reap() -> None:
 def set_pace(seconds: float) -> None:
     """The library pace of ``caliper.watch(pace=)`` in seconds, or 0 without one: under a pace, the
     cadence takes the pace as the base step time and may pass at each step (``_Cadence``). A change
-    starts the measurement again."""
+    starts the measurement again. A pace that is not a finite number of at least 0 raises
+    ``ValueError``."""
     seconds = float(seconds)
+    if not (math.isfinite(seconds) and seconds >= 0.0):
+        raise ValueError(f"a pace is a finite number of seconds of at least 0, not {seconds!r}")
     with _LOCK:
         if _CAD.pace != seconds:
             _CAD.pace = seconds

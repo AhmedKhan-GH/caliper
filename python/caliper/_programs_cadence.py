@@ -9,6 +9,15 @@ from ._codes_gen import PROGRAM_OVER_BUDGET
 from ._programs_types import _Program
 
 
+def _ceil_div(x: float, y: float) -> int:
+    """``math.ceil(x / y)``, and above any N when the quotient is not finite: the smallest paces make
+    ``y`` underflow to 0 or the quotient overflow to infinity, which ``math.ceil`` refuses."""
+    from . import _programs as _mod
+
+    q = x / y if y > 0 else math.inf
+    return math.ceil(q) if math.isfinite(q) else _mod.EVERY_MAX + 1
+
+
 def _median(xs) -> float:
     s = sorted(xs)
     n = len(s)
@@ -238,8 +247,8 @@ class _Cadence:
             # for one slow pass not to decide: each step is a pass.
             self.want, self.n, self.over = 1, 1, 0
             return
-        self.ceiling = max(floor, min(_mod.EVERY_MAX, math.ceil(_mod.CEILING_S / b))) if b > 0 else floor
-        self.want = math.ceil(d / (self.target * b)) if b > 0 else _mod.EVERY_MAX
+        self.ceiling = max(floor, min(_mod.EVERY_MAX, _ceil_div(_mod.CEILING_S, b))) if b > 0 else floor
+        self.want = _ceil_div(d, self.target * b) if b > 0 else _mod.EVERY_MAX
         n = self.n or floor
         want = min(max(self.want, floor), self.ceiling)
         if want > n:
