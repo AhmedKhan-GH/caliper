@@ -1528,3 +1528,42 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
             thread.join(10)
         handle.remove()
 
+
+def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
+    model = _RecordingClassifier(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    with pytest.raises(ValueError):
+        caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=-1.0)
+    with pytest.raises(ValueError):
+        caliper.watch(model, activations=False, groups=False, pace=1.0)
+    # The hold outlasts every wait of this test; removing the watch ends it.
+    handle = caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=3600.0)
+    stepped = threading.Event()
+    weight = model.head.weight.detach().clone()
+
+    def one_step():
+        model(torch.ones(1, 4)).sum().backward()
+        optimizer.step()
+        stepped.set()
+
+    thread = threading.Thread(target=one_step, daemon=True)
+    try:
+        thread.start()
+        until_ok = time.monotonic() + 30
+        while eval_env.n < 1 and time.monotonic() < until_ok:
+            time.sleep(0.01)
+        assert eval_env.n == 1
+        replies = []
+        done = threading.Event()
+        eval_env.eval_service.submit(_scores_request(torch.ones(1, 4), reply="scores", tag=3),
+                                     lambda *a: (replies.append(a), done.set()))
+        with eval_env.lock:
+            eval_env._update_busy()
+            eval_env.cond.notify_all()
+        assert done.wait(30)
+        assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
+        assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
+    finally:
+        handle.remove()
+        thread.join(30)
+    assert stepped.is_set()
