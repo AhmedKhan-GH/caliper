@@ -752,16 +752,16 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
             if (it != peers_.end()) info = it->second;
         }
         if (info.controls) {
-            wire::Controls cmsg = controls_->build_controls_msg();
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) net_->send_after_views_message(ctl.conn, cmsg);
+            controls_->deliver_controls_snapshot([&](const wire::Controls& cmsg) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->send_after_views_message(ctl.conn, cmsg);
+            });
         }
         if (info.selection) {
-            auto smsgs = controls_->build_selection_msgs();
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) {
-                for (const auto& sm : smsgs) net_->send_after_views_message(ctl.conn, sm);
-            }
+            controls_->deliver_selection_snapshot([&](const wire::Selection& smsg) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->send_after_views_message(ctl.conn, smsg);
+            });
         }
         if (info.programs) {
             programs_.on_peer_attached(ctl.conn, info.programs, info.resources);
@@ -1140,6 +1140,7 @@ void SessionImpl::handle_view_request(ConnId conn, const wire::ViewRequest& msg)
 }
 
 void SessionImpl::sync_views() {
+    std::lock_guard<std::mutex> publish(views_publish_mu_);
     Json plain = Json::array();
     {
         std::lock_guard<std::mutex> lk(mu_);

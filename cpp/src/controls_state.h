@@ -130,9 +130,11 @@ public:
     void on_control(caliper_net::ConnId conn, const caliper_net::wire::Control& msg);
     void on_select_event(const caliper_net::wire::Event& ev);
 
-    // Initial state snapshot for newly attached viewer
-    caliper_net::wire::Controls build_controls_msg() const;
-    std::vector<caliper_net::wire::Selection> build_selection_msgs() const;
+    // Builds the CONTROLS snapshot for a newly attached viewer and hands it to `deliver` in publish order.
+    void deliver_controls_snapshot(const std::function<void(const caliper_net::wire::Controls&)>& deliver);
+    // Hands the last SELECTION frame published for each space that has a selection to `deliver`, in the order of
+    // the space names. It runs under the publish lock, thus no older frame of a space reaches the viewer after it.
+    void deliver_selection_snapshot(const std::function<void(const caliper_net::wire::Selection&)>& deliver);
 
 private:
     static bool validate_and_coerce_param_value(const ParamImpl& p, const caliper_net::Json& raw,
@@ -147,6 +149,21 @@ private:
     void set_selection_internal(const std::string& space_name, const std::vector<int64_t>& raw_ids,
                                 std::optional<std::string> view, bool input_truncated);
 
+    // Held from the build of a CONTROLS frame to its hand-off, so that frames reach the transport in build order.
+    // The transport keeps only the newest unsent CONTROLS frame of a link, thus a frame built before a state
+    // change but handed off after a newer one would replace the newer state. Taken before mu_, never under it.
+    // SELECTION frames are handed off under it too. They are not built under it, because the script's details
+    // callback runs between the build and the hand-off, and user code never runs under a Caliper lock.
+    std::mutex publish_mu_;
+    // The last SELECTION frame handed off for each space, with the number of the selection change that it shows.
+    // Guarded by publish_mu_. A frame goes to the transport only when its number is newer than this one, thus a
+    // frame that waited for its details callback never follows a newer selection. A newly attached viewer gets
+    // these frames as its snapshot.
+    struct PublishedSelection {
+        uint64_t seq = 0;
+        caliper_net::wire::Selection msg;
+    };
+    std::map<std::string, PublishedSelection> published_selections_;
     mutable std::mutex mu_;
     std::condition_variable cv_;
     ControlsTransportHooks hooks_;
@@ -168,6 +185,7 @@ private:
     std::deque<std::shared_ptr<ActionImpl>> action_queue_;
 
     std::map<std::string, std::shared_ptr<ItemSpaceImpl>> spaces_;
+    uint64_t selection_seq_ = 0;  // numbers each selection change, under mu_
     // view_name -> {dim_name ("" for series/first/last) -> space_name}
     struct ViewItemsDesc {
         int64_t kind = 0;
