@@ -110,6 +110,44 @@ def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch
     assert not thread.is_alive()
 
 
+def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monkeypatch):
+    """Rule G2: a program that did not run at the run's last step takes its pass there before the
+    run announces its finished state, so that the finished state follows the program's output."""
+    import threading
+    import time
+    import types
+    from caliper import _controls
+
+    net, opt, _, shown = run
+    P.install("t", DECL, AFFINE, sha256="ab")
+    _train(net, opt, 1)
+    ran = P.status()[0]["runs"]
+    ctl = caliper._CTL
+    ctl.n = 5                                     # the last step, at which the program did not run
+    announced = []
+    monkeypatch.setattr(ctl, "_publish", lambda after_data=False: announced.append(
+        (ctl._run_obj()["state"], len(shown))))
+    monkeypatch.setattr(ctl, "can_run_paused", lambda: True)
+    monkeypatch.setattr(ctl, "wait_paused_fence", lambda fence: True)
+    finished = types.SimpleNamespace(stopping=False)
+    thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished})
+    published = len(shown)
+    try:
+        thread.start()
+        deadline = time.monotonic() + 10           # hang guard
+        while not any(s == _controls.RUN_FINISHED for s, _ in announced) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        first = next(n for s, n in announced if s == _controls.RUN_FINISHED)
+        assert first == published + 1              # the held step's output came first
+        assert P.status()[0]["runs"] == ran + 1
+    finally:
+        finished.stopping = True
+        with ctl.lock:
+            ctl.cond.notify_all()
+        thread.join(10)                           # hang guard
+    assert not thread.is_alive()
+
+
 def test_a_tensor_program_supports_more_than_four_axes(run):
     net, opt, _, shown = run
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],

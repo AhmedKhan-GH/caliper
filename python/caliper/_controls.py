@@ -205,6 +205,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self._iv_revision = 0
         self._alone_since = None
         self._linger_next = 0.0
+        self._finish_announced = False   # rule G2: the finished state is announced after its data
 
     @contextmanager
     def _outside_lock(self):
@@ -427,15 +428,20 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 return
             self.state = held_state
             self.steps_left = 0
+        from . import _programs
+
+        programs = _programs.PausedPrograms(self.n, preserve_published=finished_run is not None)
+        if finished_run is not None:
+            self._finish_data(programs)
         for hook in list(self.wait_hooks):
             try:
                 hook()
             except Exception:
                 _log.debug("a wait hook failed", exc_info=True)
+        if finished_run is not None:
+            with self.lock:
+                self._finish_announced = True
         self._publish(after_data=True)
-        from . import _programs
-
-        programs = _programs.PausedPrograms(self.n, preserve_published=finished_run is not None)
         absent_since = None
         try:
             while True:
@@ -470,6 +476,20 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         except BaseException:
             self._release()
             raise
+
+    def _finish_data(self, programs) -> None:
+        """Rule G2, at the end of a run that finishes: the views send each call that no pass took,
+        and the programs of the held step take their pass, before the finished state is announced.
+        Until then the run state reads running, so that the finished state follows the data of the
+        last step on every connection (the wait hooks and ``after_data`` hold it until that data
+        has gone out)."""
+        from . import _programs, _send_untaken
+        try:
+            _send_untaken()
+        except Exception:
+            _log.debug("the untaken view calls failed", exc_info=True)
+        if _programs.ACTIVE:
+            programs.service(self)
 
     def can_run_paused(self) -> bool:
         with self.lock:
@@ -768,7 +788,10 @@ class Controls(_SelectionMixin, _InterventionsMixin):
 
     # -- messages ------------------------------------------------------------------
     def _run_obj(self) -> dict:
-        r = {"state": self.state}
+        state = self.state
+        if state == RUN_FINISHED and not self._finish_announced:
+            state = RUN_RUNNING          # rule G2: until the data of the last step is out
+        r = {"state": state}
         s = self.n if self.state != RUN_NONE else None
         if isinstance(s, numbers.Integral) and not isinstance(s, bool) and s >= 0:
             r["step"] = int(s)

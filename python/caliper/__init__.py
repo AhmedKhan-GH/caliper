@@ -242,6 +242,48 @@ def _route_attached(r, name: str | None = None) -> bool:
     return getattr(r.transport, "n_attached", 0) > 0 and hasattr(ring, "views") and name not in ring.views
 
 
+def _untaken(r, name: str, source, replay) -> None:
+    """Route ``r`` took no snapshot of a call of view ``name`` (``source``: the source of an offered
+    view, else None) while a viewer subscribes to it, at a step that no pass opened: the route keeps
+    the newest such call, ``replay`` as (function, arguments), with the run's step. caliper.finish()
+    sends it before the run's finished state (rule G2), and a later call that the route takes drops
+    it. Only the network route's ring (``NetRing.untaken``) keeps them."""
+    untaken = getattr(r.ring, "untaken", None)
+    if untaken is None or getattr(r.transport, "n_attached", 0) <= 0:
+        return
+    v = r.ring.views.get(name)
+    if v is not None and v.groups:
+        untaken[(name, source)] = (replay, _CTL.n)
+
+
+def _untaken_all(name: str, replay) -> None:
+    """A view call that no route took because the pass gate held it back (``_untaken``)."""
+    for r in _routes:
+        _untaken(r, name, None, replay)
+
+
+def _took(r, name: str, source) -> None:
+    untaken = getattr(r.ring, "untaken", None)
+    if untaken:
+        untaken.pop((name, source), None)
+
+
+def _send_untaken() -> None:
+    """Rule G2, at the end of a run: each network route sends the newest call of each subscribed
+    view that no pass took, stamped with the step of that call, so that the newest kept step of
+    every view is the step of its last call before the run announces its finished state."""
+    for r in list(_routes):
+        untaken = getattr(r.ring, "untaken", None)
+        if not untaken:
+            continue
+        with LOCK:
+            calls = sorted(untaken.values(), key=lambda call: call[1])
+            untaken.clear()
+        for (fn, args), step in calls:
+            with r.ring.immediate_publish(step=step):
+                fn(*args)
+
+
 def _dispatch(kind, name, rate, make, a, b, c, d, e):
     """Offer one snapshot to every attached route (the module lock held)."""
     now = time.perf_counter()
@@ -251,10 +293,12 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
         plan = None
         for r in _routes:
             if not _route_attached(r, name):
+                _untaken(r, name, None, (_dispatch, (kind, name, rate, make, a, b, c, d, e)))
                 continue
             ring = r.ring
             iv = ring.default_interval if rate is None else rate_interval(rate)
             if not ring.due(name, iv, now):
+                _untaken(r, name, None, (_dispatch, (kind, name, rate, make, a, b, c, d, e)))
                 continue
             if plan is None:
                 plan = make(a, b, c, d, e)
@@ -264,8 +308,11 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
             if (take_call(name, plan, now, (a, b, c, d, e)) if take_call is not None
                     else ring.take(name, plan, now)):
                 taken = True
+                _took(r, name, None)
                 if r.sync:
                     sync = r
+            else:
+                _untaken(r, name, None, (_dispatch, (kind, name, rate, make, a, b, c, d, e)))
         if sync is not None:
             sync.complete(name)
             res = _sync_result(sync, name, plan.kind, now)
@@ -345,15 +392,16 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
     cm = _cmap(cmap)
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
+    args = ((KIND_HEATMAP, name, rate, _dv_show_plan, t, cm, vmin, vmax, (_raw, name, dims, data_view))
+            if dims is not None or data_view is not None else
+            (KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
+        _untaken_all(name, (_dispatch, args))
         return False
-    if dims is not None or data_view is not None:
-        return _dispatch(KIND_HEATMAP, name, rate, _dv_show_plan, t, cm, vmin, vmax,
-                         (_raw, name, dims, data_view))
-    return _dispatch(KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw)
+    return _dispatch(*args)
 
 
 def _points_plan(z, labels, classes, cm, rng):
@@ -406,15 +454,16 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
     cm = _cmap(cmap)
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
+    args = ((KIND_POINTS, name, rate, _dv_points_plan, z, labels, classes, cm, (vmin, vmax, name, dims, data_view))
+            if dims is not None or data_view is not None else
+            (KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax)))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
+        _untaken_all(name, (_dispatch, args))
         return False
-    if dims is not None or data_view is not None:
-        return _dispatch(KIND_POINTS, name, rate, _dv_points_plan, z, labels, classes, cm,
-                         (vmin, vmax, name, dims, data_view))
-    return _dispatch(KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax))
+    return _dispatch(*args)
 
 
 def _hist_plan(t, bins, _c, _d, _e):
@@ -450,15 +499,16 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
         DataViewError: When `data_view` does not fit `t`.
     """
     _name_ok(name)
+    args = ((KIND_HISTOGRAM, name, rate, _dv_hist_plan, t, bins, name, dims, data_view)
+            if dims is not None or data_view is not None else
+            (KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
+        _untaken_all(name, (_dispatch, args))
         return False
-    if dims is not None or data_view is not None:
-        return _dispatch(KIND_HISTOGRAM, name, rate, _dv_hist_plan, t, bins, name, dims,
-                         data_view)
-    return _dispatch(KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None)
+    return _dispatch(*args)
 
 
 def series(value, name: str = "series", rate=None, *, items=None):
@@ -767,6 +817,11 @@ def update(name: str | None = None):
         ):
             break
     else:
+        for r in _routes:
+            for e in entries or _dataview.REGISTRY.fetchable():
+                for src, s in list(e.sources.items()):
+                    if s.get is not None:
+                        _untaken(r, e.name, src, (_dv_dispatch, (e, src)))
         return False
     taken = False
     for e in entries or _dataview.REGISTRY.fetchable():
@@ -872,6 +927,7 @@ def _dv_dispatch(entry, source, tensor=None):
         call = plan = net = None
         for r in _routes:
             if not _route_attached(r, name):
+                _untaken(r, name, source, (_dv_dispatch, (entry, source, tensor)))
                 continue
             ring = r.ring
             take_call = getattr(ring, "take_call", None)
@@ -882,6 +938,7 @@ def _dv_dispatch(entry, source, tensor=None):
                 continue
             iv = ring.default_interval if entry.rate is None else rate_interval(entry.rate)
             if not ring.due(name, iv, now):
+                _untaken(r, name, source, (_dv_dispatch, (entry, source, tensor)))
                 continue
             if call is None:
                 call = _dataview.DataCall(entry, source, tensor, entry.options)
@@ -897,8 +954,11 @@ def _dv_dispatch(entry, source, tensor=None):
                 ok = take_call(name, net, now, None)
             if ok:
                 taken = True
+                _took(r, name, source)
                 if r.sync:
                     sync = r
+            else:
+                _untaken(r, name, source, (_dv_dispatch, (entry, source, tensor)))
         if sync is not None:
             sync.complete(name)
             res = _sync_result(sync, name, plan.kind, now)
@@ -914,6 +974,8 @@ def _dv_hook(entry, source, t):
         if _route_attached(r, entry.name):
             break
     else:
+        for r in _routes:
+            _untaken(r, entry.name, source, (_dv_dispatch, (entry, source, t)))
         return False
     if t is not None:
         _dataview.REGISTRY.observe(entry, source, t)

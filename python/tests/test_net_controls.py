@@ -703,6 +703,49 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
         unregister_service(service, controls=ctl)
 
 
+def test_a_finished_run_shows_its_last_step(server, ctl, monkeypatch):
+    """Rule G2: when a run finishes, each subscribed view whose newest call no pass took sends that
+    call, stamped with its step, before the CONTROLS that says "finished", so that a viewer that reads
+    the finished state holds the run's last step at once."""
+    import types
+    from caliper import _programs
+
+    def body(i):
+        caliper.show(torch.full((4, 4), float(ctl.n)), name="h")
+
+    # No step is a pass: the cadence decides none and the views get no floor pass, so the gate holds
+    # every call of h back.
+    monkeypatch.setattr(_programs._CAD, "due", lambda step: False)
+    monkeypatch.setattr(_programs, "_floor_due", lambda ring, now: False)
+    finished = types.SimpleNamespace(stopping=False)
+    thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished}, daemon=True)
+
+    async def go():
+        async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES, w.CAP_FINISHED_RUNS]) as v:
+            with Loop(body=body, delay=0.0005) as loop:
+                await v.expect(w.Views, lambda m: "h" in {x["name"] for x in m.views})
+                await v.send(w.Subscribe(1, "h", 1))
+                await until(lambda: bool(server.ring.views["h"].groups))
+                start = loop.count
+                await until(lambda: loop.count > start + 5)       # steps whose calls the gate held
+            last = ctl.n                                          # the loop's last step
+            assert not any(isinstance(m, w.Snapshot) for m in v.seen)
+            thread.start()
+            done = await v.state(lambda m: m.run["state"] == "finished")
+            snaps = [m for m in _before(v, done) if isinstance(m, w.Snapshot) and m.view == "h"]
+            assert snaps, "the finished state came before the last step's snapshot"
+            assert snaps[-1].stamp.array().tolist()[0] == last
+            assert set(snaps[-1].data.array().ravel().tolist()) == {float(last)}
+
+    try:
+        run(go())
+    finally:
+        finished.stopping = True
+        with ctl.lock:
+            ctl.cond.notify_all()
+        thread.join(10)                                          # hang guard
+
+
 def test_finished_state_is_paused_for_a_peer_without_finished_runs():
     import types
     from caliper import _net_controls

@@ -262,6 +262,9 @@ class NetRing:
         self.publish_s = 0.0                    # the sender thread's CPU seconds so far (it adds)
         self.held_t = math.inf                  # when a view the passes leave out is overdue (_hold_t)
         self.held: ViewState | None = None      # the view whose call due() let through the gate
+        # (view, source) -> ((function, arguments), step) of the newest call of a subscribed view that
+        # took no snapshot; caliper.finish() sends them before the finished state (caliper._untaken)
+        self.untaken: dict = {}
         self._immediate = threading.local()
 
     def _is_immediate(self) -> bool:
