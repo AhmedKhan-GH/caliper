@@ -470,7 +470,7 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and a saved Morph pass offscreen s
         fs::copy(mnist_dir / "pieces", fs::path(ws) / "pieces", fs::copy_options::recursive);
         fs::copy(mnist_dir / "instruments", fs::path(ws) / "instruments", fs::copy_options::recursive);
         if (std::string(c.name) == "morph") {
-            const fs::path saved = fs::path(CALIPER_EXAMPLES_DIR).parent_path() / "tests" / "fixtures" / "saved_morph";
+            const fs::path saved = fs::path(CALIPER_EXAMPLES_DIR).parent_path() / "tests" / "fixtures" / "morph";
             fs::create_directories(fs::path(ws) / "instruments" / "morph");
             fs::copy_file(saved / "morph.saved.toml", fs::path(ws) / "instruments" / "morph" / "morph.blueprint.toml");
         }

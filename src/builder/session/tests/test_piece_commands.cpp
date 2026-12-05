@@ -1193,7 +1193,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
 // it into a workspace under the name a saved instrument has.
 TEST_CASE("pieces: a saved copy of the removed Morph instrument opens against the retained MNIST pieces") {
     const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
-    const fs::path fixture = repo_root / "tests" / "fixtures" / "saved_morph";
+    const fs::path fixture = repo_root / "tests" / "fixtures" / "morph";
 
     const fs::path ws = fs::path(fresh_dir("saved_morph")) / "workspace";
     fs::create_directories(ws / "pieces");
