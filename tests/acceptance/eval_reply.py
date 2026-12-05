@@ -7,7 +7,7 @@ the installed app starts it. The test builds no wheel: it takes a staged Caliper
 without one. Each request asks for `reply: "scores"` with an occlusion batch of 530 rows or
 an affine batch of 776 rows. The reply must be the view `eval.reply` of shape `[rows, 12]`, with the tag in
 column 0 and the step of the reply metadata in column 1, and two live replies must answer different steps.
-No scores request may publish a new snapshot of the activation `eval.conv1.act`.
+No scores request may change the activation `eval.conv1.act` that a full evaluation published.
 """
 from __future__ import annotations
 
@@ -31,13 +31,15 @@ AFFINE = {"affine": {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
 ROWS = {"occlude": 530, "affine": 776}
 
 
-def digit() -> list[float]:
-    """A stroke of a seven, normalized as the model's training inputs are."""
+def digit(transposed: bool = False) -> list[float]:
+    """A stroke of a seven, normalized as the model's training inputs are; transposed for the full evaluation,
+    so that its activations differ from those of the scores requests."""
     image = np.zeros((28, 28), dtype=np.float32)
     image[6:9, 6:22] = 1.0
     for row in range(9, 24):
         col = 21 - (row - 9) // 2
         image[row, col - 1:col + 2] = 1.0
+    image = image.T.copy() if transposed else image
     return ((image - MEAN) / STD).reshape(-1).tolist()
 
 
@@ -83,25 +85,21 @@ def evaluate(s: Session, args: dict, limit: float = 90) -> dict:
     return soon("run.eval reply", done, limit)
 
 
-def conv1_stamp(s: Session):
-    """When the newest snapshot of eval.conv1.act reached the app, or None before the first."""
+def conv1_values(s: Session):
+    """The shape and a box of the values of eval.conv1.act as the app holds them, or None before the first.
+
+    A read keeps the app's copy of the view current for 2 s (LiveCatalog wanted_ns), so a snapshot that
+    reaches the app shows in the next read. The full evaluation and the scores requests have different
+    inputs, thus an activation that a scores request published would change these values.
+    """
     entry = s.call("catalog_describe", {"id": "live:eval.conv1.act"}, allow_error=True)
-    return None if entry.get("isError") else entry["entry"].get("updated_at")
-
-
-def settled_conv1_stamp(s: Session, quiet_s: float = 2.0, limit: float = 45.0) -> str:
-    """The stamp of eval.conv1.act once it holds for ``quiet_s``: a new view of the full evaluation gets its
-    cached snapshot again when the app subscribes to it, so the first stamp is not yet the last."""
-    end = time.monotonic() + limit
-    stamp, since = None, time.monotonic()
-    while time.monotonic() < end:
-        now = conv1_stamp(s)
-        if now != stamp:
-            stamp, since = now, time.monotonic()
-        elif stamp is not None and time.monotonic() - since >= quiet_s:
-            return stamp
-        time.sleep(0.05)
-    raise Fail(f"eval.conv1.act did not settle within {limit:.0f} s: {stamp}")
+    shape = None if entry.get("isError") else entry["entry"].get("shape")
+    if not shape:
+        return None
+    count = [min(d, 64) for d in shape]
+    count[0] = max(1, min(count[0], 4096 // max(1, int(np.prod(count[1:])))))
+    sample = s.call("catalog_sample", {"id": "live:eval.conv1.act", "start": [0] * len(shape), "count": count})
+    return shape, sample["slice"]["values"]
 
 
 def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> dict:
@@ -117,6 +115,7 @@ def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> di
     observed = {}
 
     def published():
+        conv1_values(s)                  # keeps the app's copy of eval.conv1.act current
         entry = s.call("catalog_describe", {"id": "live:eval.reply"}, allow_error=True)
         if entry.get("isError") or entry["entry"].get("shape") != [rows, 12]:
             observed["entry"] = entry
@@ -138,8 +137,12 @@ def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> di
     total = np.log(np.exp(box[:, 2:]).sum(axis=1))
     if not np.allclose(total, 0.0, atol=1e-4):
         raise Fail(f"{state} {kind} columns 2 to 11 are not log-probabilities: {total[:4]}")
-    if conv1_stamp(s) != conv1_before:
-        raise Fail(f"{state} {kind} scores request published eval.conv1.act: {conv1_before} -> {conv1_stamp(s)}")
+    # Every publication of a request reaches the app before its reply, and the reply came before this
+    # snapshot; the reads above kept the copy current, so one read here shows any new activation.
+    after = conv1_values(s)
+    if after != conv1_before:
+        raise Fail(f"{state} {kind} scores request changed eval.conv1.act: "
+                   f"{json.dumps(conv1_before)[:200]} -> {json.dumps(after)[:200]}")
     return {"state": state, "kind": kind, "tag": tag, "step": step, "rows": rows,
             "prediction": result["prediction"]}
 
@@ -198,7 +201,7 @@ def main(args) -> dict:
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
 
         # Live: two replies answer two different steps of the running model.
-        conv1 = conv1_stamp(s)
+        conv1 = conv1_values(s)
         replies.append(check_reply(s, "live", "occlude", 1, conv1))
         replies.append(check_reply(s, "live", "affine", 2, conv1))
         if s.runs()[rid]["state"] != "running":
@@ -210,10 +213,10 @@ def main(args) -> dict:
         s.call("run_pause", {"op": "pause", "run": rid})
         s.until("stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         paused_step = s.run_step(rid)
-        full = evaluate(s, {"shape": [1, 1, 28, 28], "values": digit()})
+        full = evaluate(s, {"shape": [1, 1, 28, 28], "values": digit(transposed=True)})
         if "eval.conv1.act" not in full.get("sources", []):
             raise Fail(f"full evaluation did not publish eval.conv1.act: {full}")
-        conv1 = settled_conv1_stamp(s)
+        conv1 = soon("eval.conv1.act values of the full evaluation", lambda: conv1_values(s), 45)
         for tag, kind in ((3, "occlude"), (4, "affine")):
             replies.append(check_reply(s, "paused", kind, tag, conv1))
             if replies[-1]["step"] != paused_step:
