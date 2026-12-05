@@ -1394,3 +1394,33 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
         CHECK(opened.session->open_blueprint()->blueprint.find_source("rows") != nullptr);
     }
 }
+
+TEST_CASE("a restart after the saved file of an unedited blueprint left opens no blueprint, and undo writes nothing") {
+    Fixture f("restore-file-gone");
+    ok(*f.s, "blueprint.new", {{"title", "Retired"}});
+    ok(*f.s, "instrument.save", {{"id", "retired"}});
+    f.s.reset();
+    const auto folder = fs::path(f.ws) / "instruments/retired";
+    const auto moved = fs::path(f.ws) / ".caliper-retired/instruments/retired";
+    fs::create_directories(moved.parent_path());
+    fs::rename(folder, moved);
+    f.reopen();
+    CHECK_FALSE(f.s->open_blueprint());
+    CHECK_FALSE(err(*f.s, "history.undo").empty());
+    CHECK_FALSE(fs::exists(folder));
+    CHECK(fs::exists(moved / "retired.blueprint.toml"));
+}
+
+TEST_CASE("a restart after the saved file of an edited blueprint left keeps the edits as unsaved changes") {
+    Fixture f("restore-edit-file-gone");
+    ok(*f.s, "blueprint.new", {{"title", "Retired"}});
+    ok(*f.s, "instrument.save", {{"id", "retired"}});
+    ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+    const auto edited = f.s->open_blueprint()->text;
+    f.s.reset();
+    fs::remove_all(fs::path(f.ws) / "instruments/retired");
+    f.reopen();
+    REQUIRE(f.s->open_blueprint());
+    CHECK(f.s->open_blueprint()->text == edited);
+    CHECK(f.s->open_blueprint()->dirty);
+}

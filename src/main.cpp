@@ -1702,7 +1702,9 @@ private:
             session_->ensure_open();
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
-        caliper_host::open_demo_document(save_prompt_, *active_demo_, instrument,
+        // An instrument that this update retired is gone from the workspace: the demo opens its default instrument.
+        const bool requested_present = instrument.empty() || std::filesystem::is_directory(target / "instruments" / instrument, ec);
+        caliper_host::open_demo_document(save_prompt_, *active_demo_, requested_present ? instrument : std::string(),
             {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},
             [this] { open_blueprint_page(); return blueprint_page_->instrument_id(); });
         landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));

@@ -230,6 +230,18 @@ bool Session::Impl::restore_state() {
         const auto preview_counter = positive(state.at("next_preview"));
         require(!restored || restored->id < doc_counter, "Invalid next document ID.");
         if (restored) check_saved_file(*restored);
+        bool gone = false;
+        // A blueprint with no edits of its own whose saved file is gone, for example an instrument that a demo
+        // update retired, has nothing left to show. The session opens without it and without its previews.
+        if (restored && restored->path && !restored->staged &&
+            blueprint::to_toml(restored->blueprint) == restored->saved_text) {
+            std::error_code missing;
+            if (std::filesystem::symlink_status(ws() / std::filesystem::u8path(*restored->path), missing).type() ==
+                std::filesystem::file_type::not_found) {
+                restored.reset();
+                gone = true;
+            }
+        }
         const auto& limits = options.registry.history;
         const auto& u = state.at("undo");
         const auto& r = state.at("redo");
@@ -260,6 +272,7 @@ bool Session::Impl::restore_state() {
         require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
         doc = std::move(restored);
         for (const auto& item : items) {
+            if (gone) break;
             try {
                 restore_preview(item);
             } catch (const std::exception& e) {
