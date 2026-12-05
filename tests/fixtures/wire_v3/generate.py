@@ -22,7 +22,9 @@ the files, ``--check`` only compares them. It needs numpy and no torch.
 """
 from __future__ import annotations
 
+import base64
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -352,6 +354,79 @@ def trace_cases():
     ]
 
 
+def eval_reply_cases():
+    """Shared accepted and refused run.eval requests with the scores reply keys (reply, tag, expand)."""
+    zeros = base64.b64encode(bytes(16)).decode("ascii")       # a [1, 1, 2, 2] input of zeros
+
+    def req(shape=(1, 1, 2, 2), **options):
+        data = base64.b64encode(bytes(4 * math.prod(shape))).decode("ascii") if shape != (1, 1, 2, 2) else zeros
+        return {"version": 1, "method": "run.eval",
+                "params": {"shape": list(shape), "data_b64": [data], **options}}
+
+    occlude = {"size": 1, "stride": 1, "fill": -0.4242}
+    affine = {"dx": [-1.5, 0, 1.5], "dy": [0], "angles": [-90, 90], "fill": 0}
+    # 341 * 123 * 25 = 2^20 - 1 grid rows, plus row 0, fill exactly 4,194,304 values of a [1, 1, 2, 2] input.
+    largest = {"dx": list(range(341)), "dy": list(range(123)), "angles": list(range(25)), "fill": 0}
+    return [
+        {"name": "no options", "accepted": True, "request": req()},
+        {"name": "reply full", "accepted": True, "request": req(reply="full")},
+        {"name": "reply scores", "accepted": True, "request": req(reply="scores")},
+        {"name": "batch scores", "accepted": True, "request": req((3, 4), reply="scores", tag=7)},
+        {"name": "largest tag", "accepted": True, "request": req(reply="scores", tag=16777215)},
+        {"name": "tag zero", "accepted": True, "request": req(reply="scores", tag=0)},
+        {"name": "occlude", "accepted": True, "request": req(reply="scores", tag=1, expand={"occlude": occlude})},
+        {"name": "occlude whole side and long stride", "accepted": True, "request": req(
+            reply="scores", expand={"occlude": {"size": 2, "stride": 2, "fill": 0}})},
+        {"name": "affine", "accepted": True, "request": req(reply="scores", expand={"affine": affine})},
+        {"name": "affine at the element limit", "accepted": True, "request": req(
+            reply="scores", expand={"affine": largest})},
+        {"name": "unknown reply", "accepted": False, "request": req(reply="logits")},
+        {"name": "reply not text", "accepted": False, "request": req(reply=1)},
+        {"name": "reply null", "accepted": False, "request": req(reply=None)},
+        {"name": "tag without scores", "accepted": False, "request": req(tag=1)},
+        {"name": "tag with full", "accepted": False, "request": req(reply="full", tag=1)},
+        {"name": "tag above float32 exact integers", "accepted": False, "request": req(
+            reply="scores", tag=16777216)},
+        {"name": "negative tag", "accepted": False, "request": req(reply="scores", tag=-1)},
+        {"name": "fractional tag", "accepted": False, "request": req(reply="scores", tag=1.5)},
+        {"name": "bool tag", "accepted": False, "request": req(reply="scores", tag=True)},
+        {"name": "expand without scores", "accepted": False, "request": req(expand={"occlude": occlude})},
+        {"name": "expand empty", "accepted": False, "request": req(reply="scores", expand={})},
+        {"name": "expand two kinds", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": occlude, "affine": affine})},
+        {"name": "expand unknown kind", "accepted": False, "request": req(
+            reply="scores", expand={"scale": occlude})},
+        {"name": "expand batch input", "accepted": False, "request": req(
+            (2, 1, 2, 2), reply="scores", expand={"occlude": occlude})},
+        {"name": "expand flat input", "accepted": False, "request": req(
+            (1, 4), reply="scores", expand={"occlude": occlude})},
+        {"name": "occlude without fill", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {"size": 1, "stride": 1}})},
+        {"name": "occlude extra key", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "channel": 0}})},
+        {"name": "occlude size above side", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "size": 3}})},
+        {"name": "occlude size zero", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "size": 0}})},
+        {"name": "occlude stride zero", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "stride": 0}})},
+        {"name": "occlude stride above side", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "stride": 3}})},
+        {"name": "occlude fractional size", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "size": 1.5}})},
+        {"name": "occlude text fill", "accepted": False, "request": req(
+            reply="scores", expand={"occlude": {**occlude, "fill": "0"}})},
+        {"name": "affine empty list", "accepted": False, "request": req(
+            reply="scores", expand={"affine": {**affine, "dy": []}})},
+        {"name": "affine bool angle", "accepted": False, "request": req(
+            reply="scores", expand={"affine": {**affine, "angles": [True]}})},
+        {"name": "affine without fill", "accepted": False, "request": req(
+            reply="scores", expand={"affine": {"dx": [0], "dy": [0], "angles": [0]}})},
+        {"name": "affine past the element limit", "accepted": False, "request": req(
+            reply="scores", expand={"affine": {**largest, "angles": list(range(26))}})},
+    ]
+
+
 def render() -> dict[str, bytes]:
     """Every file of the fixture folder, by path relative to it."""
     files = {}
@@ -379,6 +454,7 @@ def render() -> dict[str, bytes]:
     files["v3_2/invalid/expect.json"] = _json(expect_32)
     files["m8_interventions.json"] = (json.dumps(intervention_cases(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     files["replication_trace.json"] = (json.dumps(trace_cases(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    files["eval_reply.json"] = (json.dumps(eval_reply_cases(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     return files
 
 

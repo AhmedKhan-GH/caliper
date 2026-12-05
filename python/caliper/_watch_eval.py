@@ -1,7 +1,7 @@
 """Read-only model evaluation service (``run.eval``) for ``caliper.watch``."""
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import itertools
 import struct
@@ -22,6 +22,8 @@ __all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX"
 
 EVAL_MODULES_MAX = 60
 EVAL_WAITERS_MAX = 256
+REPLY_VIEW = "eval.reply"
+FLOAT32_MIN_NORMAL = 1.17549435e-38
 
 
 class Refused(ValueError):
@@ -92,7 +94,7 @@ def _first_float_tensor(obj):
 def _compute_probs_and_prediction(out_f32):
     import torch
     if out_f32.ndim >= 1 and out_f32.shape[-1] > 1:
-        is_prob = bool((out_f32 >= 0).all() and (out_f32.sum(dim=-1) - 1.0).abs().max() < 1e-3)
+        is_prob = _is_probability(out_f32)
         probs = (out_f32.clamp(0.0, 1.0) if is_prob else torch.softmax(out_f32, dim=-1)).contiguous()
         if not bool(torch.isfinite(probs).all()):
             return probs, None
@@ -108,6 +110,75 @@ def _compute_probs_and_prediction(out_f32):
         pred = int(probs.reshape(-1)[0].item() >= 0.5) if probs.ndim <= 2 else None
         return probs, pred
     return None, None
+
+
+def _is_probability(out_f32) -> bool:
+    """The probability test of ``_compute_probs_and_prediction``: non-negative rows that sum to 1."""
+    return bool((out_f32 >= 0).all() and (out_f32.sum(dim=-1) - 1.0).abs().max() < 1e-3)
+
+
+def _log_probabilities(out_f32):
+    """Log-probabilities of a ``[rows, classes]`` output: ``log_softmax`` of scores, or the log of
+    probabilities floored at the smallest normal float32."""
+    import torch
+    if out_f32.shape[-1] > 1 and _is_probability(out_f32):
+        return torch.log(out_f32.clamp_min(FLOAT32_MIN_NORMAL))
+    return torch.log_softmax(out_f32, dim=-1)
+
+
+def _display_budget(tensor) -> dict:
+    """A display budget that keeps every value of a snapshot whose longest axis is its row count."""
+    return {"data_view": {"budget": {"max_extent": max(tensor.shape)}}}
+
+
+@contextmanager
+def _isolated(model, device):
+    """Run a read-only forward pass of ``model``: evaluation mode, no gradients, interventions and
+    ablation shapes suspended, and every training flag and device RNG state put back afterwards."""
+    import torch
+    from . import _ablate
+    from ._intervention_protocol import internal_forward
+
+    training_modes = [(m, m.training) for m in model.modules()]
+    cpu_rng = torch.random.get_rng_state()
+    cuda_rng = None
+    if (
+        torch.cuda.is_available()
+        and any(t.device.type == "cuda" for t in itertools.chain(model.parameters(), model.buffers()))
+    ):
+        cuda_rng = torch.cuda.get_rng_state_all()
+    mps_rng = None
+    if device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "get_rng_state"):
+        try:
+            mps_rng = torch.mps.get_rng_state()
+        except Exception:
+            mps_rng = None
+
+    had_shapes = model in _ablate._shapes
+    saved_shapes = dict(_ablate._shapes[model]) if had_shapes else None
+    try:
+        model.eval()
+        with _ablate.suspend(model), internal_forward(), torch.no_grad():
+            yield
+    finally:
+        if had_shapes:
+            store = _ablate._shapes.get(model)
+            if store is not None:
+                store.clear()
+                store.update(saved_shapes)
+        else:
+            _ablate._shapes.pop(model, None)
+        for mod, was_train in training_modes:
+            if mod.training != was_train:
+                mod.training = was_train
+        torch.random.set_rng_state(cpu_rng)
+        if cuda_rng is not None:
+            torch.cuda.set_rng_state_all(cuda_rng)
+        if mps_rng is not None:
+            try:
+                torch.mps.set_rng_state(mps_rng)
+            except Exception:
+                pass
 
 
 def _format_input_for_show(x_f32) -> tuple[Any, dict]:
@@ -180,6 +251,7 @@ class WatchEvalService:
         self._waiters: list = []
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
+        self._last_reply: tuple[str, Any, dict] | None = None
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
         self._has_pending = False
@@ -233,6 +305,7 @@ class WatchEvalService:
             waiters, self._waiters = self._waiters, []
             self._republish_views.clear()
             self._last_views.clear()
+            self._last_reply = None
             self._last_view_names = ()
             self._seen_subs.clear()
             self._has_pending = False
@@ -329,7 +402,7 @@ class WatchEvalService:
             params = self._latest_params
             section = self._latest_section
             waiters = self._waiters
-            republish = set(self._republish_views) if params is None else set()
+            republish = set(self._republish_views)
             if params is None and not republish:
                 self._has_pending = False
                 return 0
@@ -338,15 +411,16 @@ class WatchEvalService:
             self._waiters = []
             self._republish_views.clear()
             self._has_pending = False
-            cached_views = list(self._last_views) if params is None else None
+            cached_views = self._cached_views()
 
         if params is None:
             selected = [item for item in cached_views if item[0] in republish]
             self._show_views(selected)
             return 0
 
+        shown: frozenset = frozenset()
         try:
-            result = self._evaluate(params, step_num, section=section)
+            result, shown = self._evaluate(params, step_num, section=section)
             if not protocol.bounded(result):
                 raise Refused(
                     INTERPRET_RESULT_LIMIT,
@@ -367,6 +441,10 @@ class WatchEvalService:
             )
             status, payload, err = "error", None, {"code": code, "message": message}
 
+        # A view that a viewer subscribed to while this request waited, and that this evaluation did not
+        # show, gets its cached snapshot.
+        self._show_views([item for item in cached_views if item[0] in republish and item[0] not in shown])
+
         for reply in waiters:
             try:
                 reply(status, payload, err)
@@ -374,13 +452,57 @@ class WatchEvalService:
                 pass
         return 1
 
-    def _evaluate(self, params: dict, step_num, section=None) -> dict:
-        import torch
-        from . import _ablate, _controls, _programs, _publish
-        from ._intervention_protocol import internal_forward
+    def _cached_views(self) -> list[tuple[str, Any, dict]]:
+        """The last snapshot of each view, for a viewer that subscribes later (under ``_lock``)."""
+        return list(self._last_views) + ([self._last_reply] if self._last_reply is not None else [])
 
+    def _step_value(self, step_num):
+        from . import _controls
+        return (
+            int(step_num)
+            if (isinstance(step_num, int) and not isinstance(step_num, bool)
+                and step_num >= 0
+                and (self.controls is None or self.controls.state != _controls.RUN_NONE))
+            else None
+        )
+
+    def _publish_and_show(self, show_items, pub_tensors, *, reply: bool) -> None:
+        """Publish the tensors, remember the views for later subscribers, and show them."""
+        from . import _programs, _publish
+        model = self._model
+        attached_model = _programs._STATE.get("model")
+        safe_pub = {
+            name: tensor
+            for name, tensor in pub_tensors.items()
+            if (not _publish._model_name(model, name))
+            and (attached_model is None or not _publish._model_name(attached_model, name))
+        }
+        if safe_pub:
+            _publish._publish_many(safe_pub)
+
+        view_names = tuple(name for name, _, _ in show_items)
+        current_subs = set()
+        for route in self._pkg._routes:
+            ring = getattr(route, "ring", None)
+            if ring is not None and hasattr(ring, "immediate_publish"):
+                current_subs.update(ring.snapshot_subscriptions(view_names))
+        with self._lock:
+            if not self._closed:
+                if reply:
+                    self._last_reply = show_items[0]
+                else:
+                    self._last_views = list(show_items)
+                self._last_view_names = tuple(name for name, _, _ in self._cached_views())
+                kept = set(self._last_view_names) - set(view_names)
+                self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
+
+        self._show_views(show_items)
+
+    def _evaluate(self, params: dict, step_num, section=None) -> tuple[dict, frozenset]:
+        """Evaluate one request; returns its result and the names of the views it showed."""
         decoded = protocol.decode_eval_payload(params, section=section)
-        if decoded is None:
+        options = protocol.eval_options(params) if decoded is not None else None
+        if decoded is None or options is None:
             raise Refused(INTERPRET_BAD_REQUEST, "Invalid model evaluation input.")
         shape, raw = decoded
         x_cpu = _bytes_to_tensor(shape, raw)
@@ -388,24 +510,49 @@ class WatchEvalService:
         model = self._model
         device, dtype = _model_device_dtype(model)
         x = x_cpu.to(device=device, dtype=dtype)
+        if options["reply"] == protocol.EVAL_REPLY_SCORES:
+            return self._evaluate_scores(x, options, step_num)
+        return self._evaluate_full(x, step_num)
 
-        training_modes = [(m, m.training) for m in model.modules()]
-        cpu_rng = torch.random.get_rng_state()
-        cuda_rng = None
-        if (
-            torch.cuda.is_available()
-            and any(t.device.type == "cuda" for t in itertools.chain(model.parameters(), model.buffers()))
-        ):
-            cuda_rng = torch.cuda.get_rng_state_all()
-        mps_rng = None
-        if device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "get_rng_state"):
-            try:
-                mps_rng = torch.mps.get_rng_state()
-            except Exception:
-                mps_rng = None
+    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, frozenset]:
+        """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
+        log-probabilities, with no hooks and no other publication."""
+        import torch
+        from . import _eval_expand
 
-        had_shapes = model in _ablate._shapes
-        saved_shapes = dict(_ablate._shapes[model]) if had_shapes else None
+        with _isolated(self._model, x.device):
+            batch = _eval_expand.expand(x, options["expand"])
+            raw_out = self._model(batch)
+            out = _first_float_tensor(raw_out)
+            rows = int(batch.shape[0])
+            if out is None or out.ndim != 2 or out.shape[0] != rows or out.shape[1] < 1:
+                raise Refused(
+                    INTERPRET_BAD_REQUEST,
+                    "A scores reply needs a model output of shape [rows, classes].",
+                )
+            scores = _log_probabilities(out.detach().float())
+
+        step_val = self._step_value(step_num)
+        reply = torch.cat((
+            scores.new_full((rows, 1), float(options["tag"])),
+            scores.new_full((rows, 1), float(-1 if step_val is None else step_val)),
+            scores,
+        ), dim=1).contiguous()
+        prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
+        self._publish_and_show([(REPLY_VIEW, reply, _display_budget(reply))], {REPLY_VIEW: reply}, reply=True)
+        return {
+            "step": step_val,
+            "input_shape": [int(d) for d in batch.shape],
+            "output_shape": [int(d) for d in out.shape],
+            "prediction": prediction,
+            "sources": [REPLY_VIEW],
+            "tag": options["tag"],
+        }, frozenset((REPLY_VIEW,))
+
+    def _evaluate_full(self, x, step_num) -> tuple[dict, frozenset]:
+        """The full reply: the input, output, scores and every picked module's activation."""
+        from . import _publish
+
         captured: dict[str, Any] = {}
         temp_handles = []
 
@@ -417,32 +564,13 @@ class WatchEvalService:
             return _hook
 
         try:
-            model.eval()
-            for label, mod, _ in self._modules:
-                temp_handles.append(mod.register_forward_hook(_make_hook(label)))
-            with _ablate.suspend(model), internal_forward(), torch.no_grad():
-                raw_out = model(x)
+            with _isolated(self._model, x.device):
+                for label, mod, _ in self._modules:
+                    temp_handles.append(mod.register_forward_hook(_make_hook(label)))
+                raw_out = self._model(x)
         finally:
             for handle in temp_handles:
                 handle.remove()
-            if had_shapes:
-                store = _ablate._shapes.get(model)
-                if store is not None:
-                    store.clear()
-                    store.update(saved_shapes)
-            else:
-                _ablate._shapes.pop(model, None)
-            for mod, was_train in training_modes:
-                if mod.training != was_train:
-                    mod.training = was_train
-            torch.random.set_rng_state(cpu_rng)
-            if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
-            if mps_rng is not None:
-                try:
-                    torch.mps.set_rng_state(mps_rng)
-                except Exception:
-                    pass
 
         out = _first_float_tensor(raw_out)
         if out is None or out.numel() == 0:
@@ -454,13 +582,7 @@ class WatchEvalService:
         x_f32 = x.detach().float().contiguous()
         out_f32 = out.detach().float().contiguous()
         probs_f32, prediction = _compute_probs_and_prediction(out_f32)
-        step_val = (
-            int(step_num)
-            if (isinstance(step_num, int) and not isinstance(step_num, bool)
-                and step_num >= 0
-                and (self.controls is None or self.controls.state != _controls.RUN_NONE))
-            else None
-        )
+        step_val = self._step_value(step_num)
 
         show_items: list[tuple[str, Any, dict]] = []
         pub_tensors: dict[str, Any] = {}
@@ -483,8 +605,7 @@ class WatchEvalService:
         classification = _classification_snapshot(x_f32, probs_f32, step_val)
         if classification is not None:
             # Match the display budget to the snapshot to preserve each input value and score.
-            show_items.append(("eval.classification", classification,
-                               {"data_view": {"budget": {"max_extent": max(classification.shape)}}}))
+            show_items.append(("eval.classification", classification, _display_budget(classification)))
             pub_tensors["eval.classification"] = classification
             sources.append("eval.classification")
 
@@ -508,29 +629,7 @@ class WatchEvalService:
                     pub_tensors[single_name] = pub_tensors[name]
             show_items.extend(single_items)
 
-        attached_model = _programs._STATE.get("model")
-        safe_pub = {
-            name: tensor
-            for name, tensor in pub_tensors.items()
-            if (not _publish._model_name(model, name))
-            and (attached_model is None or not _publish._model_name(attached_model, name))
-        }
-        if safe_pub:
-            _publish._publish_many(safe_pub)
-
-        view_names = tuple(name for name, _, _ in show_items)
-        current_subs = set()
-        for route in self._pkg._routes:
-            ring = getattr(route, "ring", None)
-            if ring is not None and hasattr(ring, "immediate_publish"):
-                current_subs.update(ring.snapshot_subscriptions(view_names))
-        with self._lock:
-            if not self._closed:
-                self._last_views = list(show_items)
-                self._last_view_names = view_names
-                self._seen_subs = current_subs
-
-        self._show_views(show_items)
+        self._publish_and_show(show_items, pub_tensors, reply=False)
 
         return {
             "step": step_val,
@@ -538,4 +637,4 @@ class WatchEvalService:
             "output_shape": [int(d) for d in out_f32.shape],
             "prediction": prediction,
             "sources": sources,
-        }
+        }, frozenset(name for name, _, _ in show_items)

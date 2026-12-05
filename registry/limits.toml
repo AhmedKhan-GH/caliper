@@ -2289,6 +2289,19 @@ copies = [
     { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_B64_CHUNKS_MAX = (?P<value>\d+)$' },
 ]
 
+[limit.eval_reply_tag_max]
+summary = "Largest tag of a run.eval scores request, which each row of the view eval.reply carries in column 0."
+source = "Float32 holds every integer from 0 to 2^24 exactly, and eval.reply is a float32 view, so 2^24 - 1 = 16,777,215 is the largest tag the view carries exactly."
+status = "active"
+class = "input_safety"
+value = 16777215
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalReplyTagMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalReplyTagMax = (?P<value>\d+);' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"tag": \{"type": "integer", "minimum": 0, "maximum": (?P<value>\d+),' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_REPLY_TAG_MAX = (?P<value>\d+)$' },
+]
+
 [limit.eval_modules_max]
 summary = "Maximum leaf module activation sources published per run.eval pass."
 source = "Estimate of 60 module sources in python/caliper/_watch_eval.py so total published eval.* sources stay within the 64-source wire view cap."

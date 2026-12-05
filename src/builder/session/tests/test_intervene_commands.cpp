@@ -522,6 +522,31 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
         CHECK(run.binary_payloads.back().bytes->size() == 16385u * 4u);
     }
     CHECK(run.interpretations.size() == 5);
+
+    // A scores request keeps reply, tag and expand in the wire parameters beside its payload.
+    {
+        const json expand = {{"occlude", {{"size", 1}, {"stride", 1}, {"fill", -0.5}}}};
+        const CommandResult r = invoke(*session, "run.eval",
+            {{"shape", {1, 1, 2, 2}}, {"values", {0.0, 0.5, 0.5, 1.0}}, {"reply", "scores"}, {"tag", 16777215},
+             {"expand", expand}}, CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        REQUIRE(run.interpretations.size() == 6);
+        const json& sent = run.interpretations.back();
+        CHECK(sent["reply"] == "scores");
+        CHECK(sent["tag"] == 16777215);
+        CHECK(sent["expand"] == expand);
+        CHECK(sent["data_b64"][0] == "AAAAAAAAAD8AAAA/AACAPw==");
+    }
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "logits"}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"tag", 1}}, CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "full"}, {"expand", {{"occlude", json::object()}}}},
+              CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "scores"}, {"tag", 16777216}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "scores"}, {"expand", {1, 2}}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(run.interpretations.size() == 6);
     session->set_run_control(nullptr);
 }
 
