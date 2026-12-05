@@ -428,6 +428,8 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 return
             self.state = held_state
             self.steps_left = 0
+            if finished_run is not None:
+                self._finish_announced = False   # each finish announces itself after its data
         from . import _programs
 
         programs = _programs.PausedPrograms(self.n, preserve_published=finished_run is not None)

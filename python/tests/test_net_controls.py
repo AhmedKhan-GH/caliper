@@ -822,6 +822,20 @@ def test_one_failed_replay_at_the_finish_does_not_stop_the_others(monkeypatch):
     assert sent == ["b"] and ring.untaken == {}
 
 
+def test_each_finish_announces_its_state_after_its_data(ctl, monkeypatch):
+    """Rule G2 in a process that finishes twice: until each finish announces its state, a publish in
+    between reports the run as running."""
+    import types
+
+    seen = []
+    monkeypatch.setattr(ctl, "_publish", lambda after_data=False: seen.append(
+        (ctl._run_obj()["state"], after_data)))
+    monkeypatch.setattr(ctl, "_finish_data", lambda programs: ctl._publish())   # a publish meanwhile
+    for _ in range(2):
+        ctl._wait(finished_run=types.SimpleNamespace(stopping=True))         # returns once announced
+    assert seen == [(C.RUN_RUNNING, False), (C.RUN_FINISHED, True)] * 2
+
+
 def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl):
     """A view offered before serve() is in VIEWS as soon as a viewer attaches, before the script's
     first update, so the viewer subscribes in time and keeps the frame of step 1."""
