@@ -1,5 +1,6 @@
-// test_cpp_controls.cpp: run control publish order at the transport hooks of ControlsState. ControlsState is
-// internal to Caliper::Caliper (hidden symbols), thus this target compiles it from source and gives it fake hooks.
+// test_cpp_controls.cpp: run control and selection publish order at the transport hooks of ControlsState.
+// ControlsState is internal to Caliper::Caliper (hidden symbols), thus this target compiles it from source and
+// gives it fake hooks.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
