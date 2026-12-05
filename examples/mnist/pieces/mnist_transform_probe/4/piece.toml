@@ -1,8 +1,0 @@
-name = "mnist_transform_probe"
-version = 4
-description = "Direct occlusion and one-pixel shift probes with true-label scores and complete probe-set consistency"
-
-hash = "sha256:68912a4ad4b5b6515d4a6f60f7c4171985471c0125e3f27aa3f6e0be0934d17f"
-
-[ui]
-frame_ms = 16

@@ -7135,7 +7135,7 @@ caliper_ui::UiTensorData mnist_classification_reply(
 
 TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained history") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/digit_draw_pad/2/ui.luau";
+        / "examples/mnist/pieces/digit_draw_pad/3/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
 
@@ -7194,10 +7194,25 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     CHECK(backend.ink == edited_ink);
     CHECK_FALSE(displays("75.0%"));
 
-    input.tensors["eval_result"] = std::move(current);
+    input.tensors["eval_result"] = current;
     frame();
     CHECK_FALSE(backend.loading);
     CHECK(displays("87.5%"));
+
+    input.cursor.live = false;
+    input.cursor.step = 12;
+    input.cursor.has_history = true;
+    input.tensors["eval_result"] = older;
+    frame();
+    CHECK_FALSE(backend.loading);
+    CHECK(displays("75.0%"));
+    CHECK(backend.ink == old_ink);
+
+    input.cursor.live = true;
+    input.tensors["eval_result"] = current;
+    frame();
+    CHECK(displays("87.5%"));
+    CHECK(backend.ink == edited_ink);
 
     older.generation = 3;
     input.tensors["eval_result"] = std::move(older);
@@ -7224,72 +7239,6 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/mnist_transform_probe/3/ui.luau";
-    caliper_ui::UiVm vm;
-    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
-    HeadlessVectorBackend backend;
-    caliper_ui::UiFrameInput input;
-    input.width = 640;
-    input.height = 600;
-    // The 28-pixel cover has one position and replaces all input pixels with the mean.
-    input.states = {{"probe_method", "occlusion"}, {"cover_index", 4}};
-    for (int page = 0; page < 8; ++page)
-        input.tensors["images_" + std::to_string(page)] =
-            {{64, 784}, "f32", std::vector<double>(64 * 784, 0.25)};
-    input.tensors["labels"] = {{1}, "f32", {7}};
-
-    auto model_update = [&](std::int64_t step, std::uint64_t generation) {
-        input.step = step;
-        input.cursor.step = input.cursor.latest = step;
-        input.cursor.has_history = true;
-        input.tensors["loss"] = {{}, "f32", {0.5}, false, generation};
-        input.series["loss"] = {{static_cast<double>(step - 1)}, {0.5}};
-    };
-    auto frame = [&]() {
-        ++input.frame;
-        auto out = vm.frame(input, backend);
-        REQUIRE_MESSAGE(out.ok(), out.error.message);
-        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
-        return out;
-    };
-
-    model_update(12, 41);
-    input.tensors["eval_result"] = mnist_classification_reply(frame(), 12, 7, 0.75, 1);
-    frame();
-    REQUIRE(input.states.at("completed") == 1);
-
-    model_update(13, 42);
-    auto current = mnist_classification_reply(frame(), 13, 7, 0.875, 3);
-    REQUIRE(input.states.at("completed") == 0);
-
-    auto& older = input.tensors.at("eval_result");
-    REQUIRE(std::equal(older.values.begin() + 1, older.values.begin() + 785, current.values.begin() + 1));
-    // A later publication can carry the same cover input from the previous step.
-    older.generation = 2;
-    frame();
-    CHECK(input.states.at("completed") == 0);
-    CHECK(input.states.at("retained") == true);
-
-    input.tensors["eval_result"] = std::move(current);
-    frame();
-    CHECK(input.states.at("completed") == 1);
-    CHECK(input.states.at("score_step") == 13);
-    CHECK(input.states.at("score_7").get<double>() == doctest::Approx(0.875));
-
-    input.cursor.live = false;
-    input.step = 400;
-    input.cursor.step = input.cursor.latest = 400;
-    input.series["loss"] = {{399, 400}, {0.5, 0.4}};
-    auto final = mnist_classification_reply(frame(), 400, 7, 0.625, 51);
-    CHECK(input.states.at("scan_step") == 400);
-    input.tensors["eval_result"] = std::move(final);
-    frame();
-    CHECK(input.states.at("completed") == 1);
-    CHECK(input.states.at("score_step") == 400);
-}
-
-TEST_CASE("ui_piece: MNIST probe version 4 rejects an older model step after the cover scan restarts") {
-    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     HeadlessVectorBackend backend;
@@ -7430,111 +7379,6 @@ TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and meas
         CHECK(input.states["completed"] == 0); // Another control's input cannot become this probe's result.
         input.tensors["eval_result"].values = paired;
         frame();
-        CHECK(input.states["completed"] == n);
-        CHECK(input.states["true_class"] == 7); // The baseline prediction is deliberately wrong.
-        CHECK(input.states["score_7"].get<double>() == doctest::Approx(0.2));
-        if (shift) {
-            CHECK(input.states["complete_digits"] == 2);
-            CHECK(input.states["top1_change"].get<double>() == doctest::Approx(0.5));
-            CHECK(input.states["consistency"].get<double>() == doctest::Approx(73.0 / 81.0));
-        }
-        input.states["probe_x"] = shift ? 1 : 0;
-        frame();
-        if (!shift) CHECK(input.states["retained"] == true);
-        input.step = 13;
-        frame();
-        CHECK(input.states["completed"] == 0);
-        CHECK(input.states["retained"] == true);
-    }
-}
-
-TEST_CASE("ui_piece: probe methods version 4 retain labels, reject stale replies, and measure all shift pairs") {
-    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
-    const std::string source = read_text_file(path);
-    REQUIRE_FALSE(source.empty());
-    const auto checked = caliper_ui::check_and_compile_ui_piece(source);
-    REQUIRE_MESSAGE(checked.ok(), checked.diagnostic.message);
-    for (const bool shift : {false, true}) {
-        CAPTURE(shift);
-        caliper_ui::UiVm vm;
-        REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
-        HeadlessVectorBackend backend;
-        caliper_ui::UiFrameInput input;
-        input.width = 640;
-        input.height = 600;
-        input.step = 12;
-        input.states = {{"probe_method", shift ? "shift" : "occlusion"}, {"probe_digit", 0},
-                        {"probe_x", shift ? 0 : 11}, {"probe_y", shift ? 0 : 11}, {"cover_index", 3}};
-        std::vector<double> images(2 * 784, 0.0);
-        // Distinct off-center impulses let the test identify integer translations without interpolation.
-        images[9 * 28 + 8] = 1;
-        images[784 + 18 * 28 + 17] = 0.75;
-        for (int page = 0; page < 8; ++page)
-            input.tensors["images_" + std::to_string(page)] =
-                {{64, 784}, "f32", std::vector<double>(64 * 784, 0.0)};
-        std::copy(images.begin(), images.end(), input.tensors["images_0"].values.begin());
-        input.tensors["labels"] = {{2}, "f32", {7, 4}};
-        auto frame = [&]() {
-            ++input.frame;
-            const auto out = vm.frame(input, backend);
-            REQUIRE_MESSAGE(out.ok(), out.error.message);
-            for (const auto& write : out.state_writes) input.states[write.id] = write.value;
-            return out;
-        };
-        auto submit = frame();
-        REQUIRE(submit.commands.size() == 1);
-        REQUIRE(submit.commands[0].name == "run.eval");
-        REQUIRE(submit.scan);
-        REQUIRE(submit.scan->units);
-        CHECK(submit.scan->units->done == 0);
-        const auto& bytes = *submit.commands[0].buffers.at("values");
-        const std::size_t n = bytes.size() / (784 * sizeof(float));
-        REQUIRE(n == (shift ? 18 : 32));
-        std::vector<double> normalized(n * 784);
-        for (std::size_t i = 0; i < normalized.size(); ++i) {
-            float value;
-            std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof(float));
-            normalized[i] = value;
-        }
-        if (!shift) {
-            CHECK(normalized[11 * 28 + 11] == 0.0);
-            CHECK(normalized[16 * 28 + 16] == 0.0);
-            CHECK(normalized[17 * 28 + 17] == doctest::Approx(-0.1307 / 0.3081));
-        }
-        std::vector<double> probabilities(n * 10, 0.0);
-        for (std::size_t row = 0; row < n; ++row) {
-            int brightest = 0;
-            for (int i = 1; i < 784; ++i)
-                if (normalized[row * 784 + i] > normalized[row * 784 + brightest]) brightest = i;
-            const bool second_digit = brightest / 28 >= 17;
-            const bool down_shift = brightest / 28 == 10 && brightest % 28 == 8;
-            const int top = second_digit || down_shift ? 4 : 3;
-            probabilities[row * 10 + top] = 0.8;
-            probabilities[row * 10 + 7] = 0.2;
-        }
-        std::vector<double> paired(n * 795);
-        for (std::size_t row = 0; row < n; ++row) {
-            paired[row * 795] = 12;
-            std::copy_n(normalized.begin() + row * 784, 784, paired.begin() + row * 795 + 1);
-            std::copy_n(probabilities.begin() + row * 10, 10, paired.begin() + row * 795 + 785);
-        }
-        input.tensors["eval_result"] = {{static_cast<int64_t>(n), 795}, "f32", paired, false, 0};
-        frame();
-        CHECK(input.states["completed"] == 0); // Old versions cannot satisfy a new request.
-        input.tensors["eval_result"].generation = 1;
-        input.tensors["eval_result"].values[784] += 1;
-        frame();
-        CHECK(input.states["completed"] == 0); // Another control's input cannot become this probe's result.
-        input.tensors["eval_result"].values = paired;
-        const auto reply = frame();
-        if (shift) {
-            CHECK_FALSE(reply.scan); // The batch includes every shift for both digits.
-        } else {
-            REQUIRE(reply.scan);
-            REQUIRE(reply.scan->units);
-            CHECK(reply.scan->units->done == n);
-        }
         CHECK(input.states["completed"] == n);
         CHECK(input.states["true_class"] == 7); // The baseline prediction is deliberately wrong.
         CHECK(input.states["score_7"].get<double>() == doctest::Approx(0.2));
