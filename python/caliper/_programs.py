@@ -178,6 +178,8 @@ VIEWS_SHARE = 0.02      # the share while views are attached: the sender's and t
 N_MIN = 3               # a cycle keeps two steps without a pass, which the measurement needs
 BASE_SAMPLES = 9        # stretches without a pass in the median of the base step time b
 COST_SAMPLES = 8        # cycles in the trimmed mean of the overhead D
+PACED_SAMPLES = 3       # passes before a paced run's N may rise: the smallest odd median that one
+                        # slow pass cannot move
 CHANGE = 0.25           # N moves down only when it is more than this share above the wanted value
 GROW, SHRINK = 2.0, 1.5 # the largest factors of one change of N, up and down
 CEILING_S = 10.0        # N is at most the steps of this many seconds of training

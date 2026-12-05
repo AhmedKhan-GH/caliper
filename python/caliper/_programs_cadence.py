@@ -52,7 +52,8 @@ class _Cadence:
     Under a library pace (``caliper.watch(pace=p)``, :attr:`pace`), the run holds each checkpoint
     for ``p`` seconds, thus ``b`` is ``p`` and the cadence needs no steps without a pass to time it.
     ``D`` is then the measured time of each pass, as in an interpretability run, and N is 1 while
-    the median of the last ``D`` is at most ``VIEWS_SHARE * p``, so that every step is a pass and
+    the median of the last ``D`` is at most ``VIEWS_SHARE * p`` or fewer than ``PACED_SAMPLES``
+    passes are timed, so that every step is a pass and
     the passes keep to the views' share of the step time. Above it, the rule above applies with
     ``b = p`` and a smallest N of 1, which wants 2 or more steps there, thus N has no jump at the
     threshold, and a small pace that throttles a run keeps its thinning. A run without a pace keeps
@@ -230,8 +231,10 @@ class _Cadence:
         if b is None or d is None:
             return
         floor = self.n_min()
-        if self.pace > 0 and _median(self.cost) <= _mod.VIEWS_SHARE * self.pace:
-            # The passes keep to the views' share of the paced step: each step is a pass.
+        if self.pace > 0 and (len(self.cost) < _mod.PACED_SAMPLES or
+                              _median(self.cost) <= _mod.VIEWS_SHARE * self.pace):
+            # The passes keep to the views' share of the paced step, or too few passes are timed
+            # for one slow pass not to decide: each step is a pass.
             self.want, self.n, self.over = 1, 1, 0
             return
         self.ceiling = max(floor, min(_mod.EVERY_MAX, math.ceil(_mod.CEILING_S / b))) if b > 0 else floor

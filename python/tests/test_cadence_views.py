@@ -363,6 +363,25 @@ def test_a_paced_run_thins_its_passes_above_its_share(loop, monkeypatch):
     assert s.ring.steps[-10:] == list(range(790, 800))
 
 
+def test_one_slow_first_pass_of_a_paced_run_loses_no_step(loop, monkeypatch):
+    # The first pass of a paced run takes 50 ms, as a first compile or a first copy can, and the
+    # others 2 ms, against VIEWS_SHARE * 0.5 s = 10 ms. One slow pass decides nothing: each step from
+    # the first decision on is a pass (PACED_SAMPLES passes come before N may rise).
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=50e-3, sleep=0.5)
+    hooks = s.ring.hooks
+
+    def first_slow(step):
+        hooks(step)
+        if s.ring.steps:
+            s.ring.snap_s = 2e-3
+
+    s.ring.hooks = first_slow
+    s.train(40)
+    assert s.ring.steps == list(range(1, 40))
+    assert P._CAD.n == 1
+
+
 def test_a_pass_that_took_nothing_does_not_count(loop):
     s = loop(cpu=0.3e-3, gpu=0.4e-3, snap_s=1.0e-3, rate=1000.0)
     s.train(200)
