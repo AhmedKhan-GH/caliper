@@ -43,6 +43,13 @@
 
 namespace caliper_host {
 
+void write_stderr_line(const std::string& line) {
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    std::cerr << (line + "\n");
+    std::cerr.flush();
+}
+
 namespace {
 
 // `path` with the home folder written as "~", as the Activity pane shows paths.
@@ -732,9 +739,11 @@ struct AppSession::Impl {
 
     void say(const std::string& line) {
         std::lock_guard<std::mutex> lock(err_m);
-        std::ostream& o = hooks.err ? *hooks.err : std::cerr;
-        o << ("[session] " + line + "\n");   // one write for the whole line; the app's own lines do the same
-        o.flush();
+        if (!hooks.err) {
+            write_stderr_line("[session] " + line);
+            return;
+        }
+        *hooks.err << "[session] " << line << std::endl;
     }
 
     void log(const std::string& event, const std::string& object, const std::string& detail) {

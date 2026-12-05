@@ -228,6 +228,11 @@ struct LaunchOutcome {
     std::string code;
 };
 
+// Writes `line` and a newline to standard error with one write, under a mutex that the app and the session
+// worker share. Without it, the main thread and the session worker write std::cerr at the same time, which is
+// a data race on the stream and lets one line cut into another.
+void write_stderr_line(const std::string& line);
+
 class AppSession {
 public:
     // What the app gives the session. Every function runs on the frame thread

@@ -2017,10 +2017,10 @@ private:
         const std::string title = caliper_host::BlueprintPage::open_title(*session_);
         agent_blueprint_note_ = title.empty() ? std::string("a dashboard") : title;
         landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Dashboard");
-        // One write for the whole line: the session worker writes its own lines to standard error, and a line
-        // written with several << calls could carry one of them in the middle.
-        std::cerr << ("[blueprint] an agent opened " + agent_blueprint_note_ +
-                      "; the instrument's page stays (esc Home, then F6 Dashboard)\n");
+        // The session worker writes its own lines to standard error, so this line goes through the shared
+        // writer, with one write and one mutex for it.
+        caliper_host::write_stderr_line("[blueprint] an agent opened " + agent_blueprint_note_ +
+                                        "; the instrument's page stays (esc Home, then F6 Dashboard)");
     }
 
     // The entry of the workspace's blueprint-based instrument `id` (its folder's
