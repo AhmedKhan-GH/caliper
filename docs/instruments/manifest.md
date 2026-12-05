@@ -112,9 +112,13 @@ Copy, rename, remove, and save require valid UTF-8 in both saved files. An agent
 
 ### Bundled Originals
 
-When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
+When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. An update replaces a bundled file only when the file still has its listed digest, or when it holds the new bundled bytes already because an earlier update stopped before it wrote the list. A file with other content is your change, and the update skips the instrument or piece version that holds it. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
 
 Each row of `instrument.list` has an `origin` of `bundled` or `user`. The `read_only` field is true for a bundled original. The `dirty` field is true when that instrument is open and has unsaved edits. A workspace without the bundled file list treats its instruments as user files. An unreadable or invalid list prevents the session from listing or changing saved instruments.
+
+An update of the app can remove an instrument from a demo. When you open the demo after the update, Caliper compares the folder of that instrument with the list. If the folder holds exactly the listed files, each with its listed digest, Caliper moves the folder to `.caliper-retired/instruments/<id>/` in the workspace. Caliper then writes `<id>.json` beside it, with the time, the app version and the file digests. The files `.DS_Store`, `Thumbs.db` and `desktop.ini`, which a file browser writes, do not count as changes, and they move with the folder. The instrument scan does not read this folder, so the instrument has no tab. If a retired folder of that ID exists already, the new folder gets the next free name, such as `<id>.2`.
+
+To get a retired instrument back, move its folder back to `instruments/<id>/`. The list does not name it again, so it becomes your own instrument and you can change it. If you changed, added or removed a file in the folder before the update, the folder stays in place as your own instrument. Activity shows each folder that moved and each folder that stayed. A workspace without the bundled file list moves no folder.
 
 ### Blueprint Search Order
 
