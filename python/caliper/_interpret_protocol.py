@@ -20,6 +20,7 @@ EVAL_B64_ELEMENTS_MAX = 16384
 EVAL_INPUT_RANK_MAX = 8
 EVAL_B64_CHUNKS_MAX = 22
 EVAL_REPLY_TAG_MAX = 16777215
+EVAL_REPLY_ROWS_MAX = 4096
 EVAL_REPLY_FULL = "full"
 EVAL_REPLY_SCORES = "scores"
 # The keys of each expansion object of a scores request (docs/development/ui-pieces.md, Scores Reply).
@@ -158,8 +159,9 @@ def eval_options(params):
     """Validate the optional ``reply``, ``tag`` and ``expand`` keys of a run.eval params object.
 
     Returns ``{"reply", "tag", "expand", "rows"}`` or ``None``. ``expand`` is ``None`` or a pair of the
-    expansion name and its object, and ``rows`` is the batch size of the evaluation. The payload keys
-    are checked by :func:`decode_eval_payload`.
+    expansion name and its object, and ``rows`` is the batch size of the evaluation. A scores reply holds
+    at most ``EVAL_REPLY_ROWS_MAX`` rows, the largest heatmap extent of the wire, so that its view keeps
+    every row. The payload keys are checked by :func:`decode_eval_payload`.
     """
     if type(params) is not dict:
         return None
@@ -202,6 +204,8 @@ def eval_options(params):
         if rows * channels * height * width > EVAL_INPUT_ELEMENTS_MAX:
             return None
         expand = (kind, spec)
+    if reply == EVAL_REPLY_SCORES and rows > EVAL_REPLY_ROWS_MAX:
+        return None
     return {"reply": reply, "tag": tag, "expand": expand, "rows": rows}
 
 

@@ -546,6 +546,20 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
           "command.invalid_args");
     CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "scores"}, {"expand", {1, 2}}}, CommandOrigin::mcp) ==
           "command.invalid_args");
+    {
+        // A scores reply above 4,096 rows is refused before the transport, by its row count.
+        json dx = json::array(), dy = json::array();
+        for (int i = 0; i < 64; ++i) {
+            dx.push_back(i);
+            dy.push_back(i);
+        }
+        const json args = {{"shape", {1, 1, 2, 2}}, {"values", {0.0, 0.5, 0.5, 1.0}}, {"reply", "scores"},
+                           {"expand", {{"affine", {{"dx", dx}, {"dy", dy}, {"angles", {0}}, {"fill", 0}}}}}};
+        const CommandResult r = invoke(*session, "run.eval", args, CommandOrigin::mcp);
+        REQUIRE_FALSE(r.ok);
+        CHECK(r.error.code == "command.invalid_args");
+        CHECK(r.error.message.find("4096 rows, and this request makes 4097") != std::string::npos);
+    }
     CHECK(run.interpretations.size() == 6);
     session->set_run_control(nullptr);
 }

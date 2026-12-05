@@ -136,7 +136,7 @@ def _reply_budget() -> dict:
 
     A viewer's subscription keeps the default data view of the first offer it sees, so a budget
     sized to one reply would pool the rows of a later, longer reply. One budget for every reply
-    keeps each reply of up to ``LIMIT_MAX_EXTENT`` rows whole.
+    keeps each reply whole: ``EVAL_REPLY_ROWS_MAX`` of the request checks equals ``LIMIT_MAX_EXTENT``.
     """
     from ._wire_frame import LIMIT_MAX_EXTENT
     return {"data_view": {"budget": {"max_extent": LIMIT_MAX_EXTENT}}}

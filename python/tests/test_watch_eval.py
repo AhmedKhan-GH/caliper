@@ -1623,3 +1623,20 @@ def test_scores_reply_affine_rows_match_two_bilinear_resamples(eval_env):
     np.testing.assert_allclose(batch, np.stack(expected), rtol=0, atol=1e-5)
     # At a 1.5 pixel shift and 30 degrees, two resamples and one composed resample differ.
     assert np.abs(batch[2] - composed[1]).max() > 1e-2
+
+
+def test_scores_reply_refuses_more_rows_than_its_view_keeps(eval_env):
+    model = nn.Sequential(nn.Flatten(), nn.Linear(1, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        grid = {"dx": list(range(64)), "dy": list(range(64)), "angles": [0], "fill": 0}   # 1 + 4,096 rows
+        with pytest.raises(WE.Refused) as refused:
+            svc.submit(_scores_request(torch.ones(1, 1, 1, 1), reply="scores", expand={"affine": grid}),
+                       lambda *a: None)
+        assert refused.value.code == "interpret.bad_request"
+        assert "eval.reply" not in _publish._TENSORS
+        full = _serve(svc, _eval_request(torch.ones(4097, 1)), 2)       # the full form has no row limit
+        assert full["input_shape"] == [4097, 1]
+    finally:
+        handle.remove()
