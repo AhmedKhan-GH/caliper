@@ -125,13 +125,13 @@ Digit Occlusion shows how a grey square changes the network output. Drag the squ
 
 The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf). The square uses the MNIST training mean, `0.1307`, and moves one pixel per map cell. Cover sizes are the model receptive fields: 3 pixels for `conv1`, 5 for `conv2`, 6 for pooling, and 28 for `fc1`. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
 
-Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. Caliper App counts positions on the loading surface. A new model step starts a new scan and holds the last complete map. The map and its scores appear together after the last position.
+Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
 
 ## Spatial Invariance
 
 Spatial Invariance measures prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
 
-Caliper App counts positions across the probe set on the loading surface. The first map appears after all nine shifts of every digit have scores for one model step. A later scan holds that map until the next complete result.
+The progress bar counts positions across the probe set. The map appears after all nine shifts of every digit have scores for one model step.
 
 The summary uses top-1 change from [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares each digit at its original position with the same digit one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It counts equal predictions across all 81 ordered pairs of the nine offsets, then averages across complete digits. The panel reports how many probe digits have complete results.
 
@@ -155,7 +155,7 @@ caliper --workspace examples/mnist
 Two additional parts in `examples/mnist/instruments/` evaluate custom inputs through `run.eval` with six versioned pieces in `examples/mnist/pieces/`:
 
 1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
-2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects source and target digits from the 512-digit probe set through `morph_digit_selector@1` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@3` interpolates between those digits across linear, aligned, or sharp modes. It evaluates the sweep through read-only `run.eval` with no review cards and marks the exact `alpha` value where the predicted class flips. The blend image, prediction, plot marker, and score bars use one scored alpha per frame. Caliper App covers the initial sweep. During a blend change or Play, the last scored frame stays visible until a newer reply arrives. The registered request ring matches the command-queue capacity and supports out-of-order replies. The rail can show the playing alpha.
+2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects source and target digits from the 512-digit probe set through `morph_digit_selector@1` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@2` interpolates between those digits across linear, aligned, or sharp modes. It evaluates the sweep through read-only `run.eval` with no review cards and marks the exact `alpha` value where the predicted class flips. The blend image, prediction, and score bars use one alpha per frame. The score panel shows a progress bar until a reply matches the displayed blend.
 
 ## Execution Modes
 
@@ -252,7 +252,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `class_projection` | `mnist_class_axes@2` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@2` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@3`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
-| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@3` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |
+| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@2` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |
 
 ## Training Script Source
 
