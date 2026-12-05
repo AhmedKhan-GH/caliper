@@ -603,8 +603,9 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             // The journal appends after the command's handler returned, so
             // the open blueprint is not locked here.
             note_journal_event(*ring, e, self->open_instrument_id());
-            // The host may send and compile, thus only the frame thread does
-            // it. A worker leaves the pending blueprint for the next frame.
+            self->reset_instruments();
+            // The program host may send and compile, thus only the frame
+            // thread reconciles it. A worker leaves that work for the next frame.
             self->hosts_dirty.store(true, std::memory_order_release);
             if (self->registry->on_frame_thread()) self->reconcile_hosts_on_frame();
             if (app) app(e);

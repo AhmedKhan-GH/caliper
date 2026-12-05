@@ -799,9 +799,10 @@ void ImGuiUiBackend::table_setup_column(std::string_view label, float width) {
     if (width > 0.0f) {
         ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthFixed, width);
     } else {
-        // A new proportional table has no measured content. A positive weight
-        // keeps ImGui from deriving 0 / 0 before the first rows arrive.
-        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        // Only the first layout needs a finite seed. Later layouts derive
+        // stretch weights from the measured content.
+        const float weight = ImGui::GetCurrentTable()->IsInitializing ? 1.0f : 0.0f;
+        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, weight);
     }
 }
 

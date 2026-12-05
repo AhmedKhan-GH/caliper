@@ -966,9 +966,10 @@ void draw_selection_details(const RunControls& rc, const ControlsLook& look) {
                                                            ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
                                                                ImGuiTableFlags_BordersInnerH);
     if (!open) return;
-    ImGui::TableSetupColumn("item", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    const float weight = ImGui::GetCurrentTable()->IsInitializing ? 1.0f : 0.0f;
+    ImGui::TableSetupColumn("item", ImGuiTableColumnFlags_WidthStretch, weight);
     for (const Json& f : fields->items())
-        ImGui::TableSetupColumn(f.is_string() ? f.as_string().c_str() : "?", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn(f.is_string() ? f.as_string().c_str() : "?", ImGuiTableColumnFlags_WidthStretch, weight);
     if (look.header_row) look.header_row();
     else ImGui::TableHeadersRow();
     for (size_t r = 0; r < ids->size() && r < values->size(); ++r) {

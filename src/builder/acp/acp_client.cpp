@@ -669,10 +669,11 @@ Error AcpClient::start(AgentInfo* info) {
     so.inherit_environment = true;
     so.new_process_group = true;
     Error e;
+    auto process = Process::spawn(so, &e);
+    if (!process) return e;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
-        s.process = Process::spawn(so, &e);
-        if (!s.process) return e;
+        s.process = std::move(process);
 
         JsonRpcOptions ro;
         ro.max_message_bytes = s.options.max_message_bytes;
