@@ -1485,6 +1485,14 @@ end }
     const auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
     ImGui::End();
     ui.end_frame();
+    CHECK_FALSE(out.empty_state);
+    CHECK_FALSE(out.loading);
+    CHECK(out.source_gate.complete());
+    CHECK(out.missing_sources.empty());
+    CHECK(out.empty_sources == std::vector<std::string>{"eval_probs"});
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    REQUIRE(out.commands.size() == 1);
+    CHECK(out.commands.front().name == "run.eval");
     auto draw = [&] {
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -1518,14 +1526,6 @@ end }
         CHECK(shown_reply(answered) == static_cast<double>(step));
         CHECK(answered.commands.empty());
     }
-    CHECK_FALSE(out.empty_state);
-    CHECK_FALSE(out.loading);
-    CHECK(out.source_gate.complete());
-    CHECK(out.missing_sources.empty());
-    CHECK(out.empty_sources == std::vector<std::string>{"eval_probs"});
-    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
-    REQUIRE(out.commands.size() == 1);
-    CHECK(out.commands.front().name == "run.eval");
 }
 
 TEST_CASE("ui_piece: dynamic missing source cannot expose candidate pixels") {

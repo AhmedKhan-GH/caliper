@@ -304,11 +304,18 @@ TEST_CASE("live catalog: another run serves no view of the old run") {
     catalog.apply(true, "run-b-session", {});
     const ServedData new_run = catalog.read("live:act", {});
     CHECK((new_run.error || !new_run.tensor.valid() || new_run.tensor.element(0) != 7));
-    // A switch back to a retained run (AppProviders::restore) serves that run's own view.
-    history.select_run("run-b");
+    // A switch back to the first run (AppProviders::restore) serves that run's own view again.
+    history.select_run("run-a");
     catalog.restore();
     const ServedData restored = catalog.read("live:act", {});
-    CHECK((restored.error || !restored.tensor.valid() || restored.tensor.element(0) != 7));
+    REQUIRE_MESSAGE(!restored.error, restored.error.message);
+    CHECK(restored.tensor.element(0) == 7);
+    CHECK(restored.step == 5);
+    // And a switch to the second run again serves no view of the first.
+    history.select_run("run-b");
+    catalog.restore();
+    const ServedData second = catalog.read("live:act", {});
+    CHECK((second.error || !second.tensor.valid() || second.tensor.element(0) != 7));
 }
 
 TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens it") {
