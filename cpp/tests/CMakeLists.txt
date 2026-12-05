@@ -59,8 +59,8 @@ if(WIN32)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
 
-# 2b. Run control publish order at the ControlsState transport hooks. ControlsState is internal to caliper_cpp
-# (hidden symbols), thus the test compiles it from source and links only caliper_net.
+# 2b. Run control and selection publish order at the ControlsState transport hooks. ControlsState is internal to
+# caliper_cpp (hidden symbols), thus the test compiles it from source and links only caliper_net.
 add_executable(caliper_cpp_controls_tests test_cpp_controls.cpp ${CMAKE_SOURCE_DIR}/cpp/src/controls_state.cpp)
 target_link_libraries(caliper_cpp_controls_tests PRIVATE caliper_net doctest::doctest)
 target_include_directories(caliper_cpp_controls_tests PRIVATE
