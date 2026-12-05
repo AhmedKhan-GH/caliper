@@ -32,6 +32,28 @@ static bool names_a_fault(const std::string& fault) {
            fault.find("SEH") != std::string::npos;
 }
 
+#if defined(__SANITIZE_THREAD__)
+constexpr bool kThreadSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+constexpr bool kThreadSanitizer = true;
+#else
+constexpr bool kThreadSanitizer = false;
+#endif
+#else
+constexpr bool kThreadSanitizer = false;
+#endif
+
+bool skip_deliberate_fault() {
+    // TSan's stack and shadow memory change how deliberate memory faults arrive.
+    // In particular, the recursion can spin instead of reaching its guard page.
+    if constexpr (kThreadSanitizer) {
+        MESSAGE("deliberate memory fault skipped under ThreadSanitizer");
+        return true;
+    }
+    return false;
+}
+
 #ifndef _WIN32
 static bool expected_termination_signal(int status) {
     const int signal = WTERMSIG(status);
@@ -57,6 +79,7 @@ TEST_CASE("guard: normal call passes through, side effects run") {
 }
 
 TEST_CASE("guard: null write is contained and named") {
+    if (skip_deliberate_fault()) return;
     auto r = guarded_call([] {
         volatile int* p = nullptr;
         *p = 1;
@@ -68,6 +91,7 @@ TEST_CASE("guard: null write is contained and named") {
 }
 
 TEST_CASE("guard: handlers restore — ok call after a crash works") {
+    if (skip_deliberate_fault()) return;
     (void)guarded_call([] { volatile int* p = nullptr; *p = 1; });
     int x = 0;
     auto r = guarded_call([&] { x = 7; });
@@ -133,6 +157,7 @@ int recurse(int depth) {
 } // namespace
 
 TEST_CASE("guard: stack overflow is contained") {
+    if (skip_deliberate_fault()) return;
     // The fault lands on the guard page with no stack left for a handler —
     // only the per-thread alternate stack makes this catchable at all.
     g_recurse = &recurse;
@@ -236,6 +261,7 @@ const CaliperJobsV1 kTestJobs = {sizeof(CaliperJobsV1), &tj_submit, &tj_cancel,
 } // namespace
 
 TEST_CASE("guard: a fault in an instrument's background job quarantines the instrument") {
+    if (skip_deliberate_fault()) return;
     // The fixture submits a jobs.v1 job from its first frame(); the JOB fails
     // and frame() itself returns normally. The loader had its JobOwnerScope up
     // around that frame(), so the fault is pinned on the instrument, which is
@@ -299,6 +325,7 @@ TEST_CASE("guard: a fault in an instrument's background job quarantines the inst
 }
 
 TEST_CASE("loader: restart is offered after a C++ exception, refused after a signal") {
+    if (skip_deliberate_fault()) return;
     // A quarantine by exception keeps the instance (the stack unwound, its
     // destructors ran) and restart() unloads it and launches a fresh one; a
     // quarantine by signal abandons it and restart() refuses, since memory
@@ -445,6 +472,7 @@ TEST_CASE("loader: restart is offered after a C++ exception, refused after a sig
 }
 
 TEST_CASE("guard: concurrent guarded calls keep the guard armed for each other") {
+    if (skip_deliberate_fault()) return;
     // Frame thread and job workers now guard at the same time. Once something
     // has displaced the guard's handlers (doctest around every case, Python's
     // faulthandler for an interpreter's lifetime) the re-arm is shared: the
@@ -487,6 +515,7 @@ TEST_CASE("guard: concurrent guarded calls keep the guard armed for each other")
 
 #ifndef _WIN32
 TEST_CASE("guard: a fault outside any guarded region still terminates") {
+    if (skip_deliberate_fault()) return;
     // Install-once must not swallow unguarded faults. A forked child arms the
     // guard with an ok call, then faults OUTSIDE guarded_call: whatever
     // disposition is in effect (the guard chaining to the default, or — under
@@ -513,6 +542,7 @@ TEST_CASE("guard: a fault outside any guarded region still terminates") {
 }
 
 TEST_CASE("guard: a host-internal job that faults still takes the process down") {
+    if (skip_deliberate_fault()) return;
     // JobSystem::submit() is the host's own path and stays unguarded on
     // purpose: a host bug must fail loudly, not become a failed job. A forked
     // child arms the guard (so its handlers are in place and chaining), then

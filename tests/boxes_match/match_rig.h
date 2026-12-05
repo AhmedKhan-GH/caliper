@@ -212,12 +212,22 @@ struct Published {
     std::optional<std::uint32_t> elements;  // a buffer of narrow elements
 };
 
+inline bool transient_derive_error(const caliper_producer_error& e) {
+    return e.code && (std::strcmp(e.code, "program.layer_refused") == 0 ||
+                      std::strcmp(e.code, "program.timeout") == 0);
+}
+
+inline std::string derive_error_text(const caliper_producer_error& e) {
+    return std::string(e.code ? e.code : "") + ": " + std::string(e.message ? e.message : "");
+}
+
 // Runs the derive half of `piece` once, as the script's producer runtime runs it, on the tensors
 // with the params (the manifest's defaults where `params` has no value), and gives each published
 // resource. The resolved files go as the app sends them in PROGRAM.
-inline std::vector<Published> run_derive(id<MTLDevice> device, const cs::Piece& piece,
-                                         const std::vector<HostTensor>& tensors,
-                                         const std::map<std::string, double>& params) {
+inline std::vector<Published> run_derive_once(id<MTLDevice> device, const cs::Piece& piece,
+                                              const std::vector<HostTensor>& tensors,
+                                              const std::map<std::string, double>& params,
+                                              std::string* retry_error) {
     std::vector<Published> out;
     caliper_producer* rt = nullptr;
     caliper_producer_error e{};
@@ -339,12 +349,20 @@ inline std::vector<Published> run_derive(id<MTLDevice> device, const cs::Piece& 
     d.time_limit_ms = std::min(50.0, piece.derive->time_ms.value_or(4.0) * 10.0);   // a test machine under load, within the producer's 50 ms
     d.memory_limit_bytes = std::uint64_t(piece.derive->memory_mb.value_or(64)) << 20;
     std::uint32_t prog = 0;
-    REQUIRE_MESSAGE(caliper_producer_compile_derive(rt, &d, &prog, &e) == CALIPER_PRODUCER_OK,
-                    std::string(e.code ? e.code : ""), ": ", std::string(e.message ? e.message : ""));
+    const caliper_producer_status compiled = caliper_producer_compile_derive(rt, &d, &prog, &e);
+    if (compiled != CALIPER_PRODUCER_OK && retry_error && transient_derive_error(e)) {
+        *retry_error = derive_error_text(e);
+        return {};
+    }
+    REQUIRE_MESSAGE(compiled == CALIPER_PRODUCER_OK, derive_error_text(e));
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
-    REQUIRE_MESSAGE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK,
-                    std::string(e.code ? e.code : ""), ": ", std::string(e.message ? e.message : ""));
+    const caliper_producer_status ran = caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e);
+    if (ran != CALIPER_PRODUCER_OK && retry_error && transient_derive_error(e)) {
+        *retry_error = derive_error_text(e);
+        return {};
+    }
+    REQUIRE_MESSAGE(ran == CALIPER_PRODUCER_OK, derive_error_text(e));
     REQUIRE(pass.ran == 1);
     for (const cs::Resource& r : piece.resources) {
         if (!r.publish) continue;
@@ -365,6 +383,21 @@ inline std::vector<Published> run_derive(id<MTLDevice> device, const cs::Piece& 
         }
         out.push_back(std::move(p));
     }
+    return out;
+}
+
+inline std::vector<Published> run_derive(id<MTLDevice> device, const cs::Piece& piece,
+                                         const std::vector<HostTensor>& tensors,
+                                         const std::map<std::string, double>& params) {
+    // CI produced one transient Metal compilation failure and one 500 ms timeout.
+    // One retry handles those driver faults without changing a producer limit.
+    std::string first_error;
+    auto out = run_derive_once(device, piece, tensors, params, &first_error);
+    if (first_error.empty()) return out;
+
+    std::string second_error;
+    out = run_derive_once(device, piece, tensors, params, &second_error);
+    REQUIRE_MESSAGE(second_error.empty(), "first attempt: ", first_error, "; second attempt: ", second_error);
     return out;
 }
 
