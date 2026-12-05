@@ -722,7 +722,7 @@ end }`;
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
-    const scrubbed = await waitGate('loading', 1, 30);
+    const scrubbed = await waitGate('loading', 2, 30);
     expect(scrubbed.keptLastGoodFrame).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
