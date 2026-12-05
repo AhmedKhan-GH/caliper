@@ -73,6 +73,8 @@ local was_held = false
 local live_pixels = table.create(784, 0.0)
 local shown_probs: { number }? = nil
 local awaiting_reply = false
+-- The newest ink has no prediction yet. A refresh of the same ink at a newer step leaves it false.
+local ink_pending = false
 local pending_age, retry_delay = 0.0, 1.0
 
 local function center_offset(): (number, number)
@@ -116,6 +118,7 @@ local function submit_eval(center_pad: boolean?, request_tag: number?): ()
     if tag == 0 then
         latest_request += 1
         tag = latest_request
+        ink_pending = true
     end
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized, request_tag = tag })
     eval_count += 1
@@ -297,13 +300,14 @@ return {
             shown_probs = received
             shown_step = decoded.step
             awaiting_reply = false
+            ink_pending = false
             pending_age, retry_delay = 0.0, 1.0
         end
         if not awaiting_reply and latest_request > 0 and cursor.get().latest > shown_step and ctx.can_evaluate then
             submit_eval(false, latest_request)
         end
         retry_eval(ctx.dt, ctx.can_evaluate)
-        state.set("draw_updating", awaiting_reply)
+        state.set("draw_updating", ink_pending)
         state.set("draw_latest_request", latest_request)
         if decoded then
             state.set("draw_result_request", decoded.request_id)
@@ -340,7 +344,7 @@ return {
         canvas.begin("pred_banner", w, banner_h)
         canvas.rect_filled(0, 0, w, banner_h, theme.plate)
         canvas.rect(0, 0, w, banner_h, theme.rule, 1.0)
-        if awaiting_reply then
+        if ink_pending then
             canvas.circle_filled(12, 23, 4.0, theme.status_wait)
             canvas.text(24, 23, if ctx.can_evaluate then "Scoring" else "Run ended", theme.status_wait, { align_y = 0.5 })
         elseif probs and top_digit >= 0 then
@@ -475,7 +479,7 @@ return {
         local bars_h = math.max(32, math.floor(rem_h) - 2)
         if probs then
             canvas.begin("probs_bars", w, bars_h)
-            class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical", retained = awaiting_reply })
+            class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical", retained = ink_pending })
             canvas.finish()
         else
             ui.text_muted(if eval_count == 0 then "Draw a digit or select a stamp." else "Scores pending.")

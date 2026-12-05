@@ -7623,9 +7623,11 @@ TEST_CASE("ui_piece: MNIST Draw version 5 shares one request across scoring and 
     auto repeated = mnist_result_reply(frame(), 13, 3, 7, 0.625, 4);
     input.tensors["eval_result"] = current;
     frame();
-    CHECK(displays_exact("Scoring"));
-    CHECK_FALSE(displays("87.5%"));
+    // A newer training step evaluates the same ink again under its request. The prediction of that ink stays.
+    CHECK_FALSE(displays_exact("Scoring"));
+    CHECK(displays("87.5%"));
     CHECK(input.states["draw_latest_request"] == 3);
+    CHECK(input.states["draw_updating"] == false);
     input.tensors["eval_result"] = repeated;
     frame();
     CHECK(displays("62.5%"));
