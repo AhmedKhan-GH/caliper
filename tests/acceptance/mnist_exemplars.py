@@ -55,7 +55,7 @@ def morph_replay(work: Path, timeout: int, captures: Path) -> None:
         steps.append(f"shot build/{index + 1:04d}-settled")
     steps.extend((f"touch {work / 'draw-build-done'}", "key cmd+b"))
     for mode in ("live-native", "live-build"):
-        lx, ly, lx2, ly2 = (x, y, x2, y2) if mode == "live-native" else (.22, .50, .40, .56)
+        lx, ly, lx2, ly2 = (x, y, x2, y2) if mode == "live-native" else (.70, .30, .82, .38)
         steps.extend((f"shot {mode}/0000-ready", f"wait-file {work / f'{mode}-go'}",
                       f"drag panel:draw_pad {lx} {ly} to panel:draw_pad {lx2} {ly2} steps 2", "leave",
                       f"shot {mode}/0001-pending"))

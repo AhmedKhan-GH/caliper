@@ -865,7 +865,7 @@ test.describe('standalone browser UI pieces', () => {
       for (const id of panelIds.slice(1)) expect(shot.uiStats[id].partialFrame).toBe(false);
       if (index === 0 && process.env.CALIPER_DRAW_LIVE_READY)
         fs.writeFileSync(process.env.CALIPER_DRAW_LIVE_READY!, 'ready');
-      await page.evaluate(() => (window as any).caliperBlueprint.start());
+      await page.evaluate(() => (window as any).caliperBlueprint.refresh());
     }
     let previous: Record<string, Buffer> | null = null;
     let baselineInk: Record<string, number> = {};
