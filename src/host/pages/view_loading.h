@@ -5,6 +5,14 @@
 
 namespace caliper_host {
 
+// What the views of a thread reported: a wait with no frame to show, and a kept frame while newer
+// data is pending. Source Unavailable is an answer, not a wait. A panel reported one when its count
+// grew while it drew (the runtime's stored panel state).
+struct ViewReports {
+    std::uint64_t waits = 0;
+    std::uint64_t holds = 0;
+};
+
 // A complete retained panel contributes its sources without blocking the view.
 class ViewLoading {
 public:
@@ -22,6 +30,10 @@ public:
     ViewLoading& operator=(const ViewLoading&) = delete;
 
     static bool project() { return current_ && current_->project_; }
+
+    // What the views of this thread reported since the thread began.
+    using Reports = ViewReports;
+    static Reports reports() { return reports_; }
 
     // Give each cold UI piece a presented frame before compiling the next one.
     static bool prepare_piece(bool cold) {
@@ -41,6 +53,7 @@ public:
         if (current_) current_->collect_sources(gate.sources);
     }
     static void observe(const caliper::SourceGate& gate, bool held = false) {
+        if (!gate.unavailable) ++(held ? reports_.holds : reports_.waits);
         if (!current_) return;
         sources(gate);
         current_->holding_ |= held && !gate.unavailable;
@@ -52,6 +65,7 @@ public:
         }
     }
     static void observe(const caliper::LoadStage& stage, bool held = false) {
+        ++(held ? reports_.holds : reports_.waits);
         if (!current_) return;
         current_->holding_ |= held;
         current_->cover_ |= !held;
@@ -97,6 +111,7 @@ private:
     }
 
     inline static thread_local ViewLoading* current_ = nullptr;
+    inline static thread_local Reports reports_;
     ViewLoading* previous_;
     bool project_, prepared_cold_piece_ = false;
     bool holding_ = false, cover_ = false;

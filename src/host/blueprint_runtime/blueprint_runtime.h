@@ -297,6 +297,13 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
 bool blueprint_scene_event(const char* type, const std::string& panel_id, const std::string& scene,
                       const std::string& detail, caliper_builder::Event* out);
 
+// The stored state of a data panel in its scope: the run identity, the instrument and the panel id.
+// Loading while the scope has no settled frame; Settled while its settled frame is the newest; Held
+// while it keeps that frame and newer data for the same input is pending. A settled frame is a
+// complete frame or an explicit state (an empty state, an error card, Source Unavailable, a
+// refusal). A control leaf binds no data and has no state.
+enum class BlueprintPanelPhase { loading, settled, held };
+
 class BlueprintRuntime {
 public:
     explicit BlueprintRuntime(BlueprintTextures& textures);
@@ -457,6 +464,8 @@ public:
     void collect_loading_sources() const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    // The stored state of a data panel in the present scope; Loading before its first draw.
+    BlueprintPanelPhase panel_phase(const std::string& panel_id) const;
     // Whether every visible panel has shown a complete frame in this run. Until then the page covers
     // the instrument with one loading surface; after it, a panel without a frame loads in place.
     bool first_complete() const;
@@ -505,6 +514,24 @@ private:
         std::optional<caliper_builder::PanelData> last_good;
     };
     void prepare(Entry& e, const caliper_builder::PanelData& data, const caliper_builder::blueprint::Blueprint* blueprint = nullptr);
+    // Drops a panel's prepared view and kept data; the panel resolves again when it draws.
+    void drop_frame(Entry& e);
+
+    // The scope of the stored panel states: the run identity and the instrument. clear_blueprint
+    // raises the instrument counter, because a blueprint holds no instrument id.
+    struct Scope {
+        std::string run;
+        std::uint64_t instrument = 0;
+        bool operator==(const Scope& o) const { return run == o.run && instrument == o.instrument; }
+    };
+    Scope current_scope() const;
+    // A new scope (transitions 1 and 5): every panel's state and kept frame go in the same frame.
+    void sync_scope();
+    // What one data panel's draw reported: a wait without a frame to show, a kept frame while newer
+    // data is pending, or a complete frame or explicit state.
+    enum class PanelAnswer { waiting, held, answered };
+    // Transitions 2 to 4. With the scope change, the only writer of a panel's stored state.
+    void note_panel(const std::string& panel_id, PanelAnswer answer);
     void update_only(const BlueprintLayout* shown);
     void draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& look);
     bool draw_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look);
@@ -546,6 +573,9 @@ private:
     SceneLayer scene_layer_;
     std::unique_ptr<SceneStates> scenes_;
     std::unique_ptr<UiPanelStates> ui_states_;
+    std::optional<Scope> scope_;          // the scope of phases_; unset before the first draw
+    std::uint64_t instrument_ = 0;        // raised by clear_blueprint
+    std::map<std::string, BlueprintPanelPhase> phases_;   // by panel id; a panel not here is Loading
 };
 
 // Where the programs of the blueprint's scene panels find workspace pieces: a function that gives the
