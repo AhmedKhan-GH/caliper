@@ -69,6 +69,21 @@ def conv1_stamp(s: Session):
     return None if entry.get("isError") else entry["entry"].get("updated_at")
 
 
+def settled_conv1_stamp(s: Session, quiet_s: float = 2.0, limit: float = 45.0) -> str:
+    """The stamp of eval.conv1.act once it holds for ``quiet_s``: a new view of the full evaluation gets its
+    cached snapshot again when the app subscribes to it, so the first stamp is not yet the last."""
+    end = time.monotonic() + limit
+    stamp, since = None, time.monotonic()
+    while time.monotonic() < end:
+        now = conv1_stamp(s)
+        if now != stamp:
+            stamp, since = now, time.monotonic()
+        elif stamp is not None and time.monotonic() - since >= quiet_s:
+            return stamp
+        time.sleep(0.05)
+    raise Fail(f"eval.conv1.act did not settle within {limit:.0f} s: {stamp}")
+
+
 def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> dict:
     rows = ROWS[kind]
     result = evaluate(s, {"shape": [1, 1, 28, 28], "values": digit(), "reply": "scores", "tag": tag,
@@ -178,7 +193,7 @@ def main(args) -> dict:
         full = evaluate(s, {"shape": [1, 1, 28, 28], "values": digit()})
         if "eval.conv1.act" not in full.get("sources", []):
             raise Fail(f"full evaluation did not publish eval.conv1.act: {full}")
-        conv1 = soon("eval.conv1.act snapshot", lambda: conv1_stamp(s), 45)
+        conv1 = settled_conv1_stamp(s)
         for tag, kind in ((3, "occlude"), (4, "affine")):
             replies.append(check_reply(s, "paused", kind, tag, conv1))
             if replies[-1]["step"] != paused_step:
