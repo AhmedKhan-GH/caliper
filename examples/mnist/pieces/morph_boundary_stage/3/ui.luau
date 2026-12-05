@@ -89,6 +89,7 @@ local fc1_b_vec: { number }? = nil
 local live_probs: { number } = table.create(10, 0.0)
 local live_logits: { number } = table.create(10, 0.0)
 local live_requests: { LiveRequest } = {}
+local LIVE_REQUEST_CAP = 1024
 local next_request_serial = 0
 local scored_serial = 0
 local scored_alpha = -1.0
@@ -269,7 +270,8 @@ local function remember_input(values: { number }, alpha: number): buffer
     local input = buffer.create(784 * 4)
     for i = 1, 784 do buffer.writef32(input, (i - 1) * 4, values[i]) end
     next_request_serial += 1
-    live_requests = { { serial = next_request_serial, alpha = alpha, input = input } }
+    table.insert(live_requests, { serial = next_request_serial, alpha = alpha, input = input })
+    if #live_requests > LIVE_REQUEST_CAP then table.remove(live_requests, 1) end
     return input
 end
 
@@ -678,6 +680,7 @@ return {
             next_sweep_alphas = coarse_a
             sweep_stage = if ctx.can_evaluate then "need_coarse" else "idle"
         else
+            if not ctx.can_evaluate then write_morphed(cur_alpha, mode, img_cur, 0, false) end
             -- Advance staggered sweep state machine (at most one heavy operation per frame)
             if sweep_stage == "need_coarse" then
                 sweep_stage = "wait_coarse"

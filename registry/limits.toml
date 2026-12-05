@@ -250,6 +250,16 @@ copies = [
     { file = "src/builder/include/caliper_builder/session/events.h", pattern = 'static constexpr std::size_t kCapacity = (?P<value>\d+);' },
 ]
 
+[limit.morph_live_request_ring]
+summary = "Recent Morph evaluation inputs retained for newest-first reply matching."
+source = "Matches the 1,024-slot CommandQueue bound in commands/queue.h. One 3,136-byte input per slot uses at most 3 MiB."
+status = "active"
+class = "tuning"
+value = 1024
+copies = [
+    { file = "examples/mnist/pieces/morph_boundary_stage/3/ui.luau", pattern = 'local LIVE_REQUEST_CAP = (?P<value>\d+)' },
+]
+
 [limit.telemetry_feed_ring]
 summary = "Circular telemetry sample count per channel in the macOS and Windows providers."
 source = "Holds 4,096 samples per channel, covering more than 6 minutes at the 10 Hz sample rate."

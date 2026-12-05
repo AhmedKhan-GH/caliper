@@ -529,16 +529,16 @@ TEST_CASE("Morph Play keeps a flat live heap when evaluation replies stop") {
     frame();
 
     int requests = 0;
-    for (int f = 0; f < 60; ++f) requests += static_cast<int>(frame().commands.size());
+    for (int f = 0; f < 1100; ++f) requests += static_cast<int>(frame().commands.size());
     const std::size_t first_heap = host.collect_garbage();
-    for (int f = 0; f < 60; ++f) requests += static_cast<int>(frame().commands.size());
+    for (int f = 0; f < 120; ++f) requests += static_cast<int>(frame().commands.size());
     const std::size_t second_heap = host.collect_garbage();
     CHECK(requests > 0);
     CHECK(in.states["morph_alpha"].get<double>() != before);
     // The existing 20,000-sample soak measured 1,360 B of Luau coroutine stack drift.
     constexpr std::size_t kLiveHeapDriftBytes = 2u * 1024u;
-    CHECK(second_heap >= first_heap);
-    CHECK(second_heap - first_heap <= kLiveHeapDriftBytes);
+    const std::size_t drift = second_heap >= first_heap ? second_heap - first_heap : first_heap - second_heap;
+    CHECK(drift <= kLiveHeapDriftBytes);
 }
 
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
