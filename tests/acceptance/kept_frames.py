@@ -109,6 +109,7 @@ def gate_of(s: Session, panel: str) -> dict:
                 and gate.get("ready") == gate.get("total"))
     return {"complete": complete, "ready": gate.get("ready"), "total": gate.get("total"),
             "steps": {b.get("source"): b.get("step") for b in bound},
+            "shapes": re.findall(r'"shape": \[[^\]]*\]', json.dumps(data.get("data") or {}))[:4],
             "error": data.get("error") or (data if data.get("isError") else None)}
 
 
