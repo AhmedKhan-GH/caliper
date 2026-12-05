@@ -1497,6 +1497,9 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
     fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
     request = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=530,
                               expand={"occlude": {"size": 6, "stride": 1, "fill": fill}})
+    grid = {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
+            "angles": [-30 + 2 * i for i in range(31)], "fill": fill}
+    affine = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=776, expand={"affine": grid})
 
     async def go():
         async with Viewer(server, EVAL_CAPS) as v:
@@ -1513,9 +1516,17 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
             assert not any(e["name"].startswith("eval.") and e["name"] != "eval.reply" for e in views.views)
             await v.send(w.Subscribe(1, "eval.reply", 301, max_rate=1000.0))
             assert (await v.expect(w.ViewReply, lambda m: m.sub == 1)).error is None
-            snap = (await v.expect(w.Snapshot, lambda m: m.sub == 1)).data.array()
+            first = await v.expect(w.Snapshot, lambda m: m.sub == 1)
+            snap = first.data.array()
             assert snap.shape == (530, 12)
             assert np.all(snap[:, 0] == 530) and np.all(snap[:, 1] == paused)
+            # A longer reply on the same subscription keeps every row.
+            await v.send(w.Control(42, "interpret", interpretation=affine))
+            reply = await v.expect(w.ControlReply, lambda m: m.request_id == 42 and m.status != "queued")
+            assert reply.status == "ok", reply.error
+            snap = (await v.expect(w.Snapshot, lambda m: m.sub == 1 and m.seq > first.seq)).data.array()
+            assert snap.shape == (776, 12)
+            assert np.all(snap[:, 0] == 776) and np.all(snap[:, 1] == paused)
             assert eval_env.n == paused
             assert (await v.control("resume")).status == "ok"
 

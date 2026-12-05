@@ -131,6 +131,17 @@ def _display_budget(tensor) -> dict:
     return {"data_view": {"budget": {"max_extent": max(tensor.shape)}}}
 
 
+def _reply_budget() -> dict:
+    """The display budget of ``eval.reply``: every row up to the wire's largest heatmap extent.
+
+    A viewer's subscription keeps the default data view of the first offer it sees, so a budget
+    sized to one reply would pool the rows of a later, longer reply. One budget for every reply
+    keeps each reply of up to ``LIMIT_MAX_EXTENT`` rows whole.
+    """
+    from ._wire_frame import LIMIT_MAX_EXTENT
+    return {"data_view": {"budget": {"max_extent": LIMIT_MAX_EXTENT}}}
+
+
 @contextmanager
 def _isolated(model, device):
     """Run a read-only forward pass of ``model``: evaluation mode, no gradients, interventions and
@@ -539,7 +550,7 @@ class WatchEvalService:
             scores,
         ), dim=1).contiguous()
         prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
-        self._publish_and_show([(REPLY_VIEW, reply, _display_budget(reply))], {REPLY_VIEW: reply}, reply=True)
+        self._publish_and_show([(REPLY_VIEW, reply, _reply_budget())], {REPLY_VIEW: reply}, reply=True)
         return {
             "step": step_val,
             "input_shape": [int(d) for d in batch.shape],
