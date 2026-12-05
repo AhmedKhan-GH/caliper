@@ -179,6 +179,25 @@ TEST_CASE("a held series adds its aligned checkpoint without changing the copy s
     CHECK(kept->second.element(0) == doctest::Approx(0.25));
 }
 
+TEST_CASE("a delayed full series backfills the held step without re-stamping its copy") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values(400, 0.75f);
+    auto series = frame("act", 1, values, 325);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    f.run_step = 400;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {series});
+    CHECK(f.catalog->step("live:act") == 325);
+    const ServedData served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.step == 325);
+    CHECK(f.history.kept_steps() == std::vector<std::int64_t>{325, 400});
+    const auto kept = f.history.at("act", 400);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == doctest::Approx(0.75));
+}
+
 TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls out says clamped") {
     Fixture f("history = 2\n");
     const std::vector<float> v{1};
