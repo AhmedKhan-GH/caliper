@@ -30,8 +30,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: web-${{ inputs.nightly && 'nightly' || 'merge' }}-${{ github.ref }}
-  # A newer push cancels the older run of a pull request. A run on main is never cancelled.
+  group: web-${{ inputs.nightly && 'nightly' || 'merge' }}-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  # A newer push cancels the older run of a pull request. A run on main has its own group, thus nothing cancels it
+  # and no queued run of main is replaced.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -42,7 +43,7 @@ jobs:
   # job below packs. The files are not checked in.
   views:
     if: ${{ github.event.pull_request.draft != true }}
-    # macOS, as in the Build workflow's first lane: the headless checks' flags
+    # macOS, as in the Build workflow: the headless checks' flags
     # (web/wasm/README.md, "Checking") are verified on macOS.
     runs-on: macos-15
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.

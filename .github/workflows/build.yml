@@ -19,8 +19,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: build-${{ inputs.nightly && 'nightly' || 'merge' }}-${{ github.ref }}
-  # A newer push cancels the older run of a pull request. A run on main is never cancelled.
+  group: build-${{ inputs.nightly && 'nightly' || 'merge' }}-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  # A newer push cancels the older run of a pull request. A run on main has its own group, thus nothing cancels it
+  # and no queued run of main is replaced.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # libtorch is resolved by cmake/Dependencies.cmake at configure time into the
@@ -57,30 +58,39 @@ jobs:
   # skips its later steps when that step fails.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
-  #   - windows:            pushes to main only.
+  #   - windows:            pushes to main and a manual nightly run only.
   macos:
-    # One job compiles the C++ once and runs the three groups of checks that used to run in the jobs
-    # macos-cpp, macos-python and macos-agent-parity (the groups are named in the step comments).
+    # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
+    # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
+    # step ends as a failure and the later groups still run.
     # A draft pull request starts no job. Apple Silicon: the libtorch archive CMake downloads is arm64
     # and the Metal backend + MPS cases only mean anything there.
     if: ${{ github.event.pull_request.draft != true }}
     runs-on: macos-15
+    # The steps carry their own limit of 45 minutes, the limit of each old job. This is the cap of the whole job.
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
-      - run: brew install ninja uv
-      - run: ./init-submodules.sh
-      - uses: actions/cache@v6
+      - timeout-minutes: 45
+        uses: actions/checkout@v7
+      - timeout-minutes: 45
+        run: brew install ninja uv
+      - timeout-minutes: 45
+        run: ./init-submodules.sh
+      - timeout-minutes: 45
+        uses: actions/cache@v6
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - timeout-minutes: 45
+        uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
-      - uses: actions/setup-python@v7
+      - timeout-minutes: 45
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/cache@v6
+      - timeout-minutes: 45
+        uses: actions/cache@v6
         with:
           path: ~/.cache/uv
           key: uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}
@@ -91,8 +101,9 @@ jobs:
       # caliper_runner including caliper.interp._service, caliper_runs_panel,
       # caliper_widget_surface_agent, caliper_agent_settings_agent, caliper_test_data_guard)
       # need the full test Python stack. Installing with uv against the shared uv cache keeps
-      # environment creation fast while matching macos-python.
-      - name: Make the test Python
+      # environment creation fast.
+      - timeout-minutes: 45
+        name: Make the test Python
         run: |
           uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/acceptance-py"
           uv pip install --python "$RUNNER_TEMP/acceptance-py/bin/python" \
@@ -121,7 +132,31 @@ jobs:
       # (CALIPER_WGSL_FROM_SOURCE=ON below), so the programs of the GPU programs tests compile and run.
       # The hosted macOS image carries a Rust toolchain; nothing is installed or pinned here. Cargo's
       # registry and the crate's target folder are cached by the hash of the crate's lock file.
-      - name: Check the Rust toolchain
+      # Agent sidecar tests and tests/draw_parity/serve_fixture.py need no torch or
+      # interpretability stack, so this lightweight environment installs in seconds. It is a second environment beside the full one:
+      # builder_agent_py and the nightly parity checks run on it, as they did in the job macos-agent-parity,
+      # which proves that the agent needs no heavy packages.
+      - timeout-minutes: 45
+        name: Make the agent and parity Python
+        run: |
+          uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/agent-py"
+          uv pip install --python "$RUNNER_TEMP/agent-py/bin/python" \
+            "pydantic-ai-slim[anthropic]>=2.74.0,<3" \
+            "anthropic>=2.14.0,<3" \
+            "openai>=3.59.0,<4" \
+            "agent-client-protocol>=1.0,<2" \
+            numpy pyarrow websockets Pillow "pytest>=9.2.0" "pytest-xdist>=3.8.0"
+          "$RUNNER_TEMP/agent-py/bin/python" - <<'PY'
+          import os, pathlib, sysconfig
+          purelib = pathlib.Path(sysconfig.get_path("purelib"))
+          (purelib / "caliper_repo.pth").write_text(
+              f"{os.getcwd()}/python\n",
+              encoding="utf-8",
+          )
+          PY
+          PYTHONPATH=python "$RUNNER_TEMP/agent-py/bin/python" -c "import pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, numpy, websockets, xdist, caliper.agent; print('Agent and parity Python ready')"
+      - timeout-minutes: 45
+        name: Check the Rust toolchain
         run: |
           if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
             echo "::error::The runner image has no Rust toolchain (rustc and cargo), which the WGSL compiler build needs"
@@ -129,7 +164,8 @@ jobs:
           fi
           rustc --version
           cargo --version
-      - uses: actions/cache@v6
+      - timeout-minutes: 45
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -143,7 +179,8 @@ jobs:
       # package and builds a copy of examples/embed_host against it in
       # CALIPER_EMBED_PROBE_DIR, outside the checkout, then runs the copy in its
       # offscreen mode (Skipped when the runner has no usable GPU).
-      - run: >-
+      - timeout-minutes: 45
+        run: >-
           cmake --preset release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
@@ -155,10 +192,12 @@ jobs:
           -DCALIPER_WGSL_FROM_SOURCE=ON
       # Every check below runs after this step when the build worked, also when an earlier check failed,
       # as it did when the checks were separate jobs. A failed build skips them all.
-      - id: build
+      - timeout-minutes: 45
+        id: build
         run: cmake --build cmake-build-release --parallel
       # Every binary must say macOS 14.0 as its minimum (cmake/CaliperMacOSTarget.cmake).
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
         run: >-
           python3 scripts/check_macos_min.py 14.0
           cmake-build-release/caliper cmake-build-release/caliper-viewer
@@ -169,10 +208,11 @@ jobs:
       # report that as Skipped, not Passed. A hosted runner's Metal
       # availability is not guaranteed, so skips are accepted here; a lane
       # that must have a GPU sets CALIPER_REQUIRE_GPU=1 to turn them into
-      # failures. builder_agent_py runs in macos-agent-parity, and the 7
-      # acceptance tests with dedicated skip-validation steps run in macos-python
+      # failures. builder_agent_py runs in its own step below, and the 7
+      # acceptance tests with dedicated skip-validation steps run in the Python group below
       # (avoiding duplicate execution while keeping caliper_dashboard_viewer_acceptance here).
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         name: Run CTest in parallel
         run: |
           ncpu="$(sysctl -n hw.ncpu)"
@@ -183,7 +223,8 @@ jobs:
           fi
           ctest --test-dir cmake-build-release --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
             -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|piece_path|mnist_agent|mnist_ui_piece)_acceptance)$'
-      - if: failure()
+      - timeout-minutes: 45
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: macos-cpp-ctest-log
@@ -191,7 +232,8 @@ jobs:
           if-no-files-found: ignore
       # Install the SDK and build hello_world and the MNIST instrument against it
       # in their own build folders, as a developer outside this repository would.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
         run: scripts/build_instruments_against_sdk.sh cmake-build-release "$RUNNER_TEMP/instruments"
         env:
           CMAKE_GENERATOR: Ninja
@@ -199,7 +241,8 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: sccache
       # Generate a starter instrument with `caliper new`, configure and build it
       # against the installed SDK, and run its fixture test.
-      - name: Starter project build against installed SDK
+      - timeout-minutes: 45
+        name: Starter project build against installed SDK
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
         env:
           CMAKE_GENERATOR: Ninja
@@ -216,7 +259,8 @@ jobs:
       # What was built against the installed packages carries their minimum
       # macOS too: the instruments above, and the copies of examples/hello_world and
       # examples/embed_host that the install tests built.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
         run: >-
           python3 scripts/check_macos_min.py 14.0
           "$RUNNER_TEMP"/instruments/build/*/instruments/*.dylib
@@ -227,7 +271,8 @@ jobs:
           "$RUNNER_TEMP/cpp-probe/with_embed-build/with_embed"
       # The agent and parity group. Its ctest run comes before the Python modules go into python/caliper.
       # Both lanes need native interpretation fixtures for their browser cases.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         name: Build Agent or Parity Targets
         run: |
           if [ "${{ inputs.nightly }}" = true ]; then
@@ -235,11 +280,20 @@ jobs:
           else
             cmake --build cmake-build-release --parallel --target caliper-agent-conformance caliper-acp-harness caliper_interp_piece_gpu
           fi
+      # builder_agent_py takes its Python from the CMake cache when CMake configures, so the one build folder
+      # is configured again with the light Python for this test and then with the full Python for the rest.
+      # A configure only: it compiles nothing, and no target is built between the two.
+      - timeout-minutes: 45
+        name: Use the agent Python for builder_agent_py
+        id: agentcfg
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
+        run: cmake cmake-build-release -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/agent-py/bin/python"
       # The caliper-agent pytest suite (src/builder/agent/tests/), including conformance and ACP
       # schema validation. A skip here means CALIPER_BUILDER_TEST_PYTHON was not wired correctly.
       # With pytest-xdist installed above, CMake wires -n auto --dist worksteal into builder_agent_py.
-      - name: Builder agent Python tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
+      - timeout-minutes: 45
+        name: Builder agent Python tests
+        if: ${{ !cancelled() && steps.agentcfg.outcome == 'success' }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/builder-agent-py.log"
@@ -248,15 +302,21 @@ jobs:
             echo "::error::Builder agent Python tests: SKIPPED (CI setup error)"
             exit 1
           fi
-      - if: failure()
+      - timeout-minutes: 45
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: macos-agent-ctest-log
           path: cmake-build-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
+      - timeout-minutes: 45
+        name: Use the full test Python again
+        if: ${{ !cancelled() && steps.agentcfg.outcome != 'skipped' }}
+        run: cmake cmake-build-release -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
       # The Python group. The native sender and the three extension modules go into python/caliper here,
       # after the C++ tests and builder_agent_py ran without them, as they did in separate jobs.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
         name: Build the native sender
         id: netio
         run: |
@@ -268,7 +328,8 @@ jobs:
       # the producer sandbox, and copies all three extensions into python/caliper beside caliper._netio.
       # _native and _live allow test_import.py, test_live_session.py (CPU tests) and test_routing.py
       # to run in CI alongside the GPU programs acceptance tests.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.netio.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.netio.outcome == 'success' }}
         name: Build and place the Python modules
         id: pymods
         run: |
@@ -291,13 +352,15 @@ jobs:
           PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import caliper._producer, caliper._native, caliper._live; print('Python modules ready')"
       # Cache the torchvision MNIST dataset across runs before the example and acceptance suites so CI
       # does not depend on a live mirror more than once.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/caliper/mnist
           key: mnist-dataset-v1
       # Set up Node before the Python tests so npm is on PATH for python/tests/test_assets.py.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         uses: actions/setup-node@v7
         with:
           node-version: '26'
@@ -316,7 +379,8 @@ jobs:
       # Within the remaining 35 suites, individual MPS device cases, the 2 Metal viewer cases of
       # test_live_session.py, test_assets.py::test_the_package_ships_the_wasm_views (enforced in web.yml),
       # and the CALIPER_WATCH_TIMING benchmark in test_watch.py skip with explicit reasons on a GPU-less runner.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Python tests of Caliper Py
         env:
           PYTHONPATH: python
@@ -336,7 +400,8 @@ jobs:
       # Canonical MNIST example check: run --mode none for 20 steps (fewer than the published 14 epochs
       # for CI speed on a GPU-less hosted runner) and check that the printed result is finite and
       # improves over 10-class uniform random chance (loss < ln(10), accuracy > 10%).
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Canonical MNIST example
         env:
           CALIPER_DATA_DIR: ${{ runner.temp }}/mnist-example-data
@@ -367,7 +432,8 @@ jobs:
           assert math.isfinite(test_acc) and test_acc > 10.0, f"test_acc {test_acc}% did not beat 10% chance"
           print(f"MNIST CI check passed: steps={steps}, test_loss={test_loss:.4f}, test_acc={test_acc:.2f}%")
           PY
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Native Interpretation Capability
         env:
           CALIPER_AGENT_OFFLINE: '1'
@@ -379,7 +445,8 @@ jobs:
         run: |
           "$RUNNER_TEMP/acceptance-py/bin/python" -c "import caliper._netio"
           "$RUNNER_TEMP/acceptance-py/bin/python" -m pytest -q -p no:cacheprovider tests/interp/test_native_capability.py
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Interpretation Command Sidecar
         env:
           CALIPER_AGENT_OFFLINE: '1'
@@ -402,7 +469,8 @@ jobs:
       # The instrument acceptance test on its own, so that its result is visible. A skip because the runner has
       # no Metal device is accepted. A skip because torch or the native network sender is missing is a
       # setup error, and so is any other outcome that is neither a pass nor a Metal skip.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Instrument acceptance test
         run: |
           set -o pipefail
@@ -422,7 +490,8 @@ jobs:
       # The hosted runs acceptance test on its own. A skip because the runner has no Metal device is
       # accepted. A skip because torch or the native network sender is missing is a setup error, and so
       # is any other outcome that is neither a pass nor a Metal skip.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Hosted runs acceptance test
         run: |
           set -o pipefail
@@ -444,7 +513,8 @@ jobs:
       # A skip because the runner has no Metal device is accepted. Any other skip (a missing compiler
       # library, producer module, sender or torch, or a program that is not built) is a setup error,
       # and so is any outcome that is neither a pass nor a Metal skip.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: GPU programs acceptance test
         run: |
           set -o pipefail
@@ -468,7 +538,8 @@ jobs:
       # because the runner has no Metal device is accepted. Any other skip (a program that is not built,
       # or a missing torch, sender or producer module) is a setup error, and so is any outcome that is
       # neither a pass nor a Metal skip.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Instrument building acceptance test
         run: |
           set -o pipefail
@@ -490,7 +561,8 @@ jobs:
       # folders as the step above. It picks a digit column, ablates fc1, forks the run from an early step and warns on a
       # draw that is over its time. A skip because the runner has no Metal device is accepted. Any other skip,
       # and any outcome that is neither a pass nor a Metal skip, is a setup error.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Programmable graphics acceptance test
         run: |
           set -o pipefail
@@ -510,7 +582,8 @@ jobs:
       # The piece path acceptance test on its own: a workspace piece with both halves through the command layer,
       # with the same two build folders as the steps above. A skip because the runner has no Metal device is
       # accepted. Any other skip, and any outcome that is neither a pass nor a Metal skip, is a setup error.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Piece path acceptance test
         run: |
           set -o pipefail
@@ -530,7 +603,8 @@ jobs:
       # MNIST agent instrument and filter intervention acceptance test through caliper-mcp.
       # A skip because the runner has no Metal device is accepted. Any other skip, and any
       # outcome that is neither a pass nor a Metal skip, is a setup error.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: MNIST agent instrument acceptance test
         run: |
           set -o pipefail
@@ -549,7 +623,8 @@ jobs:
             exit 1
           fi
       # MNIST training-control UI piece acceptance test through caliper-mcp.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: MNIST UI piece instrument acceptance test
         run: |
           set -o pipefail
@@ -567,13 +642,15 @@ jobs:
             echo "::error::MNIST UI piece instrument acceptance: neither passed nor skipped for lack of Metal"
             exit 1
           fi
-      - if: failure()
+      - timeout-minutes: 45
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: macos-python-ctest-log
           path: cmake-build-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/setup-node@v7
         with:
           node-version: '26'
@@ -591,21 +668,26 @@ jobs:
       # over a live connection from tests/draw_parity/serve_fixture.py, with the Python above. The
       # module is built here with the pinned Emscripten into a folder of its own; a failed module build
       # fails the step before any browser runs.
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: emscripten-pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/cache@v6
         with:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
-      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         name: Browser Fixtures and Module
         id: fixtures
         env:
           EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
         run: |
           set -o pipefail
+          # The C++ CTest run wrote this folder, so a stale file must not satisfy the test -s check below.
+          rm -rf cmake-build-release/tests/interp_pieces/out
           set +e
           CALIPER_TEST_RUN=1 CALIPER_DATA_DIR="$RUNNER_TEMP/interp-piece-gpu-data" \
             cmake-build-release/caliper_interp_piece_gpu | tee "$RUNNER_TEMP/interp-piece-gpu.log"
@@ -633,7 +715,8 @@ jobs:
           npm ci
           node build.mjs
           npx playwright install chromium-headless-shell
-      - name: Browser Layout and Selection
+      - timeout-minutes: 45
+        name: Browser Layout and Selection
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && (!inputs.nightly) }}
         working-directory: web
         env:
@@ -641,7 +724,8 @@ jobs:
           CALIPER_REQUIRE_PARITY_APP: '1'
           PLAYWRIGHT_HTML_OPEN: never
         run: npx playwright test --project=swiftshader --grep-invert @nightly --reporter=list test/interp_pieces.spec.ts
-      - name: Pixel comparison of the app and the browser module
+      - timeout-minutes: 45
+        name: Pixel comparison of the app and the browser module
         id: pixel-parity
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && (inputs.nightly) }}
         env:
@@ -683,7 +767,7 @@ jobs:
           log="$RUNNER_TEMP/draw-parity-browser.log"
           CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" CALIPER_DRAW_PARITY_DIR="$out" \
           CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
-          CALIPER_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python" \
+          CALIPER_PYTHON="$RUNNER_TEMP/agent-py/bin/python" \
             npx playwright test --project=swiftshader --grep @nightly --reporter=list test/draw_parity.spec.ts test/interp_pieces.spec.ts | tee "$log"
           grep -q "draw parity: ok" "$log"
           grep -q "live tower:" "$log"
@@ -758,12 +842,13 @@ jobs:
           # The retained-memory soak requires the machine's GPU. The SwiftShader
           # lane cannot run this case, so the Metal parity runner owns it.
           CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" \
-          CALIPER_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python" \
+          CALIPER_PYTHON="$RUNNER_TEMP/agent-py/bin/python" \
             npx playwright test --project=webgpu --grep @nightly --reporter=list test/wasm.spec.ts
       # The figures of the pixel comparison that are reported, not gated (the shares of differing edge pixels, the
       # largest ΔE*ab, the gap of a picked position), also when a test failed: the `metrics` lines of both browser
       # logs in the job summary, and the parity-metrics-*.json files as an artifact.
-      - name: Parity metrics
+      - timeout-minutes: 45
+        name: Parity metrics
         if: always() && inputs.nightly && steps.pixel-parity.outcome != 'skipped'
         run: |
           {
@@ -775,13 +860,15 @@ jobs:
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - if: always() && inputs.nightly && steps.pixel-parity.outcome != 'skipped'
+      - timeout-minutes: 45
+        if: always() && inputs.nightly && steps.pixel-parity.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
           name: macos-parity-metrics
           path: ${{ runner.temp }}/draw-parity-captures/parity-metrics-*.json
           if-no-files-found: ignore
-      - if: failure()
+      - timeout-minutes: 45
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: macos-draw-parity
@@ -795,7 +882,8 @@ jobs:
             ${{ runner.temp }}/dashboard-parity-*.log
             ${{ runner.temp }}/ui-parity*
           if-no-files-found: ignore
-      - if: always()
+      - timeout-minutes: 45
+        if: always()
         run: sccache --show-stats
 
   macos-package:
@@ -889,8 +977,8 @@ jobs:
         run: sccache --show-stats
 
   windows:
-    # Pushes to main only. The beta is Mac-only, so neither a pull request nor a manual nightly run starts it.
-    if: ${{ github.event_name == 'push' }}
+    # Pushes to main and a manual nightly run only. The beta is Mac-only, so a pull request does not run it.
+    if: ${{ github.event_name == 'push' || inputs.nightly }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU
     # zip, and Vulkan through volk (no SDK) with glslang fetched and built

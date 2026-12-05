@@ -18,11 +18,10 @@ on:
         default: false
 permissions:
   contents: read
-# A newer run on the same ref cancels an older one. A publish run has its own group, thus
-# nothing cancels it and it cancels no other run.
+# A newer push to a pull request cancels the older run. A run on main and a publish run each have their own
+# group, thus nothing cancels them and they cancel no other run.
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) && format('wgsl-publish-{0}', github.run_id) || format('wgsl-{0}', github.ref) }}
-  # A newer push cancels the older run of a pull request. A run on main is never cancelled.
+  group: ${{ ((github.event_name == 'workflow_dispatch' && inputs.publish) && format('wgsl-publish-{0}', github.run_id)) || (github.event_name == 'push' && format('wgsl-main-{0}', github.run_id)) || format('wgsl-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -36,11 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            platform: macos-arm64
-          - os: windows-latest
-            platform: windows-x64
+        # Windows does not run on a pull request.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-15","platform":"macos-arm64"}]' || '[{"os":"macos-15","platform":"macos-arm64"},{"os":"windows-latest","platform":"windows-x64"}]') }}
     runs-on: ${{ matrix.os }}
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 60
