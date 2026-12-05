@@ -386,9 +386,19 @@ public:
             pass_desc_.colorAttachments[0].clearColor =
                 MTLClearColorMake(0.05, 0.05, 0.08, 1.0);   // == GL glClearColor
 
-            frame_cmd_ = [queue_ commandBuffer];
+            // A frame with an armed read-back asks its command buffer for each encoder's state on
+            // an error, so that a failed read-back names the pass that failed.
+            const bool capture = cap_->state.load() == kCapArmed;
+            if (capture) {
+                MTLCommandBufferDescriptor* d = [MTLCommandBufferDescriptor new];
+                d.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+                frame_cmd_ = [queue_ commandBufferWithDescriptor:d];
+            } else {
+                frame_cmd_ = [queue_ commandBuffer];
+            }
             if (drawable_) {
                 frame_enc_ = [frame_cmd_ renderCommandEncoderWithDescriptor:pass_desc_];
+                if (capture) frame_enc_.label = @"window frame";
             } else {
                 frame_enc_ = nil;   // still keep ImGui frame balanced below
             }
@@ -432,24 +442,29 @@ public:
 
     bool window_capture_request() override {
         if (layer_ == nil) return false;
-        const int s = cap_state_->load();
+        const int s = cap_->state.load();
         if (s == kCapArmed || s == kCapCopying) return true;   // the next result serves it
         cap_buf_ = nil;
+        cap_->failure.clear();   // no completion handler is pending in this state
         if (!cap_readable_) {
             layer_.framebufferOnly = NO;   // drawables from now on can be a blit source
             cap_readable_ = true;
         }
-        cap_state_->store(kCapArmed);
+        cap_->state.store(kCapArmed);
         return true;
     }
 
     WindowCapture window_capture_poll(std::vector<uint8_t>* rgba, int* w, int* h) override {
-        const int s = cap_state_->load();
+        const int s = cap_->state.load();
         if (s == kCapNone) return WindowCapture::None;
         if (s == kCapArmed || s == kCapCopying) return WindowCapture::Pending;
         if (s == kCapFailed || cap_buf_ == nil) {
+            // The handler wrote the reason before it stored kCapFailed (CaptureShared).
+            cap_failure_ = s == kCapFailed ? cap_->failure : "the read-back was ready without its buffer";
+            std::fprintf(stderr, "[metal] the window's read-back failed: %s\n", cap_failure_.c_str());
             cap_buf_ = nil;
-            cap_state_->store(kCapNone);
+            cap_->failure.clear();
+            cap_->state.store(kCapNone);
             return WindowCapture::Failed;
         }
         // BGRA8Unorm (the layer's format) to opaque RGBA8.
@@ -466,24 +481,29 @@ public:
         *w = cap_w_;
         *h = cap_h_;
         cap_buf_ = nil;
-        cap_state_->store(kCapNone);
+        cap_->state.store(kCapNone);
         return WindowCapture::Ready;
     }
+
+    std::string window_capture_failure() const override { return cap_failure_; }
 
     // In render(), for an armed capture: blit this frame's drawable into a
     // shared buffer before it is presented. A drawable still framebuffer-only
     // (made before the request) leaves the capture armed for the next frame.
     void copy_for_capture() {
-        if (cap_state_->load() != kCapArmed || drawable_ == nil) return;
+        if (cap_->state.load() != kCapArmed || drawable_ == nil) return;
         id<MTLTexture> t = drawable_.texture;
         if (t == nil || t.framebufferOnly || t.pixelFormat != MTLPixelFormatBGRA8Unorm) return;
         const NSUInteger w = t.width, h = t.height, bpr = w * 4;
         id<MTLBuffer> buf = [device_ newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
         if (buf == nil) {
-            cap_state_->store(kCapFailed);
+            cap_->failure = "no shared buffer of " + std::to_string(bpr * h) + " bytes for the " + std::to_string(w) +
+                            "x" + std::to_string(h) + " frame";
+            cap_->state.store(kCapFailed);
             return;
         }
         id<MTLBlitCommandEncoder> blit = [frame_cmd_ blitCommandEncoder];
+        blit.label = @"window capture";
         [blit copyFromTexture:t
                   sourceSlice:0 sourceLevel:0
                  sourceOrigin:MTLOriginMake(0, 0, 0)
@@ -495,10 +515,16 @@ public:
         cap_buf_ = buf;
         cap_w_ = (int)w;
         cap_h_ = (int)h;
-        cap_state_->store(kCapCopying);
-        std::shared_ptr<std::atomic<int>> state = cap_state_;
+        cap_->state.store(kCapCopying);
+        std::shared_ptr<CaptureShared> cap = cap_;
         [frame_cmd_ addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-            state->store(cb.status == MTLCommandBufferStatusCompleted ? kCapReady : kCapFailed);
+            if (cb.status == MTLCommandBufferStatusCompleted) {
+                cap->state.store(kCapReady);
+                return;
+            }
+            cap->failure = "the frame's command buffer ended with " +
+                           caliper_gfx::metal_command_buffer_failure((__bridge void*)cb);
+            cap->state.store(kCapFailed);
         }];
     }
 
@@ -506,7 +532,7 @@ public:
         stats_print();
         gfx_.reset();   // waits for its last submit; nothing of it may outlive the queue
         cap_buf_ = nil;
-        cap_state_->store(kCapNone);
+        cap_->state.store(kCapNone);
         ImGui_ImplMetal_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         [events_ removeAllObjects]; events_ = nil; event_values_.clear();
@@ -992,7 +1018,15 @@ private:
     // 3 ready, 4 failed. framebufferOnly is turned off for good on the first
     // request, since a drawable that is framebuffer-only cannot be copied.
     enum : int { kCapNone = 0, kCapArmed = 1, kCapCopying = 2, kCapReady = 3, kCapFailed = 4 };
-    std::shared_ptr<std::atomic<int>> cap_state_ = std::make_shared<std::atomic<int>>(kCapNone);
+    // The state and, once it is kCapFailed, the reason. Whoever stores kCapFailed writes `failure`
+    // first; the frame thread reads it only after it loads kCapFailed, and clears it only while no
+    // completion handler is pending (none, armed, or after the poll).
+    struct CaptureShared {
+        std::atomic<int> state{kCapNone};
+        std::string failure;
+    };
+    std::shared_ptr<CaptureShared> cap_ = std::make_shared<CaptureShared>();
+    std::string                  cap_failure_;   // the last failed read-back's reason
     id<MTLBuffer>                cap_buf_ = nil;
     int                          cap_w_ = 0, cap_h_ = 0;
     bool                         cap_readable_ = false;
