@@ -519,6 +519,16 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
         return CommandResult::failure(
             inv.id, Error(caliper_codes::kCommandNotAllowed, inv.name + what + ", and the viewer origin only reads.", "origin"));
     }
+    // The person's decision on a review card comes from the person's own UI
+    // only: the app's cards and its browser session, both origin ui. An
+    // agent, a program with the api token and the WYSIWYG builder never decide
+    // a card.
+    if (inv.name == "approval.decide" && inv.origin != CommandOrigin::ui)
+        return CommandResult::failure(
+            inv.id, Error(caliper_codes::kCommandNotAllowed,
+                          "approval.decide is the person's own decision on a review card, from Caliper App or its "
+                          "browser page only.",
+                          "origin"));
     // The person's own commands (history.undo and history.redo) are refused
     // to agents before any policy or history work, so they are never journaled.
     if (!entry.descriptor.agents && (inv.origin == CommandOrigin::agent || inv.origin == CommandOrigin::mcp))

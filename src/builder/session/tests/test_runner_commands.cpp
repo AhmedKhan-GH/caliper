@@ -274,6 +274,46 @@ TEST_CASE("runner commands: a start and a fork show a card in every mode but All
     CHECK(send(*f.s, "run.logs", {{"run", "train-1"}}, CommandOrigin::mcp, "").ok);
 }
 
+// approval.decide is the card's Approve and Deny as a command: from the
+// person's own UI only (origin ui, the app and its browser session), through
+// the queue as the buttons go, so the decided start runs at the next drain.
+TEST_CASE("runner commands: approval.decide approves or denies a start's card, from origin ui only") {
+    Fixture f("runner_decide");
+    const json start{{"script", "scripts/train.py"}};
+    const CommandResult parked = send(*f.s, "run.start", start, CommandOrigin::ui, "");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const json approve{{"approval", parked.approval}, {"decision", "approve"}};
+    for (const CommandOrigin o : {CommandOrigin::api, CommandOrigin::builder, CommandOrigin::agent, CommandOrigin::mcp,
+                                  CommandOrigin::viewer}) {
+        CAPTURE(command_origin_name(o));
+        CHECK(send(*f.s, "approval.decide", approve, o, o == CommandOrigin::agent ? "chat" : "").error.code ==
+              "command.not_allowed");
+    }
+    f.s->queue().drain();
+    CHECK(f.runner.starts.empty());
+    REQUIRE(f.s->registry().pending_approvals().size() == 1);
+
+    const CommandResult decided = send(*f.s, "approval.decide", approve, CommandOrigin::ui, "");
+    REQUIRE(decided.ok);
+    CHECK(decided.result == approve);
+    f.s->queue().drain();
+    CHECK(f.runner.starts.size() == 1);
+    const std::optional<CommandResult> outcome = f.s->queue().approval_outcome(parked.approval);
+    REQUIRE(outcome);
+    CHECK(outcome->ok);
+
+    const CommandResult again = send(*f.s, "run.start", start, CommandOrigin::ui, "");
+    REQUIRE(again.error.code == "command.needs_approval");
+    REQUIRE(send(*f.s, "approval.decide", {{"approval", again.approval}, {"decision", "deny"}}, CommandOrigin::ui, "").ok);
+    f.s->queue().drain();
+    CHECK(f.runner.starts.size() == 1);
+    const std::optional<CommandResult> denied = f.s->queue().approval_outcome(again.approval);
+    REQUIRE(denied);
+    CHECK(denied->error.code == "command.denied");
+    // A card already decided, or none, is not decided again.
+    CHECK(send(*f.s, "approval.decide", approve, CommandOrigin::ui, "").error.code == "command.unknown_approval");
+}
+
 TEST_CASE("runner commands: run.fork, run.stop and run.logs need a managed run and pass their arguments") {
     Fixture f("runner_fork");
     f.runner.runs.push_back(running("train-1"));

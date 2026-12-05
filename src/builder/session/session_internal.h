@@ -362,6 +362,7 @@ struct Session::Impl {
     ApprovalContent parked_review(const CommandInvocation& inv);
     std::optional<Reviewed> take_reviewed(const CommandInvocation& inv);
     CommandOutput review_status(const CommandContext& ctx);
+    CommandOutput approval_decide(const CommandContext& ctx);
     std::chrono::steady_clock::time_point preview_now() const;
     // Take references to the document and preview and publish any expiry or rebase.
     Error read_preview(std::string_view id, std::shared_ptr<const Preview>& view,

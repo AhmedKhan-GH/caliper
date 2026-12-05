@@ -269,7 +269,7 @@ TEST_CASE("command_table.json is exactly the table's JSON, so the sidecar sees t
         for (const char* k : {"name", "summary", "args", "result", "examples", "mutates", "destructive", "frame_thread",
                               "agents", "effect"})
             CHECK(c.contains(k));
-        CHECK(c["agents"] == (c["name"] != "history.undo" && c["name"] != "history.redo"));
+        CHECK(c["agents"] == (c["name"] != "history.undo" && c["name"] != "history.redo" && c["name"] != "approval.decide"));
     }
 }
 

@@ -18,7 +18,7 @@ See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.
 
 ## Group Summary
 
-The command table defines 103 commands across 28 groups: 101 MCP tools for agents and 2 session-only undo commands.
+The command table defines 104 commands across 28 groups: 101 MCP tools for agents and 3 session-only commands.
 
 | Group | Prefix | MCP Tools | Effects |
 |---|---|---:|---|
@@ -350,10 +350,11 @@ History commands inspect undo and redo steps in the session journal.
 
 ## Session-Only Commands
 
-Commands with `agents: false` belong to interactive user history in the desktop application.
+Commands with `agents: false` belong to the person: the history moves of the desktop application and the decision on a review card, which the browser session of Caliper Web also sends.
 The `caliper-mcp` server omits them from `tools/list` and refuses them for `mcp` and `agent` origins.
 
 | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|
 | `history.undo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first. |
 | `history.redo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Redoes the step that was undone most recently, or the given number of steps. Any new change to the workspace clears what can be redone. Redo is the person's tool, as undo is: an agent may not redo. |
+| `approval.decide` | `change` | `read-only` | `approval` (string, required), `decision` (enum, required) | Approves or denies one command that waits for the person's approval on a review card, as the card's Approve and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next frame, and GET /v0/approvals/{id} reads its outcome. Only the person's own UI sends it. |

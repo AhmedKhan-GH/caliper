@@ -102,6 +102,23 @@ CommandOutput Session::Impl::review_status(const CommandContext& ctx) {
         {{"origin", command_origin_name(o)}, {"blueprint_edits", review_for(o)}, {"destructive", !user_origin(o)}});
 }
 
+// The person's Approve or Deny on one card, from the app's own UI or its
+// browser session (the registry refuses every other origin). It takes the
+// path of the card's buttons: the queue runs the decision at its next drain,
+// so this handler, which runs inside a drain, never runs another command
+// itself, and the decided command's outcome is the queue's
+// (approval_outcome(), GET /v0/approvals/{id}).
+CommandOutput Session::Impl::approval_decide(const CommandContext& ctx) {
+    const std::string approval = str_arg(ctx.invocation.args, "approval");
+    const std::string decision = str_arg(ctx.invocation.args, "decision");
+    const std::vector<PendingApproval> waiting = registry->pending_approvals();
+    if (std::none_of(waiting.begin(), waiting.end(), [&](const PendingApproval& p) { return p.approval == approval; }))
+        return fail(caliper_codes::kCommandUnknownApproval, "No command waits for approval under this id.", "args.approval");
+    if (decision == "approve") queue->approve(approval);
+    else queue->deny(approval);
+    return CommandOutput::ok({{"approval", approval}, {"decision", decision}});
+}
+
 // ---- stacked previews (all under doc_mutex) --------------------------------
 
 std::chrono::steady_clock::time_point Session::Impl::preview_now() const {

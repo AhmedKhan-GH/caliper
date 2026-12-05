@@ -485,7 +485,7 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
     CHECK(none["code"] == "mcp.no_command_layer");
     CHECK(none["message"].get<std::string>().find("no command layer yet") != std::string::npos);
     CHECK(child.request(10, "tools/list", json::object(), false)["result"]["tools"].size() ==
-          command_table().size() - 2);  // not history.undo, history.redo
+          command_table().size() - 3);  // not history.undo, history.redo, approval.decide
 
     // The app exits and leaves its file, then the file goes.
     api.server->stop();

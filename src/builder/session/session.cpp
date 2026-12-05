@@ -547,6 +547,7 @@ void Session::Impl::bind_all() {
     bind("instrument.list", &Impl::instrument_list);
     bind("panel.data", &Impl::panel_data);
     bind("review.status", &Impl::review_status);
+    bind("approval.decide", &Impl::approval_decide);
     bind("provenance.approve", &Impl::provenance_approve);
 }
 
