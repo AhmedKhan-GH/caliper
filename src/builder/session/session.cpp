@@ -4,6 +4,7 @@
 // session_permissions.cpp.
 #include "caliper_codes.gen.h"
 #include "session_internal.h"
+#include "piece_usage.h"
 #include "../workspace_files.h"
 
 #include <cctype>
@@ -387,6 +388,14 @@ void Session::Impl::reset_instruments() {
     history.configure(now, instrument_id);
 }
 
+void Session::Impl::retain_saved_depths() {
+    std::map<std::string, std::int64_t> depths;
+    // An instrument that cannot be read keeps the depth of the others; its own
+    // commands report the problem.
+    (void)saved_history_depths(workspace, depths);
+    history.retain_depths(std::move(depths));
+}
+
 // The intervention commands (design/gpu-programs.md).
 CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
     blueprint::Blueprint open;
@@ -694,6 +703,12 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         im.registry->set_history_observer([raw](bool changed) { raw->state_writer->schedule(changed); });
         if (repaired) im.state_changed();
         im.queue = std::make_unique<CommandQueue>(*im.registry, im.options.queue);
+        // Each change of the saved instruments also sets the depths of the raw rings (rule G3).
+        im.options.on_instruments_changed = [raw, app = std::move(im.options.on_instruments_changed)] {
+            raw->retain_saved_depths();
+            if (app) app();
+        };
+        im.retain_saved_depths();
         out.session = std::move(s);
     } catch (const std::exception& e) {
         out.error = Error(caliper_codes::kSessionOpenFailed,

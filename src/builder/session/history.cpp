@@ -16,6 +16,7 @@
 // sources' water filling gets the budget less what the resources hold.
 #include <caliper_builder/session/history.h>
 
+#include <caliper_builder/source_gate.h>
 #include <caliper_builder/loaders/tensor_ops.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
@@ -209,6 +210,14 @@ std::size_t history_point(const blueprint::Blueprint& s, const blueprint::Source
     return point;
 }
 
+std::map<std::string, std::int64_t> requested_depths(const blueprint::Blueprint& blueprint) {
+    std::map<std::string, std::int64_t> out;
+    for (const blueprint::Source& source : blueprint.sources)
+        if (const std::optional<RingPlan> plan = plan_of(blueprint, source))
+            out[plan->catalog] = std::max(out[plan->catalog], plan->requested);
+    return out;
+}
+
 std::vector<std::string> kept_catalog_ids(const StepHistory& history) {
     std::shared_ptr<CatalogIds> ids;
     {
@@ -257,6 +266,9 @@ struct StepHistory::Impl {
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
     std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
     std::map<std::string, std::string> retained_pins;
+    // The largest depth that an instrument of the open project requests, by
+    // catalog id (retain_depths()); every run shares it.
+    std::map<std::string, std::int64_t> project_depths;
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
@@ -276,6 +288,16 @@ struct StepHistory::Impl {
         std::uint64_t total = resource_bytes;
         for (const auto& [_, ring] : rings) total += ring.bytes;
         return total;
+    }
+
+    // What the raw ring of `catalog` requests: 64, or more when an instrument
+    // of the project or a source ring of the open blueprint asks for more.
+    std::int64_t raw_request(const std::string& catalog) const {
+        std::int64_t want = kDefaultLiveDepth;
+        if (const auto it = project_depths.find(catalog); it != project_depths.end()) want = std::max(want, it->second);
+        for (const auto& [id, ring] : rings)
+            if (!ring.raw_view && ring.plan.catalog == catalog) want = std::max(want, ring.plan.requested);
+        return want;
     }
 
     std::uint64_t saved_instrument_bytes() const {
@@ -629,9 +651,12 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
     const bool switching = instrument_id != impl_->instrument_id;
     if (switching) {
         if (!impl_->instrument_id.empty()) {
+            // An evaluation answers the instrument that asked for it, so its raw ring mixes the replies
+            // of every instrument at the same steps: only the instrument's own ring keeps its replies.
+            // Every other ring rebuilds from its raw ring, which keeps the project's depth (rule G3).
             std::map<std::string, Impl::Ring> saved;
             for (auto& [id, ring] : impl_->rings)
-                if (!ring.raw_view && ring.bytes > 0 && ring.plan.catalog.rfind("live:eval.", 0) == 0)
+                if (!ring.raw_view && ring.bytes > 0 && caliper::is_on_demand_catalog(ring.plan.catalog))
                     saved.emplace(id, std::move(ring));
             if (!saved.empty()) {
                 const auto old = std::find_if(impl_->saved_instruments.begin(), impl_->saved_instruments.end(),
@@ -673,7 +698,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
                 ring.steps.push_back(t);
             }
             const auto raw = next.find(plan->catalog);
-            const bool evaluation = plan->catalog.rfind("live:eval.", 0) == 0;
+            const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
             if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
                 for (const auto& [step, value] : raw->second.values) {
                     TensorData kept = value;
@@ -791,6 +816,16 @@ void StepHistory::retain_programs(const std::vector<blueprint::Program>& program
         }
 }
 
+void StepHistory::retain_depths(std::map<std::string, std::int64_t> depths) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (depths == impl_->project_depths) return;
+    impl_->project_depths = std::move(depths);
+    for (auto& [id, ring] : impl_->rings)
+        if (ring.raw_view) ring.plan.requested = impl_->raw_request(ring.plan.catalog);
+    impl_->apply_budget();
+    impl_->bounds();
+}
+
 void StepHistory::append(const std::string& catalog_id, std::int64_t step, const TensorData& value) {
     append_to(catalog_id, step, value, false);
 }
@@ -828,8 +863,8 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
             ring.series = declared_only;
             ring.plan.catalog = catalog_id;
             ring.plan.declared = true;
-            ring.plan.requested = kDefaultLiveDepth;
-            ring.depth = kDefaultLiveDepth;
+            ring.plan.requested = impl_->raw_request(catalog_id);
+            ring.depth = ring.plan.requested;
             raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
         }
         if (raw != impl_->rings.end()) {
@@ -1098,6 +1133,7 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.resources = src.resources;
     dst.pins = src.pins;
     dst.retained_pins = src.retained_pins;
+    dst.project_depths = src.project_depths;
     dst.resource_bytes = src.resource_bytes;
     dst.resource_serial = src.resource_serial;
     dst.cursor = src.cursor;

@@ -308,6 +308,9 @@ struct Session::Impl {
     CommandOutput interactive_cmd(const CommandContext& ctx);
     ChainContext chain_context() const;
     void reset_instruments();
+    // Rule G3: the raw rings keep the largest depth that a saved instrument of
+    // the workspace requests. At open and after each change of the saved instruments.
+    void retain_saved_depths();
     CommandOutput interpretation_cmd(const CommandContext& ctx);
     CommandOutput intervene_cmd(const CommandContext& ctx);
     void approval_event(const PendingApproval& p, std::string_view state);

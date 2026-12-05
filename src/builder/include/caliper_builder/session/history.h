@@ -8,8 +8,11 @@
 // or 64 for a live tensor source without `from`). All retained runs share a budget. The
 // active run shortens its largest rings first, and then evicts the oldest
 // inactive runs when their data exceeds the remaining budget. Raw live
-// snapshots survive blueprint changes and fill newly bound source rings.
-// Saved instruments recover their evaluation rings after another opens.
+// snapshots survive blueprint changes and fill newly bound source rings: the
+// raw ring of a view keeps the largest depth that any instrument of the open
+// project requests for it, at least 64, from the attachment on (rule G3).
+// Saved instruments recover their evaluation rings after another opens,
+// because an evaluation answers the instrument that asked for it.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
 // live when a blueprint opens and then moves to each new step; held, it stays.
@@ -114,6 +117,11 @@ struct CursorState {
 };
 nlohmann::json cursor_json(const CursorState& cursor);
 
+// The depth that the sources of `blueprint` request for each live catalog id,
+// the largest of the sources that read it (history_depth() of each source that
+// keeps steps), for StepHistory::retain_depths().
+std::map<std::string, std::int64_t> requested_depths(const blueprint::Blueprint& blueprint);
+
 // What one source keeps, for cursor.get.
 struct KeptSource {
     std::string id;
@@ -152,6 +160,12 @@ public:
     // Compute programs that serve other instruments of this workspace keep
     // their published versions across blueprint changes, within the same budget.
     void retain_programs(const std::vector<blueprint::Program>& programs);
+    // The largest depth that any instrument of the open project requests for
+    // each live catalog id (requested_depths() of each saved blueprint): the
+    // raw ring of that view keeps at least that many steps, from the
+    // attachment on and while the instrument is closed, so that opening it
+    // fills its rings with every step it asks for (rule G3).
+    void retain_depths(std::map<std::string, std::int64_t> depths);
     // Select a managed run. Inactive runs share this history's memory budget.
     // The oldest inactive run is evicted when the combined data exceeds it.
     void select_run(const std::string& run);
