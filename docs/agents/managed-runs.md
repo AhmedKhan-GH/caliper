@@ -30,7 +30,7 @@ Each entry of `run.list` has `id`, `managed`, `state`, `script`, `args`, `params
 
 A hosted script with an active model watch enters `finished` after its last step. The process keeps the final weights and answers `run.eval`. Open any project instrument or scrub its retained steps. To train again from the start, use `run.start` with the same script and a new run ID. To train from the final weights, use `run.fork`. The finished process exits when you stop it or close the app. A viewer without the `finished_runs` capability sees the compatible `paused` state.
 
-If a script removes its watch or calls `caliper.close()`, call `caliper.finish()` first, after successful training. This call returns immediately outside a managed run.
+If a script removes its watch or calls `caliper.close()`, call `caliper.finish()` first, after successful training. This call returns immediately outside a managed run. The Examples feature check also requires this call. Install the Examples feature again after an app update if an older managed runtime lacks it.
 
 ## Fork
 

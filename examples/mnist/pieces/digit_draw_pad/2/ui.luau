@@ -182,7 +182,8 @@ local function scores_for_pad(result: TensorData?): { number }?
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
     local row = result.values
-    if eval_count > 0 then
+    local held = not cursor.get().live
+    if eval_count > 0 and not held then
         if result_generation <= generation_at_request or row[1] < step_at_request then return nil end
         for i = 1, 784 do
             if row[i + 1] ~= buffer.readf32(normalized, (i - 1) * 4) then return nil end
@@ -194,10 +195,8 @@ local function scores_for_pad(result: TensorData?): { number }?
         if prob ~= prob or prob < 0 or prob > 1 then return nil end
         scores[c] = prob
     end
-    if eval_count == 0 then
-        for i = 1, 784 do
-            pixels[i] = math.clamp(row[i + 1] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
-        end
+    for i = 1, 784 do
+        pixels[i] = math.clamp(row[i + 1] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
     end
     return scores
 end

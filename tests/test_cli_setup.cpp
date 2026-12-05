@@ -195,7 +195,7 @@ TEST_CASE("cli setup: feature catalog lists torch, examples, interp and notebook
 
     CHECK(features[1].id == "examples");
     CHECK(features[1].title == "Examples");
-    CHECK(features[1].probe_modules == std::vector<std::string>{"torch", "torchvision"});
+    CHECK(features[1].probe_modules == std::vector<std::string>{"torch", "torchvision", "caliper.finish"});
     CHECK(features[1].pip_requirements == std::vector<std::string>{"torch>=2.15.0", "torchvision"});
     CHECK(features[1].uninstall_packages == std::vector<std::string>{"torch", "torchvision"});
 

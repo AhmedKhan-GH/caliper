@@ -251,7 +251,12 @@ struct DemoFeatureProbe {
                 "import importlib.util, json, sys\n"
                 "def _has(m):\n"
                 "    try:\n"
-                "        return importlib.util.find_spec(m) is not None\n"
+                "        if importlib.util.find_spec(m) is not None: return True\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "    try:\n"
+                "        parent, attr = m.rsplit('.', 1)\n"
+                "        return hasattr(importlib.import_module(parent), attr)\n"
                 "    except Exception:\n"
                 "        return False\n"
                 "print(json.dumps({m: _has(m) for m in sys.argv[1:]}))\n";

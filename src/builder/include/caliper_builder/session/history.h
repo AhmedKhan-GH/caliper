@@ -9,6 +9,7 @@
 // active run shortens its largest rings first, and then evicts the oldest
 // inactive runs when their data exceeds the remaining budget. Raw live
 // snapshots survive blueprint changes and fill newly bound source rings.
+// Saved instruments also recover their own bound rings after another opens.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
 // live when a blueprint opens and then moves to each new step; held, it stays.
@@ -142,10 +143,11 @@ public:
     void shrink_for_pressure();
 
     // Sets each source's depth and history point from the blueprint, keeps what
-    // still fits and clears what changed. The versions of a resource of a
-    // program that the blueprint no longer has, or that pins another piece, are
-    // dropped.
-    void configure(const blueprint::Blueprint& blueprint);
+    // still fits and clears what changed. A saved instrument's bound rings survive
+    // another saved instrument opening, without mixing their source shapes. The
+    // versions of a resource of a program that the blueprint no longer has, or
+    // that pins another piece, are dropped.
+    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {});
     // Compute programs that serve other instruments of this workspace keep
     // their published versions across blueprint changes, within the same budget.
     void retain_programs(const std::vector<blueprint::Program>& programs);

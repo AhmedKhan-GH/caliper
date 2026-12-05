@@ -498,6 +498,16 @@ class WatchEvalService:
             pub_tensors[act_name] = act_f32
             sources.append(act_name)
 
+        if x_f32.ndim >= 2 and x_f32.shape[0] == 1:
+            single_items = []
+            for name, tensor, kwargs in show_items:
+                single_name = name.replace("eval.", "eval.single.", 1)
+                if (len(single_name.encode("utf-8")) <= NAME_MAX
+                        and _publish._NAME.fullmatch(single_name) is not None):
+                    single_items.append((single_name, tensor, kwargs))
+                    pub_tensors[single_name] = pub_tensors[name]
+            show_items.extend(single_items)
+
         attached_model = _programs._STATE.get("model")
         safe_pub = {
             name: tensor

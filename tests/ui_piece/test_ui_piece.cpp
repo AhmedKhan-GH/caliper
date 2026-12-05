@@ -7074,7 +7074,7 @@ caliper_ui::UiTensorData mnist_classification_reply(
 
 }  // namespace
 
-TEST_CASE("ui_piece: MNIST Draw rejects a delayed reply for an earlier drawing") {
+TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained history") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/digit_draw_pad/2/ui.luau";
     caliper_ui::UiVm vm;
@@ -7135,10 +7135,25 @@ TEST_CASE("ui_piece: MNIST Draw rejects a delayed reply for an earlier drawing")
     CHECK(backend.ink == edited_ink);
     CHECK_FALSE(displays("75.0%"));
 
-    input.tensors["eval_result"] = std::move(current);
+    input.tensors["eval_result"] = current;
     frame();
     CHECK_FALSE(backend.loading);
     CHECK(displays("87.5%"));
+
+    input.cursor.live = false;
+    input.cursor.step = 12;
+    input.cursor.has_history = true;
+    input.tensors["eval_result"] = older;
+    frame();
+    CHECK_FALSE(backend.loading);
+    CHECK(displays("75.0%"));
+    CHECK(backend.ink == old_ink);
+
+    input.cursor.live = true;
+    input.tensors["eval_result"] = current;
+    frame();
+    CHECK(displays("87.5%"));
+    CHECK(backend.ink == edited_ink);
 
     older.generation = 3;
     input.tensors["eval_result"] = std::move(older);
