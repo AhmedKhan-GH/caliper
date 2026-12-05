@@ -6,39 +6,48 @@ description = "Draw a digit and inspect how each layer of the MNIST network resp
 
 [[source]]
 id = "eval_input"
-catalog = "live:eval.input"
+catalog = "live:eval.single.input"
+history = 64
 
 [[source]]
 id = "eval_result"
-catalog = "live:eval.classification"
+catalog = "live:eval.single.classification"
+history = 64
 
 [[source]]
 id = "eval_conv1"
-catalog = "live:eval.conv1.act"
+catalog = "live:eval.single.conv1.act"
+history = 64
 
 [[source]]
 id = "eval_conv2"
-catalog = "live:eval.conv2.act"
+catalog = "live:eval.single.conv2.act"
+history = 64
 
 [[source]]
 id = "eval_pool1"
-catalog = "live:eval.dropout1.act"
+catalog = "live:eval.single.dropout1.act"
+history = 64
 
 [[source]]
 id = "eval_fc1_pre"
-catalog = "live:eval.fc1.act"
+catalog = "live:eval.single.fc1.act"
+history = 64
 
 [[source]]
 id = "eval_fc1"
-catalog = "live:eval.dropout2.act"
+catalog = "live:eval.single.dropout2.act"
+history = 64
 
 [[source]]
 id = "eval_fc2"
-catalog = "live:eval.fc2.act"
+catalog = "live:eval.single.fc2.act"
+history = 64
 
 [[source]]
 id = "eval_probs"
-catalog = "live:eval.probs"
+catalog = "live:eval.single.probs"
+history = 64
 
 [[source]]
 id = "conv1_filters"
@@ -115,7 +124,7 @@ bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:798559e9b103744bea7ac23203895bd3dc2e86e401c0e3e25de34e00b33289be", name = "digit_draw_pad", version = 3 }
+piece = { from = "workspace", hash = "sha256:9cdf6462e8161508f75de2cdcf9a53a4d9f44df426e8567fa902818975709fae", name = "digit_draw_pad", version = 4 }
 panel = "draw_pad"
 
 [[program]]
