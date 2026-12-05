@@ -83,7 +83,9 @@ local fc1_b_vec: { number }? = nil
 
 local live_probs: { number } = table.create(10, 0.0)
 local live_logits: { number } = table.create(10, 0.0)
-local has_live_probs = false
+local requested_input = buffer.create(784 * 4)
+local requested_alpha = -1.0
+local scored_alpha = -1.0
 
 local playing = false
 local rail_start_alpha = 0.48
@@ -256,6 +258,30 @@ local function write_morphed(
     end
 end
 
+-- eval.classification returns the f32 input and its probabilities in one row.
+local function remember_input(values: { number }, alpha: number): ()
+    for i = 1, 784 do buffer.writef32(requested_input, (i - 1) * 4, values[i]) end
+    requested_alpha = alpha
+end
+
+local function accept_scores(result: TensorData): ()
+    if result.truncated or #result.shape ~= 2 or result.shape[2] ~= 795 or #result.values < 795 then return end
+    for i = 1, 784 do
+        if result.values[1 + i] ~= buffer.readf32(requested_input, (i - 1) * 4) then return end
+    end
+    for c = 1, 10 do
+        local p = result.values[785 + c]
+        if p ~= p or p < 0 or p > 1 then return end
+    end
+    for c = 1, 10 do
+        local p = result.values[785 + c]
+        live_probs[c] = p
+        -- For a softmax, log probability differences equal logit differences.
+        live_logits[c] = math.log(p)
+    end
+    scored_alpha = requested_alpha
+end
+
 local function submit_batch_eval(live_alpha: number, sweep_alphas: { number }, mode: string): ()
     local n_sweep = #sweep_alphas
     local total_b = 1 + n_sweep
@@ -272,6 +298,7 @@ local function submit_batch_eval(live_alpha: number, sweep_alphas: { number }, m
         pending_fp[16 + i] = buf[mid_off + idx]
         pending_fp[32 + i] = buf[last_off + idx]
     end
+    remember_input(buf, live_alpha)
     pending_batch = total_b
     pending_alphas = sweep_alphas
     pending_wait_frames = 0
@@ -281,7 +308,9 @@ end
 local function submit_live_eval(live_alpha: number, mode: string): ()
     local buf: { number } = table.create(784, 0.0)
     write_morphed(live_alpha, mode, buf, 0, true)
-    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = buf })
+    remember_input(buf, live_alpha)
+    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = requested_input })
+    pending_wait_frames = 0
     last_sent_live_alpha = live_alpha
 end
 
@@ -454,12 +483,6 @@ local function ingest_batch_results(
     ef_vals: { number }?,
     total_b: number
 ): ()
-    for c = 1, 10 do
-        live_probs[c] = ep_vals[c]
-        live_logits[c] = eo_vals[c]
-    end
-    has_live_probs = true
-
     local has_fc1 = (ef_vals ~= nil and #ef_vals >= total_b * 128)
     for k = 1, #pending_alphas do
         local row_p = k * 10
@@ -569,6 +592,7 @@ return {
         local slot_b = state_typed.int("digit_b", 72, 0, 79)
         local mode = state_typed.str("morph_mode", "linear")
         local rescan = state_typed.int("rescan_seq", 0)
+        -- Gestures write the next frame. This frame uses one blend for its image and scores.
         local cur_alpha = state_typed.number("morph_alpha", 0.48, 0.0, 1.0)
         local plot_mode = state_typed.int("plot_mode", 1, 1, 3)
         local zoom_flip = state_typed.bool("zoom_flip", false)
@@ -609,6 +633,7 @@ return {
             fc1_b_vec = nil
             flip_img_alpha = -1.0
             last_sent_live_alpha = -1.0
+            scored_alpha = -1.0
             state.set("flip_alpha", -1.0)
             state.set("flip_count", 0)
 
@@ -618,9 +643,9 @@ return {
                 coarse_a[k + 1] = k / 14.0
             end
             next_sweep_alphas = coarse_a
-            sweep_stage = if ctx.can_evaluate then "need_coarse" else "idle"
+            sweep_stage = "need_coarse"
         else
-            if math.abs(cur_alpha - last_cur_alpha) > 1e-6 then
+            if cur_alpha ~= last_cur_alpha then
                 write_morphed(cur_alpha, mode, img_cur, 0, false)
                 last_cur_alpha = cur_alpha
             end
@@ -645,6 +670,7 @@ return {
                 local ei = sources.tensor("eval_result")
                 if ep and eo and ei and #ep.values == 160 and #eo.values == 160 and fp_matches(ei.values) then
                     local ef = sources.tensor("eval_fc1")
+                    accept_scores(ei)
                     ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 16)
                     recompute_cosines_and_flips()
                     publish_flip_states()
@@ -667,6 +693,7 @@ return {
                 local ei = sources.tensor("eval_result")
                 if ep and eo and ei and #ep.values == 130 and #eo.values == 130 and fp_matches(ei.values) then
                     local ef = sources.tensor("eval_fc1")
+                    accept_scores(ei)
                     ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 13)
                     recompute_cosines_and_flips()
                     publish_flip_states()
@@ -689,6 +716,7 @@ return {
                 local ei = sources.tensor("eval_result")
                 if ep and eo and ei and #ep.values == 120 and #eo.values == 120 and fp_matches(ei.values) then
                     local ef = sources.tensor("eval_fc1")
+                    accept_scores(ei)
                     ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 12)
                     recompute_cosines_and_flips()
                     publish_flip_states()
@@ -701,28 +729,18 @@ return {
                     submit_batch_eval(cur_alpha, pending_alphas, mode)
                 end
             elseif sweep_stage == "done" then
-                if math.abs(cur_alpha - last_sent_live_alpha) > 1e-5 then
+                if cur_alpha ~= last_sent_live_alpha then
                     submit_live_eval(cur_alpha, mode)
                 end
-                local ep = sources.tensor("eval_probs")
-                local eo = sources.tensor("eval_output")
-                if ep and eo and #ep.values == 10 and #eo.values == 10 then
-                    for c = 1, 10 do
-                        live_probs[c] = ep.values[c]
-                        live_logits[c] = eo.values[c]
+                if scored_alpha ~= cur_alpha then
+                    local result = sources.tensor("eval_result")
+                    if result and result.shape[1] == 1 then accept_scores(result) end
+                    pending_wait_frames += 1
+                    if scored_alpha ~= cur_alpha and pending_wait_frames > 90 then
+                        submit_live_eval(cur_alpha, mode)
                     end
-                    has_live_probs = true
                 end
             end
-        end
-
-        if sweep_stage ~= "done" then
-            if ctx.viewer_only then
-                ui.text_muted("Connect the run to scan the digit pair.")
-                return
-            end
-            -- Each refinement depends on the boundaries found in the previous pass.
-            if ctx.can_evaluate then ui.scan_progress() end
         end
 
         local active_flip: FlipPoint? = if #flips > 0 then (flips[selected_flip_idx] or flips[1]) else nil
@@ -777,8 +795,7 @@ return {
             playing = not playing
         end
         ui.same_line()
-        local status_txt = if not ctx.can_evaluate then "  Snapshot"
-            elseif sweep_stage == "done"
+        local status_txt = if sweep_stage == "done"
             then string.format("  Exact (%d evals)", #samples)
             elseif sweep_stage == "wait_fine2" or sweep_stage == "need_fine2" then "  Refining 2/2..."
             elseif sweep_stage == "wait_fine1" or sweep_stage == "need_fine1" then "  Refining 1/2..."
@@ -788,8 +805,7 @@ return {
         local next_alpha, alpha_changed = ui.slider("Morph alpha", cur_alpha, 0.0, 1.0, { format = "%.4f" })
         if alpha_changed then
             playing = false
-            cur_alpha = math.clamp(next_alpha, 0.0, 1.0)
-            state.set("morph_alpha", cur_alpha)
+            state.set("morph_alpha", math.clamp(next_alpha, 0.0, 1.0))
         end
 
         -- ROW 2: Hero Digit Comparison Canvas + Class-Domain Progress Rail
@@ -815,7 +831,7 @@ return {
         local x_b = x_diff + box_s + gap_x
 
         local pred_c, pred_p, sec_c, sec_p, logit_margin, ent = compute_top2(live_probs, live_logits)
-        local pred_col = if has_live_probs then class_color(pred_c) else theme.secondary
+        local pred_col = if scored_alpha == cur_alpha then class_color(pred_c) else theme.secondary
 
         -- Card 1: Start A
         canvas.text(x_a + box_s * 0.5, 5.0, string.format("A  digit %d (#%d)", ta, idx_a), class_color(ta), {
@@ -848,7 +864,7 @@ return {
 
         -- Live Prediction Metrics Block beside x(alpha)
         local my = live_y + 1.0
-        if has_live_probs then
+        if scored_alpha == cur_alpha then
             canvas.text(x_met, my, string.format("Pred %d", pred_c), pred_col, {
                 mono = true, size = 18, align_x = 0.0, align_y = 0.0,
             })
@@ -861,7 +877,7 @@ return {
             canvas.text(x_met, my + 38.0, string.format("Margin  +%.1f%%", (pred_p - sec_p) * 100.0), theme.secondary, {
                 mono = true, size = 11, align_x = 0.0, align_y = 0.0,
             })
-            canvas.text(x_met, my + 53.0, string.format("Logit dZ +%.2f", logit_margin), theme.secondary, {
+            canvas.text(x_met, my + 53.0, if sec_p > 0 then string.format("Logit dZ +%.2f", logit_margin) else "Logit dZ unavailable", theme.secondary, {
                 mono = true, size = 11, align_x = 0.0, align_y = 0.0,
             })
             canvas.text(x_met, my + 68.0, string.format("Entropy  %.2f nats", ent), theme.faint, {
@@ -897,7 +913,7 @@ return {
         local flip_sub = if active_flip
             then string.format("a* = %.4f", active_flip.alpha)
             elseif flip_img_alpha >= 0.0 then string.format("a = %.3f", flip_img_alpha)
-            elseif ctx.can_evaluate then "scanning" else "No evaluation"
+            else "scanning"
         canvas.text(x_flip + box_s * 0.5, top_y + box_s + 3.0, flip_sub, theme.accent, {
             mono = true, size = 10, align_x = 0.5, align_y = 0.0,
         })
@@ -976,10 +992,9 @@ return {
             radius = rail_h, axis = "x", min_x = rail_x0, max_x = rail_x0 + rail_w,
         })
         if rail.started then rail_start_alpha = cur_alpha end
-        if rail.active or rail.changed then
+        if rail.active or rail.changed or rail.cancelled then
             playing = false
-            cur_alpha = if rail.cancelled then rail_start_alpha else (rx - rail_x0) / rail_w
-            state.set("morph_alpha", cur_alpha)
+            state.set("morph_alpha", if rail.cancelled then rail_start_alpha else (rx - rail_x0) / rail_w)
         end
 
         canvas.finish()
@@ -1249,7 +1264,7 @@ return {
                     end
                 end
 
-                if has_live_probs and cur_alpha >= lim.x_min and cur_alpha <= lim.x_max then
+                if scored_alpha == cur_alpha and cur_alpha >= lim.x_min and cur_alpha <= lim.x_max then
                     if plot_mode == 1 then
                         local lx, ly = plot.plot_to_pixels(cur_alpha, pred_p)
                         canvas.circle_filled(lx, ly, 4.5, pred_col)
@@ -1257,10 +1272,12 @@ return {
                     elseif plot_mode == 2 then
                         local c_from = if active_flip then active_flip.from_c else ta
                         local c_to = if active_flip then active_flip.to_c else tb
-                        local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
-                        local lx, ly = plot.plot_to_pixels(cur_alpha, cur_m)
-                        canvas.circle_filled(lx, ly, 4.5, theme.accent)
-                        canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                        if live_probs[c_from + 1] > 0 and live_probs[c_to + 1] > 0 then
+                            local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
+                            local lx, ly = plot.plot_to_pixels(cur_alpha, cur_m)
+                            canvas.circle_filled(lx, ly, 4.5, theme.accent)
+                            canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                        end
                     end
                 end
             end
@@ -1268,25 +1285,27 @@ return {
             local drag_a, dragged = plot.drag_line_x(1, cur_alpha, { color = theme.text, thickness = 2.0 })
             if dragged then
                 playing = false
-                cur_alpha = math.clamp(drag_a, 0.0, 1.0)
-                state.set("morph_alpha", cur_alpha)
+                state.set("morph_alpha", math.clamp(drag_a, 0.0, 1.0))
             end
 
             local clicked, click_x, _click_y = plot.clicked(0)
             if clicked and not dragged then
                 playing = false
-                cur_alpha = math.clamp(click_x, 0.0, 1.0)
-                state.set("morph_alpha", cur_alpha)
+                state.set("morph_alpha", math.clamp(click_x, 0.0, 1.0))
             end
 
             plot.finish()
         end
 
-        canvas.begin("prob_bars", cw, bars_h)
-        class_bars.draw(0, 0, cw, bars_h, if has_live_probs then live_probs else nil, {
-            index_base = 0, true_class = if cur_alpha == 0 then ta elseif cur_alpha == 1 then tb else nil, pred_class = pred_c,
-            retained = pending_batch > 0, title = "Live Probabilities", orientation = "vertical",
-        })
-        canvas.finish()
+        if scored_alpha == cur_alpha then
+            canvas.begin("prob_bars", cw, bars_h)
+            class_bars.draw(0, 0, cw, bars_h, live_probs, {
+                index_base = 0, true_class = if cur_alpha == 0 then ta elseif cur_alpha == 1 then tb else nil,
+                pred_class = pred_c, title = "Live Probabilities", orientation = "vertical",
+            })
+            canvas.finish()
+        else
+            ui.progress_bar(0, "Waiting for live probabilities")
+        end
     end,
 }
