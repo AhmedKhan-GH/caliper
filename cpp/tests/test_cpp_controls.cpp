@@ -7,10 +7,12 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 namespace wire = caliper_net::wire;
@@ -120,4 +122,110 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
     INFO("delivered: " << order);
     CHECK_FALSE(stale_after_paused);
     CHECK(delivered.back() == CALIPER_NET_RUN_PAUSED);
+}
+
+TEST_CASE("selection: a frame built before a newer selection never reaches the transport after it") {
+    // The transport keeps the newest SELECTION frame that it receives for a space. A viewer selects item 1: the pump
+    // thread sets it, builds its frame and runs the script's details callback before the hand-off. The callback is
+    // held while the script selects item 2 and publishes it. When the pump could then hand item 1 off, the viewer
+    // kept item 1 while the script's selection was item 2. ControlsState waits for a details callback for at most
+    // CALIPER_NET_DETAILS_TIMEOUT_MS, thus the test fails without the fix only when the script's select returns
+    // within that time, which it does by a wide margin.
+    struct Hold {  // shared with the details thread, which ControlsState detaches
+        std::mutex mu;
+        std::condition_variable cv;
+        bool held = false;
+        bool released = false;
+        bool expired = false;
+    };
+    auto hold = std::make_shared<Hold>();
+    std::mutex mu;
+    std::vector<std::string> delivered;
+
+    auto cs = std::make_shared<ControlsState>();
+    ControlsTransportHooks hooks;
+    hooks.has_transport = [] { return true; };
+    hooks.controllers_count = [] { return 1; };
+    hooks.peer_may_control = [](caliper_net::ConnId) { return true; };
+    hooks.data_pending = [] { return false; };
+    hooks.reply = [](caliper_net::ConnId, const wire::Message&) {};
+    hooks.broadcast = [&](const wire::Message& m, const std::string&) {
+        const auto* s = std::get_if<wire::Selection>(&m);
+        if (!s || s->space != "cells") return;
+        std::string items;
+        for (const caliper_net::Json& id : s->items.items()) {
+            int64_t v = -1;
+            id.get_i64(&v);
+            items += (items.empty() ? "" : ",") + std::to_string(v);
+        }
+        std::lock_guard<std::mutex> lk(mu);
+        delivered.push_back(items);
+    };
+    cs->set_hooks(std::move(hooks));
+
+    caliper::ItemSpaceOptions opts;
+    opts.details_json = [hold](const std::vector<int64_t>& ids) {
+        if (ids == std::vector<int64_t>{1}) {
+            std::unique_lock<std::mutex> lk(hold->mu);
+            hold->held = true;
+            hold->cv.notify_all();
+            hold->expired = !hold->cv.wait_for(lk, kHangGuard, [&] { return hold->released; });
+        }
+        return std::string();
+    };
+    auto space = cs->register_items("cells", opts);
+
+    // Releases the held callback and joins the pump thread also when an assertion ends the test early.
+    struct Pump {
+        std::shared_ptr<Hold> hold;
+        std::thread thread;
+        void release() {
+            std::lock_guard<std::mutex> lk(hold->mu);
+            hold->released = true;
+            hold->cv.notify_all();
+        }
+        ~Pump() {
+            release();
+            if (thread.joinable()) thread.join();
+        }
+    } pump{hold};
+
+    pump.thread = std::thread([&] {
+        wire::Event ev;
+        ev.type = CALIPER_NET_EVENT_SELECT;
+        ev.view = "grid";
+        ev.detail = caliper_net::Json::object();
+        ev.detail.set("space", "cells");
+        caliper_net::Json items = caliper_net::Json::array();
+        items.push(uint64_t{1});
+        ev.detail.set("items", std::move(items));
+        cs->on_select_event(ev);
+    });
+    {
+        std::unique_lock<std::mutex> lk(hold->mu);
+        REQUIRE(hold->cv.wait_for(lk, kHangGuard, [&] { return hold->held; }));
+    }
+    cs->script_select(*space, {2});  // the newer selection, set and handed off while the pump is held
+    pump.release();
+    pump.thread.join();
+
+    // Item 2 is the newest selection. Once it has reached the transport, no frame with an older selection may
+    // follow it, and the newest frame, the one a viewer keeps, holds item 2.
+    CHECK(cs->read_selection(*space) == std::vector<int64_t>{2});
+    {
+        std::lock_guard<std::mutex> lk(hold->mu);
+        CHECK_FALSE(hold->expired);
+    }
+    std::lock_guard<std::mutex> lk(mu);
+    REQUIRE_FALSE(delivered.empty());
+    std::string order;
+    bool stale_after_newest = false, seen_newest = false;
+    for (const auto& items : delivered) {
+        order += (order.empty() ? "" : " | ") + items;
+        stale_after_newest |= seen_newest && items != "2";
+        seen_newest |= items == "2";
+    }
+    INFO("delivered: " << order);
+    CHECK_FALSE(stale_after_newest);
+    CHECK(delivered.back() == "2");
 }
