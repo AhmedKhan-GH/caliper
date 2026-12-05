@@ -96,9 +96,9 @@ public:
         // The run's step now, for a snapshot that carries no step stamp;
         // empty or nullopt: such a snapshot is not kept.
         std::function<std::optional<std::int64_t>()> run_step;
-        // Whether the managed run holds its final weights. Its last series can
-        // arrive before the finished control state and need that final step.
-        std::function<bool()> run_finished;
+        // Whether the managed run is held at a paused or final checkpoint. Its last series can
+        // arrive before the held control state and need that checkpoint's step.
+        std::function<bool()> run_held;
         // Where a `cursor` event goes when a new step moves a held cursor
         // that fell out of every source (the change "clamped").
         caliper_builder::EventSink* events = nullptr;

@@ -33,18 +33,26 @@ def check_direct_evaluation(s: Session, name: str, values: list[float], probabil
     if direct["step"] != 400 or direct["prediction"] != prediction:
         raise Fail(f"{name} and direct evaluation differ: {prediction} vs {direct}")
 
+    observed = None
+
     def published_probabilities():
+        nonlocal observed
         try:
             sample = s.call("catalog_sample", {"id": "live:eval.probs", "start": [0, 0], "count": [1, 10]})
-            values = decode_values(sample["slice"]["values"])
+            values = np.asarray(sample["slice"]["values"], dtype=np.float32)
+            observed = values.reshape(-1).tolist()
             if values.size == 10 and np.allclose(values.reshape(1, 10)[0], probabilities,
                                                 rtol=0, atol=1e-6):
-                return values
-        except (Fail, KeyError, TypeError):
-            pass
+                return True
+        except (Fail, KeyError, TypeError) as sample_error:
+            observed = f"{type(sample_error).__name__}: {sample_error}"
         return None
 
-    s.until(f"{name} direct eval.probs source", published_probabilities, 45)
+    try:
+        s.until(f"{name} direct eval.probs source", published_probabilities, 45)
+    except Fail as error:
+        raise Fail(f"{error}; expected={probabilities.tolist()}; observed={observed}; "
+                   f"direct={direct}") from error
 
 
 def draw_complete(s: Session) -> bool:
@@ -219,8 +227,6 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
     for name, panel, gesture in specs:
         s.log_step(f"finished stock {name}")
         s.call("instrument_open", {"id": name})
-        if history_step is None:
-            s.call("cursor_set", {"step": 400})
         if name == "draw":
             s.call("state_set", {"id": "stamp_digit", "value": 7})
         if name == "digit_occlusion":
@@ -501,7 +507,14 @@ def main(args) -> dict:
             values = values_snapshot(s, "grand_tour")
             steps = values["accuracy_x"][1]
             return values if steps.size and int(steps[-1]) == history_step else None
-        early_values["grand_tour"] = s.until("reopened Grand Tour reaches the pause", reopened_history, 45)
+        try:
+            early_values["grand_tour"] = s.until("reopened Grand Tour reaches the pause", reopened_history, 45)
+        except Fail as error:
+            values = values_snapshot(s, "grand_tour")
+            steps = values["accuracy_x"][1]
+            cursor = s.call("cursor_get", {})
+            raise Fail(f"{error}; wanted={history_step}; steps={steps[-10:]}; "
+                       f"cursor={json.dumps(cursor)[:1800]}") from error
         if early_values["grand_tour"]["accuracy_x"][1][-1] <= left_step:
             raise Fail("reopened Grand Tour retained only the pre-switch step")
         s.call("run_pause", {"op": "resume", "run": rid})

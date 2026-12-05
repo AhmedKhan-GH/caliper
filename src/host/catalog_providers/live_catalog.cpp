@@ -423,15 +423,23 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                 if (hz > 0 && hz <= CatalogLimits::max_rate_hz) v.rate_hz = hz;
             }
             const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
-            const bool finished = options_.run_finished ? options_.run_finished() : publication_.ended;
-            if (series && finished && options_.run_step && !f.step) v.step = options_.run_step();
-            const bool needs_history = series && options_.history && v.step && !f.retained &&
-                options_.history->window(make_catalog_id(CatalogKind::live, f.name), *v.step, *v.step).empty();
+            const bool held = options_.run_held ? options_.run_held() : publication_.ended;
+            const std::optional<std::int64_t> run_step = options_.run_step ? options_.run_step() : std::nullopt;
+            if (series && held && run_step && !f.step) v.step = run_step;
+            std::optional<std::int64_t> history_step = v.step;
+            // One value per optimizer step has series indices 0 through step-1. Keep its last
+            // value at the held step without changing the stamped catalog copy.
+            if (f.kind == CALIPER_LIVE_KIND_SERIES && held && run_step && v.step && f.has_payload &&
+                f.shape.size() == 1 && f.shape[0] == *run_step && *v.step + 1 == *run_step) {
+                history_step = run_step;
+            }
+            const bool needs_history = series && options_.history && history_step && !f.retained &&
+                options_.history->window(make_catalog_id(CatalogKind::live, f.name), *history_step, *history_step).empty();
             if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
             // A view whose steps the history keeps is copied at each snapshot
             // that has a step; of a series, the history keeps the newest value.
-            const bool keeps = options_.history && v.step.has_value();
-            if (keeps && !f.retained) steps[f.name] = *v.step;
+            const bool keeps = options_.history && history_step.has_value();
+            if (keeps && !f.retained) steps[f.name] = *history_step;
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
             v.copy_too_large = v.bytes > options_.max_view_bytes;

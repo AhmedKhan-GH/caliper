@@ -59,7 +59,7 @@ struct Fixture {
         o.history = &history;
         o.events = &events;
         o.run_step = [this] { return run_step; };
-        o.run_finished = [this] { return finished; };
+        o.run_held = [this] { return finished; };
         o.clock = [this] { return clock; };
         catalog = std::make_shared<LiveCatalog>(o);
     }
@@ -138,6 +138,25 @@ TEST_CASE("a finished run keeps the stamp of an unchanged series") {
     REQUIRE(served.error.ok());
     CHECK(served.step == 350);
     CHECK(f.history.kept_steps() == std::vector<std::int64_t>{350});
+}
+
+TEST_CASE("a held series adds its aligned checkpoint without changing the copy stamp") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values(161, 0.25f);
+    auto series = frame("act", 1, values, 160);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    f.run_step = 161;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {series});
+    CHECK(f.catalog->step("live:act") == 160);
+    const ServedData served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.step == 160);
+    CHECK(f.history.kept_steps() == std::vector<std::int64_t>{160, 161});
+    const auto kept = f.history.at("act", 161);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == doctest::Approx(0.25));
 }
 
 TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls out says clamped") {
