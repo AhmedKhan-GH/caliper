@@ -14483,7 +14483,7 @@
             "properties": {
               "affine": {
                 "additionalProperties": false,
-                "description": "Row 0 is the input, then one row for each grid point, dx outer, dy middle and angles inner: a rotation about the center, then a translation, with one bilinear resample.",
+                "description": "Row 0 is the natural input, then one row for each grid point, dx outer, dy middle and angles inner: a bilinear rotation about the center, then a separate bilinear translation, as in the reference code of Engstrom and others.",
                 "properties": {
                   "angles": {
                     "description": "Rotations about the center in degrees; positive turns counterclockwise as displayed.",

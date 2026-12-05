@@ -8,11 +8,16 @@ every channel. The origins run ``oy`` outer and ``ox`` inner, from 0 to ``H - si
 in steps of ``stride``.
 
 ``affine {dx, dy, angles, fill}``: one row for each grid point, ``dx`` outer, ``dy`` middle and
-``angles`` inner. Each row rotates the input about its center by the angle in degrees, then
-translates it by ``dx`` and ``dy`` pixels, with one bilinear resample, after Engstrom and others,
-"Exploring the Landscape of Spatial Robustness" (ICML 2019, arXiv:1712.02779), Section 3. A
-positive angle turns the image counterclockwise as displayed, and a positive ``dx`` and ``dy`` move
-it right and down. Samples outside the input take ``fill``.
+``angles`` inner, after row 0, which is the natural input and not a grid point. Engstrom and others,
+"Exploring the Landscape of Spatial Robustness" (ICML 2019, arXiv:1712.02779), Section 5, give the
+MNIST grid: translations of at most 3 pixels and rotations of at most 30 degrees, with 5, 5 and 31
+equally spaced values, and empty space filled with zeros. The paper does not give the resampling,
+thus the order follows their reference code (MadryLab/adversarial_spatial, commit a1c9e36,
+resnet.py lines 44 to 48): a bilinear rotation about the image center, then a separate bilinear
+translation, each with zero fill. Each row thus takes two resamples. As in that code
+(tf.contrib.image.rotate, and tf.contrib.image.transform with -dx and -dy in its matrix), a positive
+angle turns the image counterclockwise as displayed, and a positive ``dx`` and ``dy`` move it right
+and down. Samples outside the image take ``fill``.
 
 ``fill`` is in model input space, thus a normalized model takes the normalized value of an empty
 pixel.
@@ -38,28 +43,31 @@ def _occlude(x, size: int, stride: int, fill: float):
     return torch.cat((x, occluded), dim=0)
 
 
+def _resample(images, theta, fill: float):
+    """One bilinear resample of each image by its affine map, with ``fill`` outside the image."""
+    import torch.nn.functional as F
+    grid = F.affine_grid(theta, list(images.shape), align_corners=False)
+    return F.grid_sample(images - fill, grid, mode="bilinear", padding_mode="zeros", align_corners=False) + fill
+
+
 def _affine(x, dx: list, dy: list, angles: list, fill: float):
     import torch
-    import torch.nn.functional as F
     _, channels, height, width = x.shape
-    thetas = []
-    for tx in dx:
-        for ty in dy:
-            for degrees in angles:
-                c = math.cos(math.radians(degrees))
-                s = math.sin(math.radians(degrees))
-                # The output pixel (u', v'), in pixels from the center with v down, samples the input at
-                # R(-angle) (u' - dx, v' - dy); affine_grid takes that map in coordinates normalized by
-                # half the width and half the height.
-                thetas.append((
-                    (c, -s * height / width, -2.0 / width * (c * tx - s * ty)),
-                    (s * width / height, c, -2.0 / height * (s * tx + c * ty)),
-                ))
-    theta = torch.tensor(thetas, dtype=x.dtype, device=x.device)
-    count = theta.shape[0]
-    grid = F.affine_grid(theta, [count, channels, height, width], align_corners=False)
-    shifted = (x - fill).expand(count, channels, height, width)
-    moved = F.grid_sample(shifted, grid, mode="bilinear", padding_mode="zeros", align_corners=False) + fill
+    # The output pixel (u', v'), in pixels from the center with v down, samples the input at
+    # (c u' - s v', s u' + c v'), as tf.contrib.image.rotate does; affine_grid takes that map in
+    # coordinates normalized by half the width and half the height.
+    rotations = []
+    for degrees in angles:
+        c = math.cos(math.radians(degrees))
+        s = math.sin(math.radians(degrees))
+        rotations.append(((c, -s * height / width, 0.0), (s * width / height, c, 0.0)))
+    # The output pixel samples the input at (u' - dx, v' - dy), as the matrix [1, 0, -dx, 0, 1, -dy] of
+    # tf.contrib.image.transform does.
+    shifts = [((1.0, 0.0, -2.0 * tx / width), (0.0, 1.0, -2.0 * ty / height)) for tx in dx for ty in dy]
+    rotation = torch.tensor(rotations, dtype=x.dtype, device=x.device)
+    shift = torch.tensor(shifts, dtype=x.dtype, device=x.device)
+    turned = _resample(x.expand(len(angles), channels, height, width), rotation, fill)
+    moved = _resample(turned.repeat(len(shifts), 1, 1, 1), shift.repeat_interleave(len(angles), dim=0), fill)
     return torch.cat((x, moved), dim=0)
 
 

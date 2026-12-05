@@ -1578,3 +1578,48 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         handle.remove()
         thread.join(30)
     assert stepped.is_set()
+
+
+def _bilinear(image: np.ndarray, rows: np.ndarray, cols: np.ndarray, fill: float) -> np.ndarray:
+    """Sample ``image`` (C, H, W) at fractional pixel positions; a neighbor outside the image is ``fill``."""
+    _, height, width = image.shape
+    r0, c0 = np.floor(rows), np.floor(cols)
+    out = np.zeros((image.shape[0],) + rows.shape)
+    for dr, wr in ((0, 1 - (rows - r0)), (1, rows - r0)):
+        for dc, wc in ((0, 1 - (cols - c0)), (1, cols - c0)):
+            rr, cc = (r0 + dr).astype(int), (c0 + dc).astype(int)
+            inside = (rr >= 0) & (rr < height) & (cc >= 0) & (cc < width)
+            values = np.where(inside, image[:, np.clip(rr, 0, height - 1), np.clip(cc, 0, width - 1)], fill)
+            out += wr * wc * values
+    return out
+
+
+def test_scores_reply_affine_rows_match_two_bilinear_resamples(eval_env):
+    # The reference code of Engstrom and others rotates about the center (tf.contrib.image.rotate), then
+    # translates with the matrix [1, 0, -dx, 0, 1, -dy] (tf.contrib.image.transform), each step bilinear.
+    torch.manual_seed(11)
+    height, width, fill = 9, 12, -0.3
+    model = _RecordingClassifier(2 * height * width, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        x = torch.rand(1, 2, height, width)
+        grid = {"dx": [1.5, -2.0], "dy": [0.5], "angles": [0.0, 30.0], "fill": fill}
+        _serve(eval_env.eval_service, _scores_request(x, reply="scores", expand={"affine": grid}), 1)
+        batch = model.batches[-1].double().numpy()
+    finally:
+        handle.remove()
+    image = x[0].double().numpy()
+    i, j = np.meshgrid(np.arange(height, dtype=float), np.arange(width, dtype=float), indexing="ij")
+    cy, cx = (height - 1) / 2, (width - 1) / 2
+    expected, composed = [image], []
+    for tx in grid["dx"]:
+        for ty in grid["dy"]:
+            for degrees in grid["angles"]:
+                c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+                turned = _bilinear(image, s * (j - cx) + c * (i - cy) + cy, c * (j - cx) - s * (i - cy) + cx, fill)
+                expected.append(_bilinear(turned, i - ty, j - tx, fill))
+                u, v = j - tx - cx, i - ty - cy
+                composed.append(_bilinear(image, s * u + c * v + cy, c * u - s * v + cx, fill))
+    np.testing.assert_allclose(batch, np.stack(expected), rtol=0, atol=1e-5)
+    # At a 1.5 pixel shift and 30 degrees, two resamples and one composed resample differ.
+    assert np.abs(batch[2] - composed[1]).max() > 1e-2
