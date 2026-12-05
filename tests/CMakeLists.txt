@@ -1083,6 +1083,14 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-early-work" --early-finish --ctest)
     set_tests_properties(caliper_finished_stock_early_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    add_test(NAME caliper_eval_reply_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/eval_reply.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/eval-reply-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/eval-reply-work" --ctest)
+    set_tests_properties(caliper_eval_reply_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 endif()
 
 if(TARGET mnist_train)
