@@ -2559,7 +2559,7 @@ struct BlueprintRuntime::UiPanelStates {
         std::uint64_t generation = 0;
         for (const auto& id : publication_group) {
             const auto host = hosts.find(id);
-            if (host == hosts.end()) return false;
+            if (host == hosts.end() || !host->second) return false;
             generation = std::max(generation, host->second->publication_generation());
         }
         for (const auto& id : publication_group)
@@ -3485,12 +3485,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const auto entry = entries_.find(panel.id);
         if (entry == entries_.end() || entry->second.view.data.primitive != blueprint::Primitive::ui) continue;
         for (const auto& source : entry->second.view.data.ui.bound_sources) {
-            if (source.on_demand && on_demand_uses[source.source.empty() ? source.slot : source.source] > 1) {
+            if (source.on_demand && on_demand_uses[source.source.empty() ? source.slot : source.source] > 1)
                 ui_states_->publication_group.insert(panel.id);
-                ui_states_->publication_sources.insert(source.source.empty() ? source.slot : source.source);
-            }
         }
     }
+    for (const auto& [source, uses] : on_demand_uses)
+        if (uses == ui_states_->publication_group.size()) ui_states_->publication_sources.insert(source);
     const nlohmann::json run_prog = run_ ? run_->progress_state() : nlohmann::json();
     const double run_elapsed = caliper_builder::progress_elapsed_seconds(run_prog);
     const std::string run_state = run_prog.is_object() ? run_prog.value("state", std::string()) : std::string();
