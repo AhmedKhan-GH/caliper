@@ -7,7 +7,7 @@ type EvalResult = {
 }
 
 local function decode_result(result: TensorData?): EvalResult?
-    if not result or result.truncated or #result.shape ~= 1 or #result.values < 3 then return nil end
+    if not result or result.truncated or (#result.shape ~= 1 and #result.shape ~= 2) or #result.values < 3 then return nil end
     local v = result.values :: { number }
     if v[1] ~= 1 or v[2] < 0 or v[2] > 4294967295 or v[2] % 1 ~= 0 then return nil end
     if v[3] < -1 or v[3] % 1 ~= 0 then return nil end
@@ -15,6 +15,8 @@ local function decode_result(result: TensorData?): EvalResult?
     local pos: number = 4
     while pos <= #v do
         local name_len: number = v[pos] :: number
+        -- The record is served in rows; a zero name length ends it and the rest is padding.
+        if name_len == 0 then break end
         if name_len < 1 or name_len > 128 or name_len % 1 ~= 0 or pos + name_len >= #v then return nil end
         local bytes: { number } = table.create(name_len, 0.0)
         for i = 1, name_len do

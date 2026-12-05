@@ -1374,3 +1374,16 @@ def test_result_snapshot_packs_one_complete_versioned_record():
         assert torch.equal(record[cursor:cursor + count], expected.double().reshape(-1))
         cursor += count
     assert cursor == record.numel()
+    rows = WE._result_rows(record)
+    assert rows.shape == (1, record.numel())
+    assert torch.equal(rows.reshape(-1), record)
+
+
+def test_result_rows_serve_a_long_record_whole_and_end_it_with_a_zero_name_length():
+    from caliper._dataview import LIMIT_MAX_EXTENT
+
+    record = torch.arange(1, LIMIT_MAX_EXTENT * 2 + 2, dtype=torch.float64)
+    rows = WE._result_rows(record)
+    assert rows.shape == (3, LIMIT_MAX_EXTENT)
+    assert torch.equal(rows.reshape(-1)[:record.numel()], record)
+    assert not rows.reshape(-1)[record.numel():].any()

@@ -156,6 +156,27 @@ def _result_snapshot(x_f32, probs_f32, activations: list[tuple[str, Any]], step,
     return torch.cat(parts)
 
 
+def _result_rows(record):
+    """Lay one result record out in rows that a data view serves whole, or None when it cannot.
+
+    A data view keeps each dimension up to ``LIMIT_MAX_EXTENT`` values without pooling
+    (caliper._dataview), so the record fills rows of that width. Zeros pad the last row, and a zero
+    name length ends the record for its readers. The served values are float32, which holds every
+    integer field exactly below 2**24.
+    """
+    import torch
+    from ._dataview import LIMIT_MAX_EXTENT
+
+    count = int(record.numel())
+    columns = min(count, LIMIT_MAX_EXTENT)
+    rows = -(-count // columns)
+    if rows > LIMIT_MAX_EXTENT:
+        return None
+    out = torch.zeros(rows * columns, dtype=record.dtype, device=record.device)
+    out[:count] = record
+    return out.reshape(rows, columns)
+
+
 def _format_act_for_show(act_f32) -> tuple[Any, dict]:
     if act_f32.ndim == 4:
         if act_f32.shape[1] == 1:
@@ -532,12 +553,14 @@ class WatchEvalService:
                     for label, _mod, act_name in self._modules
                     if act_name in pub_tensors
                 ]
-                bundle = _result_snapshot(
+                bundle = _result_rows(_result_snapshot(
                     x_f32, probs_f32, activations, step_val, params.get("request_tag", 0)
-                )
-                options = {"data_view": {"budget": {"max_extent": int(bundle.numel())}}}
-                show_items.append(("eval.single.result", bundle, options))
-                pub_tensors["eval.single.result"] = bundle
+                ))
+                if bundle is not None:
+                    # Match the display budget to the rows so that no value is pooled.
+                    options = {"data_view": {"budget": {"max_extent": max(bundle.shape)}}}
+                    show_items.append(("eval.single.result", bundle, options))
+                    pub_tensors["eval.single.result"] = bundle
 
         attached_model = _programs._STATE.get("model")
         safe_pub = {

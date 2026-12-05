@@ -7225,7 +7225,12 @@ caliper_ui::UiTensorData mnist_result_reply(
             segment(name, shape, values);
         }
     }
-    return {{static_cast<std::int64_t>(record.size())}, "f64", std::move(record), false, generation};
+    // The served layout: float32 rows of at most 4096 values (the data view extent limit), zero padded.
+    const std::size_t columns = std::min<std::size_t>(record.size(), 4096);
+    const std::size_t rows = (record.size() + columns - 1) / columns;
+    record.resize(rows * columns, 0.0);
+    return {{static_cast<std::int64_t>(rows), static_cast<std::int64_t>(columns)}, "f32", std::move(record), false,
+            generation};
 }
 
 }  // namespace
