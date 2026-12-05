@@ -2381,7 +2381,7 @@ else:
         s.probe(true);
         settle(s);
         CHECK(s.probe_answer().ran);
-        CHECK(s.probe_answer().failure.empty());
+        CHECK_MESSAGE(s.probe_answer().failure.empty(), "failure: ", s.probe_answer().failure);
         CHECK(s.capabilities().tools == std::optional<bool>(true));
     }
     // Complete silence past probe_timeout_ms times out cleanly.
