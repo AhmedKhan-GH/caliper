@@ -169,8 +169,8 @@ class BlueprintPanelSource {
 public:
     virtual ~BlueprintPanelSource() = default;
     virtual caliper_builder::PanelData resolve(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) = 0;
-    // Opens the shared served-source reads for one draw frame.
-    virtual std::shared_ptr<caliper_builder::DataSources::ReadFrame> begin_frame() { return nullptr; }
+    // The served sources that a drawn frame reads through one frame (DataSources::Frame), or null.
+    virtual caliper_builder::DataSources* frame_sources() { return nullptr; }
     // Grows when the data behind the panels may have changed.
     virtual uint64_t revision() const { return 0; }
     // The generation of one panel's served data (caliper_builder::
@@ -191,7 +191,7 @@ class SessionPanelSource : public BlueprintPanelSource {
 public:
     explicit SessionPanelSource(caliper_builder::Session& session, caliper_builder::ResolveLimits limits = {});
     caliper_builder::PanelData resolve(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) override;
-    std::shared_ptr<caliper_builder::DataSources::ReadFrame> begin_frame() override;
+    caliper_builder::DataSources* frame_sources() override;
     uint64_t revision() const override;
     uint64_t generation(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) override;
 

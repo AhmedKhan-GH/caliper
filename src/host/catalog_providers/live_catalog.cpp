@@ -514,32 +514,38 @@ CatalogDescribeResult LiveCatalog::describe(const std::string& id) {
     return out;
 }
 
+LiveCatalog::ViewCopy LiveCatalog::copy_of(const View& v) {
+    return {v.name, v.copy, v.generation, v.copy_step, v.has_payload, v.copy_too_large, v.readable, v.bytes};
+}
+
+std::string LiveCatalog::no_copy(const ViewCopy* v, bool attached, const std::optional<std::string>& name,
+                                 const std::string& id) const {
+    if (!attached) return "No live session is attached.";
+    if (!v) return "The live session has no view " + (name ? *name : id) + ".";
+    if (v->copy.valid()) return {};
+    if (!v->has_payload) return "The live view " + v->name + " has published nothing yet.";
+    if (v->copy_too_large)
+        return "The live view " + v->name + "'s snapshot of " + std::to_string(v->bytes) +
+               " bytes is past the copy limit of " + std::to_string(options_.max_view_bytes) + " bytes.";
+    if (!v->readable) return "The live view " + v->name + "'s snapshot is not readable on the CPU.";
+    return "The live view " + v->name + "'s snapshot is copied at the next frame.";
+}
+
 // The view of `id` with its newest copy, marked as wanted; false with *why
 // (a resolve.unavailable message) when there is no copy to give.
 bool LiveCatalog::find_copy(const std::string& id, View* out, std::string* why) {
     const std::optional<std::string> name = view_name(id);
     std::lock_guard<std::mutex> lock(mutex_);
     if (!attached_) {
-        *why = "No live session is attached.";
+        *why = no_copy(nullptr, false, name, id);
         return false;
     }
     const auto it = name ? views_.find(*name) : views_.end();
-    if (it == views_.end()) {
-        *why = "The live session has no view " + (name ? *name : id) + ".";
-        return false;
-    }
-    View& v = it->second;
-    v.wanted_until = now() + options_.wanted_ns;
-    if (!v.copy.valid()) {
-        if (!v.has_payload) *why = "The live view " + v.name + " has published nothing yet.";
-        else if (v.copy_too_large)
-            *why = "The live view " + v.name + "'s snapshot of " + std::to_string(v.bytes) +
-                   " bytes is past the copy limit of " + std::to_string(options_.max_view_bytes) + " bytes.";
-        else if (!v.readable) *why = "The live view " + v.name + "'s snapshot is not readable on the CPU.";
-        else *why = "The live view " + v.name + "'s snapshot is copied at the next frame.";
-        return false;
-    }
-    *out = v;
+    if (it != views_.end()) it->second.wanted_until = now() + options_.wanted_ns;
+    const ViewCopy copy = it == views_.end() ? ViewCopy{} : copy_of(it->second);
+    *why = no_copy(it == views_.end() ? nullptr : &copy, true, name, id);
+    if (!why->empty()) return false;
+    *out = it->second;
     return true;
 }
 
@@ -588,37 +594,91 @@ std::uint64_t LiveCatalog::generation(const std::string& id) {
     return it->second.generation;
 }
 
-ServedData LiveCatalog::read(const std::string& id, const ServedRequest& request) {
+ServedData LiveCatalog::serve(const ViewCopy* view, bool attached, const LivePublicationState& publication,
+                              const std::optional<std::string>& name, const std::string& id,
+                              const ServedRequest& request) const {
     ServedData out;
-    View v;
-    std::string why;
-    if (!find_copy(id, &v, &why)) {
-        const auto name = view_name(id);
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = name ? views_.find(*name) : views_.end();
-        const bool pending_view = it != views_.end() &&
-            !it->second.copy_too_large && (!it->second.has_payload || it->second.readable);
+    if (std::string why = no_copy(view, attached, name, id); !why.empty()) {
+        const bool pending_view = view && !view->copy_too_large && (!view->has_payload || view->readable);
         constexpr std::string_view program_prefix = "program.";
         const bool program = name && name->rfind(program_prefix, 0) == 0;
-        const bool stopped = program && publication_.stopped_programs.count(name->substr(program_prefix.size()));
-        const bool pending_announcement = it == views_.end() && name &&
-            (publication_.announcing || (attached_ && program));
-        const bool pending = !publication_.ended && !stopped && ((attached_ && pending_view) || pending_announcement);
-        if (pending && pending_announcement && publication_.announcing)
+        const bool stopped = program && publication.stopped_programs.count(name->substr(program_prefix.size()));
+        const bool pending_announcement = !view && name && (publication.announcing || (attached && program));
+        const bool pending = !publication.ended && !stopped && ((attached && pending_view) || pending_announcement);
+        if (pending && pending_announcement && publication.announcing)
             why = "The live session has not announced the view " + *name + " yet.";
         out.error = Error(pending ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable, why);
         return out;
     }
-    if (v.copy.nbytes() > request.max_bytes) {
-        out.error = Error(caliper_codes::kResolveTooLarge, "The live view " + v.name + "'s snapshot of " +
-                                                               std::to_string(v.copy.nbytes()) + " bytes is past the limit of " +
+    if (view->copy.nbytes() > request.max_bytes) {
+        out.error = Error(caliper_codes::kResolveTooLarge, "The live view " + view->name + "'s snapshot of " +
+                                                               std::to_string(view->copy.nbytes()) + " bytes is past the limit of " +
                                                                std::to_string(request.max_bytes) + " bytes.");
         return out;
     }
-    out.tensor = v.copy;
-    out.generation = v.generation;
-    out.step = v.copy_step;
+    out.tensor = view->copy;
+    out.generation = view->generation;
+    out.step = view->copy_step;
     return out;
+}
+
+ServedData LiveCatalog::read(const std::string& id, const ServedRequest& request) {
+    const std::optional<std::string> name = view_name(id);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = name ? views_.find(*name) : views_.end();
+    if (it == views_.end()) return serve(nullptr, attached_, publication_, name, id, request);
+    if (attached_) it->second.wanted_until = now() + options_.wanted_ns;
+    const ViewCopy copy = copy_of(it->second);
+    return serve(&copy, attached_, publication_, name, id, request);
+}
+
+void LiveCatalog::mark_read(const std::set<std::string>& names) {
+    if (names.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::uint64_t until = now() + options_.wanted_ns;
+    for (const std::string& name : names)
+        if (const auto it = views_.find(name); it != views_.end()) it->second.wanted_until = until;
+}
+
+// One state of the catalog for a drawn frame (served_set). It holds the catalog through the frame,
+// which keeps the catalog's shared pointer while it reads the set.
+class LiveCatalog::Set final : public ServedSet {
+public:
+    explicit Set(LiveCatalog& catalog) : catalog_(catalog) {}
+    ~Set() override { catalog_.mark_read(read_); }
+    Set(const Set&) = delete;
+    Set& operator=(const Set&) = delete;
+
+    std::uint64_t generation(const std::string& id) override {
+        const std::optional<std::string> name = view_name(id);
+        const auto it = name ? views_.find(*name) : views_.end();
+        if (it == views_.end()) return 0;
+        read_.insert(*name);
+        return it->second.generation;
+    }
+    ServedData read(const std::string& id, const ServedRequest& request) override {
+        const std::optional<std::string> name = view_name(id);
+        const auto it = name ? views_.find(*name) : views_.end();
+        if (it != views_.end() && attached_) read_.insert(*name);
+        return catalog_.serve(it == views_.end() ? nullptr : &it->second, attached_, publication_, name, id, request);
+    }
+
+private:
+    friend class LiveCatalog;
+    LiveCatalog& catalog_;
+    std::map<std::string, ViewCopy> views_;   // by name
+    bool attached_ = false;
+    LivePublicationState publication_;
+    std::set<std::string> read_;              // the views this set served, marked as read at its end
+};
+
+std::unique_ptr<ServedSet> LiveCatalog::served_set() {
+    auto set = std::make_unique<Set>(*this);
+    std::lock_guard<std::mutex> lock(mutex_);
+    set->attached_ = attached_;
+    set->publication_ = publication_;
+    for (const auto& [name, view] : views_) set->views_.emplace(name, copy_of(view));
+    return set;
 }
 
 void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, TensorData>>& made,

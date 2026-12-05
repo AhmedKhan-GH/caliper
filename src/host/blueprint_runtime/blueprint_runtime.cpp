@@ -420,9 +420,7 @@ PanelData SessionPanelSource::resolve(const blueprint::Blueprint& s, std::string
     return caliper_builder::resolve_panel(s, panel_id, session_.store(), limits_, &session_.data_sources(), &chain);
 }
 
-std::shared_ptr<caliper_builder::DataSources::ReadFrame> SessionPanelSource::begin_frame() {
-    return session_.data_sources().begin_frame();
-}
+caliper_builder::DataSources* SessionPanelSource::frame_sources() { return &session_.data_sources(); }
 
 uint64_t SessionPanelSource::revision() const { return session_.catalog().revision(); }
 
@@ -3562,7 +3560,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     dl->AddRectFilled(area.Min, area.Max, L.rule);
     layout_ = {};
     if (!blueprint_) return;
-    const auto source_frame = source_ ? source_->begin_frame() : nullptr;
+    // Every read of a served source in this frame comes from one state of it (DataSources::Frame).
+    std::optional<caliper_builder::DataSources::Frame> frame;
+    if (caliper_builder::DataSources* sources = source_ ? source_->frame_sources() : nullptr) frame.emplace(*sources);
     // The blueprint shown: the open one, or a preview of the whole blueprint.
     ui_states_->active_program_host().host.set_attachment(run_ ? std::optional<bool>(run_->state().attached) : std::nullopt);
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;

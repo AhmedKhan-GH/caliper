@@ -362,15 +362,10 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
         uint64_t rev = 1;
         bool busy = false;
         caliper_builder::DataSources sources;
-        std::weak_ptr<caliper_builder::DataSources::ReadFrame> frame;
-        std::shared_ptr<caliper_builder::DataSources::ReadFrame> begin_frame() override {
-            auto out = sources.begin_frame();
-            frame = out;
-            return out;
-        }
+        caliper_builder::DataSources* frame_sources() override { return &sources; }
         PanelData resolve(const blueprint::Blueprint&, std::string_view id) override {
             ++calls;
-            if (!frame.expired()) ++framed_calls;
+            if (sources.frame_open()) ++framed_calls;
             const std::string p(id);
             if (busy) {
                 PanelData d;
@@ -414,7 +409,7 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
     });
     CHECK(source.calls == 3);   // once each, not once a frame
     CHECK(source.framed_calls == 3);
-    CHECK(source.frame.expired());
+    CHECK_FALSE(source.sources.frame_open());
     REQUIRE(rt->layout().panels.size() == 3);
     REQUIRE(frames.size() == 3);
     // Every panel draws something of its own in its rectangle.

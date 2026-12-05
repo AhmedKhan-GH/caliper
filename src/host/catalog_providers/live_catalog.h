@@ -128,6 +128,11 @@ public:
     // CatalogDataSource
     std::uint64_t generation(const std::string& id) override;
     caliper_builder::ServedData read(const std::string& id, const caliper_builder::ServedRequest& request) override;
+    // Every view's newest copy and its generation, with the attachment and the publication, taken
+    // under one lock: shared copies, not their bytes. A read from the set answers as read() would
+    // have answered at that moment. The views the set serves are marked as read when the set ends,
+    // so they stay copied for as long as frames read them, as with read().
+    std::unique_ptr<caliper_builder::ServedSet> served_set() override;
 
     // Copies made since construction (for tests and measurements).
     std::uint64_t copies() const;
@@ -196,6 +201,29 @@ private:
         std::optional<std::int64_t> step;   // of the newest snapshot
         std::string note;                   // ViewFrame::note, as a warning of the entry
     };
+    // What a read needs of one view: its newest copy, or why it has none.
+    struct ViewCopy {
+        std::string name;
+        caliper_builder::TensorData copy;
+        std::uint64_t generation = 0;
+        std::optional<std::int64_t> copy_step;
+        bool has_payload = false;
+        bool copy_too_large = false;
+        bool readable = true;
+        std::uint64_t bytes = 0;
+    };
+    static ViewCopy copy_of(const View& v);
+    // Why a read of `id` (view `name`) finds no copy in `view` (null: no such view); "" when it has one.
+    std::string no_copy(const ViewCopy* view, bool attached, const std::optional<std::string>& name,
+                        const std::string& id) const;
+    // A read of `id` from one state of the catalog: the view (null: none of that name), the
+    // attachment and the publication.
+    caliper_builder::ServedData serve(const ViewCopy* view, bool attached, const LivePublicationState& publication,
+                                      const std::optional<std::string>& name, const std::string& id,
+                                      const caliper_builder::ServedRequest& request) const;
+    // Marks the named views as read now.
+    void mark_read(const std::set<std::string>& names);
+    class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
     // Appends the copies of the views whose steps the history keeps, at
