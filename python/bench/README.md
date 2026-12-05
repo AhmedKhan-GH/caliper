@@ -90,11 +90,11 @@ python python/bench/bench_load.py --mode rate --app cmake-build-release/caliper 
   --work bench-work/rate --out python/bench/results/mnist-program-rate.txt
 ```
 
-Each switch pass starts the bundled demo from its landing page and selects all five tabs in the hidden app.
+Each switch pass starts the bundled demo from its landing page and selects all four tabs in the hidden app.
 The benchmark records the view state, load stages, and installed programs. Paused and ended passes use the default 400 steps.
 Each ended pass waits for a successful exit. For live passes, the Runs command uses the shipped script and arguments with 4,000 steps.
-The default run on the Mac Studio finished in 2.29 seconds, before a person could select all five tabs.
+The default run on the Mac Studio finished in 2.29 seconds, before a person could select all four tabs.
 The work folder holds the original stage and frame logs. The results file contains the measured intervals and the status of each observation.
 
-Rate mode loads the distinct script programs from the five instruments into one blueprint.
+Rate mode loads the distinct script programs from the four instruments into one blueprint.
 It measures the training rate across checkpoints where all programs ran. It also records the rate for the full training loop.

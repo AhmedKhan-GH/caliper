@@ -954,7 +954,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         return j;
     };
 
-    // 1. All 8 Grand Tour, Draw, and Morph pieces pass piece.check with ok == true and zero warnings.
+    // 1. All Grand Tour, Draw, and Morph pieces (published versions stay for saved instruments) pass piece.check with ok == true and zero warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -1010,7 +1010,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
 #endif
     }
 
-    // 3. Grand Tour, Draw, and Morph blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. The Grand Tour, Draw, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
@@ -1018,7 +1018,6 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
         mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
-        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
     };
@@ -1186,4 +1185,36 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         CHECK(lint_warning_codes_from_json(validated["warnings"]).empty());
 #endif
     }
+}
+
+// The Morph instrument left the shipped MNIST demo, but its pieces stay. A person who saved a copy
+// of Morph before the update must still open it. The fixture is that saved copy. Its blueprint file
+// is not named `*.blueprint.toml`, because the scan of every saved blueprint needs a pieces folder next to it.
+TEST_CASE("pieces: a saved copy of the removed Morph instrument opens against the retained MNIST pieces") {
+    const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
+    const fs::path saved = repo_root / "tests" / "fixtures" / "saved_morph" / "instruments" / "morph";
+    CHECK_FALSE(fs::exists(repo_root / "examples" / "mnist" / "instruments" / "morph"));
+
+    const fs::path ws = fs::path(fresh_dir("saved_morph")) / "workspace";
+    fs::create_directories(ws / "pieces");
+    fs::copy(repo_root / "examples" / "mnist" / "pieces", ws / "pieces",
+             fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    fs::create_directories(ws / "instruments" / "morph");
+    fs::copy(saved, ws / "instruments" / "morph", fs::copy_options::recursive);
+
+    auto s = open_session(ws.string());
+    ok(*s, "blueprint.open", {{"path", "instruments/morph/morph.saved.toml"}});
+    REQUIRE(s->open_blueprint());
+    const std::string text = read_text((ws / "instruments" / "morph" / "morph.saved.toml").string());
+    const json validated = ok(*s, "blueprint.validate", {{"text", text}});
+    CHECK(validated["valid"] == true);
+    for (const std::string id : {"digit_selector_ui", "morph_stage_ui"}) {
+        CAPTURE(id);
+        const json status = ok(*s, "program.status", {{"id", id}});
+        REQUIRE(status["programs"].size() == 1u);
+        CHECK(status["programs"][0]["state"] != "refused");
+    }
+    const blueprint::ParseResult parsed = blueprint::parse_toml(text);
+    REQUIRE(parsed.ok());
+    CHECK(lint_blueprint_ui(PieceLibrary::builtin(), ws.string(), parsed.blueprint).empty());
 }
