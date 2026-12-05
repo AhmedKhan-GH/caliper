@@ -758,11 +758,10 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
             });
         }
         if (info.selection) {
-            auto smsgs = controls_->build_selection_msgs();
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) {
-                for (const auto& sm : smsgs) net_->send_after_views_message(ctl.conn, sm);
-            }
+            controls_->deliver_selection_snapshot([&](const wire::Selection& smsg) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->send_after_views_message(ctl.conn, smsg);
+            });
         }
         if (info.programs) {
             programs_.on_peer_attached(ctl.conn, info.programs, info.resources);
