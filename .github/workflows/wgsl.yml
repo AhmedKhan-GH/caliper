@@ -6,6 +6,8 @@ on:
     paths: ['tools/shaders/caliper-wgsl/**', 'cmake/CaliperWgsl.cmake', 'tests/wgsl/**',
             'src/host/gfx/shaders/generated/**', '.github/workflows/wgsl.yml']
   pull_request:
+    # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['tools/shaders/caliper-wgsl/**', 'cmake/CaliperWgsl.cmake', 'tests/wgsl/**',
             'src/host/gfx/shaders/generated/**', '.github/workflows/wgsl.yml']
   workflow_dispatch:
@@ -20,7 +22,8 @@ permissions:
 # nothing cancels it and it cancels no other run.
 concurrency:
   group: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) && format('wgsl-publish-{0}', github.run_id) || format('wgsl-{0}', github.ref) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
+  # A newer push cancels the older run of a pull request. A run on main is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The runtime WGSL compiler (tools/shaders/caliper-wgsl) is a Rust static library that Caliper's
@@ -29,6 +32,7 @@ jobs:
   # tree's CMake with CALIPER_WGSL_LIBRARY, and uploads the archive with its SHA-256. Linux is
   # left out because Caliper does not build there yet.
   build:
+    if: ${{ github.event.pull_request.draft != true }}
     strategy:
       fail-fast: false
       matrix:

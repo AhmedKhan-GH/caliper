@@ -4,16 +4,20 @@ on:
     branches: [main]
     paths: ['python/**', 'tools/interp/**', 'tests/interp/**', 'src/builder/programs/library/pieces/**', 'pyproject.toml', '.github/workflows/interp.yml']
   pull_request:
+    # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['python/**', 'tools/interp/**', 'tests/interp/**', 'src/builder/programs/library/pieces/**', 'pyproject.toml', '.github/workflows/interp.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: interp-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push cancels the older run of a pull request. A run on main is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fixture:
+    if: ${{ github.event.pull_request.draft != true }}
     name: Fixture (${{ matrix.os }})
     strategy:
       fail-fast: false
