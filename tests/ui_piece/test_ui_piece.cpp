@@ -6347,7 +6347,7 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
 
     const fs::path repo_root = find_repo_root();
 
-    // All ten pieces from the five exemplars must compile without lint warnings.
+    // All ten pieces of the MNIST workspace must compile without lint warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",

@@ -93,7 +93,7 @@ python python/bench/bench_load.py --mode rate --app cmake-build-release/caliper 
 Each switch pass starts the bundled demo from its landing page and selects all four tabs in the hidden app.
 The benchmark records the view state, load stages, and installed programs. Paused and ended passes use the default 400 steps.
 Each ended pass waits for a successful exit. For live passes, the Runs command uses the shipped script and arguments with 4,000 steps.
-The default run on the Mac Studio finished in 2.29 seconds, before a person could select all four tabs.
+The default run on the Mac Studio finished in 2.29 seconds, measured with five tabs, before a person could select all of them. The bundled demo has four tabs now, and the time was not measured again.
 The work folder holds the original stage and frame logs. The results file contains the measured intervals and the status of each observation.
 
 Rate mode loads the distinct script programs from the four instruments into one blueprint.

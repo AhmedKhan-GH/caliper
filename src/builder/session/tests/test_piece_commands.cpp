@@ -917,7 +917,7 @@ TEST_CASE("pieces: program.create and program.patch target ui panels with at mos
                {"bind", {{"w", "live:w"}}}}) == programs::kProgramBadTarget);
 }
 
-TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and Morph and flag mnist_dashboard and panel walls") {
+TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and instruments and flag mnist_dashboard and panel walls") {
     const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
     const fs::path mnist_ws = repo_root / "examples" / "mnist";
     const fs::path dash_ws = repo_root / "tests" / "fixtures" / "mnist_dashboard";
@@ -1193,27 +1193,34 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
 // it into a workspace under the name a saved instrument has.
 TEST_CASE("pieces: a saved copy of the removed Morph instrument opens against the retained MNIST pieces") {
     const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
-    const fs::path saved = repo_root / "tests" / "fixtures" / "saved_morph" / "morph.saved.toml";
-    CHECK_FALSE(fs::exists(repo_root / "examples" / "mnist" / "instruments" / "morph"));
+    const fs::path fixture = repo_root / "tests" / "fixtures" / "saved_morph";
 
     const fs::path ws = fs::path(fresh_dir("saved_morph")) / "workspace";
     fs::create_directories(ws / "pieces");
     fs::copy(repo_root / "examples" / "mnist" / "pieces", ws / "pieces",
              fs::copy_options::recursive | fs::copy_options::overwrite_existing);
     fs::create_directories(ws / "instruments" / "morph");
-    fs::copy_file(saved, ws / "instruments" / "morph" / "morph.blueprint.toml");
+    fs::copy_file(fixture / "morph.caliper.toml", ws / "instruments" / "morph" / "morph.caliper.toml");
+    fs::copy_file(fixture / "morph.saved.toml", ws / "instruments" / "morph" / "morph.blueprint.toml");
 
     auto s = open_session(ws.string());
-    ok(*s, "blueprint.open", {{"path", "instruments/morph/morph.blueprint.toml"}});
+    // A person opens an instrument by its id.
+    const json opened = ok(*s, "instrument.open", {{"id", "morph"}});
+    CHECK(opened["title"] == "Morph");
     REQUIRE(s->open_blueprint());
     const std::string text = read_text((ws / "instruments" / "morph" / "morph.blueprint.toml").string());
     const json validated = ok(*s, "blueprint.validate", {{"text", text}});
     CHECK(validated["valid"] == true);
-    for (const std::string id : {"digit_selector_ui", "morph_stage_ui"}) {
-        CAPTURE(id);
-        const json status = ok(*s, "program.status", {{"id", id}});
-        REQUIRE(status["programs"].size() == 1u);
-        CHECK(status["programs"][0]["state"] != "refused");
+    // Every program loads: the two WGSL programs wait for a producer, as they do in any opened instrument,
+    // and the two UI programs resolve their pinned pieces.
+    const json status = ok(*s, "program.status");
+    REQUIRE(status["programs"].size() == 4u);
+    for (const json& program : status["programs"]) {
+        CAPTURE(program.dump());
+        CHECK(program["state"] != "refused");
+        const std::string id = program["id"].get<std::string>();
+        if (id == "probe_digit_bank" || id == "probe_digit_meta")
+            CHECK(program["state"] == "waiting");
     }
     const blueprint::ParseResult parsed = blueprint::parse_toml(text);
     REQUIRE(parsed.ok());

@@ -152,9 +152,7 @@ python -m caliper.examples.mnist --mode app
 caliper --workspace examples/mnist
 ```
 
-One additional part in `examples/mnist/instruments/` evaluates custom inputs through `run.eval` with four versioned pieces in `examples/mnist/pieces/`:
-
-1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
+One additional part in `examples/mnist/instruments/`, **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`), evaluates custom inputs through `run.eval` with four versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
 
 ## Execution Modes
 

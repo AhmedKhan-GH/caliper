@@ -431,7 +431,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Grand Tour, Draw, and a saved Morph pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -460,6 +460,8 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
         {"grand_tour", "instruments/grand_tour/grand_tour.blueprint.toml", true, 2},
         {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
         {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
+        // A saved copy of the removed Morph instrument keeps rendering against the retained pieces.
+        {"morph", "instruments/morph/morph.blueprint.toml", true, 2},
     };
 
     for (const Case& c : cases) {
@@ -467,6 +469,11 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
         const std::string ws = fresh_dir(std::string("check-") + c.name);
         fs::copy(mnist_dir / "pieces", fs::path(ws) / "pieces", fs::copy_options::recursive);
         fs::copy(mnist_dir / "instruments", fs::path(ws) / "instruments", fs::copy_options::recursive);
+        if (std::string(c.name) == "morph") {
+            const fs::path saved = fs::path(CALIPER_EXAMPLES_DIR).parent_path() / "tests" / "fixtures" / "saved_morph";
+            fs::create_directories(fs::path(ws) / "instruments" / "morph");
+            fs::copy_file(saved / "morph.saved.toml", fs::path(ws) / "instruments" / "morph" / "morph.blueprint.toml");
+        }
 
         auto opened = caliper_builder::Session::open(ws);
         REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);

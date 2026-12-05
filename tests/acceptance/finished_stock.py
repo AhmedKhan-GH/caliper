@@ -291,7 +291,6 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             if name == "draw":
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
-            if name == "draw":
                 image = final_values["eval_input"][1]
                 np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
         s.call("cursor_set", {"live": True})

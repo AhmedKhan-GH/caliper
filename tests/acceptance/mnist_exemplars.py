@@ -47,7 +47,6 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     try:
         for name, panel, x, y, x2, y2 in specs:
             s.log_step(name)
-            ready_error = None
             if name != "grand_tour":
                 s.call("instrument_open", {"id": name})
             if name == "draw":
@@ -141,7 +140,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             panels = {p["id"]: s.call("panel_data", {"panel": p["id"]}) for p in blueprint["panel"]}
             fixture = {"blueprints": {name: blueprint}, "data": {name: panels}, "requests": []}
             (s.capture_dir / f"fix-pr9-{name}-web.json").write_text(json.dumps(fixture))
-            results[name] = {"step": s.run_step(run), "check": all(checks), "error": ready_error,
+            results[name] = {"step": s.run_step(run), "check": all(checks),
                              "capture": capture}
     finally:
         s.call("run_stop", {"run": run})
@@ -156,6 +155,6 @@ if __name__ == "__main__":
     result = run_all(args, driver=drive, prepare_workspace=prepare_workspace)
     (Path(args.capture_dir) / "fix-pr9-results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2))
-    failed = [name for name, report in result.items() if not report["check"] or report["error"]]
+    failed = [name for name, report in result.items() if not report["check"]]
     if failed:
         raise Fail(f"Exemplar checks failed for {', '.join(failed)}; see the saved reports and data")
