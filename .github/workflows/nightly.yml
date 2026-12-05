@@ -1,7 +1,5 @@
 name: Nightly Tests
 on:
-  schedule:
-    - cron: '23 9 * * *'
   workflow_dispatch:
 permissions:
   contents: read

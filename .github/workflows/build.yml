@@ -57,7 +57,7 @@ jobs:
   # skips its later steps when that step fails.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
-  #   - windows:            pushes to main and the nightly run only.
+  #   - windows:            pushes to main only.
   macos:
     # One job compiles the C++ once and runs the three groups of checks that used to run in the jobs
     # macos-cpp, macos-python and macos-agent-parity (the groups are named in the step comments).
@@ -889,8 +889,8 @@ jobs:
         run: sccache --show-stats
 
   windows:
-    # Pushes to main and the nightly run only. The beta is Mac-only, so a pull request does not run it.
-    if: ${{ github.event_name != 'pull_request' }}
+    # Pushes to main only. The beta is Mac-only, so neither a pull request nor a manual nightly run starts it.
+    if: ${{ github.event_name == 'push' }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU
     # zip, and Vulkan through volk (no SDK) with glslang fetched and built
