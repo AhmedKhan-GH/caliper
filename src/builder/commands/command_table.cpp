@@ -2627,8 +2627,8 @@ Table build() {
             d.examples.push_back(parse_or_note(row.example, d.name + " example", t.errors));
             t.commands.push_back(std::move(d));
         }
-        for (auto& d : history_command_descriptors()) t.commands.push_back(std::move(d));
         t.commands.push_back(approval_decide_descriptor());
+        for (auto& d : history_command_descriptors()) t.commands.push_back(std::move(d));
         for (auto& d : t.commands) {
             const auto* e = std::find_if(std::begin(kEffects), std::end(kEffects),
                                          [&](const auto& x) { return d.name == x.first; });
