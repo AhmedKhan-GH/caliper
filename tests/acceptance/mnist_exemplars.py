@@ -31,8 +31,8 @@ def prepare_workspace(ws: Path) -> None:
 
 def morph_replay(work: Path, timeout: int, captures: Path) -> None:
     os.environ["CALIPER_TEST_BLUEPRINT_UI_SHOTS"] = str(captures)
-    (captures / "native").mkdir(parents=True, exist_ok=True)
-    (captures / "build").mkdir(parents=True, exist_ok=True)
+    for mode in ("native", "build", "live-native", "live-build", "browser"):
+        (captures / mode).mkdir(parents=True, exist_ok=True)
     # Logical panel coordinates from the recorded 1280 x 800 acceptance layout.
     rail = "drag panel:morph_stage .40 230 to panel:morph_stage .78 230 steps 4"
     plot = "click panel:morph_stage .29 .65"
@@ -54,6 +54,14 @@ def morph_replay(work: Path, timeout: int, captures: Path) -> None:
     for index in range(12):
         steps.append(f"shot build/{index + 1:04d}-settled")
     steps.extend((f"touch {work / 'draw-build-done'}", "key cmd+b"))
+    for mode in ("live-native", "live-build"):
+        lx, ly, lx2, ly2 = (x, y, x2, y2) if mode == "live-native" else (.22, .50, .40, .56)
+        steps.extend((f"shot {mode}/0000-ready", f"wait-file {work / f'{mode}-go'}",
+                      f"drag panel:draw_pad {lx} {ly} to panel:draw_pad {lx2} {ly2} steps 2", "leave",
+                      f"shot {mode}/0001-pending"))
+        for index in range(14):
+            steps.append(f"shot {mode}/{index + 2:04d}-settled")
+        steps.extend((f"touch {work / f'{mode}-done'}", "key cmd+b"))
     gestures = (("rail", rail), ("plot", plot),
                 ("play", "click ui:morph_stage:Play"), ("pause", "click ui:morph_stage:Pause"))
     for name, gesture in gestures:
@@ -65,11 +73,13 @@ def review_draw_frames(files: list[Path]) -> dict:
     boxes = {
         "draw_pad": (20, 630, 500, 730),
         "conv_layers": (276, 130, 1258, 410),
-        "pool_inspector": (276, 630, 596, 720),
+        # The bottom caption reports the pool's own-cadence filter statistics, not the shared evaluation.
+        "pool_inspector": (276, 630, 596, 690),
         "dense_layers": (626, 630, 1258, 720),
     }
     previous = None
     previous_ink = None
+    previous_banner = None
     baseline_ink = None
     bar_ground = None
     bar_plate = None
@@ -78,6 +88,8 @@ def review_draw_frames(files: list[Path]) -> dict:
         with Image.open(file) as shot:
             pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST)).astype(int)
         current = {name: pixels[y0:y1, x0:x1] for name, (x0, y0, x1, y1) in boxes.items()}
+        banner = pixels[90:150, 20:250]
+        pad_pending = pixels[140, 30, 0] > 200 and pixels[140, 30, 1] > 150 and pixels[140, 30, 2] < 120
         ink = {name: ((np.ptp(panel, axis=2) > 20) & (panel.max(axis=2) > 70)) for name, panel in current.items()}
         if bar_plate is None:
             colors, counts = np.unique(current["draw_pad"].reshape(-1, 3), axis=0, return_counts=True)
@@ -100,12 +112,17 @@ def review_draw_frames(files: list[Path]) -> dict:
                 now = ink[name] if name == "draw_pad" else panel
                 before = previous_ink[name] if name == "draw_pad" else previous[name]
                 different = np.count_nonzero(now != before)
+                if name == "draw_pad" and previous_banner is not None and not np.array_equal(banner, previous_banner):
+                    different += 1
                 if different and (name == "draw_pad" or different * 100 > panel.shape[0] * panel.shape[1]):
                     changed.append(name)
-            assert not changed or len(changed) == len(boxes), f"Draw panels swapped separately in {file}: {changed}"
+            pending_pad = changed == ["draw_pad"] and pad_pending
+            assert not changed or len(changed) == len(boxes) or pending_pad, \
+                f"Draw panels swapped separately in {file}: {changed}"
             changes.append(changed)
         previous = current
         previous_ink = ink
+        previous_banner = banner
     return {"frames": len(files), "changes": changes, "atomic_swaps": sum(len(c) == len(boxes) for c in changes)}
 
 
@@ -167,6 +184,57 @@ def check_draw_build(s: Session, ws: Path) -> None:
     report = review_draw_frames(files)
     assert report["atomic_swaps"] > 0, "Draw build mode never presented the completed recompute"
     (folder / "report.json").write_text(json.dumps(report, indent=2))
+
+
+def check_draw_live(s: Session, ws: Path, run: str) -> None:
+    work = ws.parent
+    for mode in ("live-native", "live-build"):
+        folder = s.capture_dir / "draw-recompute" / mode
+        folder.mkdir(parents=True, exist_ok=True)
+        ready_file = folder / "0000-ready.png"
+        s.until(f"Draw {mode} initial capture", ready_file.is_file, 30)
+        data = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
+        initial = int((data.get("tensors", {}).get("eval_result") or {}).get("generation", 0))
+        browser = None
+        if mode == "live-native":
+            api = json.loads((work / "data/api.json").read_text())
+            ready = work / "draw-browser-ready"
+            env = os.environ.copy()
+            env["CI"] = "1"
+            env["CALIPER_DRAW_LIVE_URL"] = api["blueprint_url"] + "&instrument=draw"
+            env["CALIPER_DRAW_LIVE_READY"] = str(ready)
+            env["CALIPER_DRAW_RECOMPUTE_CAPTURES"] = str(s.capture_dir / "draw-recompute" / "browser")
+            with (folder.parent / "browser.log").open("w") as log:
+                browser = subprocess.Popen([
+                    "npx", "playwright", "test", "ui_parity.spec.ts", "--project=swiftshader",
+                    "--grep", "Draw live training", "--workers=1",
+                ], cwd=ROOT / "web", env=env, stdout=log, stderr=subprocess.STDOUT)
+            s.until("Draw browser ready", ready.is_file, 60)
+        try:
+            s.call("run_pause", {"op": "resume", "run": run})
+            s.until(f"Draw {mode} live training", lambda: s.runs()[run]["state"] == "running", 30)
+            (work / f"{mode}-go").touch()
+            def new_reply():
+                current = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
+                generation = int((current.get("tensors", {}).get("eval_result") or {}).get("generation", 0))
+                return generation > initial
+            s.until(f"Draw {mode} reply during training", new_reply, 30)
+            s.until(f"Draw {mode} consecutive captures", (work / f"{mode}-done").is_file, 30)
+            files = sorted(folder.glob("*.png"))
+            report = review_draw_frames(files)
+            assert len(files) == 16, f"Draw {mode} captured {len(files)} frames instead of 16"
+            assert report["atomic_swaps"] > 0, f"Draw {mode} never presented a shared live reply"
+            (folder / "report.json").write_text(json.dumps(report, indent=2))
+            if browser:
+                rc = browser.wait(timeout=60)
+                if rc != 0:
+                    raise Fail(f"Draw browser live proof failed; see {folder.parent / 'browser.log'}")
+        finally:
+            if browser and browser.poll() is None:
+                browser.terminate()
+                browser.wait(timeout=10)
+            s.call("run_pause", {"op": "pause", "run": run})
+            s.until(f"Draw {mode} paused after proof", lambda: s.runs()[run]["state"] == "paused", 30)
 
 
 def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
@@ -422,6 +490,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             if name == "draw":
                 check_draw_recompute(s, ws)
                 check_draw_build(s, ws)
+                check_draw_live(s, ws, run)
             if name == "morph":
                 def morph_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}

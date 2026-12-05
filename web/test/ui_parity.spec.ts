@@ -830,6 +830,89 @@ test.describe('standalone browser UI pieces', () => {
     fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ frames: frames.length, changes, atomicSwaps }, null, 2));
   });
 
+  test('Draw live training keeps native replies atomic in the browser', async ({ page }, info) => {
+    const url = process.env.CALIPER_DRAW_LIVE_URL;
+    test.skip(!url, 'Requires the live MNIST Draw acceptance URL');
+    test.setTimeout(120_000);
+    const output = process.env.CALIPER_DRAW_RECOMPUTE_CAPTURES ?? info.outputPath('draw-live');
+    fs.mkdirSync(output, { recursive: true });
+    const writes: string[] = [];
+    page.on('request', request => {
+      const match = /\/commands\/([^?]+)/.exec(request.url());
+      if (request.method() === 'POST' && match && !['blueprint.get', 'panel.data'].includes(match[1])) writes.push(match[1]);
+    });
+    await installCaptureHook(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(url!, { waitUntil: 'domcontentloaded' });
+    const panelIds = ['draw_pad', 'conv_layers', 'pool_inspector', 'dense_layers'];
+    for (const id of panelIds) await waitUiStats(page, id, { minFrames: 3, expectErrorCard: false }, []);
+    const frames: { panels: Record<string, Buffer> }[] = [];
+    let minFrames = 1;
+    for (let index = 0; index < 32; ++index) {
+      const shot = await captureComposite(page, { minFrames, expectErrorCard: false, expectClicks: null }, []);
+      minFrames = Math.max(...Object.values(shot.uiStats).map(s => s.frames)) + 1;
+      const panels = await page.evaluate(() => {
+        const snaps = (window as any).__uiParity.snaps as Map<string, HTMLCanvasElement>;
+        return Object.fromEntries([...snaps].map(([id, canvas]) => [id, canvas.toDataURL('image/png')]));
+      });
+      const buffers = Object.fromEntries(Object.entries(panels).map(([id, url]) =>
+        [id, Buffer.from((url as string).split(',')[1], 'base64')]));
+      frames.push({ panels: buffers });
+      fs.writeFileSync(path.join(output, `${String(index).padStart(4, '0')}.png`),
+        encodePng(shot.width, shot.height, Buffer.from(shot.rgba, 'base64')));
+      for (const id of panelIds)
+        fs.writeFileSync(path.join(output, `${String(index).padStart(4, '0')}-${id}.png`), buffers[id]);
+      for (const id of panelIds.slice(1)) expect(shot.uiStats[id].partialFrame).toBe(false);
+      if (index === 0 && process.env.CALIPER_DRAW_LIVE_READY)
+        fs.writeFileSync(process.env.CALIPER_DRAW_LIVE_READY!, 'ready');
+      await page.evaluate(() => (window as any).caliperBlueprint.start());
+    }
+    let previous: Record<string, Buffer> | null = null;
+    let baselineInk: Record<string, number> = {};
+    let atomicSwaps = 0;
+    const changes: string[][] = [];
+    for (const frame of frames) {
+      const current: Record<string, Buffer> = {};
+      for (const id of panelIds) {
+        const image = decodePng(frame.panels[id]);
+        const firstRow = id === 'draw_pad' ? Math.floor(image.height * .75) : 0;
+        current[id] = Buffer.from(image.data.buffer, image.data.byteOffset + firstRow * image.width * 4,
+          (image.height - firstRow) * image.width * 4);
+        let ink = 0;
+        for (let i = 0; i < current[id].length; i += 4) {
+          const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
+          if (Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70) ++ink;
+        }
+        if (!baselineInk[id]) baselineInk[id] = ink;
+        expect(ink * 10, `live Draw: ${id}`).toBeGreaterThanOrEqual(baselineInk[id]);
+        if (id === 'draw_pad') {
+          const mask = Buffer.alloc(current[id].length / 4);
+          for (let i = 0; i < current[id].length; i += 4) {
+            const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
+            mask[i / 4] = Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70 ? 1 : 0;
+          }
+          current[id] = mask;
+        }
+      }
+      if (previous) {
+        const changed = panelIds.filter(id => {
+          let different = 0;
+          for (let i = 0; i < current[id].length; ++i)
+            if (current[id][i] !== previous[id][i]) ++different;
+          return id === 'draw_pad' ? different > 0 : different * 100 > current[id].length;
+        });
+        expect(changed.length === 0 || changed.length === panelIds.length ||
+          (changed.length === 1 && changed[0] === 'draw_pad'), `live Draw: ${changed}`).toBe(true);
+        if (changed.length === panelIds.length) ++atomicSwaps;
+        changes.push(changed);
+      }
+      previous = current;
+    }
+    expect(atomicSwaps).toBeGreaterThan(0);
+    expect(writes).toEqual([]);
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ frames: frames.length, changes, atomicSwaps }, null, 2));
+  });
+
   test('source gate accepts mixed cadences and a cold evaluation binding', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
@@ -939,6 +1022,17 @@ end }`;
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
     expect(retained.stateValues.has_evaluation).toBe(false);
+
+    panel.data.programs = [{ run_attached: true }];
+    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
+    panel.version = 'run-can-evaluate';
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(true);
+    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'disconnected' }; });
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
