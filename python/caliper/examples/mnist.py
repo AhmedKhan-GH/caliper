@@ -175,7 +175,6 @@ def train(
     print_lr: bool = False,
     probe_series: bool = False,
     lr_factor=None,
-    probe_logits: torch.Tensor | None = None,
 ) -> dict[str, float | int]:
     """Run the MNIST training loop and publish live Caliper views."""
     from caliper._publish import publish as publish_tensor
@@ -213,13 +212,6 @@ def train(
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
         publish_tensor("probe.logits", probe_out.detach().contiguous())
-        if probe_logits is not None:
-            # The three probe views were offered before step 1. Each probe step writes the buffer and
-            # updates them, so a late subscriber gets the current frame of each.
-            probe_logits.copy_(probe_out.detach())
-            caliper.update("probe.logits")
-            caliper.update("probe.labels")
-            caliper.update("probe.images")
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -366,15 +358,6 @@ def main(argv: list[str] | None = None) -> int:
         "probe.logits",
         torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
     )
-    # Offer the probe views before step 1, with budgets that keep every value (512 digits, 10 classes,
-    # 28 by 28 pixels). The instrument binds them, and the history keeps each probe frame.
-    probe_logits = torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device)
-    caliper.offer("probe.logits", probe_logits, kind="heatmap", dims=("digit", "class"))
-    caliper.offer("probe.labels", probe_y.to(torch.float32).reshape(-1, 1).contiguous(), kind="heatmap",
-                  dims=("digit", "label"))
-    caliper.offer("probe.images",
-                  (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous(),
-                  kind="heatmap", dims=("digit", "y", "x"), data_view={"tile": "digit"})
 
     # --8<-- [start:setup]
     model = Net().to(device)
@@ -394,7 +377,6 @@ def main(argv: list[str] | None = None) -> int:
         print_lr=args.print_lr,
         probe_series=args.probe_series,
         lr_factor=lambda: watch._run.factor if watch._run is not None else 1.0,
-        probe_logits=probe_logits,
     )
 
     try:
