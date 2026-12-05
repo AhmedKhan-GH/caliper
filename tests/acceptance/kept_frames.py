@@ -6,10 +6,11 @@ installed app starts it, with the arguments of examples/mnist/demo.toml. The scr
 probe.labels and probe.images before step 1 and updates them at each probe step, and the library pace
 (caliper.watch(pace=)) holds each step.
 
-Before the run starts, the check saves a second instrument in the demo workspace, Kept Frames. Its panel binds
-probe.logits with a history of 1024 steps, and probe.labels and probe.images with no history. The person stays
-on Grand Tour, and the check opens Kept Frames only after the run published more probe frames than a raw ring
-keeps by default, so the kept steps before the switch come from the depth that the closed instrument requests.
+Before the run starts, the check saves a second instrument in the demo workspace, Kept Frames. Its panel Probe
+binds probe.logits with a history of 1024 steps, and probe.labels and probe.images with no history; its panel
+Digit binds one image of probe.images, sliced by a state as an inset is. The person stays on Grand Tour, and the
+check opens Kept Frames only after the run published more probe frames than a raw ring keeps by default, so the
+kept steps before the switch come from the depth that the closed instrument requests.
 
 Checks:
 - When the run state that the app reads on its data connection first says finished, the newest kept step of
@@ -17,7 +18,8 @@ Checks:
 - The kept steps of probe.logits are exactly the steps that the script published: step 1, each multiple of
   --probe-every, and the last step, from demo.toml and the run's last step. A frame that a link stall drops
   shows here as a missing step.
-- With the cursor held at each kept step, the panel is complete and shows the logits of that step.
+- While the run goes on with the cursor live, both panels are complete at each sample.
+- With the cursor held at each kept step, both panels are complete and Probe shows the logits of that step.
 """
 from __future__ import annotations
 
@@ -41,7 +43,7 @@ DEMO = ROOT / "examples" / "mnist" / "demo.toml"
 # published SWITCH_MARGIN more probe frames than that, so a default-depth ring would have lost the first ones.
 DEFAULT_RAW_DEPTH = 64
 SWITCH_MARGIN = 10
-PANEL = "probe"
+PANEL, INSET = "probe", "digit"
 CARDS.update({"instrument_save", "instrument_open"})
 
 
@@ -85,6 +87,11 @@ def save_instrument(s: Session) -> None:
                           "transform": [{"op": "reduce", "fn": "mean", "axis": [1, 2]}]})
     s.call("panel_create", {"id": PANEL, "primitive": "series", "title": "Probe",
                             "bind": {"y": ["logits_c0", "labels_c0", "images_mean"]}})
+    s.call("state_create", {"id": "digit", "type": "integer", "default": 259, "min": 0, "max": 511})
+    s.call("source_add", {"id": "digit_image", "from": "images",
+                          "transform": [{"op": "slice", "axis": 0, "index": {"state": "digit"}}]})
+    s.call("panel_create", {"id": INSET, "primitive": "heatmap", "title": "Digit",
+                            "bind": {"values": "digit_image"}})
     s.call("instrument_save", {"id": "kept_frames"})
     s.call("instrument_open", {"id": "grand_tour"})
 
@@ -93,16 +100,24 @@ def logits_source(s: Session) -> dict:
     return next((x for x in s.call("cursor_get", {}).get("sources", []) if x["id"] == "logits"), {})
 
 
-def panel_at(s: Session, step: int) -> dict:
-    """The panel's gate and its logits step with the cursor held at ``step``."""
-    data = s.call("panel_data", {"panel": PANEL}, allow_error=True)
+def gate_of(s: Session, panel: str) -> dict:
+    """A panel's gate, its error, and the step of each bound source."""
+    data = s.call("panel_data", {"panel": panel}, allow_error=True)
     gate = data.get("source_gate") or {}
     bound = ((data.get("data") or {}).get("bound_sources")) or []
-    logits = next((b.get("step") for b in bound if b.get("source") == "logits_c0"), None)
     complete = (not data.get("isError") and not data.get("error") and gate.get("total", 0) > 0
-                and gate.get("ready") == gate.get("total") and logits == step)
-    return {"complete": complete, "ready": gate.get("ready"), "total": gate.get("total"), "logits_step": logits,
+                and gate.get("ready") == gate.get("total"))
+    return {"complete": complete, "ready": gate.get("ready"), "total": gate.get("total"),
+            "steps": {b.get("source"): b.get("step") for b in bound},
             "error": data.get("error") or (data if data.get("isError") else None)}
+
+
+def panel_at(s: Session, step: int | None) -> dict:
+    """Both panels with the cursor at ``step`` (None: live): each complete, and Probe's logits of that step."""
+    probe, inset = gate_of(s, PANEL), gate_of(s, INSET)
+    logits = probe["steps"].get("logits_c0")
+    complete = probe["complete"] and inset["complete"] and (step is None or logits == step)
+    return {"complete": complete, "logits_step": logits, "probe": probe, "inset": inset}
 
 
 def main(args) -> dict:
@@ -165,9 +180,22 @@ def main(args) -> dict:
         s.call("instrument_open", {"id": "kept_frames"})
         report["switched_at_step"] = int(s.call("run_state", {}).get("step") or 0)
 
-        # The first finished state on the app's data connection: the newest kept frame is the last step.
-        finished = soon("finished run state", lambda: (lambda r: r if r.get("state") in ("finished", "none") or not
-                                                       r.get("attached") else None)(s.call("run_state", {})), guard)
+        # Live samples while the run goes on, then the first finished state on the app's data connection, at
+        # which the newest kept frame is the last step. A sample every 40 looks of 50 ms (2 s) keeps the looks
+        # at the run state frequent.
+        live = []
+        looks = 0
+
+        def state_or_sample():
+            nonlocal looks
+            r = s.call("run_state", {})
+            if r.get("state") in ("finished", "none") or not r.get("attached"):
+                return r
+            looks += 1
+            if looks % 40 == 0:
+                live.append({"run_step": r.get("step"), **panel_at(s, None)})
+            return None
+        finished = soon("finished run state", state_or_sample, guard)
         at_finish = logits_source(s)
         if finished.get("state") != "finished":
             raise Fail(f"the stock run did not reach the finished state: {finished}")
@@ -194,6 +222,13 @@ def main(args) -> dict:
                 if not state["complete"]:
                     report.setdefault("incomplete", []).append({"step": step, **state})
                 step = s.call("cursor_step", {"count": 1})["cursor"]["step"]
+        report["live_samples"] = len(live)
+        report["live_incomplete"] = [x for x in live if not x["complete"]]
+        report["live_torn"] = [x for x in live if len(set(x["probe"]["steps"].values()) |
+                                                     set(x["inset"]["steps"].values())) > 1]
+        if report["live_incomplete"] or not live:
+            failures.append(f"the panels are incomplete at {len(report['live_incomplete'])} of {len(live)} live "
+                            f"samples, first {report['live_incomplete'][:1]}")
         report.update({"published": len(published), "kept": len(kept), "kept_first": kept[:1], "kept_last": kept[-1:],
                        "missing": sorted(set(published) - set(kept)), "extra": sorted(set(kept) - set(published))})
         if kept != published:
