@@ -8,7 +8,7 @@ probe.labels and probe.images before step 1 and updates them at each probe step,
 
 Before the run starts, the check saves a second instrument in the demo workspace, Kept Frames. Its panel Probe
 binds probe.logits with a history of 1024 steps, and probe.labels and probe.images with no history; its panel
-Digit binds one image of probe.images, sliced by a state as an inset is. The person stays on Grand Tour, and the
+Digit binds one digit's image of probe.images, as an inset does. The person stays on Grand Tour, and the
 check opens Kept Frames only after the run published more probe frames than a raw ring keeps by default, so the
 kept steps before the switch come from the depth that the closed instrument requests.
 
@@ -87,9 +87,9 @@ def save_instrument(s: Session) -> None:
                           "transform": [{"op": "reduce", "fn": "mean", "axis": [1, 2]}]})
     s.call("panel_create", {"id": PANEL, "primitive": "series", "title": "Probe",
                             "bind": {"y": ["logits_c0", "labels_c0", "images_mean"]}})
-    s.call("state_create", {"id": "digit", "type": "integer", "default": 259, "min": 0, "max": 511})
+    # A literal index: the validator checks the panel's rank only through a slice whose index it can read.
     s.call("source_add", {"id": "digit_image", "from": "images",
-                          "transform": [{"op": "slice", "axis": 0, "index": {"state": "digit"}}]})
+                          "transform": [{"op": "slice", "axis": 0, "index": 259}]})
     s.call("panel_create", {"id": INSET, "primitive": "heatmap", "title": "Digit",
                             "bind": {"values": "digit_image"}})
     s.call("instrument_save", {"id": "kept_frames"})
