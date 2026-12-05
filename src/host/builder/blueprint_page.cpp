@@ -1032,7 +1032,12 @@ struct BlueprintPage::Impl {
                 const auto& blueprint = runtime->blueprint();
                 holding = loading.held();
                 const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status, holding);
-                load.hold(surface, holding && !status);
+                // The long-wait hint joins only a marked hold. A newer live step that is still arriving
+                // is the normal flow, so the hint does not come and go with each step.
+                bool marked = false;
+                for (const auto& lp : runtime->layout().panels)
+                    if (const auto uo = runtime->ui_panel_output(lp.id); uo && uo->held_mark) marked = true;
+                load.hold(surface, holding && !status && marked);
                 if (!holding) {
                     load.cover(surface.stopped ? full_area : area, surface);
                     ImGui::End();

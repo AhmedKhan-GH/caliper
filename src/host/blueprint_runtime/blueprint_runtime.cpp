@@ -2563,6 +2563,8 @@ struct BlueprintRuntime::UiPanelStates {
     bool can_evaluate = true;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
+    // The run whose frames the panels keep. Another run replaces every panel's input.
+    std::optional<std::string> frames_run;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
     std::map<std::string, CacheEntry> cache;
     std::map<std::string, SceneReviewEntry> scene_review_cache;
@@ -3478,6 +3480,19 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     ui_states_->foreign_approve_rects.clear();
     ui_states_->last_draw_links = DrawLinkEvents{};
     ++ui_states_->frame_counter;
+    // A kept frame belongs to one run. Another run, a new run, or a fork that becomes the shown run
+    // replaces the input: every panel starts again from the loading surface.
+    if (const std::string run = history_ ? history_->run() : std::string(); ui_states_->frames_run != run) {
+        if (ui_states_->frames_run) {
+            for (auto& [id, host] : ui_states_->hosts)
+                if (host) host->reset_frames();
+            for (auto& [id, entry] : entries_) {
+                entry.last_good.reset();
+                entry.stale = true;
+            }
+        }
+        ui_states_->frames_run = run;
+    }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // The rules between the panels: the area in the rule colour, which the
     // panels leave showing in the gaps of the layout.

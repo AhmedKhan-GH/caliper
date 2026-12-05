@@ -287,6 +287,10 @@ public:
         const UiFrameInput& input,
         const UiLookColors& look);
 
+    // Forgets every kept and candidate frame: the input of the panel was replaced, for example by
+    // another run. The next frame starts from the loading surface.
+    void reset_frames();
+
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;
     std::size_t collect_garbage();

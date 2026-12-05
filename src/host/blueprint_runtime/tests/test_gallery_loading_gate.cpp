@@ -4,6 +4,8 @@
 #include "export_service.h"
 #include "ui/sternbild_theme.h"
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/history.h>
+#include <caliper_builder/session/values.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <stb_image.h>
@@ -206,6 +208,24 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     };
     for (std::int64_t step = 51; step >= 1; --step) scrub(step);
     for (std::int64_t step = 1; step <= 51; ++step) scrub(step);
+    // Another run replaces the input: the panel drops the old run's frame and starts from the loading surface.
+    caliper_builder::StepHistory runs;
+    caliper_builder::ValueStore values;
+    runs.select_run("run-a");
+    runtime->set_instrument_state(&values, &runs);
+    const Image run_a = complete_frame();
+    CHECK(run_a.count(near(0xffbe9628u)).n > 0);
+    runs.select_run("run-b");
+    source.value.sources[1].state = caliper::SourceState::pending;
+    source.value.sources[1].step.reset();
+    ++source.rev;
+    const Image switched = frame();
+    CHECK(runtime->ui_panel_output("main")->loading);
+    CHECK_FALSE(runtime->ui_panel_output("main")->kept_last_good_frame);
+    CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
+    CHECK(switched.count(near(0xffbe9628u)).n == 0);
+    CHECK(switched.count(near(0xff2864dcu)).n == 0);
+    runtime->set_instrument_state(nullptr, nullptr);
     source.value.slots.pop_back();
     source.value.sources[1].state = caliper::SourceState::unavailable;
     ++source.rev;

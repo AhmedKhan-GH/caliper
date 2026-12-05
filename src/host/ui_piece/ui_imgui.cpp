@@ -2945,6 +2945,21 @@ UiPanelDrawOutput UiPanelHost::draw(
     return out;
 }
 
+void UiPanelHost::reset_frames() {
+    impl_->last_good_frame.clear();
+    impl_->pending_frame.clear();
+    impl_->image_pool.discard_pending();
+    impl_->shown_input.reset();
+    impl_->pending_input.reset();
+    impl_->shown_scene_sources.reset();
+    impl_->pending_scene_sources.reset();
+    impl_->pending_output = {};
+    impl_->uploads_done = {};
+    impl_->shown_step.reset();
+    impl_->holding_last_good_frame = false;
+    impl_->scan_writes = nlohmann::json::object();
+}
+
 const UiDiagnostic& UiPanelHost::diagnostic() const {
     return impl_->refused ? impl_->refusal : impl_->vm.diagnostic();
 }
