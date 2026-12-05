@@ -2772,11 +2772,13 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
     if (priming) {
-        std::fprintf(stderr, "[priming] %s commands=%zu\n", input.panel_id.c_str(), res.commands.size());
+        // The panel waits only on results that its own evaluations publish. Its script runs once
+        // behind the loading surface so that it can request the first result; no pixel escapes.
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
         hold_frame();
+        out.state_writes = std::move(res.state_writes);
         for (auto& command : res.commands)
             if (command.name == "run.eval") out.commands.push_back(std::move(command));
         out.commands_queued = out.commands.size();

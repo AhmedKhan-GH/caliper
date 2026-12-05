@@ -7115,6 +7115,7 @@ TEST_CASE("ui_piece: cold evaluation primes commands without a partial frame") {
 return {
     draw = function(_ctx: UiContext): ()
         cmd.run("run.eval", { shape = { 1 }, values = { 0.0 } })
+        state.set("requested", true)
         ui.text("complete graph")
     end,
 }
@@ -7146,6 +7147,10 @@ return {
     CHECK(cold.widgets.empty());
     REQUIRE(cold.commands.size() == 1);
     CHECK(cold.commands[0].name == "run.eval");
+    // The request's own state reaches the instrument, thus a one-shot request is not sent again.
+    REQUIRE(cold.state_writes.size() == 1);
+    CHECK(cold.state_writes[0].id == "requested");
+    CHECK(cold.state_writes[0].value == true);
     input.bound_sources[0].state = caliper::SourceState::ready;
     input.tensors["eval_result"] = {{1}, "f64", {1}};
     const auto ready = frame();
