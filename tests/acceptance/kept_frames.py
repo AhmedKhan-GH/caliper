@@ -39,8 +39,9 @@ from finished_stock import packaged_app
 ROOT = Path(__file__).resolve().parents[2]
 DEMO = ROOT / "examples" / "mnist" / "demo.toml"
 # A raw ring keeps this many steps of a view that no instrument asks more of (kDefaultLiveDepth in
-# src/builder/include/caliper_builder/session/history.h). The switch to Kept Frames comes after the run
-# published SWITCH_MARGIN more probe frames than that, so a default-depth ring would have lost the first ones.
+# src/builder/include/caliper_builder/session/history.h). The switch to Kept Frames comes at step
+# 2 * probe_every * (DEFAULT_RAW_DEPTH + SWITCH_MARGIN), when the run has published more than twice the probe
+# frames that a default-depth ring keeps, so such a ring would have lost the first ones.
 DEFAULT_RAW_DEPTH = 64
 SWITCH_MARGIN = 10
 PANEL, INSET = "probe", "digit"
