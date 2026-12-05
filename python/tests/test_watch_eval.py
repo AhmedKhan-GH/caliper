@@ -1574,10 +1574,13 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         assert done.wait(30)
         assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
         assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
+        # A new rate set during the hold does not reach the optimizer once the watch is removed.
+        handle._run.lr.set(0.5)
     finally:
         handle.remove()
         thread.join(30)
     assert stepped.is_set()
+    assert optimizer.param_groups[0]["lr"] == 0.1
 
 
 def _bilinear(image: np.ndarray, rows: np.ndarray, cols: np.ndarray, fill: float) -> np.ndarray:
