@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -35,6 +36,47 @@ std::string run_state(const wire::Message& m) {
     const auto* c = std::get_if<wire::Controls>(&m);
     const caliper_net::Json* st = c ? c->run.find("state") : nullptr;
     return st && st->is_string() ? st->as_string() : std::string();
+}
+
+// The items of a SELECTION frame, as "1,2".
+std::string selected_items(const wire::Selection& s) {
+    std::string items;
+    for (const caliper_net::Json& id : s.items.items()) {
+        int64_t v = -1;
+        id.get_i64(&v);
+        items += (items.empty() ? "" : ",") + std::to_string(v);
+    }
+    return items;
+}
+
+// Transport hooks that give the items of each SELECTION frame of the space "cells" to `sink`, in hand-off order.
+ControlsTransportHooks selection_hooks(std::function<void(const std::string&)> sink) {
+    ControlsTransportHooks hooks;
+    hooks.has_transport = [] { return true; };
+    hooks.controllers_count = [] { return 1; };
+    hooks.peer_may_control = [](caliper_net::ConnId) { return true; };
+    hooks.data_pending = [] { return false; };
+    hooks.reply = [](caliper_net::ConnId, const wire::Message&) {};
+    hooks.broadcast = [sink = std::move(sink)](const wire::Message& m, const std::string&) {
+        const auto* s = std::get_if<wire::Selection>(&m);
+        if (s && s->space == "cells") sink(selected_items(*s));
+    };
+    return hooks;
+}
+
+// Fails the test when an older selection follows the newest one ("2"), or when the last one is not the newest.
+void check_newest_last(const std::vector<std::string>& frames) {
+    REQUIRE_FALSE(frames.empty());
+    std::string order;
+    bool stale_after_newest = false, seen_newest = false;
+    for (const auto& items : frames) {
+        order += (order.empty() ? "" : " | ") + items;
+        stale_after_newest |= seen_newest && items != "2";
+        seen_newest |= items == "2";
+    }
+    INFO("frames in hand-off order: " << order);
+    CHECK_FALSE(stale_after_newest);
+    CHECK(frames.back() == "2");
 }
 
 }  // namespace
@@ -129,9 +171,8 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
     // The transport keeps the newest SELECTION frame that it receives for a space. A viewer selects item 1: the pump
     // thread sets it, builds its frame and runs the script's details callback before the hand-off. The callback is
     // held while the script selects item 2 and publishes it. When the pump could then hand item 1 off, the viewer
-    // kept item 1 while the script's selection was item 2. ControlsState waits for a details callback for at most
-    // CALIPER_NET_DETAILS_TIMEOUT_MS, thus the test fails without the fix only when the script's select returns
-    // within that time, which it does by a wide margin.
+    // kept item 1 while the script's selection was item 2. A check before the release shows that the pump had not
+    // handed its frame off when item 2 reached the transport, thus the test cannot pass by timing.
     struct Hold {  // shared with the details thread, which ControlsState detaches
         std::mutex mu;
         std::condition_variable cv;
@@ -144,26 +185,10 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
     std::vector<std::string> delivered;
 
     auto cs = std::make_shared<ControlsState>();
-    ControlsTransportHooks hooks;
-    hooks.has_transport = [] { return true; };
-    hooks.controllers_count = [] { return 1; };
-    hooks.peer_may_control = [](caliper_net::ConnId) { return true; };
-    hooks.data_pending = [] { return false; };
-    hooks.reply = [](caliper_net::ConnId, const wire::Message&) {};
-    hooks.broadcast = [&](const wire::Message& m, const std::string&) {
-        const auto* s = std::get_if<wire::Selection>(&m);
-        if (!s || s->space != "cells") return;
-        std::string items;
-        for (const caliper_net::Json& id : s->items.items()) {
-            int64_t v = -1;
-            id.get_i64(&v);
-            items += (items.empty() ? "" : ",") + std::to_string(v);
-        }
+    cs->set_hooks(selection_hooks([&](const std::string& items) {
         std::lock_guard<std::mutex> lk(mu);
         delivered.push_back(items);
-    };
-    cs->set_hooks(std::move(hooks));
-
+    }));
     caliper::ItemSpaceOptions opts;
     opts.details_json = [hold](const std::vector<int64_t>& ids) {
         if (ids == std::vector<int64_t>{1}) {
@@ -207,6 +232,12 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         REQUIRE(hold->cv.wait_for(lk, kHangGuard, [&] { return hold->held; }));
     }
     cs->script_select(*space, {2});  // the newer selection, set and handed off while the pump is held
+    {
+        // The pump still holds its frame of item 1 between the build and the hand-off. A pump that gave up on its
+        // details callback after CALIPER_NET_DETAILS_TIMEOUT_MS and handed item 1 off first fails here.
+        std::lock_guard<std::mutex> lk(mu);
+        REQUIRE(delivered == std::vector<std::string>{"2"});
+    }
     pump.release();
     pump.thread.join();
 
@@ -218,15 +249,5 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         CHECK_FALSE(hold->expired);
     }
     std::lock_guard<std::mutex> lk(mu);
-    REQUIRE_FALSE(delivered.empty());
-    std::string order;
-    bool stale_after_newest = false, seen_newest = false;
-    for (const auto& items : delivered) {
-        order += (order.empty() ? "" : " | ") + items;
-        stale_after_newest |= seen_newest && items != "2";
-        seen_newest |= items == "2";
-    }
-    INFO("delivered: " << order);
-    CHECK_FALSE(stale_after_newest);
-    CHECK(delivered.back() == "2");
+    check_newest_last(delivered);
 }
