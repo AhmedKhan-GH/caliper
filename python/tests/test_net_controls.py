@@ -746,6 +746,62 @@ def test_a_finished_run_shows_its_last_step(server, ctl, monkeypatch):
         thread.join(10)                                          # hang guard
 
 
+def test_a_finished_run_stamps_each_untaken_call_by_what_it_sends(server, ctl, monkeypatch):
+    """Rule G2 keeps no copy of a call that no pass took. At the finish, a call whose tensor did not
+    change since goes out with the step of the call; a tensor changed in place after its call goes
+    out with the run's last completed step, because the value sent is the state at the finish."""
+    import types
+    from caliper import _programs
+
+    same, changed = torch.zeros(4, 4), torch.zeros(4, 4)
+    calling = threading.Event()
+    calling.set()
+    called = [0]
+
+    def body(i):
+        if calling.is_set():
+            same.fill_(float(ctl.n))
+            changed.fill_(float(ctl.n))
+            caliper.show(same, name="same")
+            caliper.show(changed, name="changed")
+            called[0] = ctl.n
+
+    # No step is a pass, so the gate holds every call back (as in the test above).
+    monkeypatch.setattr(_programs._CAD, "due", lambda step: False)
+    monkeypatch.setattr(_programs, "_floor_due", lambda ring, now: False)
+    finished = types.SimpleNamespace(stopping=False)
+    thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished}, daemon=True)
+
+    async def go():
+        async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES, w.CAP_FINISHED_RUNS]) as v:
+            with Loop(body=body, delay=0.0005) as loop:
+                await v.expect(w.Views, lambda m: {"same", "changed"} <= {x["name"] for x in m.views})
+                await v.send(w.Subscribe(1, "same", 1))
+                await v.send(w.Subscribe(2, "changed", 2))
+                await until(lambda: all(server.ring.views[n].groups for n in ("same", "changed")))
+                start = loop.count
+                await until(lambda: loop.count > start + 5)
+                calling.clear()
+                await until(lambda: ctl.n > called[0] + 2)       # steps after the last calls
+            last, step = ctl.n, called[0]
+            changed.add_(100.0)                                  # in place, after its last call
+            thread.start()
+            done = await v.state(lambda m: m.run["state"] == "finished")
+            snaps = {m.view: m for m in _before(v, done) if isinstance(m, w.Snapshot)}
+            assert snaps["same"].stamp.array().tolist()[0] == step
+            assert set(snaps["same"].data.array().ravel().tolist()) == {float(step)}
+            assert snaps["changed"].stamp.array().tolist()[0] == last
+            assert set(snaps["changed"].data.array().ravel().tolist()) == {float(step) + 100.0}
+
+    try:
+        run(go())
+    finally:
+        finished.stopping = True
+        with ctl.lock:
+            ctl.cond.notify_all()
+        thread.join(10)                                          # hang guard
+
+
 def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl):
     """A view offered before serve() is in VIEWS as soon as a viewer attaches, before the script's
     first update, so the viewer subscribes in time and keeps the frame of step 1."""

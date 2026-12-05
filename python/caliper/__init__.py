@@ -245,15 +245,32 @@ def _route_attached(r, name: str | None = None) -> bool:
 def _untaken(r, name: str, source, replay) -> None:
     """Route ``r`` took no snapshot of a call of view ``name`` (``source``: the source of an offered
     view, else None) while a viewer subscribes to it, at a step that no pass opened: the route keeps
-    the newest such call, ``replay`` as (function, arguments), with the run's step. caliper.finish()
-    sends it before the run's finished state (rule G2), and a later call that the route takes drops
-    it. Only the network route's ring (``NetRing.untaken``) keeps them."""
+    the newest such call, ``replay`` as (function, arguments), with the run's step and the version
+    counters of its tensors (``_call_versions``), not a copy. caliper.finish() sends it before the
+    run's finished state (rule G2), and a later call that the route takes drops it. Only the network
+    route's ring (``NetRing.untaken``) keeps them."""
     untaken = getattr(r.ring, "untaken", None)
     if untaken is None or getattr(r.transport, "n_attached", 0) <= 0:
         return
     v = r.ring.views.get(name)
     if v is not None and v.groups:
-        untaken[(name, source)] = (replay, _CTL.n)
+        untaken[(name, source)] = (replay, _CTL.n, _call_versions(replay[1]))
+
+
+def _call_versions(args):
+    """The version counters of the tensor arguments of a view call, which an in-place change of a
+    tensor or of a view of it moves; None when a change could go unseen: an argument that is an
+    array other than a tensor (NumPy), or a call without a tensor, whose getter reads the value
+    when it runs. A tensor made with ``.data`` has a counter of its own, which its base's changes
+    do not move."""
+    torch = sys.modules.get("torch")
+    out = []
+    for a in args:
+        if torch is not None and isinstance(a, torch.Tensor):
+            out.append(a._version)
+        elif hasattr(a, "__array__"):
+            return None
+    return tuple(out) or None
 
 
 def _untaken_all(name: str, replay) -> None:
@@ -270,16 +287,23 @@ def _took(r, name: str, source) -> None:
 
 def _send_untaken() -> None:
     """Rule G2, at the end of a run: each network route sends the newest call of each subscribed
-    view that no pass took, stamped with the step of that call, so that the newest kept step of
-    every view is the step of its last call before the run announces its finished state."""
+    view that no pass took, so that the newest kept step of every view is its last call before the
+    run announces its finished state. A call whose tensors no change moved since goes out with the
+    step of the call; any other (a changed tensor, a getter, an array without a version counter)
+    sends the state at the finish, thus it goes out with the run's last completed step."""
+    last = _CTL.n
     for r in list(_routes):
         untaken = getattr(r.ring, "untaken", None)
         if not untaken:
             continue
         with LOCK:
-            calls = sorted(untaken.values(), key=lambda call: call[1])
+            calls = list(untaken.values())
             untaken.clear()
-        for (fn, args), step in calls:
+        stamped = []
+        for (fn, args), step, versions in calls:
+            same = versions is not None and _call_versions(args) == versions
+            stamped.append((step if same else last, fn, args))
+        for step, fn, args in sorted(stamped, key=lambda call: call[0]):
             with r.ring.immediate_publish(step=step):
                 fn(*args)
 
