@@ -466,11 +466,11 @@ return {
 
 Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. A UI piece can request an evaluation when its bound `live:eval.*` source has no result at or before the cursor.
 
-An absent evaluation result returns nil before the first complete frame. After one, Caliper App retains the complete on-demand input set until its replacement is complete. A scalar history snapshot supplies one series sample at its recorded step.
+An absent evaluation result returns nil before the first complete frame. After one, a same-step wait in an evaluation-capable run retains the complete on-demand input set. Otherwise the absent result stays nil. A scalar history snapshot supplies one series sample at its recorded step.
 
 When you open a project or an instrument, Caliper App identifies the selection in the next frame. The loading surface covers the work area until the visible panels have a complete frame. The surface uses the same colors, type, and activity mark as the panel controls.
 
-After the first complete frame, a cursor move, scrub, new step, or tab selection keeps that frame until its replacement is complete. A stage hint appears on the Caliper App strip after one second. This threshold is an estimate from the stage model. An unavailable source or a cursor before the retained history removes the held frame and restores the loading surface.
+After the first complete frame, a new step or tab selection keeps that frame until its replacement is complete. A same-step on-demand wait also holds the complete snapshot. A backward cursor cannot reuse a future frame and restores the loading surface. A stage hint appears on the Caliper App strip after one second. This threshold is an estimate from the stage model. An unavailable source or a cursor before the retained history removes the held frame and restores the loading surface.
 
 Each stage has a name. A stage can also report a completed count and a total. For example, the interface stage counts pieces, and the transfer stage counts distinct sources. Two panels that use the same source count it once. A step wait shows the current step. Caliper App shows a target only when the run supplies one.
 

@@ -62,6 +62,8 @@ void ProjectLoading::select(const std::string& workspace, const std::string& ins
     real_load_ = false;
     scan_pending_ = false;
     scan_pending_held_ = false;
+    held_start_.reset();
+    held_stage_.reset();
     held_status_.reset();
     file_ = instrument.empty() ? std::filesystem::path{} : std::filesystem::path("load-durations") /
             (cb::command_sha256_hex(workspace + '\0' + instrument) + ".json");
@@ -69,6 +71,8 @@ void ProjectLoading::select(const std::string& workspace, const std::string& ins
 }
 
 void ProjectLoading::finish(bool complete) {
+    held_start_.reset();
+    held_stage_.reset();
     if (!progress_) return;
     const auto durations = progress_->finish();
     const bool record = record_selection_ && real_load_;
@@ -110,9 +114,13 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
 
 LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* session,
                                    const cb::blueprint::Blueprint* blueprint, const std::optional<LoadSurface>& status,
-                                   bool held) {
+                                   bool held, LoadProgress::Clock::time_point now) {
     using Id = caliper::LoadStageId;
     if (!progress_) progress_.emplace(previous_durations_);
+    if (!held) {
+        held_start_.reset();
+        held_stage_.reset();
+    }
     if (stage.id == Id::sources && session && blueprint) {
         if (starting_) stage = {Id::python, "Starting Python"};
         else if (auto shaders = compiler_stage(*session, *blueprint)) stage = *shaders;
@@ -137,13 +145,23 @@ LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* sessio
     }
     if (status && (scan_stopped || stage.id == Id::sources || stage.id == Id::cadence || stage.id == Id::frame)) {
         // A person's pause or an ended run supplies no duration for the next load.
-        progress_->suspend();
-        if (!held) return *status;
+        progress_->suspend(now);
+        const bool paused_history_load = !held && status->title == "Run Paused" && stage.id == Id::sources;
+        if (!held && !paused_history_load) return *status;
     }
-    const auto surface = progress_->report(stage);
-    if (held) progress_->suspend();
-    else real_load_ = true;
-    return surface;
+    if (held) {
+        const size_t id = static_cast<size_t>(stage.id);
+        if (held_stage_ != id) {
+            held_stage_ = id;
+            held_start_ = now;
+        }
+        auto surface = progress_->report(stage, now);
+        surface.elapsed = std::chrono::duration<double>(now - *held_start_).count();
+        progress_->suspend(now);
+        return surface;
+    }
+    real_load_ = true;
+    return progress_->report(stage, now);
 }
 
 std::optional<LoadSurface> ProjectLoading::settle_scan() {

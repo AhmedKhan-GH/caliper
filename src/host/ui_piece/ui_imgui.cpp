@@ -2216,8 +2216,13 @@ struct UiPanelHost::Impl {
     std::int64_t upload_start = 0;
     std::function<bool()> uploads_done;
     std::optional<std::int64_t> shown_step;
+    std::optional<std::int64_t> desired_step;
     std::uint64_t shown_revision = 0;
+    std::uint64_t desired_revision = 0;
     std::uint64_t pending_revision = 0;
+    std::uint64_t shown_generation = 0;
+    std::uint64_t desired_generation = 0;
+    std::uint64_t pending_generation = 0;
     bool holding_last_good_frame = false;
     nlohmann::json scan_writes = nlohmann::json::object();
     std::string program_id;
@@ -2320,13 +2325,37 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->foreign_review = std::move(info);
 }
 
+std::uint64_t UiPanelHost::publication_generation() const {
+    return impl_->desired_generation;
+}
+
+bool UiPanelHost::publication_ready(std::uint64_t generation) {
+    if (impl_->pending_frame.valid) {
+        return impl_->pending_generation == generation &&
+            (!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready();
+    }
+    return impl_->last_good_frame.valid && impl_->desired_revision == impl_->shown_revision &&
+        impl_->desired_step == impl_->shown_step && impl_->shown_generation == generation;
+}
+
 UiPanelDrawOutput UiPanelHost::draw(
     ImVec2 content_min,
     ImVec2 content_max,
     const UiFrameInput& input,
-    const UiLookColors& look) {
+    const UiLookColors& look,
+    const UiPanelCommit* commit) {
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
+    impl_->desired_revision = input.source_revision;
+    impl_->desired_step = input.step;
+    impl_->desired_generation = 0;
+    for (const auto& source : input.bound_sources) {
+        if (!source.on_demand) continue;
+        const std::string& key = source.source.empty() ? source.slot : source.source;
+        if (commit && (!commit->sources || !commit->sources->count(key))) continue;
+        if (const auto tensor = input.tensors.find(source.slot); tensor != input.tensors.end())
+            impl_->desired_generation = std::max(impl_->desired_generation, tensor->second.generation);
+    }
 
     if (impl_->foreign_review.has_value()) {
         const bool clicked = draw_ui_foreign_review_card(
@@ -2461,6 +2490,12 @@ UiPanelDrawOutput UiPanelHost::draw(
     const auto after_cursor = [&](std::optional<std::int64_t> step) {
         return held_step && step && *step > *held_step;
     };
+    if (after_cursor(impl_->shown_step)) {
+        impl_->last_good_frame.clear();
+        impl_->shown_input.reset();
+        impl_->shown_scene_sources.reset();
+        impl_->shown_step.reset();
+    }
     auto bound_sources = input.bound_sources;
     bool has_external_sources = false;
     if (impl_->scene_provider) {
@@ -2476,7 +2511,23 @@ UiPanelDrawOutput UiPanelHost::draw(
         caliper_load::Span span{"gate.decision", input.panel_id};
         return caliper::source_gate(bound_sources, held_step);
     };
+    if (impl_->last_good_frame.valid && impl_->shown_input && impl_->shown_step && input.can_evaluate) {
+        const std::int64_t cursor_step = input.cursor.live ? input.cursor.latest : input.cursor.step;
+        if (cursor_step == *impl_->shown_step) {
+            for (auto& source : bound_sources) {
+                if (!source.on_demand || source.state != caliper::SourceState::unavailable) continue;
+                const auto shown = std::find_if(
+                    impl_->shown_input->bound_sources.begin(), impl_->shown_input->bound_sources.end(),
+                    [&](const auto& retained) {
+                        return retained.source == source.source && retained.slot == source.slot &&
+                               retained.state == caliper::SourceState::ready;
+                    });
+                if (shown != impl_->shown_input->bound_sources.end()) source.state = caliper::SourceState::pending;
+            }
+        }
+    }
     out.source_gate = check_sources();
+    impl_->desired_step = out.source_gate.step;
     out.shown_step = impl_->shown_step;
     auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
@@ -2506,7 +2557,9 @@ UiPanelDrawOutput UiPanelHost::draw(
             caliper_host::ViewLoading::observe(out.source_gate, true);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
-    if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
+    const bool superseded = commit && impl_->pending_frame.valid &&
+        (impl_->pending_generation != impl_->desired_generation || impl_->pending_revision != input.source_revision);
+    if (impl_->pending_frame.valid && (superseded || out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
         (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
         // A cursor move to a retained step must not wait for another step's upload.
         impl_->pending_frame.clear();
@@ -2514,14 +2567,17 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->pending_input.reset();
         impl_->pending_scene_sources.reset();
         impl_->pending_output = {};
+        impl_->pending_generation = 0;
         impl_->uploads_done = {};
     }
     if (impl_->pending_frame.valid) {
-        if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready()) {
+        if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready() &&
+            (!commit || commit->ready())) {
             if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
             impl_->image_pool.promote_pending();
             impl_->last_good_frame = std::move(impl_->pending_frame);
             impl_->pending_frame.clear();
+            impl_->shown_generation = impl_->pending_generation;
             impl_->shown_input = std::move(impl_->pending_input);
             impl_->shown_scene_sources = std::move(impl_->pending_scene_sources);
             out = std::move(impl_->pending_output);
@@ -2537,25 +2593,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
     if (!adjusted_input) adjusted_input = input;
-    if (impl_->last_good_frame.valid && impl_->shown_input) {
-        const bool missing_eval = std::any_of(bound_sources.begin(), bound_sources.end(), [](const auto& source) {
-            return source.on_demand && source.state == caliper::SourceState::unavailable;
-        });
-        if (missing_eval) {
-            for (const auto& source : bound_sources) {
-                if (!source.on_demand) continue;
-                const auto& slot = source.slot;
-                if (const auto it = impl_->shown_input->series.find(slot); it != impl_->shown_input->series.end())
-                    adjusted_input->series[slot] = it->second;
-                if (const auto it = impl_->shown_input->tensors.find(slot); it != impl_->shown_input->tensors.end())
-                    adjusted_input->tensors[slot] = it->second;
-                if (const auto it = impl_->shown_input->tables.find(slot); it != impl_->shown_input->tables.end())
-                    adjusted_input->tables[slot] = it->second;
-                if (const auto it = impl_->shown_input->raw_sources.find(slot); it != impl_->shown_input->raw_sources.end())
-                    adjusted_input->raw_sources[slot] = it->second;
-            }
-        }
-    }
     std::optional<caliper::SourceGate> waiting_gate;
     const UiFrameInput* source_input = &input;
     if (!out.source_gate.complete()) {
@@ -2821,13 +2858,15 @@ UiPanelDrawOutput UiPanelHost::draw(
     // GPU queue order is the barrier for source textures and scene buffers.
     // ImGui textures also wait for the renderer to acknowledge their upload.
     if (out.source_gate.total > 0 && (!impl_->last_good_frame.valid ||
-        impl_->shown_revision != active_input->source_revision || impl_->shown_step != out.source_gate.step)) {
+        impl_->shown_revision != active_input->source_revision || impl_->shown_step != out.source_gate.step ||
+        impl_->shown_generation != impl_->desired_generation)) {
         auto done = impl_->scene_provider ? impl_->scene_provider->end_panel_frame() : std::function<bool()>{};
         capture_cached_draw_list(child_win, child_dl_mark, content_min, impl_->pending_frame);
         if (impl_->pending_frame.valid) {
-            if ((done && !done()) || !impl_->image_pool.uploads_ready()) {
+            if (commit || (done && !done()) || !impl_->image_pool.uploads_ready()) {
                 impl_->image_pool.end_frame(true, true);
                 impl_->pending_revision = active_input->source_revision;
+                impl_->pending_generation = impl_->desired_generation;
                 impl_->pending_input = retain_input();
                 impl_->pending_scene_sources = scene_snapshot;
                 if (caliper_load::file) impl_->upload_start = caliper_load::now();
@@ -2858,6 +2897,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
     impl_->shown_step = out.source_gate.step;
     impl_->shown_revision = active_input->source_revision;
+    impl_->shown_generation = impl_->desired_generation;
     impl_->shown_input = retain_input();
     impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;

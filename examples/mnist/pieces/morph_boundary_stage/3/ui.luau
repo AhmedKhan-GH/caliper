@@ -626,7 +626,7 @@ return {
         local slot_b = state_typed.int("digit_b", 72, 0, 79)
         local mode = state_typed.str("morph_mode", "linear")
         local rescan = state_typed.int("rescan_seq", 0)
-        -- Gestures write the next frame. This frame uses one blend for its image and scores.
+        -- Each frame shows either one scored blend or a new blend with pending scores.
         local cur_alpha = state_typed.number("morph_alpha", 0.48, 0.0, 1.0)
         local plot_mode = state_typed.int("plot_mode", 1, 1, 3)
         local zoom_flip = state_typed.bool("zoom_flip", false)
@@ -871,7 +871,9 @@ return {
         local x_diff = x_flip + box_s + gap_x
         local x_b = x_diff + box_s + gap_x
 
-        local has_scores = scored_alpha >= 0.0
+        local has_scores = scored_alpha >= 0.0 and
+            (scored_alpha == cur_alpha or (playing and ctx.can_evaluate))
+        if not playing and scored_alpha ~= cur_alpha then write_morphed(cur_alpha, mode, img_cur, 0, false) end
         local shown_alpha = if has_scores then scored_alpha else cur_alpha
         local pred_c, pred_p, sec_c, sec_p, logit_margin, ent = compute_top2(live_probs, live_logits)
         local pred_col = if has_scores then class_color(pred_c) else theme.secondary

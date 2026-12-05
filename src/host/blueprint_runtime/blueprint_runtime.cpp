@@ -2531,6 +2531,8 @@ struct BlueprintRuntime::UiPanelStates {
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
+    std::set<std::string> publication_group;
+    std::set<std::string> publication_sources;
     std::map<std::string, CacheEntry> cache;
     std::map<std::string, SceneReviewEntry> scene_review_cache;
     std::map<std::string, nlohmann::json> last_hovered;
@@ -2552,6 +2554,17 @@ struct BlueprintRuntime::UiPanelStates {
     }
     std::string active_workspace() const {
         return !isolated_workspace.empty() ? isolated_workspace : current_program_workspace();
+    }
+    bool publication_ready() {
+        std::uint64_t generation = 0;
+        for (const auto& id : publication_group) {
+            const auto host = hosts.find(id);
+            if (host == hosts.end()) return false;
+            generation = std::max(generation, host->second->publication_generation());
+        }
+        for (const auto& id : publication_group)
+            if (!hosts[id]->publication_ready(generation)) return false;
+        return true;
     }
 
     ~UiPanelStates() {
@@ -3425,7 +3438,16 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     layout_ = {};
     if (!blueprint_) return;
     // The blueprint shown: the open one, or a preview of the whole blueprint.
-    ui_states_->active_program_host().host.set_attachment(run_ ? std::optional<bool>(run_->state().attached) : std::nullopt);
+    const auto run_snapshot = run_ ? std::optional<caliper_builder::RunState>(run_->state()) : std::nullopt;
+    ui_states_->active_program_host().host.set_attachment(
+        run_snapshot ? std::optional<bool>(run_snapshot->attached) : std::nullopt);
+    if (run_snapshot) {
+        ui_states_->can_evaluate = run_snapshot->attached && run_snapshot->state != "none" &&
+            run_snapshot->state != "exited" && run_snapshot->state != "failed" &&
+            run_snapshot->state != "disconnected";
+    } else if (!ui_states_->isolated_host) {
+        ui_states_->can_evaluate = false;
+    }
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
     // The instruments' keys and the transport's play, once a frame
     // (blueprint_shortcuts.h, blueprint_transport.h).
@@ -3449,6 +3471,26 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     // Only the panels shown are resolved; a panel in a hidden tab is resolved
     // when its tab is chosen.
     update_only(&layout_);
+    ui_states_->publication_group.clear();
+    ui_states_->publication_sources.clear();
+    std::map<std::string, size_t> on_demand_uses;
+    for (const auto& panel : layout_.panels) {
+        const auto entry = entries_.find(panel.id);
+        if (entry == entries_.end() || entry->second.view.data.primitive != blueprint::Primitive::ui) continue;
+        for (const auto& source : entry->second.view.data.ui.bound_sources) {
+            if (source.on_demand) ++on_demand_uses[source.source.empty() ? source.slot : source.source];
+        }
+    }
+    for (const auto& panel : layout_.panels) {
+        const auto entry = entries_.find(panel.id);
+        if (entry == entries_.end() || entry->second.view.data.primitive != blueprint::Primitive::ui) continue;
+        for (const auto& source : entry->second.view.data.ui.bound_sources) {
+            if (source.on_demand && on_demand_uses[source.source.empty() ? source.slot : source.source] > 1) {
+                ui_states_->publication_group.insert(panel.id);
+                ui_states_->publication_sources.insert(source.source.empty() ? source.slot : source.source);
+            }
+        }
+    }
     const nlohmann::json run_prog = run_ ? run_->progress_state() : nlohmann::json();
     const double run_elapsed = caliper_builder::progress_elapsed_seconds(run_prog);
     const std::string run_state = run_prog.is_object() ? run_prog.value("state", std::string()) : std::string();
@@ -3707,6 +3749,13 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
+                    caliper_ui::UiPanelCommit commit;
+                    const bool coordinated = ui_states_->publication_group.size() > 1 &&
+                        ui_states_->publication_group.count(panel_id);
+                    if (coordinated) {
+                        commit.ready = [this] { return ui_states_->publication_ready(); };
+                        commit.sources = &ui_states_->publication_sources;
+                    }
 
                     // Scene uniforms use private values until the complete frame is visible.
                     ui_states_->scene_host.set_key_spaces(&input.key_spaces);
@@ -3752,7 +3801,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     ui_states_->scene_host.set_pre_render_writes_hook(nullptr);
 
                     give_program_cursor(ui_states_->active_program_host(), history_);
-                    caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
+                    caliper_ui::UiPanelDrawOutput out = host->draw(
+                        content.Min, content.Max, input, to_ui_look(look), coordinated ? &commit : nullptr);
                     ui_states_->scene_host.set_key_spaces(nullptr);
                     ui_states_->scene_host.set_pre_render_writes_ex_hook(nullptr);
                     ui_states_->scene_host.set_pre_render_writes_hook(nullptr);

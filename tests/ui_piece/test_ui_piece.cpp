@@ -7069,6 +7069,7 @@ return {
     caliper_ui::UiFrameInput input;
     input.width = 320;
     input.height = 200;
+    input.cursor.latest = 1;
     input.bound_sources = {
         {"live:eval.a", "a", caliper::SourceState::ready, 1, true},
         {"live:eval.b", "b", caliper::SourceState::ready, 1, true},
@@ -7097,10 +7098,18 @@ return {
     input.bound_sources[1].step.reset();
     const auto held = frame();
     CHECK(held.state_writes[0].value == nlohmann::json::array({1, 10}));
-    CHECK_FALSE(held.loading);
+    CHECK(held.loading);
+    CHECK(held.kept_last_good_frame);
     CHECK_FALSE(held.partial_frame);
     CHECK_FALSE(held.empty_state);
 
+    input.can_evaluate = false;
+    const auto absent = frame();
+    CHECK(absent.state_writes[0].value == nlohmann::json::array({2, -1}));
+    CHECK_FALSE(absent.loading);
+    CHECK_FALSE(absent.partial_frame);
+
+    input.can_evaluate = true;
     input.tensors["b"] = {{1}, "f32", {20}};
     input.bound_sources[1].state = caliper::SourceState::ready;
     input.bound_sources[1].step = 1;
@@ -7134,6 +7143,94 @@ caliper_ui::UiTensorData mnist_classification_reply(
 }  // namespace
 
 TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained history") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/2/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct DrawBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        std::vector<std::uint32_t> ink;
+        bool loading = false;
+
+        void progress_bar(float, std::optional<std::string_view>) override { loading = true; }
+
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            labels.emplace_back(text);
+        }
+
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (w == 28 && h == 28) ink.assign(rgba, rgba + w * h);
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.step = 12;
+    auto frame = [&]() {
+        backend.loading = false;
+        backend.labels.clear();
+        backend.ink.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto displays = [&](std::string_view text) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(), [&](const std::string& label) {
+            return label.find(text) != std::string::npos;
+        });
+    };
+
+    input.states["stamp_digit"] = 3;
+    auto older = mnist_classification_reply(frame(), 12, 3, 0.75, 1);
+    const auto old_ink = backend.ink;
+
+    input.states["stamp_digit"] = 7;
+    auto current = mnist_classification_reply(frame(), 12, 7, 0.875, 2);
+    const auto edited_ink = backend.ink;
+    REQUIRE(edited_ink.size() == 784);
+    REQUIRE(edited_ink != old_ink);
+
+    input.dt = 0.5f; // Simulate a pause before the earlier reply reaches the pad.
+    input.tensors["eval_input"] = {{1, 1, 28, 28}, "f32", {older.values.begin() + 1, older.values.begin() + 785}};
+    input.tensors["eval_probs"] = {{1, 10}, "f32", {older.values.begin() + 785, older.values.end()}};
+    input.tensors["eval_result"] = older;
+    frame();
+    CHECK(backend.loading);
+    CHECK(backend.ink == edited_ink);
+    CHECK_FALSE(displays("75.0%"));
+
+    input.tensors["eval_result"] = std::move(current);
+    frame();
+    CHECK_FALSE(backend.loading);
+    CHECK(displays("87.5%"));
+
+    older.generation = 3;
+    input.tensors["eval_result"] = std::move(older);
+    frame();
+    CHECK(backend.ink == edited_ink);
+    CHECK_FALSE(displays("75.0%"));
+
+    // The same stamp can be submitted again after another optimizer step.
+    input.cursor.latest = 13;
+    input.states["stamp_digit"] = 7;
+    auto repeated = mnist_classification_reply(frame(), 13, 7, 0.625, 5);
+    auto previous_step = repeated;
+    previous_step.values[0] = 12;
+    previous_step.generation = 4;
+    input.tensors["eval_result"] = std::move(previous_step);
+    frame();
+    CHECK(backend.loading);
+
+    input.tensors["eval_result"] = std::move(repeated);
+    frame();
+    CHECK(displays("62.5%"));
+}
+
+TEST_CASE("ui_piece: MNIST Draw version 3 rejects a delayed reply for an earlier drawing") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/digit_draw_pad/3/ui.luau";
     caliper_ui::UiVm vm;
@@ -7231,7 +7328,8 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     input.tensors["eval_result"] = std::move(older);
     frame();
     CHECK(backend.ink == edited_ink);
-    CHECK_FALSE(displays_exact("75.0%"));
+    CHECK(displays("87.5%"));
+    CHECK_FALSE(displays_exact(" 75.0%"));
 
     // The same stamp can be submitted again after another optimizer step.
     input.cursor.latest = 13;

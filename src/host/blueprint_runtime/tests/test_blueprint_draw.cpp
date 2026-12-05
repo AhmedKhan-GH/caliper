@@ -4,6 +4,7 @@
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
 #include "pages/load_progress.h"
+#include "pages/project_loading.h"
 #include "pages/view_loading.h"
 #include "../../env_gen.h"
 #include "ui_piece/ui_imgui.h"
@@ -101,6 +102,28 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     cold.report({LoadStageId::sources, "Receiving sources", LoadUnits{0, 4}}, start);
     const auto compiled = cold.report({LoadStageId::ui_compile, "Compiling interface", LoadUnits{1, 2}}, start);
     CHECK(compiled.fill == 0.5);
+}
+
+TEST_CASE("project loading accumulates held wait time across reports") {
+    ProjectLoading load;
+    load.select({}, "");
+    const LoadProgress::Clock::time_point start{};
+    const caliper::LoadStage scan{caliper::LoadStageId::scan, "Scanning"};
+    const auto first = load.report(scan, nullptr, nullptr, {}, true, start);
+    CHECK(first.elapsed == 0);
+    const auto later = load.report(scan, nullptr, nullptr, {}, true, start + std::chrono::seconds(2));
+    CHECK(later.elapsed == 2);
+    load.hold(later, true);
+    REQUIRE(load.hint());
+    CHECK(load.hint()->elapsed == 2);
+    load.select({}, "");
+    const auto selected = load.report(scan, nullptr, nullptr, {}, true, start + std::chrono::seconds(3));
+    CHECK(selected.elapsed == 0);
+    const auto paused = run_action("paused");
+    REQUIRE(paused);
+    const auto cold = load.report({caliper::LoadStageId::sources, "Receiving sources"},
+                                  nullptr, nullptr, paused, false, start + std::chrono::seconds(4));
+    CHECK(cold.title == "View Loading");
 }
 
 TEST_CASE("view loading holds a complete frame only when every waiting panel has one") {

@@ -717,29 +717,42 @@ test.describe('standalone browser UI pieces', () => {
       }
       await capture(`${cycle * 2 + 2}-ready`);
     }
+    const panelIds = ['draw_pad', ...graphIds];
     let previous: Record<string, Buffer> | null = null;
     let baselineInk: Record<string, number> = {};
     let atomicSwaps = 0;
     const changes: string[][] = [];
     for (const frame of frames) {
-      for (const id of graphIds) {
+      const current: Record<string, Buffer> = {};
+      for (const id of panelIds) {
         const image = decodePng(frame.panels[id]);
+        const firstRow = id === 'draw_pad' ? Math.floor(image.height * .75) : 0;
+        current[id] = Buffer.from(image.data.buffer, image.data.byteOffset + firstRow * image.width * 4,
+          (image.height - firstRow) * image.width * 4);
         let ink = 0;
-        for (let i = 0; i < image.data.length; i += 4) {
-          const r = image.data[i], g = image.data[i + 1], b = image.data[i + 2];
+        for (let i = 0; i < current[id].length; i += 4) {
+          const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
           if (Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70) ++ink;
         }
         if (!baselineInk[id]) baselineInk[id] = ink;
         // One tenth of baseline chroma admits darker valid activations with unchanged graph geometry.
         expect(ink * 10, `${frame.name}: ${id}`).toBeGreaterThanOrEqual(baselineInk[id]);
+        if (id === 'draw_pad') {
+          const mask = Buffer.alloc(current[id].length / 4);
+          for (let i = 0; i < current[id].length; i += 4) {
+            const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
+            mask[i / 4] = Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70 ? 1 : 0;
+          }
+          current[id] = mask;
+        }
       }
       if (previous) {
-        const changed = graphIds.filter(id => !frame.panels[id].equals(previous[id]));
-        expect(changed.length === 0 || changed.length === graphIds.length, `${frame.name}: ${changed}`).toBe(true);
-        if (changed.length === graphIds.length) ++atomicSwaps;
+        const changed = panelIds.filter(id => !current[id].equals(previous[id]));
+        expect(changed.length === 0 || changed.length === panelIds.length, `${frame.name}: ${changed}`).toBe(true);
+        if (changed.length === panelIds.length) ++atomicSwaps;
         changes.push(changed);
       }
-      previous = frame.panels;
+      previous = current;
     }
     expect(atomicSwaps).toBeGreaterThan(0);
     fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ frames: frames.length, changes, atomicSwaps }, null, 2));
@@ -844,8 +857,8 @@ end }`;
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
-    const scrubbed = await waitGate('loading', 1, 30);
-    expect(scrubbed.keptLastGoodFrame).toBe(true);
+    const scrubbed = await waitGate('loading', 2, null);
+    expect(scrubbed.keptLastGoodFrame).toBe(false);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
     panel.data.bound_sources[0].step = 10;
@@ -855,7 +868,7 @@ end }`;
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.has_evaluation).toBe(true);
+    expect(retained.stateValues.has_evaluation).toBe(false);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
