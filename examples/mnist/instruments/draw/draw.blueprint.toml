@@ -5,48 +5,8 @@ title = "Draw"
 description = "Draw a digit and inspect how each layer of the MNIST network responds live."
 
 [[source]]
-id = "eval_input"
-catalog = "live:eval.single.input"
-history = 64
-
-[[source]]
 id = "eval_result"
-catalog = "live:eval.single.classification"
-history = 64
-
-[[source]]
-id = "eval_conv1"
-catalog = "live:eval.single.conv1.act"
-history = 64
-
-[[source]]
-id = "eval_conv2"
-catalog = "live:eval.single.conv2.act"
-history = 64
-
-[[source]]
-id = "eval_pool1"
-catalog = "live:eval.single.dropout1.act"
-history = 64
-
-[[source]]
-id = "eval_fc1_pre"
-catalog = "live:eval.single.fc1.act"
-history = 64
-
-[[source]]
-id = "eval_fc1"
-catalog = "live:eval.single.dropout2.act"
-history = 64
-
-[[source]]
-id = "eval_fc2"
-catalog = "live:eval.single.fc2.act"
-history = 64
-
-[[source]]
-id = "eval_probs"
-catalog = "live:eval.single.probs"
+catalog = "live:eval.single.result"
 history = 64
 
 [[source]]
@@ -97,52 +57,116 @@ default = -1
 min = -1.0
 max = 9.0
 
+[[state]]
+id = "draw_updating"
+type = "boolean"
+default = false
+
+[[state]]
+id = "draw_latest_request"
+type = "integer"
+default = 0
+min = 0.0
+max = 4294967295.0
+
+[[state]]
+id = "draw_result_request"
+type = "integer"
+default = -1
+min = -1.0
+max = 4294967295.0
+
+[[state]]
+id = "draw_result_step"
+type = "integer"
+default = -1
+min = -1.0
+
+[[state]]
+id = "conv_result_request"
+type = "integer"
+default = -1
+min = -1.0
+max = 4294967295.0
+
+[[state]]
+id = "conv_result_step"
+type = "integer"
+default = -1
+min = -1.0
+
+[[state]]
+id = "pool_result_request"
+type = "integer"
+default = -1
+min = -1.0
+max = 4294967295.0
+
+[[state]]
+id = "pool_result_step"
+type = "integer"
+default = -1
+min = -1.0
+
+[[state]]
+id = "dense_result_request"
+type = "integer"
+default = -1
+min = -1.0
+max = 4294967295.0
+
+[[state]]
+id = "dense_result_step"
+type = "integer"
+default = -1
+min = -1.0
+
 [[panel]]
 id = "draw_pad"
 primitive = "ui"
 title = "Digit Canvas"
-bind = { eval_input = "eval_input", eval_probs = "eval_probs", eval_result = "eval_result" }
+bind = { eval_result = "eval_result" }
 
 [[panel]]
 id = "conv_layers"
 primitive = "ui"
 title = "Convolutional Layers"
-bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_probs = "eval_probs" }
+bind = { eval_result = "eval_result" }
 
 [[panel]]
 id = "pool_inspector"
 primitive = "ui"
 title = "MaxPool & Channel Detail"
-bind = { conv1_filters = "conv1_filters", eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs" }
+bind = { conv1_filters = "conv1_filters", eval_result = "eval_result" }
 
 [[panel]]
 id = "dense_layers"
 primitive = "ui"
 title = "Dense Layers & Profile"
-bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_fc1", eval_fc1_pre = "eval_fc1_pre", eval_fc2 = "eval_fc2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs" }
+bind = { eval_result = "eval_result" }
 
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:9cdf6462e8161508f75de2cdcf9a53a4d9f44df426e8567fa902818975709fae", name = "digit_draw_pad", version = 4 }
+piece = { from = "workspace", hash = "sha256:ef339fa382c8883e3965cd6e228b9736b2f17f5c7b94bb0330dc8e05155c8728", name = "digit_draw_pad", version = 5 }
 panel = "draw_pad"
 
 [[program]]
 id = "conv_layers_ui"
 title = "Convolutional Layers"
-piece = { from = "workspace", hash = "sha256:8f48909a2fc90d59f40d96d937de2385252c5d7b752ca9780355422cf82cf450", name = "conv_layer_maps", version = 1 }
+piece = { from = "workspace", hash = "sha256:da18632ea36ac277d8e36b0977b3dc4918ebda7ba1d77f645d11a9c490743864", name = "conv_layer_maps", version = 2 }
 panel = "conv_layers"
 
 [[program]]
 id = "pool_inspector_ui"
 title = "MaxPool & Channel Detail"
-piece = { from = "workspace", hash = "sha256:36d8dcbc005ccd08ff586dfe4c1d44a554f7be59ea570ce87eb80d13a4ecc1e0", name = "pool_and_channel_detail", version = 1 }
+piece = { from = "workspace", hash = "sha256:02fc2dc19331cc5045cc01fe85b4d6b3e3a286dbaf906de57009868ec5ecf5ca", name = "pool_and_channel_detail", version = 2 }
 panel = "pool_inspector"
 
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:f4f0ea7420bc8ef65175b84ac8484853527397b21dacddb9c0216da2c04790bf", name = "dense_layer_response", version = 1 }
+piece = { from = "workspace", hash = "sha256:574e55ff81920a1a6f5a7a0e0de1284028e3eef4705a4778d6b34b8094e0d237", name = "dense_layer_response", version = 2 }
 panel = "dense_layers"
 
 [layout]

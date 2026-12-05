@@ -38,7 +38,7 @@ import { UiPieceViews } from './ui_pieces.js';
 import { COL, ColorKey } from './look.js';
 import { drawCloseButton, drawPanel, drawProgressOverlay, drawState, drawTabs, type PanelProgress, type PanelView } from './draw.js';
 import { preparePanel, type BoundTextLive, type PreparedPanel } from './prepare.js';
-import type { CursorInfo, LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, SceneData, UiPiecePayload } from './types.js';
+import type { CursorInfo, LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, BlueprintPanel, SceneData, UiPiecePayload } from './types.js';
 
 export interface CommandEnvelope { ok: boolean; result?: any; error?: { code: string; message: string; where: string } }
 export interface CloseResult { ok: boolean; error?: { code: string; message: string; where: string } }
@@ -95,6 +95,26 @@ export const NOT_OPEN_BANNER = 'The app does not have this instrument open. It s
 export const NOT_OPEN_STATE = { label: 'Instrument not open in the app', detail: 'shows data when it is open in the app' };
 
 interface PanelEntry { version: string; prepared: PreparedPanel | null; busy: boolean; view: PanelView; control: ControlData | null }
+type UiPieceBatch = Map<string, { panel: BlueprintPanel; payload: UiPiecePayload }>;
+
+function withSharedResult(payload: UiPiecePayload, shared: UiPiecePayload): UiPiecePayload {
+  const tensor = shared.tensors?.eval_result;
+  const raw = shared.raw_sources?.eval_result;
+  const bound = shared.bound_sources?.find(source => source.slot === 'eval_result');
+  const tensors = { ...(payload.tensors ?? {}) };
+  const rawSources = { ...(payload.raw_sources ?? {}) };
+  if (tensor) tensors.eval_result = tensor;
+  else delete tensors.eval_result;
+  if (raw) rawSources.eval_result = raw;
+  else delete rawSources.eval_result;
+  return {
+    ...payload,
+    tensors,
+    raw_sources: rawSources,
+    bound_sources: payload.bound_sources?.map(source => source.slot === 'eval_result' && bound ? bound : source),
+    states: { ...(payload.states ?? {}), draw_updating: shared.states?.draw_updating },
+  };
+}
 
 /** What a test reads of the page. */
 export interface BlueprintPageState {
@@ -390,7 +410,15 @@ export class BlueprintPage {
     this.setStatus('connected');
     this.uiPieces.setRunState(this.runProgress?.state ?? '');
     this.draw();   // the layout of this blueprint, whose leaves the round fetches
-    await Promise.all(this.layout.panels.map((lp) => this.fetchPanel(lp.id, false)));
+    const uiBatch: UiPieceBatch = new Map();
+    const resultPanel = this.layout.panels.find(lp => {
+      const panel = findPanel(this.blueprint!, lp.id);
+      return panel?.primitive === 'ui' && panel.bind && 'eval_result' in panel.bind;
+    });
+    if (resultPanel) await this.fetchPanel(resultPanel.id, false, uiBatch, resultPanel.id);
+    await Promise.all(this.layout.panels.map(lp =>
+      lp.id === resultPanel?.id ? Promise.resolve() : this.fetchPanel(lp.id, false, uiBatch, resultPanel?.id)));
+    for (const { panel, payload } of uiBatch.values()) this.uiPieces.update(panel, payload);
     this.uiPieces.syncStates();
     this.redraw();
   }
@@ -452,13 +480,23 @@ export class BlueprintPage {
   }
 
   /** The data of one leaf, a panel or a control; `redraw` false when the caller draws after a round. */
-  private async fetchPanel(id: string, redraw = true): Promise<void> {
+  private async fetchPanel(id: string, redraw = true, uiBatch?: UiPieceBatch, resultPanelId?: string): Promise<void> {
     const blueprint = this.blueprint;
     if (!blueprint) return;
     const panel = findPanel(blueprint, id);
     const control = panel ? undefined : findControl(blueprint, id);
     if (!panel && !control) return;
     const e = this.entry(id);
+    const shared = resultPanelId && resultPanelId !== id ? this.entry(resultPanelId).prepared?.uiPiece : undefined;
+    if (shared && panel?.primitive === 'ui' && e.prepared?.uiPiece &&
+        Object.keys(panel.bind ?? {}).every(slot => slot === 'eval_result')) {
+      const payload = withSharedResult(e.prepared.uiPiece, shared);
+      e.prepared.uiPiece = payload;
+      if (uiBatch) uiBatch.set(id, { panel, payload });
+      else this.uiPieces.update(panel, payload);
+      if (redraw) this.redraw();
+      return;
+    }
     if (e.busy) return;
     const requestedStep = () => this.localCursor ? (this.localCursor.live ? null : this.localCursor.step) : undefined;
     const cursorStep = requestedStep();
@@ -513,8 +551,10 @@ export class BlueprintPage {
               ...(rawUi?.cursor_info ? { cursor_info: rawUi.cursor_info } : {}),
               ...(Array.isArray(rawUi?.programs) ? { programs: rawUi.programs } : {}),
             };
-            e.prepared.uiPiece = uiPayload;
-            this.uiPieces.update(panel!, uiPayload);
+            const payload = shared ? withSharedResult(uiPayload, shared) : uiPayload;
+            e.prepared.uiPiece = payload;
+            if (uiBatch) uiBatch.set(id, { panel: panel!, payload });
+            else this.uiPieces.update(panel!, payload);
           }
         }
       }

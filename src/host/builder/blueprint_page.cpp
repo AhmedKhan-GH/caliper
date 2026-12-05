@@ -1475,6 +1475,12 @@ std::string BlueprintPage::source_frame_json() const {
             value["empty"] = frame->empty_state;
             value["partial"] = frame->partial_frame;
             value["held"] = frame->kept_last_good_frame;
+            for (const auto& write : frame->state_writes) {
+                const bool result_state = write.id == "draw_updating" || write.id == "draw_latest_request" ||
+                    (write.id.size() >= 15 && write.id.compare(write.id.size() - 15, 15, "_result_request") == 0) ||
+                    (write.id.size() >= 12 && write.id.compare(write.id.size() - 12, 12, "_result_step") == 0);
+                if (result_state) value[write.id] = write.value;
+            }
             for (const auto& widget : frame->widgets) {
                 if (widget.kind != "scene") continue;
                 if (const auto* scene = impl_->runtime->ui_viewport_scene(panel.id, widget.label))

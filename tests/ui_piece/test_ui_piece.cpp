@@ -7131,6 +7131,51 @@ caliper_ui::UiTensorData mnist_classification_reply(
     return {{1, 795}, "f32", std::move(values), false, generation};
 }
 
+caliper_ui::UiTensorData mnist_result_reply(
+    const caliper_ui::UiFrameResult& request, std::int64_t step, int request_tag, int predicted, double confidence,
+    std::uint64_t generation, bool all_activations = false) {
+    REQUIRE(request.commands.size() == 1);
+    const auto& command = request.commands.front();
+    REQUIRE(command.name == "run.eval");
+    REQUIRE(command.args["request_tag"] == request_tag);
+    const auto& bytes = *command.buffers.at("values");
+    REQUIRE(bytes.size() == 784 * sizeof(float));
+    std::vector<double> record{1, static_cast<double>(request_tag), static_cast<double>(step)};
+    auto segment = [&](const std::string& name, const std::vector<std::int64_t>& shape,
+                       const std::vector<double>& values) {
+        record.push_back(name.size());
+        for (const unsigned char byte : name) record.push_back(byte);
+        record.push_back(shape.size());
+        for (const std::int64_t dim : shape) record.push_back(static_cast<double>(dim));
+        record.push_back(values.size());
+        record.insert(record.end(), values.begin(), values.end());
+    };
+    std::vector<double> input(784);
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        float value;
+        std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof(float));
+        input[i] = value;
+    }
+    std::vector<double> probabilities(10, 0.0);
+    probabilities[predicted] = confidence;
+    probabilities[(predicted + 1) % 10] = 1.0 - confidence;
+    segment("input", {1, 1, 28, 28}, input);
+    segment("probabilities", {1, 10}, probabilities);
+    if (all_activations) {
+        for (const auto& [name, shape] : std::vector<std::pair<std::string, std::vector<std::int64_t>>>{
+                 {"conv1", {1, 32, 26, 26}}, {"conv2", {1, 64, 24, 24}}, {"dropout1", {1, 64, 12, 12}},
+                 {"fc1", {1, 128}}, {"dropout2", {1, 128}}, {"fc2", {1, 10}}}) {
+            std::int64_t count = 1;
+            for (const std::int64_t dim : shape) count *= dim;
+            std::vector<double> values(static_cast<std::size_t>(count), 0.0);
+            if (!values.empty()) values[0] = confidence;
+            if (values.size() > 1) values[1] = predicted;
+            segment(name, shape, values);
+        }
+    }
+    return {{static_cast<std::int64_t>(record.size())}, "f64", std::move(record), false, generation};
+}
+
 }  // namespace
 
 TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained history") {
@@ -7449,6 +7494,135 @@ TEST_CASE("ui_piece: MNIST Draw version 4 rejects a delayed reply for an earlier
     REQUIRE(retry.commands.size() == 1);
     CHECK(retry.commands[0].name == "run.eval");
     CHECK(*retry.commands[0].buffers.at("values") == *lost.commands[0].buffers.at("values"));
+}
+
+TEST_CASE("ui_piece: MNIST Draw version 5 shares one request across scoring and training steps") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/5/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)),
+                    vm.diagnostic().line << ":" << vm.diagnostic().column << ": " << vm.diagnostic().message);
+
+    struct DrawBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        std::vector<std::uint32_t> ink;
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            labels.emplace_back(text);
+        }
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (w == 28 && h == 28) ink.assign(rgba, rgba + w * h);
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.step = 12;
+    auto frame = [&]() {
+        backend.labels.clear();
+        backend.ink.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto displays = [&](std::string_view text) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(), [&](const std::string& label) {
+            return label.find(text) != std::string::npos;
+        });
+    };
+    auto displays_exact = [&](std::string_view text) {
+        return std::find(backend.labels.begin(), backend.labels.end(), text) != backend.labels.end();
+    };
+
+    input.states["stamp_digit"] = 3;
+    auto older = mnist_result_reply(frame(), 12, 1, 3, 0.75, 1);
+    input.tensors["eval_result"] = older;
+    frame();
+    REQUIRE(displays("75.0%"));
+    const auto old_ink = backend.ink;
+
+    input.states["stamp_digit"] = 7;
+    auto current = mnist_result_reply(frame(), 12, 2, 7, 0.875, 2);
+    const auto edited_ink = backend.ink;
+    REQUIRE(edited_ink.size() == 784);
+    REQUIRE(edited_ink != old_ink);
+    input.tensors["eval_result"] = older;
+    frame();
+    CHECK(backend.ink == edited_ink);
+    CHECK(displays_exact("Scoring"));
+    CHECK_FALSE(displays("75.0%"));
+    CHECK(input.states["draw_latest_request"] == 2);
+    CHECK(input.states["draw_result_request"] == 1);
+    CHECK(input.states["draw_updating"] == true);
+
+    input.tensors["eval_result"] = current;
+    frame();
+    CHECK(displays("87.5%"));
+    CHECK(input.states["draw_result_request"] == 2);
+    CHECK(input.states["draw_result_step"] == 12);
+    CHECK(input.states["draw_updating"] == false);
+
+    input.cursor.latest = 13;
+    auto repeated = mnist_result_reply(frame(), 13, 2, 7, 0.625, 3);
+    input.tensors["eval_result"] = current;
+    frame();
+    CHECK(displays_exact("Scoring"));
+    CHECK_FALSE(displays("87.5%"));
+    CHECK(input.states["draw_latest_request"] == 2);
+    input.tensors["eval_result"] = repeated;
+    frame();
+    CHECK(displays("62.5%"));
+    CHECK(input.states["draw_result_request"] == 2);
+    CHECK(input.states["draw_result_step"] == 13);
+
+    input.tensors["eval_result"] = older;
+    frame();
+    CHECK(displays("62.5%"));
+    CHECK_FALSE(displays_exact("Scoring"));
+    CHECK_FALSE(displays("75.0%"));
+
+    input.dt = 1.0f;
+    input.states["stamp_digit"] = 8;
+    const auto lost = frame();
+    REQUIRE(lost.commands.size() == 1);
+    const auto retry = frame();
+    REQUIRE(retry.commands.size() == 1);
+    CHECK(retry.commands[0].name == "run.eval");
+    CHECK(retry.commands[0].args["request_tag"] == 3);
+    CHECK(*retry.commands[0].buffers.at("values") == *lost.commands[0].buffers.at("values"));
+}
+
+TEST_CASE("ui_piece: Draw graph version 2 pieces record the shared request and step") {
+    auto result = mnist_result_reply(
+        [] {
+            caliper_ui::UiFrameResult request;
+            caliper_ui::UiCommandCall command;
+            command.name = "run.eval";
+            command.args["request_tag"] = 2;
+            command.buffers["values"] = std::make_shared<std::vector<std::uint8_t>>(784 * sizeof(float), 0);
+            request.commands.push_back(std::move(command));
+            return request;
+        }(), 13, 2, 7, 0.625, 3, true);
+    for (const auto& [piece, prefix] : std::vector<std::pair<std::string, std::string>>{
+             {"conv_layer_maps", "conv"}, {"pool_and_channel_detail", "pool"}, {"dense_layer_response", "dense"}}) {
+        const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+            / "examples/mnist/pieces" / piece / "2/ui.luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 640;
+        input.height = 480;
+        input.tensors["eval_result"] = result;
+        input.states["draw_updating"] = true;
+        const auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        CHECK(input.states[prefix + "_result_request"] == 2);
+        CHECK(input.states[prefix + "_result_step"] == 13);
+    }
 }
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {

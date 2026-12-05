@@ -1060,6 +1060,7 @@ const Row kRows[] = {
               "op": {"type": "string", "description": "Gesture operation executed on this step."},
               "png_base64": {"type": "string", "description": "Full-frame rendered PNG image after this step, encoded in base64."},
               "changed_panels": {"type": "array", "items": {"type": "string"}, "description": "Panel ids whose rendered pixels changed on this step relative to the previous frame."},
+              "frame_states": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "description": "Result-state writes emitted by each panel after every rendered frame in this step."},
               "mutated_links": {"type": "boolean", "description": "True when a panel, control, or shortcut wrote linked state, pick, or cursor values on this step."},
               "linked_changed": {"type": "boolean", "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred."},
               "anim_settled": {"type": "boolean", "description": "True when every UI panel reports that all active host animations have reached their targets after this step."}}}},

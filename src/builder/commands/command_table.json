@@ -4355,6 +4355,14 @@
                   },
                   "type": "array"
                 },
+                "frame_states": {
+                  "description": "Result-state writes emitted by each panel after every rendered frame in this step.",
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "linked_changed": {
                   "description": "True when linked panels or areas updated their pixels in the same frame as a link write, or when no link write or link assertion occurred.",
                   "type": "boolean"

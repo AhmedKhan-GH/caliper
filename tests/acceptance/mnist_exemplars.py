@@ -31,6 +31,7 @@ def prepare_workspace(ws: Path) -> None:
 
 def morph_replay(work: Path, timeout: int, captures: Path) -> None:
     os.environ["CALIPER_TEST_BLUEPRINT_UI_SHOTS"] = str(captures)
+    os.environ["CALIPER_FRAME_LOG"] = str(captures / "native-frame.log")
     for mode in ("native", "build", "live-native", "live-build", "browser"):
         (captures / mode).mkdir(parents=True, exist_ok=True)
     # Logical panel coordinates from the recorded 1280 x 800 acceptance layout.
@@ -126,6 +127,57 @@ def review_draw_frames(files: list[Path]) -> dict:
     return {"frames": len(files), "changes": changes, "atomic_swaps": sum(len(c) == len(boxes) for c in changes)}
 
 
+def review_draw_state_frames(frames: list[dict]) -> dict:
+    panels = {"draw_pad": "draw", "conv_layers": "conv", "pool_inspector": "pool", "dense_layers": "dense"}
+    cold = 0
+    result_frames = 0
+    swaps = 0
+    previous = None
+    for sources in frames:
+        present = {name: f"{prefix}_result_request" in sources.get(name, {}) for name, prefix in panels.items()}
+        if not any(present.values()):
+            cold += 1
+            assert all(sources.get(name, {}).get("loading", True) for name in panels), sources
+            continue
+        assert all(present.values()), f"Draw first result did not reach all panels in one frame: {sources}"
+        result_frames += 1
+        requests = set()
+        steps = set()
+        for name, prefix in panels.items():
+            panel = sources[name]
+            assert not panel.get("partial", False), f"Partial Draw frame: {sources}"
+            assert not panel.get("empty", False), f"Empty Draw frame: {sources}"
+            requests.add(panel[f"{prefix}_result_request"])
+            steps.add(panel[f"{prefix}_result_step"])
+        assert len(requests) == 1 and len(steps) == 1, f"Draw result mismatch: {sources}"
+        pad = sources["draw_pad"]
+        if pad["draw_latest_request"] > 0:
+            assert pad["draw_latest_request"] >= pad["draw_result_request"], f"Stale Draw prediction: {sources}"
+            if pad["draw_latest_request"] > pad["draw_result_request"]:
+                assert pad["draw_updating"], f"Draw does not mark its newer request: {sources}"
+        signature = (next(iter(requests)), next(iter(steps)))
+        if previous is not None and signature != previous:
+            swaps += 1
+        previous = signature
+    assert cold > 0, "Draw had no loading-surface frame before its first bundle"
+    assert result_frames > 0, "Draw never published a complete result"
+    assert swaps > 0, "Draw never changed its shared result"
+    return {"frames": len(frames), "cold_frames": cold, "result_frames": result_frames, "atomic_swaps": swaps}
+
+
+def native_draw_state_frames(path: Path) -> list[dict]:
+    frames = []
+    for line in path.read_text().splitlines()[1:]:
+        sources = json.loads(line.rsplit("\t", 1)[-1])
+        if sources:
+            frames.append(sources)
+    return frames
+
+
+def build_draw_state_frames(replay: list[dict]) -> list[dict]:
+    return [sources for step in replay for sources in step["frame_states"]]
+
+
 def check_draw_recompute(s: Session, ws: Path) -> None:
     folder = s.capture_dir / "draw-recompute" / "native"
     folder.mkdir(parents=True, exist_ok=True)
@@ -137,7 +189,9 @@ def check_draw_recompute(s: Session, ws: Path) -> None:
     def result_generation():
         data = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
         result = data.get("tensors", {}).get("eval_result") or {}
-        return int(result.get("generation", 0)) if result.get("shape") == [1, 795] else None
+        values = result.get("values")
+        packed = values if isinstance(values, list) else decode_values(values) if values else []
+        return int(result.get("generation", 0)) if len(packed) >= 3 and packed[0] == 1 else None
 
     initial_generation = s.until("Draw initial classification", result_generation, 30)
     files = [Path(s.capture("draw-recompute/native/0000-ready"))]
@@ -160,6 +214,8 @@ def check_draw_recompute(s: Session, ws: Path) -> None:
     report = review_draw_frames(files)
     assert report["atomic_swaps"] > 0, "Draw graphs never presented the completed recompute"
     (folder / "report.json").write_text(json.dumps(report, indent=2))
+    state_report = review_draw_state_frames(native_draw_state_frames(s.capture_dir / "draw-recompute" / "native-frame.log"))
+    (folder / "state-report.json").write_text(json.dumps(state_report, indent=2))
 
 
 def check_draw_build(s: Session, ws: Path) -> None:
@@ -184,6 +240,8 @@ def check_draw_build(s: Session, ws: Path) -> None:
     report = review_draw_frames(files)
     assert report["atomic_swaps"] > 0, "Draw build mode never presented the completed recompute"
     (folder / "report.json").write_text(json.dumps(report, indent=2))
+    state_report = review_draw_state_frames(native_draw_state_frames(s.capture_dir / "draw-recompute" / "native-frame.log"))
+    (folder / "state-report.json").write_text(json.dumps(state_report, indent=2))
 
 
 def check_draw_live(s: Session, ws: Path, run: str) -> None:
@@ -225,6 +283,8 @@ def check_draw_live(s: Session, ws: Path, run: str) -> None:
             assert len(files) == 16, f"Draw {mode} captured {len(files)} frames instead of 16"
             assert report["atomic_swaps"] > 0, f"Draw {mode} never presented a shared live reply"
             (folder / "report.json").write_text(json.dumps(report, indent=2))
+            state_report = review_draw_state_frames(native_draw_state_frames(s.capture_dir / "draw-recompute" / "native-frame.log"))
+            (folder / "state-report.json").write_text(json.dumps(state_report, indent=2))
             if browser:
                 rc = browser.wait(timeout=60)
                 if rc != 0:

@@ -153,6 +153,7 @@ struct GestureReplayStepResult {
     std::string op;
     std::string png;  // encoded PNG bytes
     std::vector<std::string> changed_panels;
+    std::vector<nlohmann::json> frame_states;
     bool mutated_links = false;
     bool linked_changed = true;
     bool anim_settled = true;

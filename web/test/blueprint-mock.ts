@@ -131,7 +131,7 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
       return;
     }
     const name = m[1], args = JSON.parse(req.postData() ?? '{}') as Json, headers = req.headers();
-    const request = { name, args, headers };
+    const request: MockApp['requests'][number] = { name, args, headers };
     app.requests.push(request);
     const ok = (result: Json) => route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ id: `api-${app.requests.length}`, ok: true, result }) });
