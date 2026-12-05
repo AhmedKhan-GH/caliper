@@ -1188,11 +1188,12 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
 }
 
 // The Morph instrument left the shipped MNIST demo, but its pieces stay. A person who saved a copy
-// of Morph before the update must still open it. The fixture is that saved copy. Its blueprint file
-// is not named `*.blueprint.toml`, because the scan of every saved blueprint needs a pieces folder next to it.
+// of Morph before the update must still open it. The fixture is that saved copy. The fixture file is not named
+// `*.blueprint.toml`, because the scan of every saved blueprint needs a pieces folder next to it. The test copies
+// it into a workspace under the name a saved instrument has.
 TEST_CASE("pieces: a saved copy of the removed Morph instrument opens against the retained MNIST pieces") {
     const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
-    const fs::path saved = repo_root / "tests" / "fixtures" / "saved_morph" / "instruments" / "morph";
+    const fs::path saved = repo_root / "tests" / "fixtures" / "saved_morph" / "morph.saved.toml";
     CHECK_FALSE(fs::exists(repo_root / "examples" / "mnist" / "instruments" / "morph"));
 
     const fs::path ws = fs::path(fresh_dir("saved_morph")) / "workspace";
@@ -1200,12 +1201,12 @@ TEST_CASE("pieces: a saved copy of the removed Morph instrument opens against th
     fs::copy(repo_root / "examples" / "mnist" / "pieces", ws / "pieces",
              fs::copy_options::recursive | fs::copy_options::overwrite_existing);
     fs::create_directories(ws / "instruments" / "morph");
-    fs::copy(saved, ws / "instruments" / "morph", fs::copy_options::recursive);
+    fs::copy_file(saved, ws / "instruments" / "morph" / "morph.blueprint.toml");
 
     auto s = open_session(ws.string());
-    ok(*s, "blueprint.open", {{"path", "instruments/morph/morph.saved.toml"}});
+    ok(*s, "blueprint.open", {{"path", "instruments/morph/morph.blueprint.toml"}});
     REQUIRE(s->open_blueprint());
-    const std::string text = read_text((ws / "instruments" / "morph" / "morph.saved.toml").string());
+    const std::string text = read_text((ws / "instruments" / "morph" / "morph.blueprint.toml").string());
     const json validated = ok(*s, "blueprint.validate", {{"text", text}});
     CHECK(validated["valid"] == true);
     for (const std::string id : {"digit_selector_ui", "morph_stage_ui"}) {
