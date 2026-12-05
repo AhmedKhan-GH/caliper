@@ -398,6 +398,19 @@ def test_a_paced_run_times_no_floor_pass(loop, monkeypatch):
     assert P._PROGS["sim"].runs - runs == 30                 # one program pass every N steps
 
 
+def test_an_interpretability_run_under_a_pace_keeps_n_min(monkeypatch):
+    # An interpretability run times its passes but never updates N, so a pace does not make each of
+    # its steps a pass: it keeps N_MIN, as without a pace. A paced training run may pass at each step.
+    from caliper._programs_cadence import _Cadence
+    c = _Cadence()
+    c.pace = 0.5
+    c.passed(10)
+    monkeypatch.setitem(P._STATE, "interp", True)
+    assert not c.due(11) and c.due(10 + P.N_MIN)
+    monkeypatch.setitem(P._STATE, "interp", False)
+    assert c.due(11)
+
+
 def test_a_pass_that_took_nothing_does_not_count(loop):
     s = loop(cpu=0.3e-3, gpu=0.4e-3, snap_s=1.0e-3, rate=1000.0)
     s.train(200)

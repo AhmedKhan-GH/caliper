@@ -115,11 +115,12 @@ class _Cadence:
         self.cost.append(max(0.0, float(cost_s)))
 
     def n_min(self) -> int:
-        """The smallest N: 1 under a library pace, else ``N_MIN``, which keeps two steps without a
-        pass in each cycle for the measurement of ``b``."""
+        """The smallest N: 1 in a training run under a library pace, else ``N_MIN``, which keeps two
+        steps without a pass in each cycle for the measurement of ``b``. An interpretability run
+        times its passes but never updates N, so it keeps ``N_MIN`` under a pace too."""
         from . import _programs as _mod
 
-        return 1 if self.pace > 0 else _mod.N_MIN
+        return 1 if self.pace > 0 and not _mod._STATE["interp"] else _mod.N_MIN
 
     def paced_pass(self, step: int, cost_s: float) -> None:
         """Under a library pace, the pass at ``step`` took ``cost_s`` seconds: N follows the new
