@@ -40,4 +40,10 @@ void* metal_buffer(Backend& b, Buffer buffer);
 // memory-pressure warning or critical notification. Safe from any thread.
 void metal_shrink_caches();
 
+// Why an id<MTLCommandBuffer> (a bridged pointer) did not complete, for a log: "status <status>",
+// and its error's domain, code and description, with the state of each encoder when the buffer
+// records them (MTLCommandBufferErrorOptionEncoderExecutionStatus). It reads only that buffer,
+// thus a completion handler can call it on Metal's thread.
+std::string metal_command_buffer_failure(void* mtl_command_buffer);
+
 }  // namespace caliper_gfx

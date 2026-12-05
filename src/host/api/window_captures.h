@@ -63,9 +63,14 @@ public:
         served.swap(serving_);
         if (got != HostRenderer::WindowCapture::Ready || w <= 0 || h <= 0 ||
             px.size() != (size_t)w * (size_t)h * 4) {
+            std::string why;
+            if (got == HostRenderer::WindowCapture::Failed) why = r.window_capture_failure();
+            else if (got == HostRenderer::WindowCapture::None) why = "no read-back was in flight";
+            else why = "the read-back held " + std::to_string(px.size()) + " bytes for " + std::to_string(w) + "x" +
+                       std::to_string(h);
             for (uint64_t t : served)
                 fail(t, 500, std::string("could not read the window's frame back from the ") + r.name() +
-                                 " renderer");
+                                 " renderer" + (why.empty() ? std::string() : ": " + why));
             return;
         }
         for (size_t i = 0; i < served.size(); ++i)

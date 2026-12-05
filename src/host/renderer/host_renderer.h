@@ -200,6 +200,9 @@ public:
                                               int* /*h*/) {
         return WindowCapture::None;
     }
+    // Why the last poll that returned Failed failed (for Metal, the command
+    // buffer's status and error); empty when the renderer does not say.
+    virtual std::string window_capture_failure() const { return {}; }
 
     // Test-only: copy a texture's pixels back to host RGBA8 (w*h*4 bytes), or
     // empty on failure. Metal and Vulkan do the copy on their own queue (a
