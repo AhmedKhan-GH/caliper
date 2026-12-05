@@ -17,6 +17,8 @@ Frame capture works in the app window on Metal and in windowless mode, `caliper 
 | `GET /v0/approvals/{id}` | Outcome of a command that required approval |
 | `GET /v0/blueprint` | Caliper Web page for blueprint-based instruments |
 | `GET /v0/blueprint/{file}` | One of the three WebAssembly view files loaded by the browser page |
+| `POST /v0/session` | The browser page exchanges the launch code of its link for the browser session token |
+| `DELETE /v0/session` | The browser page ends its browser session when it closes |
 
 ## Startup
 
@@ -62,14 +64,14 @@ Two features in the app start Caliper API when the app started without `--api`. 
 **Open in browser startup.** ⌘O starts the HTTP interface if it is off. Then it opens the instrument link in the default browser:
 
 ```text
-http://127.0.0.1:<port>/v0/blueprint?token=<viewer token>&instrument=<id>
+http://127.0.0.1:<port>/v0/blueprint?token=<launch code>&instrument=<id>
 ```
 
-The link carries the viewer token, never your session token or the token from `api.json`, and the app refuses to open it otherwise. Before starting the HTTP interface, the app also refuses in a build without Caliper Web or for an invalid workspace instrument id. A valid id starts with a lowercase letter followed by at most 63 lowercase letters, digits, `_`, or `-`. If the browser fails to launch, an HTTP interface started only for this request stops again.
+The link carries a single-use launch code, never your session token, the token from `api.json` or the viewer token. The page exchanges the code once for the [browser session](#browser-session), which acts as you do in the app. Before starting the HTTP interface, the app refuses in a build without Caliper Web or for an invalid workspace instrument id. A valid id starts with a lowercase letter followed by at most 63 lowercase letters, digits, `_`, or `-`. If the browser fails to launch, the code ends at once, and an HTTP interface started only for this request stops again.
 
-Anyone who holds the link can read everything the [blueprint page](#get-v0blueprint) reads from origin `viewer`: the instrument list, saved blueprints of blueprint-based instruments in the open workspace, panel data, and the three view files. The link accesses no other endpoint, no mutating command, and no stream. It works only on this machine, but any local program or user with the link can read that data, and a browser may keep it in history.
+The code is dead after its exchange, after 60 seconds, and when a new link replaces it. A program on this machine that reads the link before the page uses it, for example from the process list while the browser starts, can exchange the code first. It then holds the browser session until you take the page back, open a new link or quit, and your page shows that the link was used. After the exchange or the 60 seconds, the link opens nothing, also from a browser history.
 
-The viewer token expires when the HTTP interface stops, and the server answers stale links with 401. An HTTP interface started for Open in browser stays active until the app quits, because an open browser page continues to poll data.
+An HTTP interface started for Open in browser stays active until the app quits, because an open browser page continues to read data.
 
 A hidden app opens no browser. A test supplies `CALIPER_TEST_OPEN_URL`, a file where the app appends the link instead ([Host Variables](../reference/folders-and-environment.md#host-variables)). Without it, a hidden app refuses and starts no HTTP interface.
 
@@ -84,15 +86,39 @@ Every request passes the same checks as the stream ([Upgrade Request](../referen
 - The server listens on `127.0.0.1` only.
 - The `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` with the server port. The HTTP interface refuses anything else with 403 to block DNS rebinding.
 - An `Origin` header, when present, must match an origin the protocol accepts: `null`, an `http` or `https` origin on `127.0.0.1`, `localhost`, or `[::1]`, or `vscode-webview://`. The HTTP interface refuses any other origin with 403.
-- Every request must carry a valid token: your session token, the token from `api.json`, an agent token, or (for the blueprint page) the viewer token.
+- Every request must carry a valid token: your session token, the token from `api.json`, an agent token, or (for the blueprint page) the viewer token or a token of the [browser session](#browser-session).
 
 A request sends its token in an `Authorization: Bearer <token>` header. A `GET` request may pass it as the query parameter `token` instead, which WebSocket clients and browser links use. A `POST` request accepts only the header, thus state-changing requests never place a token in the URL. The server compares the token in constant time against every active token. It refuses a missing, wrong, or revoked token with 401 and `WWW-Authenticate: Bearer`. On the stream it answers 403 as the wire protocol specifies, and the viewer token never opens the stream.
 
-The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app, and no endpoint approves or denies requests.
+The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app. Only you decide an approval: in the app, or in the page of your [browser session](#browser-session) with `approval.decide`. Every other token is refused `approval.decide`.
 
 Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal, and the server never logs a token. Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
 
 **Viewer token.** A request with the viewer token may only call `GET /v0/blueprint`, `GET` the three view files, and `POST /v0/commands/{name}` for the three read commands of the page: `blueprint.get`, `instrument.list`, and `panel.data`. The HTTP interface refuses every other route with 403, stream routes included. Its commands run from origin `viewer`, and the server refuses any `X-Caliper-Origin` other than `viewer` with 400. The command layer runs only read-only commands from that origin and refuses others with `command.not_allowed`.
+
+### Browser Session
+
+The browser session has three tokens, and the app holds one browser session at most:
+
+- The launch code of the Open in browser link opens `GET /v0/blueprint`, which does not use it up, and `POST /v0/session`, which uses it up.
+- The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, Runs panel, project tabs and review cards, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
+- The asset token opens only the three view files, in the query of their addresses.
+
+Every other route and command is refused with 403, and the stream refuses all three tokens. When a request with one of them carries an `Origin` header, it must be the server itself (`http://127.0.0.1:<port>` or `http://localhost:<port>`), not another loopback page. The session ends, and its tokens answer 401 on every route at once, when you take the page back to the app, when you open a new link, when you quit, and when the page closes and sends `DELETE /v0/session`. A command that waited for the frame thread when the session ended is refused with 401. A page that vanishes without closing keeps the session until one of the other events, but its token was in that page's memory only.
+
+The browser session token runs these commands, which match what the app's own UI writes or reads:
+
+| Family | Commands |
+|---|---|
+| Transport and cursor | `cursor.get`, `cursor.set`, `cursor.step` |
+| Run controls | `run.state`, `run.pause`, `run.set_param`, `run.action` |
+| State, controls and picks | `state.get`, `state.set`, `control.set`, `selection.get`, `selection.set` |
+| Page data and piece evaluations | `blueprint.get`, `panel.data`, `run.eval` |
+| Runs panel | `run.list`, `run.start`, `run.fork`, `run.stop` |
+| Project tabs | `instrument.list`, `instrument.open` |
+| Review cards | `approval.decide` |
+
+A start and a fork of a run still wait for a card, from the browser as from the app's Runs panel. No blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
 
 ### Command Origin
 
@@ -104,6 +130,7 @@ The origin of a command decides what the app reviews. The server derives origin 
 | Token in `api.json` | `api.json` | `mcp` | Blueprint edits wait for review, and destructive commands wait for approval | Watches only |
 | Agent session token | `api-agent-<pid>-<n>.json` | `agent` | Same as `mcp` | Watches only |
 | Viewer token | Blueprint page link | `viewer` | Reads only | Refused |
+| Browser session token | Memory of the browser page | `ui` | None, as for the app's own UI. A run start or fork waits for a card | Refused |
 
 The HTTP interface ignores `X-Caliper-Origin` for every token except the viewer token, thus no client can spoof an origin.
 
@@ -188,7 +215,7 @@ Only a connection opened with your session token may send controls. As with `cal
 
 Returns the command layer descriptor table. Each entry gives a summary, examples, and JSON Schemas for arguments and result. It also flags whether the command mutates, is destructive, runs on the frame thread, or allows agents (`agents`). Its `effect` controls mode treatment: `read` for reads and proposals, `edit` for open blueprint edits, and `change` for other state changes.
 
-`caliper-mcp` and `caliper-agent` build their tool lists from this table. For the token in `api.json` or an agent token, the table omits commands with `agents` false (`history.undo` and `history.redo`). The command layer refuses those tokens with `command.not_allowed`, and an agent reverts changes through reviewed edits instead.
+`caliper-mcp` and `caliper-agent` build their tool lists from this table. For the token in `api.json` or an agent token, the table omits commands with `agents` false (`history.undo`, `history.redo` and `approval.decide`). The command layer refuses those tokens with `command.not_allowed`, and an agent reverts changes through reviewed edits instead.
 
 ```json
 {"commands":[{"agents":true,"args":{"additionalProperties":false,"properties":{},"required":[],"type":"object"},"destructive":false,"effect":"read","examples":[{}],"frame_thread":false,"mutates":false,"name":"instrument.list","result":{"...":"..."},"summary":"..."}],"version":0}
@@ -247,6 +274,8 @@ A held request blocks no other traffic, and the HTTP interface serves other requ
 
 The app displays each pending approval as a card above the jobs tray on every page. The card shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, or `API`), the command, its target, and the remaining wait time. For a blueprint edit, it shows changed keys with validator warnings and the full diff on demand. For a destructive command, it shows what the command would lose. Choose Approve or Deny, or for rule-eligible commands from the chat agent or `api.json`, choose Allow once, Allow always for this session, or Always allow `<command>`. On the blueprint page, affected panels show REVIEW, and stale cards replace automatically if the blueprint changes. Hidden app tests decide through `CALIPER_TEST_APPROVALS` ([Host Variables](../reference/folders-and-environment.md#host-variables)).
 
+**`approval.decide`.** The command approves or denies one pending card by its id, as the card's Approve and Deny buttons do: `{"approval": "ap-3", "decision": "approve"}` or `"deny"`. It answers at once, the decided command runs or is refused at the next frame, and `GET /v0/approvals/{id}` reads its outcome. An id that no card waits under answers `command.unknown_approval`. Only the app's own UI and the browser session token, both origin `ui`, run it. The command layer refuses it to every other origin with `command.not_allowed`, and the HTTP interface refuses it to the viewer token with 403.
+
 ### `GET /v0/approvals/{id}`
 
 Returns the state of a pending or decided approval `{id}`. `state` takes one of three values:
@@ -265,15 +294,25 @@ A pending approval also reports the command `name`, `origin`, and `review`. For 
 
 An id must have 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, and `-`. The HTTP interface refuses anything else with 400. Approval ids are not secret, and only the user decides.
 
+### `POST /v0/session` and `DELETE /v0/session`
+
+`POST /v0/session` exchanges the launch code of an Open in browser link for the [browser session](#browser-session). The code comes in the `Authorization: Bearer` header, and the request has no body. The first exchange answers:
+
+```json
+{"asset_token":"<asset token>","origin":"ui","token":"<browser session token>"}
+```
+
+A code that is used, older than 60 seconds or replaced by a newer link answers 401. Any other token answers 403. The page keeps the session token in its memory, removes the code from its address, and sends `DELETE /v0/session` with the session token when it closes. That request ends the session and answers `{"ended":true}`.
+
 ### `GET /v0/blueprint`
 
-Serves the Caliper JS page for blueprint-based instruments. This single HTML page renders a saved instrument of the open workspace with the layout and appearance of the app blueprint page. It reads the token and instrument workspace id from `/v0/blueprint?token=<token>&instrument=<id>`. Without `instrument`, it lists saved instruments as links under `Instruments`. The response sets a `Content-Security-Policy` locked to its own origin with WebAssembly execution (`'self' 'unsafe-inline' 'wasm-unsafe-eval'`) and `Referrer-Policy: no-referrer`, thus the token never leaks.
+Serves the Caliper JS page for blueprint-based instruments. This single HTML page renders a saved instrument of the open workspace with the layout and appearance of the app blueprint page. It reads the token and instrument workspace id from `/v0/blueprint?token=<token>&instrument=<id>`. When the token is a launch code, the page exchanges it at `POST /v0/session` before it reads, and it reads with the browser session token. Without `instrument`, it lists saved instruments as links under `Instruments`. The response sets a `Content-Security-Policy` locked to its own origin with WebAssembly execution (`'self' 'unsafe-inline' 'wasm-unsafe-eval'`) and `Referrer-Policy: no-referrer`, thus the token never leaks.
 
 The page matches the layout rules of [Blueprint Format](../builder/blueprint-format.md). A layout leaf that names a control takes one 30 px row in a vertical split while other children share the rest. Split `shares` and leaf `min` values match the app. The page labels each series line and legend from `panel.data` and colors lines with the app color key and palette order. The web build generates that palette from C++ constants into `web/src/render/palette.gen.ts`, thus no second list exists.
 
 Each control displays its current state as a disabled widget. Origin `viewer` cannot run `control.set`, `state.set`, `cursor.*`, `intervene.*`, or `run.*`, because those commands modify app state or act on a run. Hover text explains why: `The browser viewer only reads: use the app to change this control.` or `No script is attached.` Readouts show their text, and no control hides.
 
-The page renders scene panel programs with the WebAssembly views of Caliper JS, one module instance per scene panel. The page feeds the module without a stream, thus the viewer token still opens no stream. Each instance validates the pin hash over the files, manifest, imports, and WebGPU compile (`program.browser_refused`). The app serves the three module files beside the page with the session token or viewer token in the query:
+The page renders scene panel programs with the WebAssembly views of Caliper JS, one module instance per scene panel. The page feeds the module without a stream, thus the viewer token still opens no stream. Each instance validates the pin hash over the files, manifest, imports, and WebGPU compile (`program.browser_refused`). The app serves the three module files beside the page with your session token, the viewer token or the asset token of the browser session in the query:
 
 - `GET /v0/blueprint/caliper-views-loader.js`
 - `GET /v0/blueprint/caliper-views.js`
