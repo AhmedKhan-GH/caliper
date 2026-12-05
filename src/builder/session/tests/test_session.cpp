@@ -1395,7 +1395,7 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
     }
 }
 
-TEST_CASE("a restart after a demo update retired the unedited open blueprint opens none and notes it") {
+TEST_CASE("a restart after a demo update retired the unedited open blueprint opens none, notes it, and undo reaches earlier steps") {
     Fixture f("restore-retired");
     ok(*f.s, "blueprint.new", {{"title", "Other"}});
     ok(*f.s, "instrument.save", {{"id", "other"}});
@@ -1414,6 +1414,8 @@ TEST_CASE("a restart after a demo update retired the unedited open blueprint ope
     CHECK_FALSE(f.s->open_blueprint());
     REQUIRE(notes.size() == 1);
     CHECK(notes[0].find(".caliper-retired/instruments/retired") != std::string::npos);
+    ok(*f.s, "history.undo");
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/other_copy"));
     CHECK_FALSE(fs::exists(folder));
 }
 

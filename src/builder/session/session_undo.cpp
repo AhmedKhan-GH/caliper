@@ -79,6 +79,23 @@ std::shared_ptr<Document> read_document(const json& value) {
     return std::make_shared<Document>(std::move(d));
 }
 
+bool undo_names_document(const UndoRecord& record, std::uint64_t id) {
+    auto same = [&](const json& value) { return value.is_number_integer() && value.get<std::uint64_t>() == id; };
+    auto document = [&](const json& value) { return value.is_object() && value.contains("id") && same(value.at("id")); };
+    for (const json* fields : {&record.fields, &record.merged_redo}) {
+        if (!fields->is_object()) continue;
+        if (record.kind == UndoRecord::kBlueprintChange && fields->contains("document_id") &&
+            same(fields->at("document_id")))
+            return true;
+        if (record.kind == kDocumentReplace &&
+            ((fields->contains("current_id") && same(fields->at("current_id"))) ||
+             (fields->contains("previous") && document(fields->at("previous"))) ||
+             (fields->contains("redo") && document(fields->at("redo")))))
+            return true;
+    }
+    return false;
+}
+
 namespace {
 
 bool valid_document_replace(const json& fields) {

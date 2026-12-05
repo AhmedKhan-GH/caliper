@@ -263,7 +263,7 @@ bool Session::Impl::restore_state() {
         require(!restored || restored->id < doc_counter, "Invalid next document ID.");
         if (restored) check_saved_file(*restored);
         // A blueprint with no edits of its own whose instrument a demo update retired has nothing left to show.
-        // The session opens without it and its previews.
+        // The session opens without it, its previews and the history records that name it.
         std::optional<std::uint64_t> dropped;
         std::string retired_note;
         if (restored) {
@@ -300,6 +300,21 @@ bool Session::Impl::restore_state() {
         };
         auto undo = stack(u);
         auto redo = stack(r);
+        if (dropped) {
+            auto prune = [&](std::vector<HistoryStep>& steps) {
+                std::vector<HistoryStep> kept;
+                for (auto& step : steps) {
+                    auto& records = step.records.edit();
+                    records.erase(std::remove_if(records.begin(), records.end(), [&](const HistoryRecord& record) {
+                        return undo_names_document(record.undo, *dropped);
+                    }), records.end());
+                    if (!records.empty()) kept.push_back(std::move(step));
+                }
+                steps = std::move(kept);
+            };
+            prune(undo);
+            prune(redo);
+        }
         const auto& items = state.at("previews");
         require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
         doc = std::move(restored);
