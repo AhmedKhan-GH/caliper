@@ -719,6 +719,10 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         next[source.id] = std::move(ring);
     }
     impl_->rings = std::move(next);
+    // Each raw ring keeps what the project and the open blueprint ask now (rule G3), also the rings
+    // of a run that becomes active again, which select_run() configures.
+    for (auto& [id, ring] : impl_->rings)
+        if (ring.raw_view) ring.plan.requested = impl_->raw_request(ring.plan.catalog);
     // The open blueprint's instances of pieces, and the resource rings that still
     // belong to them: a removed program or another pinned piece drops a ring.
     impl_->pins = impl_->retained_pins;
