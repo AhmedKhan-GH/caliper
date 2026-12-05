@@ -119,9 +119,6 @@ class RunHooks:
         self.managed = managed          # caliper._managed.ManagedRun or None
         self.pace = float(pace)          # seconds each checkpoint holds while it serves requests
         self._closed = False
-        if self.pace > 0.0:
-            from . import _programs
-            _programs.set_pace(self.pace)    # the cadence's base step time
         self.factor = 1.0
         self._saved = None               # the scheduler's rates while the step runs
         self._written = None
@@ -162,6 +159,9 @@ class RunHooks:
         handle._handles.append(optimizer.register_step_post_hook(self._post))
         TORCH.tap_on()
         self._tapped = True
+        if self.pace > 0.0:              # last, so that a failure above leaves no pace behind
+            from . import _programs
+            _programs.set_pace(self, self.pace)   # the cadence's base step time
 
     # -- the scene -------------------------------------------------------------
     def modules(self, labels, mods) -> None:
@@ -335,7 +335,7 @@ class RunHooks:
         self._closed = True
         if self.pace > 0.0:
             from . import _programs
-            _programs.set_pace(0.0)
+            _programs.set_pace(self, 0.0)
         self._drop_caps()
         self._restore()
         if self.lr is not None:

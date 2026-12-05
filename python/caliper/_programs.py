@@ -761,17 +761,25 @@ def _reap() -> None:
         _ABANDONED.clear()
 
 
-def set_pace(seconds: float) -> None:
-    """The library pace of ``caliper.watch(pace=)`` in seconds, or 0 without one: under a pace, the
-    cadence takes the pace as the base step time and may pass at each step (``_Cadence``). A change
-    starts the measurement again. A pace that is not a finite number of at least 0 raises
-    ``ValueError``."""
+_PACES: dict = {}       # each paced watch (its hooks) -> its pace in seconds, the newest last
+
+
+def set_pace(owner, seconds: float) -> None:
+    """The library pace of a paced watch ``owner`` (``caliper.watch(pace=)``) in seconds, or 0 when
+    it ends. The cadence takes the pace of the newest paced watch as the base step time, and may
+    pass at each step (``_Cadence``); closing one of two paced watches leaves the other's pace. A
+    change of the pace starts the measurement again. A pace that is not a finite number of at
+    least 0 raises ``ValueError``."""
     seconds = float(seconds)
     if not (math.isfinite(seconds) and seconds >= 0.0):
         raise ValueError(f"a pace is a finite number of seconds of at least 0, not {seconds!r}")
     with _LOCK:
-        if _CAD.pace != seconds:
-            _CAD.pace = seconds
+        _PACES.pop(owner, None)
+        if seconds > 0.0:
+            _PACES[owner] = seconds
+        pace = next(reversed(_PACES.values()), 0.0)
+        if _CAD.pace != pace:
+            _CAD.pace = pace
             _CAD.reset_mode()
 
 

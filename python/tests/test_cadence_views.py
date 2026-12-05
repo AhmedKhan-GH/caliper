@@ -416,13 +416,28 @@ def test_a_pace_is_a_finite_number_and_a_tiny_one_raises_nothing(loop, monkeypat
     # makes CEILING_S / b overflow to infinity: the training thread's cadence still works.
     for bad in (float("nan"), float("inf"), -1.0):
         with pytest.raises(ValueError):
-            P.set_pace(bad)
+            P.set_pace(object(), bad)
     monkeypatch.setattr(P._CAD, "pace", 5e-324)
     warned = []
     monkeypatch.setattr(P, "_warn_once", lambda key, text: warned.append(text))
     s = loop(cpu=1e-3, gpu=1e-3, snap_s=2e-3, sleep=0.0)
     s.train(400)
     assert warned == [] and P._CAD.ceiling == P.EVERY_MAX and P._CAD.n > 1
+
+
+def test_closing_one_of_two_paced_watches_keeps_the_other_pace(monkeypatch):
+    # The cadence takes the newest paced watch's pace; when it closes, the other's pace applies again.
+    monkeypatch.setattr(P, "_PACES", {})
+    first, second = object(), object()
+    try:
+        P.set_pace(first, 0.5)
+        P.set_pace(second, 0.2)
+        assert P._CAD.pace == 0.2
+        P.set_pace(second, 0.0)
+        assert P._CAD.pace == 0.5
+    finally:
+        P.set_pace(first, 0.0)
+    assert P._CAD.pace == 0.0
 
 
 def test_a_pass_that_took_nothing_does_not_count(loop):

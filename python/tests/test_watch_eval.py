@@ -1529,6 +1529,21 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
         handle.remove()
 
 
+def test_a_watch_that_fails_to_serve_leaves_no_pace(eval_env, monkeypatch):
+    # caliper.watch(pace=) gives the cadence its pace only once the watch stands: a stream server that
+    # does not start leaves the cadence without a pace.
+    model = _RecordingClassifier(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+
+    def no_server(*args, **kwargs):
+        raise RuntimeError("no port")
+
+    monkeypatch.setattr(caliper, "serve", no_server)
+    with pytest.raises(RuntimeError, match="no port"):
+        caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=0.5)
+    assert _programs._CAD.pace == 0.0
+
+
 def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
     model = _RecordingClassifier(4, 2)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
