@@ -281,6 +281,7 @@ struct StepHistory::Impl {
         newest.swap(other.newest);
         saved_instruments.swap(other.saved_instruments);
         std::swap(instrument_id, other.instrument_id);
+        std::swap(blueprint_speed, other.blueprint_speed);
         std::swap(resource_bytes, other.resource_bytes);
         std::swap(cursor, other.cursor);
         std::swap(play, other.play);
