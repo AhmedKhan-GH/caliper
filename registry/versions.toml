@@ -85,6 +85,16 @@ source = "SPC-41 requires workspace history and stacked previews to survive a re
 status = "active"
 copies = []
 
+[entries.eval_result]
+title = "Evaluation Result Record"
+value = 1
+summary = "Version of the packed single-input evaluation result with its request tag, model step, probabilities, and activations."
+source = "The Draw Shared Result plan defines one versioned tensor record for all Draw panels. Version 1 uses named segments with shapes and values."
+status = "active"
+copies = [
+    { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_RESULT_FORMAT_VERSION = (?P<value>\d+)$' },
+]
+
 [entries.undo_record]
 title = "Undo Record Format"
 value = 1

@@ -89,6 +89,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | Wire Protocol (3.1 Baseline) | `3.1` | Active | Baseline version of the wire protocol that senders announce for controls and selection. |
 | Blueprint Format | `4` | Active | Integer version that governs the TOML and JSON schema of blueprints. |
 | Workspace Session State | `1` | Active | Version of the saved document, history stacks, and previews. |
+| Evaluation Result Record | `1` | Active | Version of the packed single-input evaluation result with its request tag, model step, probabilities, and activations. |
 | Undo Record Format | `1` | Active | Version of the data record for a workspace undo step. |
 | Caliper Py | `0.1.0` | Active | Semantic version that tracks the caliper Python package and Caliper AI. |
 | Caliper C++ | `0.1.0` | Active | Semantic version that tracks the Caliper C++ CMake package. |

@@ -57,11 +57,15 @@ def _encode_eval_params(tensor: torch.Tensor, *, chunk_bytes: int = RAW_CHUNK_BY
     return {"shape": [int(d) for d in tensor.shape], "data_b64": chunks}
 
 
-def _eval_request(tensor: torch.Tensor, *, chunk_bytes: int = RAW_CHUNK_BYTES) -> dict:
+def _eval_request(tensor: torch.Tensor, *, chunk_bytes: int = RAW_CHUNK_BYTES,
+                  request_tag: int | None = None) -> dict:
+    params = _encode_eval_params(tensor, chunk_bytes=chunk_bytes)
+    if request_tag is not None:
+        params["request_tag"] = request_tag
     return {
         "version": 1,
         "method": protocol.EVAL_METHOD,
-        "params": _encode_eval_params(tensor, chunk_bytes=chunk_bytes),
+        "params": params,
     }
 
 
@@ -139,6 +143,8 @@ def test_protocol_valid_eval_payloads():
     # Rank 8 boundary
     rank8 = torch.zeros((1, 1, 1, 1, 2, 2, 2, 2), dtype=torch.float32)
     assert protocol.request(_eval_request(rank8))
+    tagged = _eval_request(mnist_x, request_tag=0xffffffff)
+    assert protocol.request(tagged)
 
 
 def test_protocol_rejects_invalid_eval_payloads():
@@ -153,6 +159,8 @@ def test_protocol_rejects_invalid_eval_payloads():
         {"shape": [1]},
         {"data_b64": [one_float]},
         {"shape": [1], "data_b64": [one_float], "extra": 1},
+        {"shape": [1], "data_b64": [one_float], "request_tag": -1},
+        {"shape": [1], "data_b64": [one_float], "request_tag": 2**32},
         {"shape": [], "data_b64": [one_float]},
         {"shape": [0], "data_b64": [one_float]},
         {"shape": [-1], "data_b64": [one_float]},
@@ -546,14 +554,16 @@ def test_single_sample_views_survive_batch_evaluation(eval_env):
     with caliper.watch(model, activations=False, groups=False):
         replies = []
         single = torch.linspace(-0.4, 2.5, 784).reshape(1, 1, 28, 28)
-        eval_env.eval_service.submit(_eval_request(single), lambda *a: replies.append(a))
+        eval_env.eval_service.submit(_eval_request(single, request_tag=42), lambda *a: replies.append(a))
         eval_env.eval_service.step(1)
         assert replies[-1][0] == "ok"
+        assert replies[-1][1]["request_id"] == 42
         names = [
             "input", "output", "probs", "classification", "conv1.act", "conv2.act",
             "dropout1.act", "dropout2.act", "fc1.act", "fc2.act",
         ]
         kept = {name: _publish._TENSORS[f"eval.single.{name}"].clone() for name in names}
+        result_before = _publish._TENSORS["eval.single.result"].clone()
         assert not any(name.startswith("eval.single.") for name in replies[-1][1]["sources"])
 
         batch = torch.cat((single, torch.full_like(single, 1.75)))
@@ -563,6 +573,7 @@ def test_single_sample_views_survive_batch_evaluation(eval_env):
         assert _publish._TENSORS["eval.classification"].shape == (2, 795)
         for name, expected in kept.items():
             assert torch.equal(_publish._TENSORS[f"eval.single.{name}"], expected)
+        assert torch.equal(_publish._TENSORS["eval.single.result"], result_before)
 
 
 # ---------------------------------------------------------------------------
@@ -1336,3 +1347,30 @@ def test_classification_snapshot_pairs_inputs_scores_and_model_step():
     assert WE._classification_snapshot(x, None, 123) is None
     assert WE._classification_snapshot(x, probabilities[:1], 123) is None
     assert torch.equal(WE._classification_snapshot(x, probabilities, None)[:, 0], torch.full((3,), -1.0))
+
+
+def test_result_snapshot_packs_one_complete_versioned_record():
+    x = torch.tensor([[[[1.0, 2.0], [3.0, 4.0]]]], dtype=torch.float32)
+    probabilities = torch.tensor([[0.25, 0.75]], dtype=torch.float32)
+    activation = torch.tensor([[[[5.0, 6.0], [7.0, 8.0]]]], dtype=torch.float32)
+    record = WE._result_snapshot(x, probabilities, [("conv1", activation)], 17, 0xffffffff)
+    assert record.dtype == torch.float64
+    assert record[:3].tolist() == [WE.EVAL_RESULT_FORMAT_VERSION, 0xffffffff, 17]
+    cursor = 3
+    for name, expected in (("input", x), ("probabilities", probabilities), ("conv1", activation)):
+        name_bytes = name.encode("utf-8")
+        name_length = int(record[cursor].item())
+        cursor += 1
+        assert name_length == len(name_bytes)
+        assert [int(value.item()) for value in record[cursor:cursor + name_length]] == list(name_bytes)
+        cursor += name_length
+        rank = int(record[cursor].item())
+        cursor += 1
+        assert [int(value.item()) for value in record[cursor:cursor + rank]] == list(expected.shape)
+        cursor += rank
+        count = int(record[cursor].item())
+        cursor += 1
+        assert count == expected.numel()
+        assert torch.equal(record[cursor:cursor + count], expected.double().reshape(-1))
+        cursor += count
+    assert cursor == record.numel()

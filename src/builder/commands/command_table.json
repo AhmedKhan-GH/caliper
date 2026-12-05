@@ -14483,6 +14483,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "request_tag": {
+            "description": "Optional caller identifier packed into the single-input evaluation result record.",
+            "maximum": 4294967295,
+            "minimum": 1,
+            "type": "integer"
+          },
           "shape": {
             "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches the input element count; defaults to the source tensor shape or [len(values)].",
             "items": {

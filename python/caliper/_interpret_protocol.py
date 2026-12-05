@@ -84,6 +84,10 @@ def decode_eval_payload(params, section=None):
     if type(params) is not dict:
         return None
     keys = set(params)
+    request_id = params.get("request_tag", 0)
+    if not integer(request_id, 0, 2**32 - 1):
+        return None
+    keys.discard("request_tag")
     has_b64 = keys == {"shape", "data_b64"}
     has_sec = keys == {"shape", "section"}
     if not (has_b64 or has_sec):
@@ -159,7 +163,7 @@ def request(value, section=None):
                       "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold",
                       "batch_size", "update_interval"},
         "trace.read": {"node_offset", "node_limit", "edge_offset", "edge_limit"},
-        EVAL_METHOD: {"shape", "data_b64", "section"},
+        EVAL_METHOD: {"shape", "data_b64", "section", "request_tag"},
     }[method]
     if set(p) - allowed:
         return False

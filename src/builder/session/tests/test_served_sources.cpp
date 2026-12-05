@@ -389,6 +389,8 @@ TEST_CASE("the cache of transformed tensors keeps to its bounds and forgets on a
 }
 
 TEST_CASE("a ui panel skips unavailable live sources while keeping other errors and non-ui failures") {
+    CHECK(caliper::is_on_demand_catalog("live:eval.single.probs"));
+    CHECK_FALSE(caliper::is_on_demand_catalog("live:eval.single.result"));
     Fixture f("served-ui-unavailable");
     ok(*f.s, "source.add", {{"id", "eval_probs"}, {"catalog", "live:eval.probs"}});
     ok(*f.s, "source.add", {{"id", "eval_input"}, {"catalog", "live:eval.input"}});

@@ -340,7 +340,7 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
-    else if (m == "run.eval") allowed = {"shape", "data_b64", "section"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64", "section", "request_tag"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;
@@ -379,7 +379,9 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     if (m == "run.eval") {
         const bool has_b64 = params->has("data_b64");
         const bool has_sec = params->has("section");
-        if (params->size() != 2 || !params->has("shape") || (has_b64 == has_sec)) return false;
+        const bool has_request = params->has("request_tag");
+        if (params->size() != (has_request ? 3u : 2u) || !params->has("shape") || (has_b64 == has_sec)) return false;
+        if (has_request && !int_in(*params->find("request_tag"), 0, 0xffffffffu)) return false;
         const auto* shape = params->find("shape");
         if (!shape || !shape->is_array() || shape->size() < 1 || shape->size() > kEvalInputRankMax) return false;
         const size_t max_elems = has_sec ? kEvalInputElementsMax : kEvalB64ElementsMax;

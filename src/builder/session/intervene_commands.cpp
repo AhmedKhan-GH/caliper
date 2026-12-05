@@ -442,6 +442,8 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             const auto& raw_args = context.invocation.args;
             if (auto it = raw_args.find("request_id"); it != raw_args.end() && it->is_number_integer())
                 summary["request_id"] = *it;
+            if (auto it = raw_args.find("request_tag"); it != raw_args.end() && it->is_number_integer())
+                summary["request_tag"] = *it;
             if (auto it = raw_args.find("source"); it != raw_args.end() && it->is_string() &&
                 it->get_ref<const std::string&>().size() <= 256) {
                 summary["source"] = *it;
@@ -495,7 +497,9 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     json recorded_args;
     EvalBinaryPayload binary_payload;
     const auto request = params.value("request_id", std::uint32_t(0));
+    const auto eval_request_tag = name == "run.eval" ? params.value("request_tag", std::uint32_t(0)) : 0;
     params.erase("request_id");
+    params.erase("request_tag");
     if (request && (!params.empty() || !context.invocation.buffers.empty()))
         return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs, "A reply query accepts only request_id."));
     if (!request && (name == "feature.show" || name == "feature.examples")) {
@@ -723,6 +727,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
 
         if (recorded_args.is_object()) {
             recorded_args["shape"] = resolved_shape;
+            if (eval_request_tag) recorded_args["request_tag"] = eval_request_tag;
         }
 
         if (numel > kEvalB64ElementsMax) {
@@ -738,6 +743,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             }
             params = json{{"shape", std::move(resolved_shape)}, {"data_b64", std::move(chunks)}};
         }
+        if (eval_request_tag) params["request_tag"] = eval_request_tag;
     }
     for (const auto* key : {"prompt", "clean_prompt", "corrupted_prompt"}) {
         const auto it = params.find(key);

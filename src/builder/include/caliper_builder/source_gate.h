@@ -23,7 +23,7 @@ struct BoundSource {
 };
 
 inline bool is_on_demand_catalog(std::string_view catalog) {
-    return catalog.rfind("live:eval.", 0) == 0;
+    return catalog.rfind("live:eval.", 0) == 0 && catalog != "live:eval.single.result";
 }
 
 struct SourceGate {

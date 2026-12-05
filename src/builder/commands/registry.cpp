@@ -404,7 +404,7 @@ std::uint64_t CommandRegistry::journal_do(const CommandInvocation& inv, bool ok,
     // Every journal path, including policy refusals, omits tensor payloads.
     if (inv.name == "run.eval" && inv.args.is_object()) {
         e.args = json::object();
-        for (const char* key : {"request_id", "shape_count", "values_count", "buffer_bytes"}) {
+        for (const char* key : {"request_id", "request_tag", "shape_count", "values_count", "buffer_bytes"}) {
             const auto it = inv.args.find(key);
             if (it != inv.args.end() && it->is_number_integer()) e.args[key] = *it;
         }
