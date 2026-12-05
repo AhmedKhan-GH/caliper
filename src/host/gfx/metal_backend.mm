@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -828,12 +829,17 @@ protected:
     void track(Serial s, id<MTLCommandBuffer> cb) {
         std::shared_ptr<CompletionSink> sink = completion_sink();
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-            // A command buffer that ends in an error (a timeout, a fault) gives no time: the
-            // driver ended it.
-            if (done.status == MTLCommandBufferStatusCompleted)
+            if (done.status == MTLCommandBufferStatusCompleted) {
                 sink->complete(s, (done.GPUEndTime - done.GPUStartTime) * 1000.0);
-            else
-                sink->ended(s);
+                return;
+            }
+            // A command buffer that ends in an error (a timeout, a fault) gives no time: the
+            // driver ended it. The queue can be the renderer's, where such an error can also end
+            // the window's frame, so the reason goes to the log: once for each failed buffer, here
+            // on Metal's completion thread, from this handler's own arguments only.
+            std::fprintf(stderr, "[metal] the graphics submit %llu ended with %s\n", (unsigned long long)s,
+                         metal_command_buffer_failure((__bridge void*)done).c_str());
+            sink->ended(s);
         }];
         prune_inflight();
         inflight_.push_back({s, cb});
@@ -1032,6 +1038,31 @@ void destroy_metal_backend_without_wait(std::unique_ptr<Backend> backend) {
 }
 
 size_t metal_backends_reaping() { return g_reaping.load(); }
+
+std::string metal_command_buffer_failure(void* mtl_command_buffer) {
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)mtl_command_buffer;
+        if (cb == nil) return "no command buffer";
+        const auto utf8 = [](NSString* t) {
+            return t != nil && t.UTF8String != nullptr ? std::string(t.UTF8String) : std::string();
+        };
+        static const char* const kStatus[] = {"not enqueued", "enqueued", "committed", "scheduled", "completed", "error"};
+        const NSUInteger status = (NSUInteger)cb.status;
+        std::string out = "status " + (status < 6 ? std::string(kStatus[status]) : std::to_string(status));
+        NSError* e = cb.error;
+        if (e == nil) return out + " and no error";
+        out += ", error " + utf8(e.domain) + " " + std::to_string((long)e.code) + ": " + utf8(e.localizedDescription);
+        static const char* const kEncoder[] = {"unknown", "completed", "affected", "pending", "faulted"};
+        NSArray* infos = e.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+        if ([infos isKindOfClass:[NSArray class]])
+            for (id<MTLCommandBufferEncoderInfo> info in infos) {
+                const NSInteger state = info.errorState;
+                out += "; encoder " + (info.label.length ? utf8(info.label) : std::string("without a label")) + " " +
+                       (state >= 0 && state < 5 ? std::string(kEncoder[state]) : std::to_string((long)state));
+            }
+        return out;
+    }
+}
 
 std::unique_ptr<Backend> make_metal_backend(void* mtl_device, void* mtl_command_queue) {
     if (mtl_device == nullptr || mtl_command_queue == nullptr) return nullptr;
