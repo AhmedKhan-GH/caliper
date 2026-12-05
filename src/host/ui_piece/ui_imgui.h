@@ -50,7 +50,8 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::LoadStage* work = nullptr, bool held = false);
 
 // Marks a retained complete frame that belongs to another step than the one requested:
-// a plate in the panel's top right corner names the frame's step and the current stage.
+// a plate in the panel's bottom right corner names the frame's step and the current stage.
+// Panels with a title strip show the same mark there instead (blueprint_runtime.cpp).
 void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step,
                        const caliper::LoadStage& stage, const UiLookColors& look, ImDrawList* dl = nullptr);
 
@@ -155,6 +156,7 @@ struct UiPanelDrawOutput {
     bool kept_last_good_frame = false;
     // The retained frame shows another step than the requested one, and its plate says so.
     bool held_mark = false;
+    caliper::LoadStage held_stage{caliper::LoadStageId::sources, {}};
     bool retried_after_gc = false;
     bool recovered_after_gc = false;
     std::map<std::string, UiGuardEntry> guard_usage;

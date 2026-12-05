@@ -107,6 +107,35 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
     text_at(dl, L.ui, L.ui_size, ImVec2(cx - b.x * 0.5f, top + a.y + gap), L.faint, hint);
 }
 
+// The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
+// frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
+// then the stage, and never the step. It covers the strip's info while the hold lasts.
+void draw_held_title_mark(const ImRect& header, const std::string& title, std::int64_t step,
+                          const caliper::LoadStage& stage, const BlueprintLook& L) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
+    const float title_w = text_size(L.ui, L.ui_size, fit_text(L.ui, L.ui_size, title, header.GetWidth() - 2.0f * pad)).x;
+    const float left = header.Min.x + pad + title_w + std::round(14.0f * s), right = header.Max.x - pad;
+    const std::string head = "Step " + std::to_string(step);
+    const std::string dot_gap = "  \xC2\xB7  ";
+    std::string text;
+    for (const std::string& candidate : {head + dot_gap + stage.description(), head + dot_gap + stage.label, head}) {
+        if (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left || candidate == head) {
+            text = candidate;
+            break;
+        }
+    }
+    const ImVec2 ts = text_size(L.mono, L.mono_size, text);
+    const float x = std::max(left, right - ts.x);
+    const float y = header.Min.y + (header.GetHeight() - ts.y) * 0.5f;
+    dl->PushClipRect(ImVec2(left - 2.0f * dot - pad, header.Min.y), ImVec2(right, header.Max.y - 1.0f), true);
+    dl->AddRectFilled(ImVec2(x - 2.0f * dot - pad, header.Min.y), ImVec2(right, header.Max.y - 1.0f), L.plate);
+    dl->AddCircleFilled(ImVec2(x - dot - std::round(6.0f * s), header.Min.y + header.GetHeight() * 0.5f), dot,
+                        sternbild::col::status_wait);
+    text_at(dl, L.mono, L.mono_size, ImVec2(x, y), L.accent, text);
+    dl->PopClipRect();
+}
+
 // Sternbild progress or error overlay inside a panel's content rectangle:
 // replaces empty/placeholder content when opaque, or floats in a framed plate
 // card over a translucent scrim while existing content updates.
@@ -3676,7 +3705,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
                 e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
-                             out_changed, out_cursor_changed](
+                             title_strip = e.view.show_title, out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const blueprint::Program* prog = find_ui_program(shown, panel_id, workspace);
@@ -3739,6 +3768,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
+                    input.held_mark_in_chrome = title_strip;
 
                     // Scene uniforms use private values until the complete frame is visible.
                     ui_states_->scene_host.set_key_spaces(&input.key_spaces);
@@ -3896,6 +3926,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 ui_states_->scene_host.set_key_spaces(e.view.key_spaces);
             }
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
+            if (e.view.data.primitive == blueprint::Primitive::ui && f.header.GetHeight() > 0.0f)
+                if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark && uo->shown_step)
+                    draw_held_title_mark(f.header, e.view.data.title, *uo->shown_step, uo->held_stage, L);
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;

@@ -1525,8 +1525,9 @@ void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step
     const float max_text = std::max(0.0f, rect_max.x - rect_min.x - 2.0f * inset - 3.0f * pad_x - 2.0f * dot);
     const ImVec2 ts = font->CalcTextSizeA(size, max_text, 0.0f, text.c_str());
     const float w = std::min(ts.x, max_text) + 3.0f * pad_x + 2.0f * dot;
-    const ImVec2 a(std::round(rect_max.x - inset - w), std::round(rect_min.y + inset));
-    const ImVec2 b(std::round(rect_max.x - inset), std::round(a.y + ts.y + 2.0f * pad_y));
+    const float h = ts.y + 2.0f * pad_y;
+    const ImVec2 a(std::round(rect_max.x - inset - w), std::round(rect_max.y - inset - h));
+    const ImVec2 b(std::round(rect_max.x - inset), std::round(rect_max.y - inset));
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(a, b, look.plate ? look.plate : sternbild::col::plate);
     dl->AddRect(a, b, look.rule ? look.rule : sternbild::col::rule);
@@ -2536,9 +2537,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         else
             caliper_host::ViewLoading::observe(out.source_gate, true);
         if (!scan && out.kept_last_good_frame && impl_->shown_step &&
-            (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step)))
-            draw_ui_held_mark(content_min, content_max, *impl_->shown_step,
-                              caliper::source_load_stage(out.source_gate), look);
+            (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
+            out.held_stage = caliper::source_load_stage(out.source_gate);
+            if (!input.held_mark_in_chrome)
+                draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look);
+        }
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
@@ -2911,9 +2914,12 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     if (waiting_gate && impl_->shown_step && held_on_other_step(*waiting_gate, *impl_->shown_step)) {
         out.held_mark = true;
-        ImDrawList* overlay = panel_overlay_draw_list(child_win);
-        draw_ui_held_mark(content_min, content_max, *impl_->shown_step, caliper::source_load_stage(*waiting_gate),
-                          look, overlay ? overlay : child_dl);
+        out.held_stage = caliper::source_load_stage(*waiting_gate);
+        if (!input.held_mark_in_chrome) {
+            ImDrawList* overlay = panel_overlay_draw_list(child_win);
+            draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look,
+                              overlay ? overlay : child_dl);
+        }
     }
 
     finish_child_scope();

@@ -317,8 +317,8 @@ copies = [
 # ---------------------------------------------------------------------------
 
 [limit.load_stage_hint_seconds]
-summary = "Stage wait before a host hint appears above a retained complete frame."
-source = "Estimate for a long wait in the staged loading model."
+summary = "Stage wait before the long-wait hint appears above a retained complete frame."
+source = "Estimate without a measurement for a long wait in the staged loading model; the held mark, not this hint, shows a wait at once."
 status = "active"
 class = "wait"
 value = 1.0

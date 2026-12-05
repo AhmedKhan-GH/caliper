@@ -333,6 +333,8 @@ struct UiFrameInput {
     std::optional<std::int64_t> step;
     bool viewer_only = false;
     bool can_evaluate = true;
+    // The host chrome shows the held mark in the panel's title strip; otherwise the panel draws it.
+    bool held_mark_in_chrome = false;
     bool flush_padding = false;
     bool control_chrome = false;
     std::function<void()> plot_overlay_hook;
