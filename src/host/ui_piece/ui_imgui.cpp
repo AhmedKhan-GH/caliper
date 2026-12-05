@@ -2504,11 +2504,11 @@ UiPanelDrawOutput UiPanelHost::draw(
     };
     out.source_gate = check_sources();
     out.shown_step = impl_->shown_step;
-    // A retained frame of another step is marked from its first held frame. With a placed cursor
-    // that is any other step; while following a live run, only an older target, because a newer
-    // step that is still arriving is the normal flow and its frame stays unmarked.
-    auto held_on_other_step = [&](const caliper::SourceGate& gate, std::int64_t shown) {
-        return held_step ? *held_step != shown : gate.step && *gate.step < shown;
+    // A retained frame of another step is marked from its first held frame when a placed cursor asks
+    // for another step. While a live run is followed the frame stays unmarked: a newer step that is
+    // still arriving is the normal flow, and sources of mixed cadence would toggle a mark per step.
+    auto held_on_other_step = [&](const caliper::SourceGate&, std::int64_t shown) {
+        return held_step && *held_step != shown;
     };
     auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&

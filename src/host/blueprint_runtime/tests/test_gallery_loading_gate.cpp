@@ -168,6 +168,21 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     CHECK(runtime->ui_panel_output("main")->shown_step == 2);
     check_reference(dir / "live_swap.png", swapped, update);
     const auto latest_step = source.value;
+    // A placed cursor asks for step 1 while the panel keeps its complete step 2 frame.
+    caliper_builder::StepHistory placed;
+    caliper_builder::ValueStore placed_values;
+    const auto marker = f32("marker", "live:left", {1}, std::vector<float>{0.0f}).tensor;
+    // The history keeps steps 1 and 2 of the left source, so the cursor can hold step 1.
+    auto kept_blueprint = blueprint;
+    kept_blueprint.sources.front().history = 8;
+    placed.configure(kept_blueprint);
+    placed.append_view("live:left", 1, marker);
+    placed.append_view("live:left", 2, marker);
+    caliper_builder::CursorState at_one;
+    at_one.step = 1;
+    at_one.live = false;
+    placed.set_cursor(at_one);
+    runtime->set_instrument_state(&placed_values, &placed);
     source.value = first_step;
     source.value.sources[1].state = caliper::SourceState::pending;
     source.value.sources[1].step.reset();
@@ -180,6 +195,8 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     CHECK(backward_held.count(near(sternbild::col::status_wait)).n > 0);
     CHECK(swapped.count(near(sternbild::col::status_wait)).n == 0);
     CHECK(backward_held.count(near(0xff2864dcu)).n == swapped.count(near(0xff2864dcu)).n);
+    // The cursor follows the run again and the step 2 data completes.
+    runtime->set_instrument_state(nullptr, nullptr);
     source.value = latest_step;
     ++source.rev;
     const Image current_again = complete_frame();
