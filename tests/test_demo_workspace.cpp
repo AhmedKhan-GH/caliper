@@ -19,6 +19,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -355,6 +357,219 @@ TEST_CASE("demo workspace: an update replaces bundled files and records their di
         check_bundled_digest(ws, rel);
     }
     CHECK(read_text_file(ws / "user_notes.txt") == "my notes\n");
+}
+
+namespace {
+
+// Two bundles of one demo: the second one no longer has the Morph instrument or its piece version.
+struct RetireFixture {
+    TempDir tmp;
+    fs::path first, second, demos_root, ws;
+    BuiltInDemo demo;
+    std::vector<std::string> skipped;
+    std::vector<std::pair<std::string, std::string>> notes;
+
+    explicit RetireFixture(const std::string& name) : tmp(name) {
+        first = tmp.path / "bundle-1";
+        second = tmp.path / "bundle-2";
+        demos_root = tmp.path / "demos";
+        demo.id = "cut";
+        ws = demos_root / demo.id / "workspace";
+        for (const auto& bundle : {first, second}) {
+            write_text_file(bundle / "demo.toml", "caliper_demo = 1\nid = \"cut\"\n");
+            write_text_file(bundle / "instruments/keep/keep.caliper.toml", "[instrument]\nname = \"Keep\"\n");
+            write_text_file(bundle / "instruments/keep/keep.blueprint.toml", "caliper_blueprint = 4\n# keep\n");
+        }
+        write_text_file(first / "instruments/morph/morph.caliper.toml", "[instrument]\nname = \"Morph\"\n");
+        write_text_file(first / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# morph\n");
+        write_text_file(first / "pieces/morph_mix/1/morph_mix.piece.toml", "name = \"morph_mix\"\nversion = 1\n");
+    }
+
+    bool publish(const fs::path& bundle) {
+        demo.source_dir = bundle.string();
+        std::string err;
+        const bool done = materialize_demo_workspace(
+            demo, demos_root.string(), nullptr, &err, [&](const std::string& path) { skipped.push_back(path); },
+            [&](const std::string& event, const std::string& detail) { notes.emplace_back(event, detail); });
+        INFO(err);
+        return done;
+    }
+
+    fs::path retired(const std::string& name) const { return ws / ".caliper-retired" / "instruments" / name; }
+};
+
+std::map<std::string, std::string> folder_bytes(const fs::path& folder) {
+    std::map<std::string, std::string> files;
+    for (const auto& entry : fs::recursive_directory_iterator(folder))
+        if (entry.is_regular_file() && entry.path().filename() != ".caliper-files.lock")
+            files[entry.path().lexically_relative(folder).generic_string()] = read_text_file(entry.path());
+    return files;
+}
+
+std::map<std::string, std::string> bundled_list(const fs::path& workspace) {
+    const auto text = read_text_file(workspace / ".caliper-bundled-files.json");
+    caliper_net::Json list;
+    std::string error;
+    REQUIRE(caliper_net::Json::parse(text.data(), text.size(), &list, &error));
+    std::map<std::string, std::string> files;
+    for (const auto& [name, digest] : list.members()) files[name] = digest.as_string();
+    return files;
+}
+
+bool lists_folder(const std::map<std::string, std::string>& list, const std::string& folder) {
+    return std::any_of(list.begin(), list.end(), [&](const auto& item) { return item.first.rfind(folder + "/", 0) == 0; });
+}
+
+using Notes = std::vector<std::pair<std::string, std::string>>;
+
+}  // namespace
+
+TEST_CASE("demo update: an unchanged instrument that left the bundle moves to the retired folder byte for byte") {
+    RetireFixture f("retire_unchanged");
+    REQUIRE(f.publish(f.first));
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK(folder_bytes(f.retired("morph")) == before);
+    CHECK(fs::is_regular_file(f.ws / ".caliper-retired/instruments/morph.json"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+    CHECK(f.notes == Notes{{"demo instrument retired", ".caliper-retired/instruments/morph"}});
+}
+
+TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {
+    RetireFixture f("retire_edited");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/morph") == before);
+    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+    CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
+}
+
+TEST_CASE("demo update: an instrument with one extra file stays in place") {
+    RetireFixture f("retire_extra");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/notes.txt", "my notes\n");
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/morph") == before);
+    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired"));
+    CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
+}
+
+TEST_CASE("demo update: a saved copy of an instrument that left the bundle stays in place") {
+    RetireFixture f("retire_copy");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/my_morph/my_morph.caliper.toml",
+                    "[instrument]\nid = \"local.my-morph\"\nname = \"My Morph\"\n");
+    write_text_file(f.ws / "instruments/my_morph/my_morph.blueprint.toml", "caliper_blueprint = 4\n# morph\n");
+    const auto before = folder_bytes(f.ws / "instruments/my_morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/my_morph") == before);
+    CHECK_FALSE(fs::exists(f.retired("my_morph")));
+}
+
+TEST_CASE("demo update: a piece version that left the bundle stays in place") {
+    RetireFixture f("retire_piece");
+    REQUIRE(f.publish(f.first));
+    const auto before = folder_bytes(f.ws / "pieces");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "pieces") == before);
+    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired/pieces"));
+}
+
+TEST_CASE("demo update: a second publish of the same bundle changes nothing more") {
+    RetireFixture f("retire_again");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(f.publish(f.second));
+    const auto before = folder_bytes(f.ws);
+    f.notes.clear();
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws) == before);
+    CHECK(f.notes.empty());
+    CHECK(f.skipped.empty());
+}
+
+TEST_CASE("demo update: a workspace without a bundled file list retires nothing") {
+    RetireFixture f("retire_legacy");
+    REQUIRE(f.publish(f.first));
+    fs::remove(f.ws / ".caliper-bundled-files.json");
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/morph") == before);
+    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired"));
+    CHECK(f.notes.empty());
+}
+
+#ifndef _WIN32
+TEST_CASE("demo update: a move that fails leaves the instrument in place and its entries in the list for a retry") {
+    RetireFixture f("retire_failed_move");
+    REQUIRE(f.publish(f.first));
+    const auto listed = bundled_list(f.ws);
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    const auto place = f.ws / ".caliper-retired/instruments";
+    fs::create_directories(place);
+    fs::permissions(place, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+    REQUIRE(f.publish(f.second));
+    fs::permissions(place, fs::perms::owner_all, fs::perm_options::replace);
+    CHECK(folder_bytes(f.ws / "instruments/morph") == before);
+    REQUIRE(f.notes.size() == 1);
+    CHECK(f.notes[0].first == "demo retire failed");
+    const auto after = bundled_list(f.ws);
+    for (const auto& [name, digest] : listed)
+        if (name.rfind("instruments/morph/", 0) == 0) CHECK(after.at(name) == digest);
+    f.notes.clear();
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.retired("morph")) == before);
+    CHECK(f.notes == Notes{{"demo instrument retired", ".caliper-retired/instruments/morph"}});
+}
+#endif
+
+TEST_CASE("demo update: an earlier retired folder of the same instrument stays, and the new one takes the next name") {
+    RetireFixture f("retire_twice");
+    write_text_file(f.retired("morph") / "morph.blueprint.toml", "caliper_blueprint = 4\n# older morph\n");
+    const auto older = folder_bytes(f.retired("morph"));
+    REQUIRE(f.publish(f.first));
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.retired("morph")) == older);
+    CHECK(folder_bytes(f.retired("morph.2")) == before);
+}
+
+TEST_CASE("demo update: an instrument skipped for an edit keeps its list entries and updates again once the edit is undone") {
+    RetireFixture f("skipped_entries");
+    REQUIRE(f.publish(f.first));
+    const auto blueprint = f.ws / "instruments/keep/keep.blueprint.toml";
+    const auto original = read_text_file(blueprint);
+    const auto listed = bundled_list(f.ws);
+    write_text_file(blueprint, "caliper_blueprint = 4\n# my keep\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(f.skipped == std::vector<std::string>{"instruments/keep"});
+    const auto kept = bundled_list(f.ws);
+    for (const char* name : {"instruments/keep/keep.caliper.toml", "instruments/keep/keep.blueprint.toml"})
+        CHECK(kept.at(name) == listed.at(name));
+    write_text_file(blueprint, original);
+    write_text_file(f.second / "instruments/keep/keep.blueprint.toml", "caliper_blueprint = 4\n# keep, version 2\n");
+    f.skipped.clear();
+    REQUIRE(f.publish(f.second));
+    CHECK(f.skipped.empty());
+    CHECK(read_text_file(blueprint) == "caliper_blueprint = 4\n# keep, version 2\n");
+}
+
+TEST_CASE("demo update: a file that holds the new bundled bytes already completes an interrupted update") {
+    RetireFixture f("interrupted_update");
+    REQUIRE(f.publish(f.first));
+    const std::string updated = "caliper_blueprint = 4\n# keep, version 2\n";
+    write_text_file(f.second / "instruments/keep/keep.blueprint.toml", updated);
+    write_text_file(f.second / "instruments/keep/keep.caliper.toml", "[instrument]\nname = \"Keep 2\"\n");
+    // An update that stopped after its first copy: one new file, and the list of the first bundle.
+    write_text_file(f.ws / "instruments/keep/keep.blueprint.toml", updated);
+    REQUIRE(f.publish(f.second));
+    CHECK(f.skipped.empty());
+    CHECK(read_text_file(f.ws / "instruments/keep/keep.caliper.toml") == "[instrument]\nname = \"Keep 2\"\n");
+    check_bundled_digest(f.ws, "instruments/keep/keep.blueprint.toml");
 }
 
 TEST_CASE("demo workspace: materialize_demo_workspace skips symbolic links inside demo source") {

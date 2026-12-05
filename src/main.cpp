@@ -1679,7 +1679,12 @@ private:
         if (!same) {
             std::string workspace, error;
             auto skipped = [&](const std::string& path) { landing_.log("demo update skipped", demo.title, path); };
-            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error, skipped)) {
+            auto noted = [&](const std::string& event, const std::string& detail) {
+                std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                landing_.log(event, demo.title, detail);
+            };
+            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error,
+                                                          skipped, noted)) {
                 landing_.log("demo failed", demo.title, error);
                 return;
             }
