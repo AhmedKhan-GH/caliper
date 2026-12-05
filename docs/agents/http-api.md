@@ -69,7 +69,7 @@ http://127.0.0.1:<port>/v0/blueprint?token=<launch code>&instrument=<id>
 
 The link carries a single-use launch code, never your session token, the token from `api.json` or the viewer token. The page exchanges the code once for the [browser session](#browser-session), which acts as you do in the app. Before starting the HTTP interface, the app refuses in a build without Caliper Web or for an invalid workspace instrument id. A valid id starts with a lowercase letter followed by at most 63 lowercase letters, digits, `_`, or `-`. If the browser fails to launch, the code ends at once, and an HTTP interface started only for this request stops again.
 
-The code is dead after its exchange, after 60 seconds, and when a new link replaces it. A program on this machine that reads the link before the page uses it, for example from the process list while the browser starts, can exchange the code first. It then holds the browser session until you take the page back, open a new link or quit, and your page shows that the link was used. After the exchange or the 60 seconds, the link opens nothing, also from a browser history.
+The code is dead after its exchange, after 60 seconds, and when a new link replaces it. A program on this machine that reads the link before the page uses it, for example from the process list while the browser starts, can exchange the code first. It then holds the browser session until you take the page back, open a new link or quit, and your page shows Access refused. After the exchange or the 60 seconds, the link opens nothing, also from a browser history.
 
 An HTTP interface started for Open in browser stays active until the app quits, because an open browser page continues to read data.
 

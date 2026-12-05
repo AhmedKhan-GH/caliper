@@ -9,18 +9,17 @@
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PageCredentials } from './page.js';
 
-/** The result of the exchange: the page's credentials, or why it has none. */
-export type Exchange = { credentials: PageCredentials } | { refused: string };
 
 const sessionUrl = (base: URL) => new URL(`/${HTTP_API_PREFIX}/session`, base);
 
 /**
- * Exchanges the link's token. A launch code gives the session's credentials;
- * a used or expired code is refused; any other answer (the viewer token's
- * {"origin": "viewer"}, an app without the route) keeps the token as the viewer's.
+ * Exchanges the link's token. A launch code gives the session's credentials.
+ * Any other answer keeps the token as the viewer's: the viewer token's
+ * {"origin": "viewer"}, an app without the route, and a refused token, whose
+ * reads the app then refuses too, so that the page shows Access refused.
  */
-export async function exchangeLinkToken(base: URL, link: string): Promise<Exchange> {
-  const viewer: Exchange = { credentials: { token: link, assetToken: link, origin: 'viewer' } };
+export async function exchangeLinkToken(base: URL, link: string): Promise<PageCredentials> {
+  const viewer: PageCredentials = { token: link, assetToken: link, origin: 'viewer' };
   if (!link) return viewer;
   let res: Response;
   try {
@@ -28,13 +27,10 @@ export async function exchangeLinkToken(base: URL, link: string): Promise<Exchan
   } catch {
     return viewer;
   }
-  if (res.status === 401) {
-    return { refused: 'This link was used or has expired. Open the page again from Caliper App.' };
-  }
   if (res.status !== 200) return viewer;
   const body = (await res.json()) as { token?: string; asset_token?: string };
   if (!body.token || !body.asset_token) return viewer;
-  return { credentials: { token: body.token, assetToken: body.asset_token, origin: 'ui' } };
+  return { token: body.token, assetToken: body.asset_token, origin: 'ui' };
 }
 
 /**

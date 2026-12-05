@@ -19,12 +19,8 @@ const parts = { title: byId('title'), area: byId('area'), canvas: byId('canvas')
 const page = new BlueprintPage(parts, base, credentials, params.get('instrument') ?? '');
 (window as unknown as { caliperBlueprint: BlueprintPage }).caliperBlueprint = page;
 
-void exchangeLinkToken(base, link).then((exchange) => {
-  if ('refused' in exchange) {
-    parts.status.textContent = exchange.refused;
-    return;
-  }
-  Object.assign(credentials, exchange.credentials);
+void exchangeLinkToken(base, link).then((exchanged) => {
+  Object.assign(credentials, exchanged);
   if (credentials.origin === 'ui') holdSession(base, credentials);
   page.start();
 });
