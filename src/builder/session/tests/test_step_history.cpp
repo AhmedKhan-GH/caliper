@@ -181,6 +181,22 @@ TEST_CASE("saved instruments keep their own source shapes at the same step") {
     CHECK(h.at("eval_result", 400)->second.element(0) == 3);
 }
 
+TEST_CASE("saved instruments rebuild training sources from newer raw snapshots") {
+    const blueprint::Blueprint s = parse(std::string(kHead) +
+                                         "[[source]]\nid = \"accuracy_history\"\ncatalog = \"live:accuracy\"\nhistory = 64\n");
+    StepHistory h;
+    h.configure(s, "grand_tour");
+    h.append_view("live:accuracy", 10, filled({1}, 10));
+    h.configure(s, "draw");
+    h.append_view("live:accuracy", 20, filled({1}, 20));
+    h.append_view("live:accuracy", 30, filled({1}, 30));
+    h.configure(s, "grand_tour");
+    const auto values = h.window("accuracy_history", 0, 30);
+    REQUIRE(values.size() == 3);
+    CHECK(values.back().first == 30);
+    CHECK(values.back().second.element(0) == 30);
+}
+
 TEST_CASE("the budget shortens the largest rings first") {
     // Every view shares this 64 KiB buffer. The history counts each retained
     // value, but the test allocates no large payload. Each large ring asks

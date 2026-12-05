@@ -335,7 +335,9 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
     }
     if (caliper_live::Source* src = caliper_live_stream(core)) {   // 3.2 draft: the views' cadence
         if (src->retains_history())
-            for (auto& f : frames) f.retained = f.step.has_value();
+            for (auto& f : frames)
+                f.retained = f.step.has_value() && f.kind != CALIPER_LIVE_KIND_SERIES &&
+                             f.kind != CALIPER_LIVE_KIND_HISTOGRAM;
         const std::map<std::string, std::string> cadences = src->view_cadences();
         if (!cadences.empty())
             for (ViewFrame& f : frames)
@@ -420,7 +422,12 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                                   static_cast<double>(v.arrivals.back() - v.arrivals.front());
                 if (hz > 0 && hz <= CatalogLimits::max_rate_hz) v.rate_hz = hz;
             }
-            if (!f.has_payload || !f.data || v.copied_updates == f.updates) continue;
+            const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
+            const bool finished = options_.run_finished ? options_.run_finished() : publication_.ended;
+            if (series && finished && options_.run_step) v.step = options_.run_step();
+            const bool needs_history = series && options_.history && v.step && !f.retained &&
+                options_.history->window(make_catalog_id(CatalogKind::live, f.name), *v.step, *v.step).empty();
+            if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
             // A view whose steps the history keeps is copied at each snapshot
             // that has a step; of a series, the history keeps the newest value.
             const bool keeps = options_.history && v.step.has_value();

@@ -300,7 +300,10 @@ return {
         canvas.finish()
 
         -- The banner and pad above show the same frame. Apply edits to the next one.
-        if gesture.started then table.move(pixels, 1, 784, 1, stroke_pixels) end
+        if gesture.started then
+            cursor.follow()
+            table.move(pixels, 1, 784, 1, stroke_pixels)
+        end
         if gesture.cancelled then
             table.move(stroke_pixels, 1, 784, 1, pixels)
             submit_eval()

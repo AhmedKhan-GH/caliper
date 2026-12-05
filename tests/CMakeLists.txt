@@ -1071,7 +1071,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/finished_stock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-captures"
-        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>"
         --work "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-work" --ctest)
     set_tests_properties(caliper_finished_stock_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")

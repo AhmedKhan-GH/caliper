@@ -620,7 +620,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         if (!impl_->instrument_id.empty()) {
             std::map<std::string, Impl::Ring> saved;
             for (auto& [id, ring] : impl_->rings)
-                if (!ring.raw_view && ring.bytes > 0) saved.emplace(id, std::move(ring));
+                if (!ring.raw_view && ring.bytes > 0 && ring.plan.catalog.rfind("live:eval.", 0) == 0)
+                    saved.emplace(id, std::move(ring));
             if (!saved.empty()) {
                 const auto old = std::find_if(impl_->saved_instruments.begin(), impl_->saved_instruments.end(),
                                               [&](const auto& item) { return item.first == impl_->instrument_id; });

@@ -47,6 +47,7 @@ struct Fixture {
     StepHistory history;
     Recorder events;
     std::optional<std::int64_t> run_step;
+    bool finished = false;
     std::shared_ptr<LiveCatalog> catalog;
     std::uint64_t clock = 1;
     Fixture(const std::string& depth = "") {
@@ -58,6 +59,7 @@ struct Fixture {
         o.history = &history;
         o.events = &events;
         o.run_step = [this] { return run_step; };
+        o.run_finished = [this] { return finished; };
         o.clock = [this] { return clock; };
         catalog = std::make_shared<LiveCatalog>(o);
     }
@@ -95,6 +97,31 @@ TEST_CASE("each snapshot of a kept view is copied, also while no reader wants it
     }
     CHECK(f.history.kept_steps() == std::vector<std::int64_t>{10, 20, 30, 40, 50});
     CHECK(f.catalog->copies() == 5);
+}
+
+TEST_CASE("an unchanged live series refills a missing history step") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values{1, 2};
+    auto series = frame("act", 1, values, 1);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    auto kept = f.history.at("act", 1);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 2);
+    f.history.clear();
+    CHECK(f.history.kept_steps().empty());
+    f.catalog->apply(true, "s1", {series});
+    kept = f.history.at("act", 1);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 2);
+    f.history.clear();
+    f.run_step = 2;
+    f.finished = true;
+    series.step.reset();
+    f.catalog->apply(true, "s1", {series});
+    kept = f.history.at("act", 2);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 2);
 }
 
 TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls out says clamped") {

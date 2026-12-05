@@ -26,6 +26,11 @@ CatalogProviders register_catalog_providers(Session& session, MetricsStore* metr
             if (!run) return std::nullopt;
             return run->state().step;
         };
+    if (!live_options.run_finished)
+        live_options.run_finished = [&session]() {
+            RunControl* run = session.run_control();
+            return run && run->state().state == "finished";
+        };
     out.live = std::make_shared<LiveCatalog>(std::move(live_options));
     keep(session.catalog().add_provider("live", out.live));
     session.data_sources().set(CatalogKind::live, out.live);

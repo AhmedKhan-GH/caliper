@@ -172,7 +172,7 @@ void write_stub_runtime(const fs::path& rt, const std::string& uv_script) {
     write_executable(
         rt / "venv" / "bin" / "python",
         "#!/bin/sh\n"
-        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,"
+        "printf '{\"caliper\":true,\"caliper.agent\":true,\"torch\":true,\"torchvision\":true,\"caliper.finish\":true,"
         "\"transformers\":false,\"transformer_lens\":false,\"sae_lens\":false,\"nnsight\":false,"
         "\"circuit_tracer\":false,\"anywidget\":false}\\n'\n");
     write_executable(rt / "bin" / "uv", uv_script);

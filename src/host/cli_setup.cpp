@@ -792,6 +792,8 @@ std::vector<std::string> build_feature_install_argv(const SetupEnvironmentState&
             if (i > 0) extras.push_back(',');
             extras += unique_ids[i];
         }
+        argv.push_back("--reinstall-package");
+        argv.push_back("caliper");
         argv.push_back(state.bundled_wheel + "[" + extras + "]");
         return argv;
     }

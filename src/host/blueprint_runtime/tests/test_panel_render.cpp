@@ -185,6 +185,11 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
         std::copy(img.begin(), img.end(), paired.begin() + 1);
         std::copy(probs.begin(), probs.end(), paired.begin() + 785);
         live->set_tensor("live:eval.classification", make_f32_tensor({1, 795}, paired));
+        for (const char* name : {"input", "conv1.act", "conv2.act", "dropout1.act", "fc1.act", "dropout2.act",
+                                 "fc2.act", "output", "probs", "classification"}) {
+            const std::string base = std::string("live:eval.") + name;
+            live->set_tensor("live:eval.single." + std::string(name), live->read(base, {}).tensor);
+        }
     }
     return live;
 }
