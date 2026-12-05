@@ -1428,6 +1428,15 @@ end }
     CHECK(out.loading);
     CHECK(out.kept_last_good_frame);
     CHECK(out.shown_step == 2);
+    // The kept frame says that it shows step 2 from this first held frame.
+    CHECK(out.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    // The plate goes in the frame in which the panel shows the cursor's step again.
+    input.cursor.step = 2;
+    out = draw();
+    CHECK(out.shown_step == 2);
+    CHECK_FALSE(out.held_mark);
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
     input.cursor.live = true;
     input.bound_sources[1].state = caliper::SourceState::unavailable;

@@ -49,6 +49,11 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
                            const caliper::LoadStage* work = nullptr, bool held = false);
 
+// Marks a retained complete frame that belongs to another step than the one requested:
+// a plate in the panel's top right corner names the frame's step and the current stage.
+void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step,
+                       const caliper::LoadStage& stage, const UiLookColors& look, ImDrawList* dl = nullptr);
+
 void draw_ui_error_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -148,6 +153,8 @@ struct UiPanelDrawOutput {
     bool anim_settled = true;
     bool slow_frame = false;
     bool kept_last_good_frame = false;
+    // The retained frame shows another step than the requested one, and its plate says so.
+    bool held_mark = false;
     bool retried_after_gc = false;
     bool recovered_after_gc = false;
     std::map<std::string, UiGuardEntry> guard_usage;

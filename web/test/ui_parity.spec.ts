@@ -101,6 +101,7 @@ interface UiStats {
   commandsQueued?: number;
   errorCard: boolean;
   partialFrame?: boolean;
+  heldMark?: boolean;
   stateValues: Record<string, unknown>;
   pickValue?: Record<string, unknown> | null;
   selections?: Record<string, Record<string, unknown>>;
@@ -672,6 +673,8 @@ end }`;
     panel.version = 'v3';
     const held = await waitGate('loading', 2, 1);
     expect(held.keptLastGoodFrame).toBe(true);
+    // A newer live step that is still arriving is the normal flow: its frame carries no held mark.
+    expect(held.heldMark).toBe(false);
     expect(held.stateValues.drawn_step).toBe(1);
     expect(held.partialFrame).toBe(false);
     const resume = held.widgets.find((w: any) => w.kind === 'button' && w.label === 'Resume');
@@ -724,6 +727,8 @@ end }`;
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
     const scrubbed = await waitGate('loading', 2, 30);
     expect(scrubbed.keptLastGoodFrame).toBe(true);
+    // The kept step 30 frame is marked from the first held frame because the cursor asks for step 10.
+    expect(scrubbed.heldMark).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
     panel.data.bound_sources[0].step = 10;
@@ -734,6 +739,7 @@ end }`;
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
     expect(retained.stateValues.has_evaluation).toBe(true);
+    expect(retained.heldMark).toBe(false);
 
     panel.data.programs = [{ run_attached: true }];
     await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });

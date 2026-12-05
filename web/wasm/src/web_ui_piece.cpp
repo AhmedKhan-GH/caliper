@@ -1002,6 +1002,7 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"sourcesBound", out ? out->source_gate.total : 0},
         {"partialFrame", out && out->partial_frame},
         {"keptLastGoodFrame", out && out->kept_last_good_frame},
+        {"heldMark", out && out->held_mark},
         {"shownStep", out && out->shown_step ? nlohmann::json(*out->shown_step) : nlohmann::json(nullptr)},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
         {"cursorState", cursor_info_json(cursor_)},

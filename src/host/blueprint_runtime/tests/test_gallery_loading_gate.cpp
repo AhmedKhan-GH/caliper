@@ -2,6 +2,7 @@
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_data.h"
 #include "export_service.h"
+#include "ui/sternbild_theme.h"
 #include <caliper_builder/programs/pieces.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
@@ -142,6 +143,8 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     ++source.rev;
     const auto held = frame();
     CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
+    // A newer live step that is still arriving is the normal flow: the held frame stays unmarked.
+    CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
     CHECK(held.px == before.px);
     check_reference(dir / "live_held.png", held, update);
     // Own cadence: left@2 and right@1 complete without waiting for right@2.
@@ -169,10 +172,18 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     ++source.rev;
     const auto backward_held = frame();
     CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
-    CHECK(backward_held.px == swapped.px);
+    // The kept step 2 frame carries its held mark from the first held frame; the graph stays whole.
+    CHECK(runtime->ui_panel_output("main")->held_mark);
+    CHECK(runtime->ui_panel_output("main")->shown_step == 2);
+    CHECK(backward_held.count(near(sternbild::col::status_wait)).n > 0);
+    CHECK(swapped.count(near(sternbild::col::status_wait)).n == 0);
+    CHECK(backward_held.count(near(0xff2864dcu)).n == swapped.count(near(0xff2864dcu)).n);
     source.value = latest_step;
     ++source.rev;
-    complete_frame();
+    const Image current_again = complete_frame();
+    // The plate goes in the frame in which the panel shows the requested step again.
+    CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
+    CHECK(current_again.count(near(sternbild::col::status_wait)).n == 0);
     std::vector<caliper_builder::PanelData> retained{first_step, source.value};
     // The installed Stable Diffusion demo uses 51 PNDM evaluations.
     for (std::int64_t step = 3; step <= 51; ++step) {

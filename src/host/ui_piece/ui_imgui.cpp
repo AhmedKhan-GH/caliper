@@ -1512,6 +1512,31 @@ void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
     dl->PopClipRect();
 }
 
+void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step,
+                       const caliper::LoadStage& stage, const UiLookColors& look, ImDrawList* dl) {
+    if (!dl) dl = ImGui::GetWindowDrawList();
+    if (!dl || rect_max.x - rect_min.x < 24.0f || rect_max.y - rect_min.y < 16.0f) return;
+    ImFont* font = font_or_current(look.ui_font);
+    const float size = look.small_size;
+    const float s = look.text_scale;
+    const std::string text = "Step " + std::to_string(shown_step) + "  \xC2\xB7  " + stage.description();
+    const float pad_x = std::round(8.0f * s), pad_y = std::round(4.0f * s), dot = std::round(3.0f * s);
+    const float inset = std::round(6.0f * s);
+    const float max_text = std::max(0.0f, rect_max.x - rect_min.x - 2.0f * inset - 3.0f * pad_x - 2.0f * dot);
+    const ImVec2 ts = font->CalcTextSizeA(size, max_text, 0.0f, text.c_str());
+    const float w = std::min(ts.x, max_text) + 3.0f * pad_x + 2.0f * dot;
+    const ImVec2 a(std::round(rect_max.x - inset - w), std::round(rect_min.y + inset));
+    const ImVec2 b(std::round(rect_max.x - inset), std::round(a.y + ts.y + 2.0f * pad_y));
+    dl->PushClipRect(rect_min, rect_max, true);
+    dl->AddRectFilled(a, b, look.plate ? look.plate : sternbild::col::plate);
+    dl->AddRect(a, b, look.rule ? look.rule : sternbild::col::rule);
+    dl->AddCircleFilled(ImVec2(a.x + pad_x + dot, (a.y + b.y) * 0.5f), dot, sternbild::col::status_wait);
+    const ImVec4 clip(a.x, a.y, b.x - pad_x, b.y);
+    dl->AddText(font, size, ImVec2(a.x + 2.0f * pad_x + 2.0f * dot, a.y + pad_y),
+                look.secondary ? look.secondary : sternbild::col::secondary, text.c_str(), nullptr, 0.0f, &clip);
+    dl->PopClipRect();
+}
+
 void draw_ui_error_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -2478,6 +2503,12 @@ UiPanelDrawOutput UiPanelHost::draw(
     };
     out.source_gate = check_sources();
     out.shown_step = impl_->shown_step;
+    // A retained frame of another step is marked from its first held frame. With a placed cursor
+    // that is any other step; while following a live run, only an older target, because a newer
+    // step that is still arriving is the normal flow and its frame stays unmarked.
+    auto held_on_other_step = [&](const caliper::SourceGate& gate, std::int64_t shown) {
+        return held_step ? *held_step != shown : gate.step && *gate.step < shown;
+    };
     auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
             replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max);
@@ -2504,6 +2535,10 @@ UiPanelDrawOutput UiPanelHost::draw(
             draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan, out.kept_last_good_frame);
         else
             caliper_host::ViewLoading::observe(out.source_gate, true);
+        if (!scan && out.kept_last_good_frame && impl_->shown_step &&
+            (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step)))
+            draw_ui_held_mark(content_min, content_max, *impl_->shown_step,
+                              caliper::source_load_stage(out.source_gate), look);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
@@ -2872,6 +2907,13 @@ UiPanelDrawOutput UiPanelHost::draw(
         overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
         draw_ui_slow_frame_mark(content_min, content_max, out.frame_ms, look, overlay);
         overlay->PopClipRect();
+    }
+
+    if (waiting_gate && impl_->shown_step && held_on_other_step(*waiting_gate, *impl_->shown_step)) {
+        out.held_mark = true;
+        ImDrawList* overlay = panel_overlay_draw_list(child_win);
+        draw_ui_held_mark(content_min, content_max, *impl_->shown_step, caliper::source_load_stage(*waiting_gate),
+                          look, overlay ? overlay : child_dl);
     }
 
     finish_child_scope();
