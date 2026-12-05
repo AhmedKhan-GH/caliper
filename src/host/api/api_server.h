@@ -16,6 +16,8 @@
 //   POST /v0/commands/{name}            run a command; the args object is the body
 //   GET  /v0/approvals/{id}             what became of a command that needed approval
 //   GET  /v0/blueprint                       the browser viewer of blueprint-based instruments, a page
+//   POST /v0/session                    the page exchanges its launch code for the browser session token
+//   DELETE /v0/session                  the page ends its browser session as it closes
 //
 // THE COMMAND LAYER. The last three are served only while a CommandGateway
 // (api/command_gateway.h) is set with set_command_gateway(); without one they
@@ -57,6 +59,27 @@
 // (kViewerCommands), always from the origin viewer, so the link printed for
 // the page never opens the rest of the API or the command layer's edits;
 // anything else is refused with 403.
+//
+// THE BROWSER SESSION. Open in Browser makes the page a second window on the
+// app's session, which acts as the person does in the app's own UI. Its link
+// carries a launch code in the query parameter `token` (issue_launch_code()),
+// which opens only two things: GET /v0/blueprint, which does not use it up, and
+// POST /v0/session with the code in the Authorization header, which uses it up
+// and answers {"token", "asset_token", "origin": "ui"}. A used code, an expired
+// one (Options::launch_code_life_ms) and the code of an earlier link are 401.
+// The session token has the origin ui of the app's own UI. It comes only in
+// the Authorization header, never in a query, so the page keeps it in memory
+// and never puts it in an address. It runs the commands of kSessionCommands
+// only, reads GET /v0/approvals/{id} and the page, and ends its session with
+// DELETE /v0/session; every other endpoint and command is 403, and the stream
+// refuses it. The asset token opens the three files of kBlueprintAssets only,
+// so the page may put it in the query of their addresses. With any of the
+// three, an Origin header must name this server itself (127.0.0.1 or localhost
+// with its port), not another loopback page. The app holds one browser session
+// at most: a new launch code, end_session() (the page comes back to the app)
+// and stop() (quit) revoke its tokens and any unused code, and DELETE
+// /v0/session ends it when the page closes. A command of a session that ended
+// while it waited for the frame thread is 401.
 //
 // THE STREAM. /v3/stream is wire protocol v3 with the app in the hub role: the
 // hub of `caliper serve` (net/hub.h) runs on the API's port, so producers
@@ -119,7 +142,7 @@ constexpr size_t kMaxCommandBody = size_t(1) << 20;
 
 // ---- routing --------------------------------------------------------------------------
 
-enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset };
+enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset, Session };
 
 // The blueprint page's path, and the commands a request with the viewer token may run.
 inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint";
@@ -131,6 +154,41 @@ inline constexpr const char* kBlueprintAssets[] = {"caliper-views-loader.js", "c
 bool blueprint_asset(const std::string& name);
 inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data"};
 bool viewer_command(const std::string& name);
+
+// The browser session's route (THE BROWSER SESSION): POST exchanges the launch
+// code, DELETE ends the session.
+inline constexpr char kSessionPath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/session";
+// The commands the browser session token runs: those that the app's own UI
+// issues, or writes the same state as, on an instrument page, in the Runs
+// panel and in the project tabs, and the person's decision on a review card.
+// The native UI writes most of this state directly; the command named here
+// for each write is the one whose handler writes the same state. Nothing that
+// edits a blueprint or a saved instrument (build mode stays in the app), no
+// file, loader, data import or workspace write, and no command that only an
+// agent or a piece sends, such as the interventions and the traces.
+inline constexpr const char* kSessionCommands[] = {
+    // Transport and cursor scrub: blueprint_transport.cpp and the pieces'
+    // cursor writes (apply_ui_cursor_writes) move the cursor.
+    "cursor.get", "cursor.set", "cursor.step",
+    // Run controls on the page: pause and resume, a parameter's slider and a
+    // run action's button (blueprint_controls.cpp), and the run state they show.
+    "run.state", "run.pause", "run.set_param", "run.action",
+    // Instrument state, controls and picks: a piece's state write, a
+    // control's value and a pick (blueprint_runtime.cpp, blueprint_controls.cpp).
+    "state.get", "state.set", "control.set", "selection.get", "selection.set",
+    // The page's data and the pieces' evaluation requests: the reads the
+    // viewer token runs too, and run.eval, whose effect is read.
+    "blueprint.get", "panel.data", "run.eval",
+    // The Runs panel (runs_panel.cpp): the list, a start, a fork and a stop.
+    // A start and a fork still wait for a review card.
+    "run.list", "run.start", "run.fork", "run.stop",
+    // The project tabs: the saved instruments and the switch to one
+    // (instrument.open, as blueprint_page.cpp's request_open sends it).
+    "instrument.list", "instrument.open",
+    // The review card's Approve and Deny (approval_cards.cpp's decide).
+    "approval.decide",
+};
+bool session_command(const std::string& name);
 
 struct Routed {
     Route route = Route::None;   // None: 404
@@ -158,17 +216,26 @@ bool plausible_approval_id(const std::string& id);
 bool token_ok(const caliper_net::HttpRequest& r, const std::string& token, bool query_ok);
 
 // The tokens the server accepts, each with its origin: "api", "mcp", "agent"
-// or "viewer". find() compares the request's token with every entry in
-// constant time and answers its origin, or "" for a missing or unknown token,
-// and gives the token's client and current turn to the caller when requested.
+// or "viewer", and for the browser session "launch" (the launch code), "ui"
+// (the session token) and "asset" (its asset token). find() compares the
+// request's token with every entry in constant time and answers its origin,
+// or "" for a missing or unknown token, and gives the token's client and
+// current turn to the caller when requested, and whether it came in the query.
 struct TokenTable {
     struct Entry {
         std::string token, origin, client, turn;
         std::shared_ptr<std::atomic<bool>> open;
     };
     std::vector<Entry> entries;
+    // The server's own port, for the Origin rule of the browser session
+    // (THE BROWSER SESSION); 0 refuses any Origin header with its tokens.
+    uint16_t port = 0;
+    // The browser session these entries hold, counted up at each launch code,
+    // exchange and end, so that a command of an ended session is refused.
+    uint64_t session_generation = 0;
     std::string find(const caliper_net::HttpRequest& r, bool query_ok, std::string* client = nullptr,
-                     std::string* turn = nullptr, std::shared_ptr<const std::atomic<bool>>* open = nullptr) const;
+                     std::string* turn = nullptr, std::shared_ptr<const std::atomic<bool>>* open = nullptr,
+                     bool* from_query = nullptr, std::string* presented = nullptr) const;
 };
 
 // The checks of a plain request after the door's Host check, in this order:
@@ -182,8 +249,11 @@ struct TokenTable {
 // 404 unless command_layer is true. The command's origin is the token's
 // (TOKENS); X-Caliper-Origin is ignored for every other token. A request with
 // the viewer token may GET the blueprint page and POST the kViewerCommands from the
-// origin viewer only, and anything else is 403. status 0 means it may be
-// served; the body itself is checked once it has arrived.
+// origin viewer only, and anything else is 403. The browser session's three
+// tokens are refused outside what THE BROWSER SESSION lists (403), the session
+// token also in a query (401), and with an Origin header other than the
+// server's own (403); /v0/session takes them only (403). status 0 means it
+// may be served; the body itself is checked once it has arrived.
 struct Verdict {
     int status = 0;
     std::string message;   // for the JSON error body
@@ -193,6 +263,8 @@ struct Verdict {
     std::string agent_turn;
     std::shared_ptr<const std::atomic<bool>> turn_open;
     bool viewer = false;   // the request carries the viewer token
+    // Session: the launch code or the session token that the request carries.
+    std::string session_credential;
     // Command: the request came with the token and a Content-Length within
     // kMaxCommandBody, so its body is read even when a later check (415, the
     // origin's 400) refuses it, and the refusal reaches the client before the
@@ -240,6 +312,18 @@ struct Options {
     // "" for none; and the blueprint page that GET /v0/blueprint answers, "" for a 404.
     std::string viewer_token;
     std::string blueprint_page_html;
+    // How long a launch code waits for its exchange (THE BROWSER SESSION).
+    // The code only bridges the hand-off from the app to the page's first
+    // script, which takes seconds, even when the browser must start first.
+    // 60 s is an engineering choice that leaves room for a cold browser start
+    // and stays far inside the 10 minutes that RFC 6749, section 4.1.2,
+    // recommends as the most for a single-use authorization code, which also
+    // travels through a browser. A link that a history or a log keeps is then
+    // dead within a minute even when its page never opened.
+    int launch_code_life_ms = 60000;
+    // The clock of that life in milliseconds; empty for caliper_net::monotonic_ms().
+    // A test sets it to move time without a wait.
+    std::function<uint64_t()> now_ms;
     // The folder that holds the files of kBlueprintAssets, which GET /v0/blueprint/<name>
     // answers with either token, each at most kBlueprintAssetMaxBytes; "" or a
     // missing file is a 404, and the page then shows its programs' panels
@@ -297,6 +381,16 @@ public:
     std::string set_chat_turn(const std::string& token, bool open);
     // Ends an issued token: a request that carries it is then 401.
     void revoke_token(const std::string& token);
+
+    // THE BROWSER SESSION, any thread. A new launch code for the link of Open
+    // in Browser; it ends the browser session and any earlier code first.
+    std::string issue_launch_code();
+    // Ends the browser session and any unused launch code, saying `why` on
+    // the log (the page came back to the app, the page closed, quit); its
+    // tokens are then 401 on every endpoint. stop() ends it too.
+    void end_session(const std::string& why);
+    // True while a browser session token is valid.
+    bool session_open() const;
     std::string base_url() const;      // http://127.0.0.1:<port>/v0
     std::string stream_url() const;    // ws://127.0.0.1:<port>/v3/stream (no token)
     // http://127.0.0.1:<port>/v0/blueprint?token=<viewer token>, "" without a
@@ -333,9 +427,28 @@ private:
     // The stream's access for a token: full for the person's (api), watch
     // for mcp and agent tokens, refused for the viewer's and any other.
     caliper_net::HubOptions::StreamAccess stream_access(const std::string& presented) const;
+    // The hub's thread: uses up `code` and opens the browser session; the reply
+    // body, or "" when the code is used, expired or replaced meanwhile.
+    std::string exchange_launch_code(const std::string& code);
+    // Ends the browser session when `token` is still its token (DELETE /v0/session).
+    void end_session_of(const std::string& token, const std::string& why);
+    uint64_t session_generation() const;
+    uint64_t now_ms() const;
+    // Under issued_mu_: a new random token that no other token equals.
+    std::string fresh_token_locked() const;
+    // Under issued_mu_: clears the browser session; true when anything was live.
+    bool clear_session_locked();
     Options opt_;
     mutable std::mutex issued_mu_;
     std::vector<TokenTable::Entry> issued_;   // issue_token()'s
+    // The browser session, under issued_mu_: the unused launch code and when
+    // it was made, or the session token and its asset token.
+    struct BrowserSession {
+        std::string code;
+        uint64_t code_made_ms = 0;
+        std::string token, asset_token;
+        uint64_t generation = 0;
+    } browser_;
     std::shared_ptr<CommandGateway> gateway_;
     std::unique_ptr<Impl> impl_;
 };

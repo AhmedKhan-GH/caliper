@@ -604,6 +604,16 @@ copies = [
     { file = "src/host/api/api_server.h", pattern = 'int frame_timeout_ms = (?P<value>\d+);' },
 ]
 
+[limit.api_launch_code_life_ms]
+summary = "Maximum wait in milliseconds of the launch code of an Open in Browser link before its single exchange at /v0/session."
+source = "Engineering choice of 60 s for a cold browser start, inside the 10-minute maximum that RFC 6749 section 4.1.2 recommends for a single-use authorization code."
+status = "active"
+class = "wait"
+value = 60000
+copies = [
+    { file = "src/host/api/api_server.h", pattern = 'int launch_code_life_ms = (?P<value>\d+);' },
+]
+
 [limit.command_server_head_timeout_ms]
 summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request head."
 source = "Rejects stalled local HTTP request headers with HTTP 408 in CommandServerOptions."

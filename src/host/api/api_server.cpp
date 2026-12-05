@@ -228,6 +228,8 @@ Routed route(const std::string& method, const std::string& path) {
         r.route = Route::Commands;
     } else if (path == kBlueprintPagePath) {
         r.route = Route::BlueprintPage;
+    } else if (path == kSessionPath) {
+        r.route = Route::Session;
     } else if (tail_after(path, kBlueprintAssetHead, &r.name) && blueprint_asset(r.name)) {
         r.route = Route::BlueprintAsset;
     } else if (tail_after(path, kCommandHead, &r.name)) {
@@ -243,6 +245,11 @@ Routed route(const std::string& method, const std::string& path) {
         }
     }
     if (r.route == Route::None) return r;
+    if (r.route == Route::Session) {
+        r.allow = "POST, DELETE";
+        r.method_ok = method == "POST" || method == "DELETE";
+        return r;
+    }
     r.allow = r.route == Route::Launch || r.route == Route::Command ? "POST" : "GET";
     r.method_ok = method == r.allow;
     return r;
@@ -256,6 +263,12 @@ bool blueprint_asset(const std::string& name) {
 
 bool viewer_command(const std::string& name) {
     for (const char* n : kViewerCommands)
+        if (name == n) return true;
+    return false;
+}
+
+bool session_command(const std::string& name) {
+    for (const char* n : kSessionCommands)
         if (name == n) return true;
     return false;
 }
@@ -303,10 +316,13 @@ bool token_ok(const HttpRequest& r, const std::string& token, bool query_ok) {
 }
 
 std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* client, std::string* turn,
-                             std::shared_ptr<const std::atomic<bool>>* open) const {
+                             std::shared_ptr<const std::atomic<bool>>* open, bool* from_query,
+                             std::string* presented_out) const {
     if (open) open->reset();
     if (client) client->clear();
     if (turn) turn->clear();
+    if (from_query) *from_query = false;
+    if (presented_out) presented_out->clear();
     // The token the request presents: the first Authorization header's
     // "Bearer <token>", else, when query_ok, the query parameter.
     std::string presented;
@@ -320,6 +336,8 @@ std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* c
         presented = trim(v.substr(sp + 1));
     } else if (!query_ok || !r.query_param(CALIPER_NET_TOKEN_PARAM, &presented)) {
         return {};
+    } else if (from_query) {
+        *from_query = true;
     }
     if (presented.empty()) return {};
     // Every entry is compared, in constant time each, whichever matches.
@@ -332,6 +350,7 @@ std::string TokenTable::find(const HttpRequest& r, bool query_ok, std::string* c
             if (open) *open = entry.open;
         }
     }
+    if (presented_out && !origin.empty()) *presented_out = presented;
     return origin;
 }
 
@@ -341,6 +360,49 @@ Verdict check(const HttpRequest& r, const std::string& token, bool command_layer
     if (!viewer_token.empty()) t.entries.push_back({viewer_token, "viewer"});
     return check(r, t, command_layer);
 }
+
+namespace {
+
+// An Origin header that names this server itself: the page it serves.
+bool own_origin(const std::string& origin, uint16_t port) {
+    if (port == 0) return false;
+    const std::string p = ":" + std::to_string(port);
+    return origin == "http://127.0.0.1" + p || origin == "http://localhost" + p;
+}
+
+// What the browser session's tokens open (THE BROWSER SESSION), and that
+// /v0/session takes them only; status 0 when the request may go on.
+Verdict check_browser_session(const HttpRequest& r, const Routed& routed, const std::string& origin, uint16_t port) {
+    Verdict v;
+    const Route rt = routed.route;
+    const bool launch = origin == "launch", session = origin == "ui", asset = origin == "asset";
+    auto refuse = [&](const char* message) {
+        v.status = 403;
+        v.message = message;
+        return v;
+    };
+    if (!launch && !session && !asset) {
+        if (rt == Route::Session)
+            return refuse("/v0/session takes the launch code of a browser link (POST) or the browser session token (DELETE)");
+        return v;
+    }
+    // Another loopback page never uses them, even when it has one.
+    if (r.has_origin && !own_origin(r.origin, port))
+        return refuse("the browser session's tokens are used only by the page this server serves");
+    if (launch && !(rt == Route::BlueprintPage || (rt == Route::Session && r.method == "POST")))
+        return refuse("the launch code opens only the blueprint page and its exchange, POST /v0/session");
+    if (asset && rt != Route::BlueprintAsset) return refuse("the asset token opens only the views' files of the blueprint page");
+    if (session) {
+        const bool ok = (rt == Route::Command && session_command(routed.name)) || rt == Route::Approval ||
+                        rt == Route::BlueprintPage || (rt == Route::Session && r.method == "DELETE");
+        if (!ok)
+            return refuse("the browser session token runs only the commands of the app's own instrument page, Runs "
+                          "panel, project tabs and review cards");
+    }
+    return v;
+}
+
+}  // namespace
 
 Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer) {
     Verdict v;
@@ -368,9 +430,12 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         v.message = std::string(r.path) + " takes " + v.routed.allow;
         return v;
     }
-    std::string token_client;
-    const std::string token_origin = tokens.find(r, r.method == "GET" && rt != Route::McpConnection, &token_client, &v.agent_turn, &v.turn_open);
-    if (token_origin.empty()) {
+    std::string token_client, presented;
+    bool from_query = false;
+    const std::string token_origin = tokens.find(r, r.method == "GET" && rt != Route::McpConnection, &token_client,
+                                                 &v.agent_turn, &v.turn_open, &from_query, &presented);
+    // The browser session token never travels in an address (THE BROWSER SESSION).
+    if (token_origin.empty() || (token_origin == "ui" && from_query)) {
         v.status = 401;
         v.message = r.method == "GET" ? "the session token is missing or wrong"
                                       : "the session token is missing or wrong (a POST takes it in "
@@ -382,6 +447,11 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         v.message = "this endpoint requires the outside agent token";
         return v;
     }
+    if (Verdict refused = check_browser_session(r, v.routed, token_origin, tokens.port); refused.status != 0) {
+        refused.routed = v.routed;
+        return refused;
+    }
+    if (token_origin == "launch" || token_origin == "ui" || token_origin == "asset") v.session_credential = presented;
     if (token_origin == "viewer") {
         // The viewer token opens the blueprint page and its read-only commands only.
         v.viewer = true;
@@ -519,6 +589,7 @@ struct Server::Impl {
         bool lookup = false;             // GET /v0/approvals/{id}
         CommandRequest request;          // POST /v0/commands/{name}
         std::string approval;            // the lookup's approval id
+        uint64_t session_generation = 0; // origin ui: the browser session it came in
     };
     struct Encode {
         uint64_t ticket = 0;
@@ -560,6 +631,13 @@ struct Server::Impl {
     explicit Impl(const Options& o, Server* s) : opt(o), server(s) {}
     Server* server;   // its token table
 
+    // The tokens, with this server's port for the browser session's Origin rule.
+    TokenTable table() const {
+        TokenTable t = server->tokens();
+        t.port = hub->port();
+        return t;
+    }
+
     std::shared_ptr<CommandGateway> current_gateway() const {
         std::lock_guard<std::mutex> g(mu);
         return gateway;
@@ -598,7 +676,7 @@ struct Server::Impl {
     // without the token or the right Host and Origin.
     size_t body_limit(HttpRequest& r) {
         if (!caliper_net::wire::host_allowed(r.host, hub->port())) return 0;
-        const TokenTable tokens = server->tokens();
+        const TokenTable tokens = table();
         std::lock_guard<std::mutex> lock(mu);
         const Verdict v = check(r, tokens, gateway != nullptr);
         if (v.routed.route != Route::Command || !v.body_ok) return 0;
@@ -613,7 +691,8 @@ struct Server::Impl {
             ++st.requests;
         }
         const std::shared_ptr<CommandGateway> gw = current_gateway();
-        const Verdict v = check(r, server->tokens(), gw != nullptr);
+        const TokenTable tokens = table();
+        const Verdict v = check(r, tokens, gw != nullptr);
         if (v.status == 401) {
             answer_error(c, 401, v.message, {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
             return;
@@ -640,6 +719,22 @@ struct Server::Impl {
             case Route::Info:
                 answer(c, 200, "application/json", opt.info_json);
                 return;
+            case Route::Session: {
+                // check() passed: a POST carries the launch code, a DELETE the session token.
+                if (r.method == "DELETE") {
+                    server->end_session_of(v.session_credential, "the page closed");
+                    answer(c, 200, "application/json", "{\"ended\":true}");
+                    return;
+                }
+                std::string body = server->exchange_launch_code(v.session_credential);
+                if (body.empty()) {
+                    answer_error(c, 401, "the launch code is used or expired; open the page again from the app",
+                                 {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
+                    return;
+                }
+                answer(c, 200, "application/json", std::move(body), {{"Referrer-Policy", "no-referrer"}});
+                return;
+            }
             case Route::BlueprintPage:
                 if (opt.blueprint_page_html.empty()) {
                     answer_error(c, 404, "this build has no blueprint page");
@@ -714,6 +809,7 @@ struct Server::Impl {
                 layer.request.preview = r.header("x-caliper-preview");
                 layer.request.approval_wait_ms =
                     v.origin == "mcp" || v.origin == "agent" ? opt.command_approval_wait_ms : 0;
+                if (v.origin == "ui") layer.session_generation = tokens.session_generation;
                 to_layer = true;
                 break;
             }
@@ -909,8 +1005,17 @@ TokenTable Server::tokens() const {
     t.entries.push_back({opt_.token, "api"});
     if (!opt_.mcp_token.empty()) t.entries.push_back({opt_.mcp_token, "mcp"});
     if (!opt_.viewer_token.empty()) t.entries.push_back({opt_.viewer_token, "viewer"});
+    const uint64_t now = now_ms();
     std::lock_guard<std::mutex> g(issued_mu_);
     t.entries.insert(t.entries.end(), issued_.begin(), issued_.end());
+    // The launch code counts until it is used or its life ends.
+    if (!browser_.code.empty() && now - browser_.code_made_ms < (uint64_t)opt_.launch_code_life_ms)
+        t.entries.push_back({browser_.code, "launch"});
+    if (!browser_.token.empty()) {
+        t.entries.push_back({browser_.token, "ui"});
+        t.entries.push_back({browser_.asset_token, "asset"});
+    }
+    t.session_generation = browser_.generation;
     return t;
 }
 
@@ -924,26 +1029,21 @@ caliper_net::HubOptions::StreamAccess Server::stream_access(const std::string& p
         if (!e.token.empty() && caliper_net::wire::token_equal(presented, e.token) && origin.empty()) origin = e.origin;
     if (origin == "api") return A::kFull;
     if (origin == "mcp" || origin == "agent") return A::kWatch;
-    return A::kRefused;   // the viewer token, a revoked or an unknown one
+    return A::kRefused;   // the viewer token, the browser session's, a revoked or an unknown one
 }
 
 std::string Server::issue_token(const std::string& origin, const std::string& client) {
     if (origin != "agent" && origin != "mcp") return {};
     if (client.size() > 32 || client.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) return {};
     std::lock_guard<std::mutex> g(issued_mu_);
-    for (;;) {
-        std::string t = caliper_net::random_token();
-        bool taken = t == opt_.token || t == opt_.mcp_token || t == opt_.viewer_token;
-        for (const auto& e : issued_) taken = taken || e.token == t;
-        if (taken) continue;
-        TokenTable::Entry entry{t, origin, client};
-        if (origin == "mcp") {
-            entry.turn = caliper_net::random_token();
-            entry.open = std::make_shared<std::atomic<bool>>(true);
-        }
-        issued_.push_back(std::move(entry));
-        return t;
+    const std::string t = fresh_token_locked();
+    TokenTable::Entry entry{t, origin, client};
+    if (origin == "mcp") {
+        entry.turn = caliper_net::random_token();
+        entry.open = std::make_shared<std::atomic<bool>>(true);
     }
+    issued_.push_back(std::move(entry));
+    return t;
 }
 
 std::string Server::set_chat_turn(const std::string& token, bool open) {
@@ -967,6 +1067,95 @@ void Server::revoke_token(const std::string& token) {
         issued_.erase(it);
         return;
     }
+}
+
+uint64_t Server::now_ms() const { return opt_.now_ms ? opt_.now_ms() : caliper_net::monotonic_ms(); }
+
+std::string Server::fresh_token_locked() const {
+    for (;;) {
+        std::string t = caliper_net::random_token();
+        bool taken = t == opt_.token || t == opt_.mcp_token || t == opt_.viewer_token || t == browser_.code ||
+                     t == browser_.token || t == browser_.asset_token;
+        for (const auto& e : issued_) taken = taken || e.token == t;
+        if (!taken) return t;
+    }
+}
+
+bool Server::clear_session_locked() {
+    const bool live = !browser_.code.empty() || !browser_.token.empty();
+    browser_.code.clear();
+    browser_.token.clear();
+    browser_.asset_token.clear();
+    browser_.code_made_ms = 0;
+    ++browser_.generation;
+    return live;
+}
+
+std::string Server::issue_launch_code() {
+    bool ended = false;
+    std::string code;
+    {
+        std::lock_guard<std::mutex> g(issued_mu_);
+        ended = clear_session_locked();
+        browser_.code = code = fresh_token_locked();
+        browser_.code_made_ms = now_ms();
+    }
+    if (opt_.log) {
+        if (ended) opt_.log("browser session ended: a new link replaced it");
+        opt_.log("browser link made");
+    }
+    return code;
+}
+
+std::string Server::exchange_launch_code(const std::string& code) {
+    std::string token, asset;
+    {
+        std::lock_guard<std::mutex> g(issued_mu_);
+        // Checked again under the lock: another exchange, a new link or the
+        // end of the session may have come since the request's check.
+        if (browser_.code.empty() || !caliper_net::wire::token_equal(code, browser_.code) ||
+            now_ms() - browser_.code_made_ms >= (uint64_t)opt_.launch_code_life_ms)
+            return {};
+        browser_.code.clear();
+        browser_.code_made_ms = 0;
+        browser_.token = token = fresh_token_locked();
+        browser_.asset_token = asset = fresh_token_locked();
+        ++browser_.generation;
+    }
+    if (opt_.log) opt_.log("browser session opened");
+    caliper_net::Json j = caliper_net::Json::object();
+    j.set("token", token);
+    j.set("asset_token", asset);
+    j.set("origin", "ui");
+    return j.dump();
+}
+
+void Server::end_session(const std::string& why) {
+    bool ended = false;
+    {
+        std::lock_guard<std::mutex> g(issued_mu_);
+        ended = clear_session_locked();
+    }
+    if (ended && opt_.log) opt_.log("browser session ended: " + why);
+}
+
+void Server::end_session_of(const std::string& token, const std::string& why) {
+    {
+        std::lock_guard<std::mutex> g(issued_mu_);
+        if (browser_.token.empty() || !caliper_net::wire::token_equal(token, browser_.token)) return;
+        clear_session_locked();
+    }
+    if (opt_.log) opt_.log("browser session ended: " + why);
+}
+
+bool Server::session_open() const {
+    std::lock_guard<std::mutex> g(issued_mu_);
+    return !browser_.token.empty();
+}
+
+uint64_t Server::session_generation() const {
+    std::lock_guard<std::mutex> g(issued_mu_);
+    return browser_.generation;
 }
 
 Server::~Server() { stop(); }
@@ -1047,6 +1236,8 @@ void Server::stop() {
     if (m.hub_thread.joinable()) m.hub_thread.join();
     for (const auto& connection : m.connections) revoke_token(connection.second);
     impl_.reset();
+    // Quit: the browser session and any unused launch code go with the server.
+    end_session("the app stopped its API");
 }
 
 uint16_t Server::port() const { return impl_ ? impl_->hub->port() : 0; }
@@ -1090,7 +1281,16 @@ std::vector<Call> Server::take() {
         }
         m.publish_counts();
     }
-    for (Impl::LayerCall& l : layer) m.serve_layer(gw, std::move(l));
+    for (Impl::LayerCall& l : layer) {
+        // A command of a browser session that ended while it waited never runs.
+        if (!l.lookup && l.request.origin == "ui" && l.session_generation != session_generation()) {
+            ConnId c = 0;
+            if (m.claim(l.ticket, &c))
+                m.answer_error(c, 401, "the browser session ended", {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
+            continue;
+        }
+        m.serve_layer(gw, std::move(l));
+    }
     m.poll_commands();
     return out;
 }

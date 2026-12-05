@@ -1299,9 +1299,13 @@ class AppGateway final : public caliper_api::CommandGateway {
 public:
     explicit AppGateway(std::shared_ptr<GatewayCore> core)
         : core_(std::move(core)),
-          table_(caliper_builder::command_table_to_json().dump(-1, ' ', false, json::error_handler_t::replace)) {}
+          table_(caliper_builder::command_table_to_json().dump(-1, ' ', false, json::error_handler_t::replace)),
+          agent_table_(agent_table()) {}
 
     std::string table_json() const override { return table_; }
+    // An agent's token is not shown the person's own commands (agents: false):
+    // history.undo, history.redo and approval.decide.
+    std::string agent_table_json() const override { return agent_table_; }
 
     // On the frame thread.
     std::unique_ptr<caliper_api::PendingCommand> submit(caliper_api::CommandRequest request) override {
@@ -1336,6 +1340,16 @@ public:
 private:
     std::shared_ptr<GatewayCore> core_;
     const std::string table_;
+    const std::string agent_table_;
+
+    static std::string agent_table() {
+        json table = caliper_builder::command_table_to_json();
+        json kept = json::array();
+        for (auto& c : table["commands"])
+            if (c.value("agents", true)) kept.push_back(std::move(c));
+        table["commands"] = std::move(kept);
+        return table.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
 };
 
 }  // namespace

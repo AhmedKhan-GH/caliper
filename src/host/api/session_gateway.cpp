@@ -163,11 +163,13 @@ RequestInvocation request_invocation(CommandRequest request) {
         r.refused = refused(request.id, caliper_codes::kCommandInvalidArgs, "The arguments are a JSON object.", "args");
         return r;
     }
+    // The server takes the origin from the token: ui only from the browser
+    // session's token (api_server.h, THE BROWSER SESSION), never builder.
     const auto origin = caliper_builder::command_origin_from_name(request.origin);
     if (!origin || (*origin != CommandOrigin::api && *origin != CommandOrigin::mcp && *origin != CommandOrigin::agent &&
-                    *origin != CommandOrigin::viewer)) {
-        r.refused =
-            refused(request.id, caliper_codes::kCommandInvalidInvocation, "The origin is api, mcp, agent or viewer.", "origin");
+                    *origin != CommandOrigin::viewer && *origin != CommandOrigin::ui)) {
+        r.refused = refused(request.id, caliper_codes::kCommandInvalidInvocation,
+                            "The origin is api, mcp, agent, viewer or ui.", "origin");
         return r;
     }
     r.invocation.id = std::move(request.id);
