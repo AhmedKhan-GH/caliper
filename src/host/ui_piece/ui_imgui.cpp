@@ -2575,25 +2575,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
     if (!adjusted_input) adjusted_input = input;
-    if (impl_->last_good_frame.valid && impl_->shown_input) {
-        const bool missing_eval = std::any_of(bound_sources.begin(), bound_sources.end(), [](const auto& source) {
-            return source.on_demand && source.state == caliper::SourceState::unavailable;
-        });
-        if (missing_eval) {
-            for (const auto& source : bound_sources) {
-                if (!source.on_demand) continue;
-                const auto& slot = source.slot;
-                if (const auto it = impl_->shown_input->series.find(slot); it != impl_->shown_input->series.end())
-                    adjusted_input->series[slot] = it->second;
-                if (const auto it = impl_->shown_input->tensors.find(slot); it != impl_->shown_input->tensors.end())
-                    adjusted_input->tensors[slot] = it->second;
-                if (const auto it = impl_->shown_input->tables.find(slot); it != impl_->shown_input->tables.end())
-                    adjusted_input->tables[slot] = it->second;
-                if (const auto it = impl_->shown_input->raw_sources.find(slot); it != impl_->shown_input->raw_sources.end())
-                    adjusted_input->raw_sources[slot] = it->second;
-            }
-        }
-    }
     std::optional<caliper::SourceGate> waiting_gate;
     const UiFrameInput* source_input = &input;
     if (!out.source_gate.complete()) {

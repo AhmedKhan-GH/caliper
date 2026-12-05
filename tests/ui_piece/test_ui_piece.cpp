@@ -7048,65 +7048,6 @@ return {
     }
 }
 
-TEST_CASE("ui_piece: retained evaluation inputs never redraw a partial graph") {
-    HeadlessImGui ui;
-    caliper_ui::UiPanelHost host;
-    host.set_piece("retained_eval", "sha256:retained_eval", R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        local a = sources.tensor("a")
-        local b = sources.tensor("b")
-        state.set("shown", {
-            if a then a.values[1] else -1,
-            if b then b.values[1] else -1,
-        })
-        ui.text("complete graph")
-    end,
-}
-)luau");
-    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-    caliper_ui::UiFrameInput input;
-    input.width = 320;
-    input.height = 200;
-    input.bound_sources = {
-        {"live:eval.a", "a", caliper::SourceState::ready, 1, true},
-        {"live:eval.b", "b", caliper::SourceState::ready, 1, true},
-    };
-    auto frame = [&]() {
-        ui.new_frame();
-        ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(320, 200));
-        ImGui::Begin("Retained Evaluation");
-        ++input.frame;
-        ++input.source_revision;
-        const auto out = host.draw(ImVec2(0, 0), ImVec2(320, 200), input, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        REQUIRE(out.state_writes.size() == 1);
-        return out;
-    };
-    input.tensors["a"] = {{1}, "f32", {1}};
-    input.tensors["b"] = {{1}, "f32", {10}};
-    CHECK(frame().state_writes[0].value == nlohmann::json::array({1, 10}));
-
-    input.tensors["a"] = {{1}, "f32", {2}};
-    input.tensors.erase("b");
-    input.bound_sources[1].state = caliper::SourceState::unavailable;
-    input.bound_sources[1].step.reset();
-    const auto held = frame();
-    CHECK(held.state_writes[0].value == nlohmann::json::array({1, 10}));
-    CHECK_FALSE(held.loading);
-    CHECK_FALSE(held.partial_frame);
-    CHECK_FALSE(held.empty_state);
-
-    input.tensors["b"] = {{1}, "f32", {20}};
-    input.bound_sources[1].state = caliper::SourceState::ready;
-    input.bound_sources[1].step = 1;
-    CHECK(frame().state_writes[0].value == nlohmann::json::array({2, 20}));
-}
-
 namespace {
 
 caliper_ui::UiTensorData mnist_classification_reply(

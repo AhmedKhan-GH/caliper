@@ -1431,7 +1431,17 @@ end }
     // The kept frame says that it shows step 2 from this first held frame.
     CHECK(out.held_mark);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
-    // The plate goes in the frame in which the panel shows the cursor's step again.
+    // The step 1 data arrives: the panel shows step 1 and the plate goes.
+    const auto step_two = input.bound_sources;
+    input.bound_sources = {{"left", "left", caliper::SourceState::ready, 1},
+                           {"right", "right", caliper::SourceState::ready, 1}};
+    out = draw();
+    CHECK(out.shown_step == 1);
+    CHECK_FALSE(out.held_mark);
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    // Back at step 2, the plate is absent in the frame that shows the cursor's step.
+    input.bound_sources = step_two;
     input.cursor.step = 2;
     out = draw();
     CHECK(out.shown_step == 2);
@@ -1458,6 +1468,7 @@ return { draw = function(_ctx: UiContext): ()
     canvas.finish()
     local probs = sources.tensor("eval_probs")
     ui.text(if probs then "Evaluated" else "Pending Eval")
+    state.set("shown_reply", if probs then probs.values[1] else -1)
     if probs == nil then
         cmd.run("run.eval", { input = { 1.0, 0.0 } })
     end
@@ -1474,6 +1485,39 @@ end }
     const auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
     ImGui::End();
     ui.end_frame();
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(640, 480));
+        ImGui::Begin("On-Demand Gate");
+        auto frame = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return frame;
+    };
+    auto shown_reply = [](const caliper_ui::UiPanelDrawOutput& frame) {
+        for (const auto& write : frame.state_writes)
+            if (write.id == "shown_reply") return write.value.get<double>();
+        return -2.0;
+    };
+    // A scrub never carries an older reply into a frame of another step. The nil-gated piece
+    // requests again, and the reply for the new request replaces the nil.
+    for (const std::int64_t step : {30, 10, 1}) {
+        CAPTURE(step);
+        input.cursor.live = step == 30;
+        input.cursor.step = step;
+        input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::unavailable, {}, true}};
+        input.tensors.erase("eval_probs");
+        const auto asked = draw();
+        CHECK(shown_reply(asked) == -1.0);
+        REQUIRE(asked.commands.size() == 1);
+        CHECK(asked.commands.front().name == "run.eval");
+        input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, step, true}};
+        input.tensors["eval_probs"] = {{1}, "f64", {static_cast<double>(step)}};
+        const auto answered = draw();
+        CHECK(shown_reply(answered) == static_cast<double>(step));
+        CHECK(answered.commands.empty());
+    }
     CHECK_FALSE(out.empty_state);
     CHECK_FALSE(out.loading);
     CHECK(out.source_gate.complete());

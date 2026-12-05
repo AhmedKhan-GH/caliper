@@ -633,6 +633,7 @@ return { draw = function(ctx: UiContext): ()
     local evaluation = sources.tensor("probs")
     ui.text(if evaluation then "Evaluated" else "Awaiting evaluation")
     state.set("has_evaluation", evaluation ~= nil)
+    state.set("evaluation_value", if evaluation then evaluation.values[1] else -1)
     local left = sources.tensor("left")
     if left then state.set("left_value", left.values[1]) end
     if ui.button("Review step 10") then cursor.set(10) end
@@ -712,16 +713,6 @@ end }`;
     panel.version = 'live-30';
     const latest = await waitGate('ready', 3, 30);
     expect(latest.stateValues.left_value).toBe(30);
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true };
-    delete panel.data.tensors.probs;
-    panel.version = 'held-evaluation-30';
-    const heldEvaluation = await waitGate('ready', 3, 30);
-    expect(heldEvaluation.stateValues.has_evaluation).toBe(true);
-    expect(heldEvaluation.partialFrame).toBe(false);
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 30, on_demand: true };
-    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
-    panel.version = 'restored-evaluation-30';
-    await waitGate('ready', 3, 30);
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
@@ -738,8 +729,15 @@ end }`;
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.has_evaluation).toBe(true);
+    expect(retained.stateValues.has_evaluation).toBe(false);
     expect(retained.heldMark).toBe(false);
+    // The reply for step 10 arrives and replaces the nil; no older reply was carried into step 10.
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 10, on_demand: true };
+    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [10] };
+    panel.version = 'reply-10';
+    await page.waitForFunction(() =>
+      (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats?.stateValues?.evaluation_value === 10,
+      undefined, { timeout: WAIT_MS });
 
     panel.data.programs = [{ run_attached: true }];
     await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
