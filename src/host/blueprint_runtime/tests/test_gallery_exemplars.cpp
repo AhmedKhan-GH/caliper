@@ -46,7 +46,7 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
 
 TEST_SUITE("gpu") {
 
-TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") {
+TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") {
     BlueprintOffscreen* c = canvas();
     if (!c) return;
     const char* update = std::getenv(caliper_env::kTestUpdateGallery);
@@ -62,7 +62,6 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
     const Spec specs[] = {
         {"grand_tour", "class_projection", .50, .41, .66, .56},
         {"draw", "conv_layers", .12, .32, .40, .48},
-        {"morph", "morph_stage", .35, .49, .65, .49},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
         {"spatial_invariance", "probe_stage", .24, .52, .28, .56},
     };
@@ -98,12 +97,6 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
             } else {
                 gestures[0]["expect_linked_change"] = true;
             }
-            if (std::string(spec.name) == "morph") {
-                gestures[0]["x"] = size.first * (0.28 + 0.72 * .35);
-                gestures[0]["y"] = 230;
-                gestures[0]["x2"] = size.first * (0.28 + 0.72 * .65);
-                gestures[0]["y2"] = 230;
-            }
             if (std::string(spec.panel) == "probe_stage") {
                 gestures[0]["fy"] = size.first == 960 ? .48 : .42;
                 gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
@@ -130,8 +123,6 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                     CHECK(contains_str(frame["changed_panels"], "probe_scores"));
                 if (target == "conv_layers")
                     CHECK(contains_str(frame["changed_panels"], "pool_inspector"));
-                if (std::string(spec.name) == "morph")
-                    CHECK(contains_str(frame["changed_panels"], "digit_selector"));
             }
         }
         const bool probe = std::string(spec.panel) == "probe_stage";

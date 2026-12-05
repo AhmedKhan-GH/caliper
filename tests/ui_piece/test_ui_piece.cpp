@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5806,7 +5806,6 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
     const fs::path pieces_root = mnist_dir / "pieces";
     const fs::path grand_tour_dir = mnist_dir / "instruments" / "grand_tour";
     const fs::path draw_dir = mnist_dir / "instruments" / "draw";
-    const fs::path morph_dir = mnist_dir / "instruments" / "morph";
 
     struct InstrumentCheck {
         const char* id;
@@ -5829,13 +5828,6 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
             draw_dir / "draw.blueprint.toml",
             "draw.blueprint.toml",
             4u,
-        },
-        {
-            "morph",
-            morph_dir / "morph.caliper.toml",
-            morph_dir / "morph.blueprint.toml",
-            "morph.blueprint.toml",
-            2u,
         },
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
          mnist_dir / "instruments/digit_occlusion/digit_occlusion.blueprint.toml", "digit_occlusion.blueprint.toml", 2u},
@@ -5897,6 +5889,31 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
             verified_pieces.insert(pin.name);
             versions.insert(piece_dir);
         }
+    }
+
+    // The Morph instrument left the app, but a published piece version stays for saved instruments
+    // that still name it. These two piece versions have no instrument that pins them. Their hash
+    // check and their headless render stay in this test.
+    const std::pair<const char*, int> kRetainedMorphPieces[] = {
+        {"morph_digit_selector", 1},
+        {"morph_boundary_stage", 2},
+    };
+    for (const auto& [name, version] : kRetainedMorphPieces) {
+        CAPTURE(name);
+        const fs::path piece_dir = pieces_root / name / std::to_string(version);
+        REQUIRE_MESSAGE(fs::is_regular_file(piece_dir / "piece.toml"), piece_dir.string());
+        REQUIRE_MESSAGE(fs::is_regular_file(piece_dir / "ui.luau"), piece_dir.string());
+        std::string manifest_name;
+        int manifest_version = 0;
+        std::string manifest_hash;
+        const std::string computed_hash = compute_ui_piece_hash(
+            read_text_file(piece_dir / "piece.toml"), read_text_file(piece_dir / "ui.luau"),
+            &manifest_name, &manifest_version, &manifest_hash);
+        CHECK(manifest_name == name);
+        CHECK(manifest_version == version);
+        CHECK(manifest_hash == computed_hash);
+        verified_pieces.insert(name);
+        versions.insert(piece_dir);
     }
 
     // Check that the instruments use every bundled piece and each pinned version renders a
@@ -6330,7 +6347,7 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
 
     const fs::path repo_root = find_repo_root();
 
-    // All ten pieces from the five exemplars must compile without lint warnings.
+    // All ten pieces of the MNIST workspace must compile without lint warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
