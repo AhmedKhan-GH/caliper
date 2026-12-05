@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -254,11 +253,6 @@ public:
     virtual void abort_viewport() = 0;
 };
 
-struct UiPanelCommit {
-    std::function<bool()> ready;
-    const std::set<std::string>* sources = nullptr;
-};
-
 class UiPanelHost {
 public:
     UiPanelHost();
@@ -282,11 +276,8 @@ public:
         ImVec2 content_min,
         ImVec2 content_max,
         const UiFrameInput& input,
-        const UiLookColors& look,
-        const UiPanelCommit* commit = nullptr);
+        const UiLookColors& look);
 
-    std::uint64_t publication_generation() const;
-    bool publication_ready(std::uint64_t generation);
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;
     std::size_t collect_garbage();

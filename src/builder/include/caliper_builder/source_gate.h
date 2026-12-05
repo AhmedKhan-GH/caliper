@@ -46,9 +46,7 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources, std::opti
         auto& state = out.sources[key];
         const bool in_range = !cursor || !s.step || *s.step <= *cursor;
         if (!s.on_demand && s.state == SourceState::unavailable) state = SourceState::unavailable;
-        else if (state == SourceState::ready &&
-                 ((!in_range && !s.on_demand) || s.state == SourceState::pending ||
-                  (!s.on_demand && s.state != SourceState::ready)))
+        else if (state == SourceState::ready && !s.on_demand && (!in_range || s.state != SourceState::ready))
             state = SourceState::pending;
     }
     out.total = out.sources.size();

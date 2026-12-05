@@ -7069,7 +7069,6 @@ return {
     caliper_ui::UiFrameInput input;
     input.width = 320;
     input.height = 200;
-    input.cursor.latest = 1;
     input.bound_sources = {
         {"live:eval.a", "a", caliper::SourceState::ready, 1, true},
         {"live:eval.b", "b", caliper::SourceState::ready, 1, true},
@@ -7098,18 +7097,10 @@ return {
     input.bound_sources[1].step.reset();
     const auto held = frame();
     CHECK(held.state_writes[0].value == nlohmann::json::array({1, 10}));
-    CHECK(held.loading);
-    CHECK(held.kept_last_good_frame);
+    CHECK_FALSE(held.loading);
     CHECK_FALSE(held.partial_frame);
     CHECK_FALSE(held.empty_state);
 
-    input.can_evaluate = false;
-    const auto absent = frame();
-    CHECK(absent.state_writes[0].value == nlohmann::json::array({2, -1}));
-    CHECK_FALSE(absent.loading);
-    CHECK_FALSE(absent.partial_frame);
-
-    input.can_evaluate = true;
     input.tensors["b"] = {{1}, "f32", {20}};
     input.bound_sources[1].state = caliper::SourceState::ready;
     input.bound_sources[1].step = 1;
@@ -7431,8 +7422,7 @@ TEST_CASE("ui_piece: MNIST Draw version 4 rejects a delayed reply for an earlier
     input.tensors["eval_result"] = std::move(older);
     frame();
     CHECK(backend.ink == edited_ink);
-    CHECK(displays("87.5%"));
-    CHECK_FALSE(displays_exact(" 75.0%"));
+    CHECK_FALSE(displays_exact("75.0%"));
 
     // The same stamp can be submitted again after another optimizer step.
     input.cursor.latest = 13;

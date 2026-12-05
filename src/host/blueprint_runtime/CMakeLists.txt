@@ -68,7 +68,6 @@ caliper_blueprint_runtime_fonts(caliper-blueprint-shot)
 
 if(BUILD_TESTS AND TARGET doctest::doctest)
     add_executable(caliper_blueprint_runtime_tests
-        ${CMAKE_SOURCE_DIR}/src/host/pages/project_loading.cpp
         tests/test_main.cpp
         tests/test_blueprint_controls.cpp
         tests/test_blueprint_layout.cpp

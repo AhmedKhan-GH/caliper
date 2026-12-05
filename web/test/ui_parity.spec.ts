@@ -994,8 +994,8 @@ end }`;
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
-    const scrubbed = await waitGate('loading', 2, null);
-    expect(scrubbed.keptLastGoodFrame).toBe(false);
+    const scrubbed = await waitGate('loading', 1, 30);
+    expect(scrubbed.keptLastGoodFrame).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
     panel.data.bound_sources[0].step = 10;
@@ -1005,7 +1005,7 @@ end }`;
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.has_evaluation).toBe(false);
+    expect(retained.stateValues.has_evaluation).toBe(true);
 
     panel.data.programs = [{ run_attached: true }];
     await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
@@ -1017,6 +1017,7 @@ end }`;
     await page.evaluate(() => (window as any).caliperBlueprint.refresh());
     await expect.poll(() => page.evaluate(() =>
       (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
+
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
