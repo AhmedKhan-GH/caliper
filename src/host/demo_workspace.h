@@ -56,7 +56,8 @@ std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltI
 // instruments/, pieces/) while skipping source symlinks, refusing symlinked
 // destinations or traversal, and ignoring build/cache artifacts.
 // Without a previous list, installs all bundled files and records their digests.
-// Later updates replace an existing file only if its digest matches the list.
+// Later updates replace an existing file only if its digest matches the list or it
+// holds the new bundled bytes already (left by an update that stopped early).
 // Reports the relative path of each skipped file, piece version or instrument.
 // An unchanged instrument that left the bundle moves to .caliper-retired/instruments/
 // and `on_note` reports it, as it reports a changed one that stays in place.
