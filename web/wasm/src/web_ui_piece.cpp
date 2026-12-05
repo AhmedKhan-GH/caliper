@@ -483,7 +483,6 @@ bool WebUiPieceController::feed_data(const char* data_json) {
             if (value.contains("step") && value["step"].is_number_integer())
                 source.step = value["step"].get<std::int64_t>();
             source.on_demand = bool_field(value, "on_demand", false);
-            source.evaluation_result = bool_field(value, "evaluation_result", false);
             bound_sources_.push_back(std::move(source));
         }
     }

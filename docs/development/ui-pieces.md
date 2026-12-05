@@ -806,7 +806,7 @@ In `CanvasTextOpts`, `mono` selects the monospace font when `true` (default `fal
 
 ### Live Model Evaluation
 
-A UI piece evaluates interactive inputs on the watched model through `cmd.run("run.eval", args)`. The command accepts a flat numeric `values` array or a `{ source = "<slot>" }` source reference. It also accepts a Luau `buffer` up to `16 MiB` (`4,194,304` little-endian `float32` values). An optional `shape` array holds `1` to `8` positive integers, and defaults to `[count]` or the source shape when absent. A call with only `request_id` polls a retained reply without another forward pass. An optional unsigned 32-bit `request_tag` identifies the caller's evaluation in its result record.
+A UI piece evaluates interactive inputs on the watched model through `cmd.run("run.eval", args)`. The command accepts a flat numeric `values` array or a `{ source = "<slot>" }` source reference. It also accepts a Luau `buffer` up to `16 MiB` (`4,194,304` little-endian `float32` values). An optional `shape` array holds `1` to `8` positive integers, and defaults to `[count]` or the source shape when absent. A call with only `request_id` polls a retained reply without another forward pass.
 
 Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, thus a `3x512x512` (`3 MiB`) input transfers cleanly. Payloads up to `16,384` elements use `data_b64` base64 chunks, and larger payloads use a Caliper Net v3.2 binary `Section` named `"input"`. `CommandJournal` stores compact metadata (`buffer_bytes` and `shape`, or `source` and `shape`) on both success and failure. A `3x512x512` `run.eval` buffer call writes a `213 B` journal line in `0.285 ms`.
 
@@ -815,8 +815,6 @@ Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, th
 A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Use a newer `eval.classification` snapshot to pair class scores with their input. Check its input values too, because other controls can submit evaluations.
 
 A classification evaluation also publishes `live:eval.classification` as one tensor. Each row contains the model step, flattened input, and class probabilities, in that order. A step of `-1` means that the step is unknown. The row pairs input and output in one snapshot, even when other panels submit evaluations. For MNIST, its shape is `[B, 795]`: one step, 784 normalized pixels, and ten probabilities.
-
-A single-sample evaluation with probabilities also publishes `live:eval.single.result`. This float64 vector starts with the `eval_result` record version, request tag, and model step. Its `input` and `probabilities` segments precede every captured activation segment in module order. Each segment stores its UTF-8 name length and bytes, tensor rank and dimensions, element count, and values. The source stays pending before the first record. A batch evaluation leaves the last single-sample record unchanged.
 
 A grayscale evaluation batch exposes every sample in the tiled `live:eval.input` source. A single sample keeps its two-dimensional image shape.
 
@@ -854,7 +852,7 @@ return {
 The built-in MNIST workspace (`examples/mnist/`) ships three blueprint instruments in `examples/mnist/instruments/` backed by eight versioned pieces in `examples/mnist/pieces/`:
 
 1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@2` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
-2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@5` on a 2-D vector surface with `conv_layer_maps@2`, `pool_and_channel_detail@2`, and `dense_layer_response@2`. All four pieces read one `eval.single.result` bundle.
+2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@4` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
 3. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@3` to trace class flips across probe digits.
 
 Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web. [Instrument Design](../agents/instrument-design.md) explains the design method, reference breakdowns, readability budgets, and UI lint rules for UI pieces.

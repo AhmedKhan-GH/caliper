@@ -471,7 +471,7 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
     {
         CommandInvocation inv;
         inv.name = "run.eval";
-        inv.args = {{"shape", {1, 1, 28, 28}}, {"values", json::array()}, {"request_tag", 77}};
+        inv.args = {{"shape", {1, 1, 28, 28}}, {"values", json::array()}};
         for (int i = 0; i < 784; ++i) inv.args["values"].push_back(static_cast<double>(i) / 784.0);
         inv.origin = CommandOrigin::agent;
         inv.client = "piece";
@@ -479,7 +479,6 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
         REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
         CHECK(session->registry().pending_approvals().empty());
         REQUIRE(run.interpretations.size() == 3);
-        CHECK(run.interpretations.back()["request_tag"] == 77);
         const auto& chunks = run.interpretations.back()["data_b64"];
         REQUIRE(chunks.size() == 2);
         CHECK(chunks[0].get<std::string>().size() == 4096);

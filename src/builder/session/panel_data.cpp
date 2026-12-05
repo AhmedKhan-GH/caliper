@@ -771,8 +771,7 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
                 {"state", source.state == caliper::SourceState::ready ? "ready" :
                           source.state == caliper::SourceState::pending ? "pending" : "unavailable"},
                 {"step", source.step ? json(*source.step) : json(nullptr)},
-                {"on_demand", source.on_demand},
-                {"evaluation_result", source.evaluation_result}});
+                {"on_demand", source.on_demand}});
     }
     out["state"] = std::move(e.state);
     out["bounds"] = std::move(e.bounds);

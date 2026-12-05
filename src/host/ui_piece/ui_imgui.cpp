@@ -2474,18 +2474,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
     auto check_sources = [&] {
         caliper_load::Span span{"gate.decision", input.panel_id};
-        auto gate = caliper::source_gate(bound_sources, held_step);
-        if (!input.can_evaluate) {
-            for (const auto& source : bound_sources) {
-                if (!source.evaluation_result) continue;
-                const std::string& key = source.source.empty() ? source.slot : source.source;
-                auto& state = gate.sources[key];
-                if (state == caliper::SourceState::ready) continue;
-                state = caliper::SourceState::unavailable;
-                gate.unavailable = true;
-            }
-        }
-        return gate;
+        return caliper::source_gate(bound_sources, held_step);
     };
     out.source_gate = check_sources();
     out.shown_step = impl_->shown_step;
@@ -2569,30 +2558,25 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
     std::optional<caliper::SourceGate> waiting_gate;
     const UiFrameInput* source_input = &input;
-    const bool priming = !out.source_gate.complete() && !out.source_gate.unavailable &&
-        !impl_->last_good_frame.valid && input.can_evaluate &&
-        std::all_of(bound_sources.begin(), bound_sources.end(), [](const auto& source) { return source.on_demand; });
     if (!out.source_gate.complete()) {
-        if (out.source_gate.unavailable || (!priming && (!impl_->last_good_frame.valid || !impl_->shown_input ||
-            (has_external_sources && !impl_->shown_scene_sources)))) {
+        if (out.source_gate.unavailable || !impl_->last_good_frame.valid || !impl_->shown_input ||
+            (has_external_sources && !impl_->shown_scene_sources)) {
             hold_frame();
             return out;
         }
-        if (!priming) {
-            // Controls use the complete displayed snapshot while newer sources wait.
-            waiting_gate = out.source_gate;
-            source_input = impl_->shown_input.get();
-            adjusted_input->series = source_input->series;
-            adjusted_input->tensors = source_input->tensors;
-            adjusted_input->tables = source_input->tables;
-            adjusted_input->resources = source_input->resources;
-            adjusted_input->raw_sources = source_input->raw_sources;
-            adjusted_input->source_resolver = {};
-            adjusted_input->step = source_input->step;
-            adjusted_input->source_revision = source_input->source_revision;
-            bound_sources = source_input->bound_sources;
-            out.source_gate = check_sources();
-        }
+        // Controls use the complete displayed snapshot while newer sources wait.
+        waiting_gate = out.source_gate;
+        source_input = impl_->shown_input.get();
+        adjusted_input->series = source_input->series;
+        adjusted_input->tensors = source_input->tensors;
+        adjusted_input->tables = source_input->tables;
+        adjusted_input->resources = source_input->resources;
+        adjusted_input->raw_sources = source_input->raw_sources;
+        adjusted_input->source_resolver = {};
+        adjusted_input->step = source_input->step;
+        adjusted_input->source_revision = source_input->source_revision;
+        bound_sources = source_input->bound_sources;
+        out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
     if (!impl_->scan_writes.empty()) {
@@ -2771,19 +2755,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
-    if (priming) {
-        // The panel waits only on results that its own evaluations publish. Its script runs once
-        // behind the loading surface so that it can request the first result; no pixel escapes.
-        backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend);
-        impl_->image_pool.end_frame(true, false);
-        hold_frame();
-        out.state_writes = std::move(res.state_writes);
-        for (auto& command : res.commands)
-            if (command.name == "run.eval") out.commands.push_back(std::move(command));
-        out.commands_queued = out.commands.size();
-        return out;
-    }
     if (impl_->scene_provider) {
         auto sources = impl_->scene_provider->frame_sources();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());

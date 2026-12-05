@@ -926,12 +926,11 @@ caliper_ui::UiFrameInput build_ui_frame_input(
             for (const auto& [slot, binding] : panel->bind) {
                 if (binding.bindings.empty()) continue;
                 const auto it = ui_data.raw_sources.find(slot);
-                const std::string origin =
-                    blueprint_source_origin(shown, blueprint_root_source_id(shown, binding.bindings.front()));
+                const bool on_demand = caliper::is_on_demand_catalog(
+                    blueprint_source_origin(shown, blueprint_root_source_id(shown, binding.bindings.front())));
                 input.bound_sources.push_back({binding.bindings.front(), slot,
                     it == ui_data.raw_sources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
-                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step,
-                    caliper::is_on_demand_catalog(origin), caliper::is_evaluation_result_catalog(origin)});
+                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step, on_demand});
             }
         }
     }

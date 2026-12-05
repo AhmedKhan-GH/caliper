@@ -22,7 +22,6 @@ __all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX"
 
 EVAL_MODULES_MAX = 60
 EVAL_WAITERS_MAX = 256
-EVAL_RESULT_FORMAT_VERSION = 1
 
 
 class Refused(ValueError):
@@ -136,45 +135,6 @@ def _classification_snapshot(x_f32, probs_f32, step):
     rows = x_f32.shape[0]
     steps = x_f32.new_full((rows, 1), step if step is not None else -1)
     return torch.cat((steps, x_f32.reshape(rows, -1), probs_f32.to(x_f32.device)), dim=1)
-
-
-def _result_snapshot(x_f32, probs_f32, activations: list[tuple[str, Any]], step, request_id):
-    """Pack one request, its input and scores, and every activation into one versioned record."""
-    import torch
-
-    parts = [torch.tensor([
-        EVAL_RESULT_FORMAT_VERSION,
-        request_id,
-        step if step is not None else -1,
-    ], dtype=torch.float64, device="cpu")]
-    for name, tensor in [("input", x_f32), ("probabilities", probs_f32), *activations]:
-        encoded = name.encode("utf-8")
-        shape = [int(dim) for dim in tensor.shape]
-        metadata = [len(encoded), *encoded, tensor.ndim, *shape, tensor.numel()]
-        parts.append(torch.tensor(metadata, dtype=torch.float64, device="cpu"))
-        parts.append(tensor.detach().to(device="cpu").to(dtype=torch.float64).contiguous().reshape(-1))
-    return torch.cat(parts)
-
-
-def _result_rows(record):
-    """Lay one result record out in rows that a data view serves whole, or None when it cannot.
-
-    A data view keeps each dimension up to ``LIMIT_MAX_EXTENT`` values without pooling
-    (caliper._dataview), so the record fills rows of that width. Zeros pad the last row, and a zero
-    name length ends the record for its readers. The served values are float32, which holds every
-    integer field exactly below 2**24.
-    """
-    import torch
-    from ._dataview import LIMIT_MAX_EXTENT
-
-    count = int(record.numel())
-    columns = min(count, LIMIT_MAX_EXTENT)
-    rows = -(-count // columns)
-    if rows > LIMIT_MAX_EXTENT:
-        return None
-    out = torch.zeros(rows * columns, dtype=record.dtype, device=record.device)
-    out[:count] = record
-    return out.reshape(rows, columns)
 
 
 def _format_act_for_show(act_f32) -> tuple[Any, dict]:
@@ -547,20 +507,6 @@ class WatchEvalService:
                     single_items.append((single_name, tensor, kwargs))
                     pub_tensors[single_name] = pub_tensors[name]
             show_items.extend(single_items)
-            if probs_f32 is not None:
-                activations = [
-                    (label, pub_tensors[act_name])
-                    for label, _mod, act_name in self._modules
-                    if act_name in pub_tensors
-                ]
-                bundle = _result_rows(_result_snapshot(
-                    x_f32, probs_f32, activations, step_val, params.get("request_tag", 0)
-                ))
-                if bundle is not None:
-                    # Match the display budget to the rows so that no value is pooled.
-                    options = {"data_view": {"budget": {"max_extent": max(bundle.shape)}}}
-                    show_items.append(("eval.single.result", bundle, options))
-                    pub_tensors["eval.single.result"] = bundle
 
         attached_model = _programs._STATE.get("model")
         safe_pub = {
@@ -588,7 +534,6 @@ class WatchEvalService:
 
         return {
             "step": step_val,
-            "request_id": params.get("request_tag", 0),
             "input_shape": [int(d) for d in x_f32.shape],
             "output_shape": [int(d) for d in out_f32.shape],
             "prediction": prediction,

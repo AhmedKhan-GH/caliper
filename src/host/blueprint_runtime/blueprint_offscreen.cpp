@@ -1955,7 +1955,6 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             std::set<caliper_builder::InputKey> last_broken_keys;
             std::set<std::string> last_broken_spaces;
 
-            std::vector<nlohmann::json> replay_frame_states;
             auto run_frame = [&](float dt, const std::function<void(ImGuiIO&)>& input) -> bool {
                 const auto before_ver = rv->version_snapshot();
                 const caliper_builder::CursorState before_cur = rh->cursor();
@@ -1967,16 +1966,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                 }
                 ++replay_frame_count;
                 double replay_frame_ms = 0.0;
-                nlohmann::json frame_states = nlohmann::json::object();
                 for (const blueprint::Panel& p : bp_replay.panels) {
                     const auto uo = rt->ui_panel_output(p.id);
                     if (uo) {
-                        for (const auto& write : uo->state_writes) {
-                            const bool result_state = write.id == "draw_updating" || write.id == "draw_latest_request" ||
-                                (write.id.size() >= 15 && write.id.compare(write.id.size() - 15, 15, "_result_request") == 0) ||
-                                (write.id.size() >= 12 && write.id.compare(write.id.size() - 12, 12, "_result_step") == 0);
-                            if (result_state) frame_states[p.id][write.id] = write.value;
-                        }
                         replay_frame_ms += uo->frame_ms;
                         double frame_cap = caliper_ui::limits::kQualityFrameMs;
                         merge_guards(out.guard_usage, uo->guard_usage);
@@ -2044,7 +2036,6 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                         }
                     }
                 }
-                replay_frame_states.push_back(std::move(frame_states));
                 out.total_frame_ms = std::max(out.total_frame_ms, replay_frame_ms);
                 const auto after_ver = rv->version_snapshot();
                 const caliper_builder::CursorState after_cur = rh->cursor();
@@ -2310,7 +2301,6 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             }
 
             GestureReplayStepResult step_res;
-            step_res.frame_states = std::move(replay_frame_states);
             step_res.step = static_cast<int>(si);
             step_res.op = st.op;
             step_res.mutated_links = step_mutated_links;
@@ -2463,7 +2453,6 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
             {"op", r.op},
             {"png_base64", blueprint_base64(r.png)},
             {"changed_panels", r.changed_panels},
-            {"frame_states", r.frame_states},
             {"mutated_links", r.mutated_links},
             {"linked_changed", r.linked_changed},
             {"anim_settled", r.anim_settled},

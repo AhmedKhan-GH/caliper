@@ -370,7 +370,7 @@ public:
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable,
-                data.snapshot_step, on_demand, caliper::is_evaluation_result_catalog(c.catalog)});
+                data.snapshot_step, on_demand});
             if (err) {
                 if (absent) {
                     if (!optional_unavailable && !out.error) out.error = err;
