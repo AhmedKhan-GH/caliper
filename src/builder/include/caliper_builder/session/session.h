@@ -374,6 +374,10 @@ public:
     void set_draw_host(DrawStatusHost* host);
     DrawStatusHost* draw_host() const;
 
+    // Runs pending host reconciliation on the frame thread.
+    // Journal callbacks on other threads only mark the hosts dirty.
+    void reconcile_hosts();
+
     // The ring of events that events.wait reads (events.h). The session feeds
     // it the blueprint and approval events from its journal; the app pushes the
     // picks, selections, control changes and run changes. It lives as long as

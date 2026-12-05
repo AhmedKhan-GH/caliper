@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <set>
+#include <thread>
 
 #include "../../../caliper_versions.gen.h"
 #include "helpers.h"
@@ -1093,6 +1094,24 @@ TEST_CASE("session: the program host reconciles after each change of the open bl
     s->set_program_host(nullptr);
     ok(*s, "program.remove", {{"id", "image"}});
     CHECK(programs.programs.back() == 1);   // no host, no call
+}
+
+TEST_CASE("session: a worker journal leaves program host reconciliation to the frame thread") {
+    Fixture f("session_worker_reconcile");
+    RecordingProgramHost programs;
+    f.s->set_program_host(&programs);
+    f.s->registry().set_frame_thread(std::this_thread::get_id());
+
+    CommandResult imported;
+    std::thread worker([&] {
+        imported = invoke(*f.s, "data.import", {{"paths", {"data/metrics.csv"}}, {"run", false}});
+    });
+    worker.join();
+    REQUIRE(imported.ok);
+    CHECK(programs.programs.empty());
+
+    f.s->reconcile_hosts();
+    CHECK(programs.programs == std::vector<std::size_t>{0});
 }
 
 TEST_CASE("each registered undo record preserves its fields through JSON text") {

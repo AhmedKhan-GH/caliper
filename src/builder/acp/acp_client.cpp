@@ -605,8 +605,8 @@ void AcpClient::State::on_closed(const Error& reason) {
 }
 
 void AcpClient::State::check_watchdogs() {
-    if (!peer || options.stall_timeout_ms <= 0) return;
     std::lock_guard<std::mutex> lock(mutex);
+    if (!peer || options.stall_timeout_ms <= 0) return;
     if (!turn_active || stall_reported || !permissions.empty() || agent_gone) return;
     if (!turn_watchdog_.expired()) return;
     const auto last_rx = peer->last_receive();
@@ -654,7 +654,10 @@ void AcpClient::shutdown() { state_->stop_agent(); }
 
 Error AcpClient::start(AgentInfo* info) {
     State& s = *state_;
-    if (s.process) return {caliper_codes::kAcpAlreadyStarted, "The agent has already been started."};
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.process) return {caliper_codes::kAcpAlreadyStarted, "The agent has already been started."};
+    }
     if (s.options.agent_argv.empty() || s.options.agent_argv[0].empty())
         return {caliper_codes::kAcpBadArgument, "No agent command was given."};
 
@@ -666,12 +669,16 @@ Error AcpClient::start(AgentInfo* info) {
     so.inherit_environment = true;
     so.new_process_group = true;
     Error e;
-    s.process = Process::spawn(so, &e);
-    if (!s.process) return e;
+    auto process = Process::spawn(so, &e);
+    if (!process) return e;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        s.process = std::move(process);
 
-    JsonRpcOptions ro;
-    ro.max_message_bytes = s.options.max_message_bytes;
-    s.peer = std::make_unique<JsonRpcPeer>(make_process_channel(*s.process), ro);
+        JsonRpcOptions ro;
+        ro.max_message_bytes = s.options.max_message_bytes;
+        s.peer = std::make_unique<JsonRpcPeer>(make_process_channel(*s.process), ro);
+    }
     State* sp = &s;
     s.peer->on_notification("session/update", [sp](const json& p) { sp->on_update(p); });
     s.peer->on_request("session/request_permission", [sp](const json& id, const json& p) { sp->on_permission(id, p); });

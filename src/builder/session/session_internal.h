@@ -172,6 +172,7 @@ struct Session::Impl {
     std::mutex reconcile_mutex;
     std::optional<blueprint::Blueprint> reconciled;
     ProgramHost* reconciled_program_host = nullptr;
+    std::atomic<bool> hosts_dirty{false};
     std::string workspace;
     SessionOptions options;
     std::unique_ptr<caliper_workspace::WorkspaceLock> checkpoint_owner;
@@ -312,6 +313,7 @@ struct Session::Impl {
     void approval_event(const PendingApproval& p, std::string_view state);
     std::string open_instrument_id() const;
     void reconcile_hosts();
+    void reconcile_hosts_on_frame();
     void bind_all();
 
     // ---- catalog, data and loaders (session_catalog.cpp) ----

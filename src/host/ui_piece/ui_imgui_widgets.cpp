@@ -799,7 +799,10 @@ void ImGuiUiBackend::table_setup_column(std::string_view label, float width) {
     if (width > 0.0f) {
         ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthFixed, width);
     } else {
-        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, 0.0f);
+        // Only the first layout needs a finite seed. Later layouts derive
+        // stretch weights from the measured content.
+        const float weight = ImGui::GetCurrentTable()->IsInitializing ? 1.0f : 0.0f;
+        ImGui::TableSetupColumn(label_str.c_str(), ImGuiTableColumnFlags_WidthStretch, weight);
     }
 }
 

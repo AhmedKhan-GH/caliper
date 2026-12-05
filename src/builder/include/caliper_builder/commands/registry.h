@@ -151,6 +151,8 @@ public:
     void set_approval_observer(ApprovalObserver observer);   // empty: nobody hears
     void set_journal(CommandJournal* journal);        // not owned; may be null
     void set_frame_thread(std::optional<std::thread::id> id);
+    // True on the named frame thread, or on every thread until one is named.
+    bool on_frame_thread() const;
 
     CommandResult invoke(CommandInvocation invocation);
     // Runs a parked invocation the person approved. When the approval check

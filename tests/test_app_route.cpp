@@ -134,7 +134,8 @@ size_t count_in(const std::string& text, const std::string& what) {
 
 std::string unb64(const std::string& in) {
     std::string out;
-    int val = 0, bits = -8;
+    unsigned val = 0;
+    int bits = -8;
     for (unsigned char c : in) {
         int d;
         if (c >= 'A' && c <= 'Z') d = c - 'A';

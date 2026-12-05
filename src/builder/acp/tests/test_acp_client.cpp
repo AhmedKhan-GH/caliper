@@ -607,8 +607,10 @@ TEST_CASE("JsonRpcPeer call_sync survives past timeout_ms on progress notificati
     JsonRpcPeer b(std::move(pair.b));
 
     std::thread worker;
+    std::mutex worker_m;
     b.on_request("ping", [&](const json& id, const json&) { (void)b.respond(id, json{{"pong", true}}); });
     b.on_request("stream_then_reply", [&](const json& id, const json&) {
+        std::lock_guard<std::mutex> lock(worker_m);
         worker = std::thread([&b, id] {
             for (int i = 0; i < 24; ++i) {
                 (void)b.notify("progress", json{{"step", i}});
@@ -627,7 +629,10 @@ TEST_CASE("JsonRpcPeer call_sync survives past timeout_ms on progress notificati
     RpcResult ok_res = a.call_sync("stream_then_reply", json::object(), 600);
     const auto ok_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    if (worker.joinable()) worker.join();
+    {
+        std::lock_guard<std::mutex> lock(worker_m);
+        if (worker.joinable()) worker.join();
+    }
     REQUIRE_MESSAGE(ok_res.ok(), ok_res.error.code << ": " << ok_res.error.message);
     CHECK(ok_res.result["ok"] == true);
     CHECK(ok_res.result["steps"] == 24);
@@ -655,8 +660,10 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         JsonRpcPeer b(std::move(pair.b));
 
         std::thread responder;
+        std::mutex responder_m;
         b.on_request("ping", [&](const json& id, const json&) { (void)b.respond(id, json{{"pong", true}}); });
         b.on_request("external_work", [&](const json& id, const json&) {
+            std::lock_guard<std::mutex> lock(responder_m);
             responder = std::thread([&b, id] {
                 std::this_thread::sleep_for(std::chrono::milliseconds(900));
                 (void)b.respond(id, json{{"done", true}});
@@ -679,7 +686,10 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         RpcResult r = a.call_sync("external_work", json::object(), 600);
         stop_touch.store(true);
         toucher.join();
-        if (responder.joinable()) responder.join();
+        {
+            std::lock_guard<std::mutex> lock(responder_m);
+            if (responder.joinable()) responder.join();
+        }
         REQUIRE_MESSAGE(r.ok(), r.error.code << ": " << r.error.message);
         CHECK(r.result["done"] == true);
         b.close();
@@ -696,8 +706,10 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         std::atomic<bool> got_req{false};
         std::atomic<bool> stop_stream{false};
         std::thread streamer;
+        std::mutex streamer_m;
         b.on_request("ignores_cancel", [&](const json&, const json&) {
             got_req.store(true);
+            std::lock_guard<std::mutex> lock(streamer_m);
             streamer = std::thread([&] {
                 while (!stop_stream.load()) {
                     (void)b.notify("token", json{{"text", "still talking"}});
@@ -726,7 +738,10 @@ TEST_CASE("JsonRpcPeer note_progress extends silence calls, set_call_timeout is 
         const auto elapsed =
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         stop_stream.store(true);
-        if (streamer.joinable()) streamer.join();
+        {
+            std::lock_guard<std::mutex> lock(streamer_m);
+            if (streamer.joinable()) streamer.join();
+        }
         REQUIRE(done.load());
         CHECK(got.error.code == "rpc.timeout");
         CHECK(elapsed >= 140);
