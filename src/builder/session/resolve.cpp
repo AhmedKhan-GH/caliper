@@ -370,7 +370,7 @@ public:
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable,
-                data.snapshot_step, on_demand});
+                data.snapshot_step, on_demand, no_history(data.source)});
             if (err) {
                 if (absent) {
                     if (!optional_unavailable && !out.error) out.error = err;
@@ -484,7 +484,8 @@ private:
             Error err = fill(panel, data, &slot_served);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
-                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step,
+                false, no_history(data.source)});
             if (err) {
                 errors[i] = err;
                 continue;
@@ -565,6 +566,12 @@ private:
             }
             total += bytes;
         }
+    }
+
+    // Whether the bound source `source_id` keeps no history (rule G1).
+    bool no_history(const std::string& source_id) const {
+        const blueprint::Source* s = blueprint_.find_source(source_id);
+        return s && keeps_no_history(blueprint_, *s);
     }
 
     Error fill(const blueprint::Panel& panel, SlotData& data, bool* served) {
@@ -794,7 +801,9 @@ private:
         } else {
             if (Error err = live_value(chain, steps, &v, &g)) return err;
         }
-        if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
+        // A chain that keeps no history has no older copy, thus its newest copy is in range (rule G1).
+        if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step &&
+            !keeps_no_history(blueprint_, *chain.path.back()))
             return Error(caliper_codes::kResolveUnavailable,
                          "No publication at or before the cursor for " + chain.catalog + ".", bound);
         values_[bound] = {v, g};

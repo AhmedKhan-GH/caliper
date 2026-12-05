@@ -188,6 +188,17 @@ std::int64_t history_depth(const blueprint::Blueprint& s, const blueprint::Sourc
     return kDefaultLiveDepth;
 }
 
+bool keeps_no_history(const blueprint::Blueprint& s, const blueprint::Source& source) {
+    const std::vector<const blueprint::Source*> path = chain_path(s, source);
+    if (path.empty() || !is_live_catalog(path.front()->catalog)) return false;
+    for (const blueprint::Source* p : path) {
+        if (history_depth(s, *p) > 0) return false;
+        for (const blueprint::Transform& t : p->transforms)
+            if (t.op == blueprint::TransformOp::window) return false;
+    }
+    return true;
+}
+
 std::size_t history_point(const blueprint::Blueprint& s, const blueprint::Source& source) {
     std::size_t point = 0;
     for (const blueprint::Source* p : chain_path(s, source))
