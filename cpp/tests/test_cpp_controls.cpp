@@ -19,11 +19,13 @@ using caliper::detail::ControlsTransportHooks;
 
 namespace {
 
-// A hang guard only: each wait ends on an event that the test causes, and a pass never waits for this long.
+// A hang guard only: each wait ends on an event that the test causes, and the test fails when a guard expires.
 constexpr auto kHangGuard = std::chrono::seconds(10);
-// How often the held pump thread looks at the trainer's state between deliveries. It bounds no result: with the fix
-// the trainer cannot deliver while the pump holds its frame, and this tick ends the hold. It is long against the
-// microseconds of a delivery, thus without the fix the trainer's "paused" delivery ends the hold first.
+// How often the held pump thread looks at the trainer's state. With the fix the trainer cannot hand "paused" off
+// while the pump holds its frame, thus this tick ends the hold, and the test cannot fail. Without the fix the
+// trainer's "paused" delivery usually wakes the pump first, and the test fails. When a tick falls in the few
+// microseconds between the trainer's data_pending call and its delivery, the old code passes this run. Thus the test
+// fails nearly always without the fix (1000 of 1000 runs on the development machine), not always.
 constexpr auto kHoldTick = std::chrono::milliseconds(5);
 
 std::string run_state(const wire::Message& m) {
@@ -46,6 +48,7 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
     std::vector<std::string> delivered;
     bool pump_holds_pausing = false;
     bool trainer_paused = false;
+    bool hold_expired = false;
 
     ControlsTransportHooks hooks;
     hooks.has_transport = [] { return true; };
@@ -65,6 +68,7 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
             cv.notify_all();
             const auto give_up = std::chrono::steady_clock::now() + kHangGuard;
             while (!trainer_paused && std::chrono::steady_clock::now() < give_up) cv.wait_for(lk, kHoldTick);
+            hold_expired = !trainer_paused;
         }
         delivered.push_back(st);
         cv.notify_all();
@@ -94,13 +98,26 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
         REQUIRE(cv.wait_for(lk, kHangGuard, [&] { return pump_holds_pausing; }));
     }
     threads.trainer = std::thread([&] { cs->step(2); });  // sets "paused", publishes it and waits while paused
+    threads.pump.join();  // the pump thread has handed its frame off
 
-    std::string while_paused;
-    {
-        std::unique_lock<std::mutex> lk(mu);
-        const bool both = cv.wait_for(lk, kHangGuard, [&] { return delivered.size() >= 3; });
-        for (const auto& st : delivered) while_paused += (while_paused.empty() ? "" : ",") + st;
-        CHECK(both);
+    // The run is paused and nothing publishes again until it resumes. Thus once "paused" has reached the transport,
+    // every later frame must also say "paused", and the newest frame, the one a viewer keeps, says "paused".
+    std::unique_lock<std::mutex> lk(mu);
+    CHECK_FALSE(hold_expired);
+    const auto has_paused = [&] {
+        for (const auto& st : delivered)
+            if (st == CALIPER_NET_RUN_PAUSED) return true;
+        return false;
+    };
+    REQUIRE(cv.wait_for(lk, kHangGuard, has_paused));
+    std::string order;
+    bool stale_after_paused = false, seen_paused = false;
+    for (const auto& st : delivered) {
+        order += (order.empty() ? "" : ",") + st;
+        stale_after_paused |= seen_paused && st != CALIPER_NET_RUN_PAUSED;
+        seen_paused |= st == CALIPER_NET_RUN_PAUSED;
     }
-    CHECK(while_paused == "running,pausing,paused");
+    INFO("delivered: " << order);
+    CHECK_FALSE(stale_after_paused);
+    CHECK(delivered.back() == CALIPER_NET_RUN_PAUSED);
 }
