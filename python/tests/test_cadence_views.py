@@ -382,6 +382,22 @@ def test_one_slow_first_pass_of_a_paced_run_loses_no_step(loop, monkeypatch):
     assert P._CAD.n == 1
 
 
+def test_a_paced_run_times_no_floor_pass(loop, monkeypatch):
+    # A program pass of 50 ms at a pace of 0.5 s, above VIEWS_SHARE * 0.5 s = 10 ms: the program keeps
+    # to N. The views' own work is 0.2 ms, so they take floor passes between, which the cadence does
+    # not time, as an unpaced run does not: D stays the program's pass (pass_s below), and so does N.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=0.2e-3, program=True, pass_s=50e-3, sleep=0.5)
+    s.train(220)
+    assert P.views_stats()["floor_passes"] > 0
+    assert P._CAD.cost_s() >= 50e-3
+    n = P._CAD.n
+    assert n == math.ceil(P._CAD.cost_s() / (P.VIEWS_SHARE * 0.5))
+    runs = P._PROGS["sim"].runs
+    s.train(30 * n, first=220)
+    assert P._PROGS["sim"].runs - runs == 30                 # one program pass every N steps
+
+
 def test_a_pass_that_took_nothing_does_not_count(loop):
     s = loop(cpu=0.3e-3, gpu=0.4e-3, snap_s=1.0e-3, rate=1000.0)
     s.train(200)

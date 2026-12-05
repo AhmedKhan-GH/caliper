@@ -190,7 +190,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 state["view_s"].append(ring.gate_cost)
                 if is_pass:
                     cad.view_cost[step] = ring.gate_cost
-        if (interp or paced) and (ran or taken):
+        # A floor pass (views alone, outside the budget) is not a pass of the cadence: no D.
+        if (interp or (paced and budget)) and (ran or taken):
             prog_s = (max(0.0, _mod._clock() - prog_t0) if prog_t0 is not None else 0.0) + work + cad.extra
             cad.extra = 0.0
             if paced:
