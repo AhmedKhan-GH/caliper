@@ -2,7 +2,9 @@
 """Ask the stock MNIST run of the packaged app for scores replies while it runs, pauses and finishes.
 
 The packaged app starts hidden, with no CALIPER_RUN_PYTHON and no PYTHONPATH, and the stock demo starts as
-the installed app starts it. Each request asks for `reply: "scores"` with an occlusion batch of 530 rows or
+the installed app starts it. The test builds no wheel: it takes a staged Caliper.app with its wheel
+(`--staged`), or a prebuilt wheel (`--wheel`) that it stages beside the build's Caliper.app, and it fails
+without one. Each request asks for `reply: "scores"` with an occlusion batch of 530 rows or
 an affine batch of 776 rows. The reply must be the view `eval.reply` of shape `[rows, 12]`, with the tag in
 column 0 and the step of the reply metadata in column 1, and two live replies must answer different steps.
 No scores request may publish a new snapshot of the activation `eval.conv1.act`.
@@ -19,8 +21,7 @@ import time
 
 import numpy as np
 
-from agent_instrument import Fail, Mcp, Session, Skip, build_parser
-from finished_stock import packaged_app
+from agent_instrument import ROOT, Fail, Mcp, Session, Skip, build_parser
 
 MEAN, STD = 0.1307, 0.3081
 EMPTY = (0.0 - MEAN) / STD                       # an empty pixel in model input space
@@ -38,6 +39,25 @@ def digit() -> list[float]:
         col = 21 - (row - 9) // 2
         image[row, col - 1:col + 2] = 1.0
     return ((image - MEAN) / STD).reshape(-1).tolist()
+
+
+def staged_app(args, work: Path) -> tuple[Path, Path]:
+    """The packaged app and its caliper-mcp: the staged bundle, or the build's bundle staged with the wheel."""
+    if args.staged:
+        macos = Path(args.staged).resolve() / "Contents" / "MacOS"
+        if not list((macos.parent / "Resources" / "python").glob("caliper-*.whl")):
+            raise Fail(f"the staged bundle {args.staged} holds no caliper wheel in Contents/Resources/python")
+        return macos / "caliper", macos / "caliper-mcp"
+    if args.wheel:
+        wheel = Path(args.wheel).resolve()
+        bundle = Path(args.app).resolve().parent / "Caliper.app"
+        if not wheel.is_file() or not bundle.is_dir():
+            raise Fail(f"the wheel {wheel} or the bundle {bundle} does not exist")
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import package_macos
+        staged = package_macos.stage_bundle(bundle, wheel, work / "package" / "stage")
+        return staged / "Contents/MacOS/caliper", staged / "Contents/MacOS/caliper-mcp"
+    raise Fail("the scores reply acceptance needs --staged <staged Caliper.app> or --wheel <prebuilt caliper wheel>")
 
 
 def soon(what: str, pred, limit: float = 90.0):
@@ -150,7 +170,7 @@ def main(args) -> dict:
     app_log = work / "app.log"
     app_fh = app_log.open("w")
     transcript = (work / "transcript.jsonl").open("w")
-    app_path, mcp_path = packaged_app(args, work)
+    app_path, mcp_path = staged_app(args, work)
     # An offline run places uv's own CPython 3.12 in the app's runtime Python folder before the first-launch
     # setup, which then finds it instead of downloading it. The report records which way the setup went.
     runtime_python = ("placed before setup (offline run)" if (work / "data" / "python").is_dir()
@@ -231,6 +251,8 @@ def main(args) -> dict:
 
 def run_acceptance(arguments) -> int:
     try:
+        if not (arguments.staged or arguments.wheel):
+            raise Fail("the scores reply acceptance needs --staged <staged Caliper.app> or --wheel <prebuilt caliper wheel>")
         if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
             raise Skip("cached MNIST dataset not found")
         report = main(arguments)
@@ -244,5 +266,12 @@ def run_acceptance(arguments) -> int:
     return 0
 
 
+def parser():
+    out = build_parser()
+    out.add_argument("--staged", help="a staged Caliper.app that holds its caliper wheel")
+    out.add_argument("--wheel", help="a prebuilt caliper wheel to stage beside the build's Caliper.app")
+    return out
+
+
 if __name__ == "__main__":
-    raise SystemExit(run_acceptance(build_parser().parse_args()))
+    raise SystemExit(run_acceptance(parser().parse_args()))
