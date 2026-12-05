@@ -20,7 +20,7 @@ public:
     std::optional<LoadSurface> settle_scan();
     LoadSurface report(caliper::LoadStage stage, caliper_builder::Session* session,
                        const caliper_builder::blueprint::Blueprint* blueprint,
-                       const std::optional<LoadSurface>& status = {}, bool held = false);
+                       const std::optional<LoadSurface>& status = {});
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
     static void cover(const ImRect& area, const LoadSurface& surface);
     static void strip(ImRect& area, const LoadSurface& status);
@@ -35,7 +35,6 @@ private:
     std::vector<caliper_builder::RunEntry> run_entries_;
     bool starting_ = false;
     bool scan_pending_ = false;
-    bool scan_pending_held_ = false;
     std::optional<std::int64_t> wait_step_;
 };
 

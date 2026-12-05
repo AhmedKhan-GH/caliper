@@ -466,11 +466,11 @@ public:
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
     // The stored state of a data panel in the present scope; Loading before its first draw.
     BlueprintPanelPhase panel_phase(const std::string& panel_id) const;
-    // Whether every visible panel has shown a complete frame in this run. Until then the page covers
-    // the instrument with one loading surface; after it, a panel without a frame loads in place.
-    bool first_complete() const;
-    // Called after a frame: notes the first frame in which every visible panel is complete.
-    void note_complete_frame();
+    // The page cover of the instrument scope (the run identity and the instrument): covered from the
+    // scope's start until the first frame in which no visible data panel is Loading, then open until
+    // the scope changes. While it is covered the page shows one loading surface for the instrument;
+    // once it is open, a panel that enters Loading shows its own surface and the others keep theirs.
+    bool page_covered() const;
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 
@@ -532,6 +532,8 @@ private:
     enum class PanelAnswer { waiting, held, answered };
     // Transitions 2 to 4. With the scope change, the only writer of a panel's stored state.
     void note_panel(const std::string& panel_id, PanelAnswer answer);
+    // The page opens in the first frame in which no data panel that drew is Loading.
+    void open_page();
     void update_only(const BlueprintLayout* shown);
     void draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& look);
     bool draw_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look);
@@ -576,6 +578,8 @@ private:
     std::optional<Scope> scope_;          // the scope of phases_; unset before the first draw
     std::uint64_t instrument_ = 0;        // raised by clear_blueprint
     std::map<std::string, BlueprintPanelPhase> phases_;   // by panel id; a panel not here is Loading
+    std::vector<std::string> drawn_;      // the data panels that drew in this frame
+    bool page_open_ = false;              // the page cover of scope_
 };
 
 // Where the programs of the blueprint's scene panels find workspace pieces: a function that gives the

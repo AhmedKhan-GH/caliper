@@ -103,30 +103,26 @@ TEST_CASE("load progress uses the last duration and keeps measured fill during a
     CHECK(compiled.fill == 0.5);
 }
 
-TEST_CASE("view loading holds a complete frame only when every waiting panel has one") {
+TEST_CASE("view loading reports a kept frame, a wait, and Source Unavailable as an answer") {
     caliper::SourceGate gate;
     gate.total = 1;
     gate.missing = "values";
     gate.sources["values"] = caliper::SourceState::pending;
-    {
-        ViewLoading loading(true, true);
-        ViewLoading::observe(gate, true);
-        ViewLoading::observe({caliper::LoadStageId::sources, "Receiving sources"}, true);
-        CHECK(loading.held());
-    }
-    {
-        ViewLoading loading(true, true);
-        ViewLoading::observe(gate, true);
-        ViewLoading::observe(gate);
-        CHECK_FALSE(loading.held());
-    }
-    gate.ready = 1;
-    gate.sources["values"] = caliper::SourceState::ready;
-    {
-        ViewLoading loading(true, true);
-        ViewLoading::observe(gate, true);
-        CHECK(loading.held());
-    }
+    ViewLoading loading(true, true);
+    const ViewLoading::Reports start = ViewLoading::reports();
+    // A panel that keeps its frame while the source waits.
+    ViewLoading::observe(gate, true);
+    CHECK(ViewLoading::reports().holds == start.holds + 1);
+    CHECK(ViewLoading::reports().waits == start.waits);
+    // A panel with no frame to show, by its sources or by its stage.
+    ViewLoading::observe(gate);
+    ViewLoading::observe({caliper::LoadStageId::sources, "Receiving sources"});
+    CHECK(ViewLoading::reports().waits == start.waits + 2);
+    // Source Unavailable is an explicit state: an answer, not a wait.
+    gate.unavailable = true;
+    ViewLoading::observe(gate);
+    CHECK(ViewLoading::reports().waits == start.waits + 2);
+    CHECK(ViewLoading::reports().holds == start.holds + 1);
 }
 
 TEST_SUITE("gpu") {
@@ -654,8 +650,10 @@ TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
         };
         render(640, 400, [&](const ImRect& area) {
             ViewLoading loading(true);
+            const ViewLoading::Reports before = ViewLoading::reports();
             draw_blueprint_panel(view, area, c->look(), c->textures());
-            CHECK(loading.held());
+            CHECK(ViewLoading::reports().holds > before.holds);
+            CHECK(ViewLoading::reports().waits == before.waits);
             CHECK(loading_vertices == 0);
         });
     }

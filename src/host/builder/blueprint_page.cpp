@@ -978,9 +978,9 @@ struct BlueprintPage::Impl {
             const auto& status = run_status;
             const auto full_area = area;
             if (status) load.strip(area, *status);
-            // One page cover until every panel has shown a complete frame in this run; after it, a panel
-            // without a frame shows its own loading surface and the others keep full strength.
-            const bool page_cover = !runtime->first_complete();
+            // The stored page cover of the instrument scope (BlueprintRuntime::page_covered): while it is
+            // covered the panels leave their loading surfaces to one surface for the whole instrument.
+            const bool page_cover = !building() && runtime->page_covered();
             ViewLoading loading(!building(), page_cover);
             ImGui::BeginDisabled(recovering);
             if (widget) widget->frame(look, focused, /*keys=*/false);
@@ -996,7 +996,6 @@ struct BlueprintPage::Impl {
                 runtime->set_empty_hint({});
                 const auto draw_start = caliper_load::file ? load_frame().draw_start() : 0;
                 runtime->draw(area, look);
-                runtime->note_complete_frame();
                 if (draw_start) load_frame().drew(draw_start);
                 focus_and_frame();
             }
@@ -1030,18 +1029,18 @@ struct BlueprintPage::Impl {
                 }
             }
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
-            bool holding = false;
-            if (const auto stage = page_cover ? loading.stage() : std::nullopt) {
+            // The draw may open the page (no visible data panel is Loading) or start a new scope.
+            const bool opening_project = page_cover && recovering && app->worker_busy();
+            if (!building() && (runtime->page_covered() || opening_project)) {
                 const auto& blueprint = runtime->blueprint();
-                holding = loading.held();
-                const auto surface = load.report(*stage, session, blueprint ? &*blueprint : nullptr, status, holding);
-                if (!holding) {
-                    load.cover(surface.stopped ? full_area : area, surface);
-                    ImGui::End();
-                    return;
-                }
+                const auto stage = loading.stage().value_or(
+                    caliper::LoadStage{caliper::LoadStageId::frame, "Waiting for the first frame"});
+                const auto surface = load.report(stage, session, blueprint ? &*blueprint : nullptr, status);
+                load.cover(surface.stopped ? full_area : area, surface);
+                ImGui::End();
+                return;
             }
-            if (!holding && page_cover) {
+            if (page_cover) {
                 if (const auto surface = load.settle_scan()) {
                     load.cover(area, *surface);
                     ImGui::End();
@@ -1049,7 +1048,7 @@ struct BlueprintPage::Impl {
                 }
             }
             restore_loading = false;
-            if (!holding) load.finish(!loading.has_status() && !building());
+            load.finish(!loading.has_status() && !building());
             for (const auto& lp : runtime->layout().panels) {
                 items["panel:" + lp.id] = ImRect(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
                 if (const auto uo = runtime->ui_panel_output(lp.id)) {

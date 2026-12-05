@@ -61,7 +61,6 @@ void ProjectLoading::select(const std::string& workspace, const std::string& ins
     record_selection_ = true;
     real_load_ = false;
     scan_pending_ = false;
-    scan_pending_held_ = false;
     file_ = instrument.empty() ? std::filesystem::path{} : std::filesystem::path("load-durations") /
             (cb::command_sha256_hex(workspace + '\0' + instrument) + ".json");
     previous_durations_ = last_durations(file_);
@@ -109,8 +108,7 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
 }
 
 LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* session,
-                                   const cb::blueprint::Blueprint* blueprint, const std::optional<LoadSurface>& status,
-                                   bool held) {
+                                   const cb::blueprint::Blueprint* blueprint, const std::optional<LoadSurface>& status) {
     using Id = caliper::LoadStageId;
     if (!progress_) progress_.emplace(previous_durations_);
     if (stage.id == Id::sources && session && blueprint) {
@@ -131,27 +129,20 @@ LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* sessio
     if (stage.id == Id::scan && !status)
         stage.detail = stage.description() + ". Pause the run to keep the current step.";
     const bool scan_stopped = stage.id == Id::scan && status && !status->can_evaluate;
-    if (stage.id == Id::scan) {
-        scan_pending_ = true;
-        scan_pending_held_ = held;
-    }
+    if (stage.id == Id::scan) scan_pending_ = true;
     if (status && (scan_stopped || stage.id == Id::sources || stage.id == Id::cadence || stage.id == Id::frame)) {
         // A person's pause or an ended run supplies no duration for the next load.
         progress_->suspend();
-        if (!held) return *status;
+        return *status;
     }
     const auto surface = progress_->report(stage);
-    if (held) progress_->suspend();
-    else real_load_ = true;
+    real_load_ = true;
     return surface;
 }
 
 std::optional<LoadSurface> ProjectLoading::settle_scan() {
     if (!scan_pending_) return {};
     scan_pending_ = false;
-    const bool held = scan_pending_held_;
-    scan_pending_held_ = false;
-    if (held) return {};
     // Panels before the scan producer read its final state writes on the next frame.
     return progress_->report({caliper::LoadStageId::frame, "Updating linked panels"});
 }

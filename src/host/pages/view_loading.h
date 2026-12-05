@@ -56,8 +56,6 @@ public:
         if (!gate.unavailable) ++(held ? reports_.holds : reports_.waits);
         if (!current_) return;
         sources(gate);
-        current_->holding_ |= held && !gate.unavailable;
-        current_->cover_ |= !held;
         if (!current_->gate_ || current_->gate_->unavailable ||
             (!gate.unavailable && !gate.complete() && current_->gate_->complete())) {
             current_->gate_ = gate;
@@ -67,8 +65,6 @@ public:
     static void observe(const caliper::LoadStage& stage, bool held = false) {
         ++(held ? reports_.holds : reports_.waits);
         if (!current_) return;
-        current_->holding_ |= held;
-        current_->cover_ |= !held;
         if (!current_->stage_ || current_->stage_->id == caliper::LoadStageId::frame) {
             current_->stage_ = stage;
             current_->stage_held_ = held;
@@ -79,7 +75,6 @@ public:
         return gate_ && !gate_->unavailable ? &*gate_ : nullptr;
     }
     bool has_status() const { return gate_.has_value(); }
-    bool held() const { return holding_ && !cover_ && prepared_ == pieces_; }
 
     std::optional<caliper::LoadStage> stage() const {
         if (prepared_ < pieces_)
@@ -114,7 +109,6 @@ private:
     inline static thread_local Reports reports_;
     ViewLoading* previous_;
     bool project_, prepared_cold_piece_ = false;
-    bool holding_ = false, cover_ = false;
     bool gate_held_ = false, stage_held_ = false;
     std::int64_t prepared_ = 0, pieces_ = 0;
     std::map<std::string, caliper::SourceState> sources_;

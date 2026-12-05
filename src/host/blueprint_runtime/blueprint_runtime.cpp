@@ -2563,7 +2563,6 @@ struct BlueprintRuntime::UiPanelStates {
     bool can_evaluate = true;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
-    bool first_complete = false;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
     std::map<std::string, CacheEntry> cache;
     std::map<std::string, SceneReviewEntry> scene_review_cache;
@@ -3229,13 +3228,14 @@ void BlueprintRuntime::sync_scope() {
             if (host) host->reset_frames();
         for (auto& [id, entry] : entries_) drop_frame(entry);
         for (auto& [id, entry] : blueprint_preview_entries_) drop_frame(entry);
-        ui_states_->first_complete = false;
     }
     phases_.clear();
+    page_open_ = false;
     scope_ = now;
 }
 
 void BlueprintRuntime::note_panel(const std::string& panel_id, PanelAnswer answer) {
+    drawn_.push_back(panel_id);
     BlueprintPanelPhase& phase = phases_.try_emplace(panel_id, BlueprintPanelPhase::loading).first->second;
     switch (answer) {
         case PanelAnswer::answered: phase = BlueprintPanelPhase::settled; break;   // transitions 2 and 4
@@ -3243,6 +3243,18 @@ void BlueprintRuntime::note_panel(const std::string& panel_id, PanelAnswer answe
         // Nothing to keep: a recompiled piece, or an explicit state whose source waits again.
         case PanelAnswer::waiting: phase = BlueprintPanelPhase::loading; break;
     }
+}
+
+void BlueprintRuntime::open_page() {
+    // A panel in a hidden tab does not draw and does not count; a control leaf has no state.
+    if (!page_open_)
+        page_open_ = std::none_of(drawn_.begin(), drawn_.end(), [this](const std::string& id) {
+            return panel_phase(id) == BlueprintPanelPhase::loading;
+        });
+}
+
+bool BlueprintRuntime::page_covered() const {
+    return blueprint_ && (!page_open_ || !scope_ || !(*scope_ == current_scope()));
 }
 
 BlueprintPanelPhase BlueprintRuntime::panel_phase(const std::string& panel_id) const {
@@ -3333,24 +3345,6 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
             prepare(e, data, &*blueprint_preview_);
         }
     }
-}
-
-bool BlueprintRuntime::first_complete() const { return ui_states_ && ui_states_->first_complete; }
-
-void BlueprintRuntime::note_complete_frame() {
-    if (!ui_states_ || ui_states_->first_complete || layout_.panels.empty()) return;
-    for (const auto& lp : layout_.panels) {
-        const auto it = entries_.find(lp.id);
-        if (it == entries_.end()) return;
-        const Entry& e = it->second;
-        if (e.view.data.primitive == blueprint::Primitive::ui) {
-            const auto uo = ui_panel_output(lp.id);
-            if (!uo || uo->loading || uo->frames == 0) return;
-        } else if (!e.view.data.state.ready() || (!e.view.source_gate.complete() && !e.view.held_sources)) {
-            return;
-        }
-    }
-    ui_states_->first_complete = true;
 }
 
 const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) const {
@@ -3561,6 +3555,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     ++ui_states_->frame_counter;
     // A kept frame belongs to one scope: the run identity and the instrument.
     sync_scope();
+    drawn_.clear();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // The rules between the panels: the area in the rule colour, which the
     // panels leave showing in the gaps of the layout.
@@ -3582,6 +3577,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     give_program_cursor(ui_states_->active_program_host(), history_);
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
+        open_page();   // no data panel draws
         dl->AddRectFilled(area.Min, area.Max, L.ground);
         if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.title.value_or("")}, area, L);
         else draw_hint("No panels", empty_hint_, area, L);
@@ -4217,6 +4213,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_interacted_control = false;
         ui_states_->last_interacted_ui_panel.clear();
     }
+    open_page();
 }
 
 struct OffscreenUiSession::Impl {

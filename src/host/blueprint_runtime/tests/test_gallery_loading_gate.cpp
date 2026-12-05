@@ -129,9 +129,8 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
         return image;
     };
     auto loading = frame();
-    // The page cover stays until every visible panel has shown a complete frame in this run.
-    runtime->note_complete_frame();
-    CHECK_FALSE(runtime->first_complete());
+    // The page cover stays while a visible panel is Loading.
+    CHECK(runtime->page_covered());
     CHECK(runtime->ui_panel_output("main")->source_gate.ready == 1);
     CHECK(loading.count(near(0xffbe9628u)).n == 0);
     check_reference(dir / "loading.png", loading, update);
@@ -139,8 +138,7 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     source.value.sources[1] = {"right", "right", caliper::SourceState::ready, 1};
     ++source.rev;
     const Image before = complete_frame();
-    runtime->note_complete_frame();
-    CHECK(runtime->first_complete());
+    CHECK_FALSE(runtime->page_covered());
     const auto first_step = source.value;
     // Each complete reference contains the fixture's source color; the PNG comparison checks its full extent.
     CHECK(before.count(near(0xffbe9628u)).n > 0);
@@ -243,7 +241,7 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     ++source.rev;
     const Image switched = frame();
     // Another run starts again from the page cover.
-    CHECK_FALSE(runtime->first_complete());
+    CHECK(runtime->page_covered());
     CHECK(runtime->ui_panel_output("main")->loading);
     CHECK_FALSE(runtime->ui_panel_output("main")->kept_last_good_frame);
     CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
