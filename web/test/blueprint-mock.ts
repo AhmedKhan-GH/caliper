@@ -32,9 +32,11 @@ export function ready(panel: string, primitive: string, data: Json, version = 'v
 export interface MockApp {
   blueprints: Record<string, Json>;                         // instrument id -> canonical JSON
   data: Record<string, Record<string, Json>>;          // instrument id -> panel id -> panel.data result
-  requests: { name: string; args: Json; headers: Record<string, string> }[];
+  requests: { name: string; args: Json; headers: Record<string, string>; responseVersion?: string }[];
   /** blueprint.get's open_in_app for an instrument: whether the app has it open; absent when not set. */
   openInApp?: Record<string, boolean>;
+  /** Optional test gates that hold a panel.data response until the test releases it. */
+  panelWaits?: Record<string, Promise<void>>;
 }
 
 /** A seeded pseudo-random sequence, so captures repeat. */
@@ -131,7 +133,8 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
       return;
     }
     const name = m[1], args = JSON.parse(req.postData() ?? '{}') as Json, headers = req.headers();
-    app.requests.push({ name, args, headers });
+    const request = { name, args, headers };
+    app.requests.push(request);
     const ok = (result: Json) => route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ id: `api-${app.requests.length}`, ok: true, result }) });
     const fail = (code: string) => route.fulfill({ status: 200, contentType: 'application/json',
@@ -149,9 +152,12 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
         ...(app.openInApp && args.instrument in app.openInApp ? { open_in_app: app.openInApp[args.instrument] } : {}) });
     } else if (name === 'panel.data') {
       const d = app.data[args.instrument]?.[args.panel];
+      const wait = app.panelWaits?.[args.panel];
+      if (wait) await wait;
       if (!d) await fail('panel.not_found');
       else if (args.known && args.known === d.version) await ok({ ...d, unchanged: true, data: null });
       else await ok(d);
+      request.responseVersion = d.version;
     } else {
       await route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"the viewer token opens only the blueprint page"}' });
     }

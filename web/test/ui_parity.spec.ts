@@ -34,7 +34,7 @@ import {
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
-import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
+import { appSideMissing, decodePng, recordParityMetrics, REPO, shotPath } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const APP = process.env.CALIPER_UI_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'ui_parity', 'out');
@@ -100,6 +100,7 @@ interface UiStats {
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
   errorCard: boolean;
+  partialFrame?: boolean;
   stateValues: Record<string, unknown>;
   pickValue?: Record<string, unknown> | null;
   selections?: Record<string, Record<string, unknown>>;
@@ -622,6 +623,296 @@ test.describe('standalone browser UI pieces', () => {
     });
   }
 
+  test('Draw recomputes retain complete real-model graphs and swap them together', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
+    test.skip(!fixtureDir, 'Requires the real MNIST acceptance fixture');
+    test.setTimeout(120_000);
+    const mock: MockApp = JSON.parse(fs.readFileSync(path.join(fixtureDir!, 'fix-pr9-draw-web.json'), 'utf8'));
+    const output = process.env.CALIPER_DRAW_RECOMPUTE_CAPTURES ?? info.outputPath('draw-recompute');
+    fs.mkdirSync(output, { recursive: true });
+    await mockApp(page, mock, WASM);
+    await installCaptureHook(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openBlueprint(page, 'draw');
+    await settled(page, 4);
+    const graphIds = ['conv_layers', 'pool_inspector', 'dense_layers'];
+    for (const id of ['draw_pad', ...graphIds])
+      await waitUiStats(page, id, { minFrames: 3, expectErrorCard: false }, []);
+    const originals = new Map(['draw_pad', ...graphIds].map(id => [id, structuredClone(mock.data.draw[id])]));
+    const frames: { name: string; panels: Record<string, Buffer>; graphsHeld: boolean }[] = [];
+    let minFrames = 1;
+    const capture = async (name: string) => {
+      for (const id of ['draw_pad', ...graphIds])
+        await waitUiStats(page, id, { minFrames, expectErrorCard: false }, []);
+      const shot = await captureComposite(page, { minFrames, expectErrorCard: false, expectClicks: null }, []);
+      minFrames = Math.max(...Object.values(shot.uiStats).map(s => s.frames)) + 1;
+      const png = encodePng(shot.width, shot.height, Buffer.from(shot.rgba, 'base64'));
+      fs.writeFileSync(path.join(output, `${name}.png`), png);
+      const panels = await page.evaluate(() => {
+        const snaps = (window as any).__uiParity.snaps as Map<string, HTMLCanvasElement>;
+        return Object.fromEntries([...snaps].map(([id, canvas]) => [id, canvas.toDataURL('image/png')]));
+      });
+      for (const [id, url] of Object.entries(panels))
+        fs.writeFileSync(path.join(output, `${name}-${id}.png`), Buffer.from((url as string).split(',')[1], 'base64'));
+      frames.push({ name, graphsHeld: graphIds.every(id => shot.uiStats[id].keptLastGoodFrame),
+        panels: Object.fromEntries(Object.entries(panels).map(([id, url]) =>
+          [id, Buffer.from((url as string).split(',')[1], 'base64')])) });
+      for (const id of graphIds) {
+        expect(shot.uiStats[id].partialFrame).toBe(false);
+        const ready = shot.uiStats[id].state === 'ready';
+        const retained = shot.uiStats[id].state === 'loading' && shot.uiStats[id].keptLastGoodFrame;
+        expect(ready || retained).toBe(true);
+      }
+    };
+    await capture('0000-ready');
+    const stage = (id: string, current: any) => {
+      mock.data.draw[id] = current;
+    };
+    const publish = async (id: string, current: any) => {
+      stage(id, current);
+      await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+      expect(mock.requests.some(r =>
+        r.name === 'panel.data' && r.args.panel === id && r.responseVersion === current.version)).toBe(true);
+    };
+    const decodeWireValues = (bytes: Buffer, dtype: string): number[] => {
+      if (dtype === 'f64')
+        return Array.from(new Float64Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 8));
+      return Array.from(new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4));
+    };
+    const encodeWireValues = (values: number[], dtype: string): string => {
+      const typed = dtype === 'f64' ? new Float64Array(values) : new Float32Array(values);
+      return Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength).toString('base64');
+    };
+    const tensorValues = (tensor: any): number[] => {
+      if (Array.isArray(tensor.values)) return tensor.values;
+      return decodeWireValues(Buffer.from(tensor.values.base64, 'base64'), tensor.values.dtype ?? tensor.dtype);
+    };
+    const writeTensorValues = (tensor: any, values: number[]) => {
+      if (Array.isArray(tensor.values)) tensor.values = values;
+      else tensor.values.base64 = encodeWireValues(values, tensor.values.dtype ?? tensor.dtype);
+    };
+    const matchClearedPad = (current: any, step: number) => {
+      const values = tensorValues(current.data.tensors.eval_result);
+      values[0] = step;
+      const empty = new Float32Array([-0.1307 / 0.3081])[0];
+      for (let i = 1; i <= 784; ++i) values[i] = empty;
+      writeTensorValues(current.data.tensors.eval_result, values);
+      const raw = current.data.raw_sources?.eval_result;
+      if (raw) raw.base64 = encodeWireValues(values, raw.dtype);
+    };
+    for (let cycle = 0; cycle < 3; ++cycle) {
+      for (const id of ['draw_pad', ...graphIds]) {
+        const current = structuredClone(originals.get(id)!);
+        current.version = `pending-${cycle}`;
+        for (const source of current.data.bound_sources) {
+          if (!source.on_demand) continue;
+          source.state = 'unavailable';
+          source.step = null;
+          delete current.data.tensors[source.slot];
+        }
+        await publish(id, current);
+      }
+      await capture(`${cycle * 2 + 1}-pending`);
+      const pad = await page.evaluate(() => {
+        const r = (window as any).caliperBlueprint.uiPieces.canvasOf('draw_pad').getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      });
+      await page.mouse.move(pad.left + pad.width * .35, pad.top + pad.height * .30);
+      await page.mouse.down();
+      await page.mouse.move(pad.left + pad.width * .48, pad.top + pad.height * .36);
+      await page.mouse.up();
+      await capture(`${cycle * 2 + 2}-ink-pending`);
+      const clear = await page.evaluate(() => {
+        const widgets = (window as any).caliperBlueprint.debugState().uiPieces.draw_pad.stats.widgets;
+        return widgets.find((w: any) => w.label === 'Clear').rect;
+      });
+      await page.mouse.click(pad.left + clear[0] + clear[2] * .5, pad.top + clear[1] + clear[3] * .5);
+      await settled(page, 4);
+      for (const id of ['draw_pad', ...graphIds]) {
+        const current = structuredClone(originals.get(id)!);
+        current.version = `ready-${cycle}`;
+        const padStep = id === 'draw_pad' ? mock.data.draw.draw_pad.data.cursor_info.latest : 0;
+        for (const [key, tensor] of Object.entries<any>(current.data.tensors)) {
+          if (!key.startsWith('eval_')) continue;
+          tensor.generation = Number(tensor.generation ?? 0) + 1;
+          const scale = .65 + cycle * .1;
+          const values = tensorValues(tensor);
+          for (let i = 0; i < values.length; ++i) values[i] *= scale;
+          writeTensorValues(tensor, values);
+          const raw = current.data.raw_sources?.[key];
+          if (raw) {
+            const values = decodeWireValues(Buffer.from(raw.base64, 'base64'), raw.dtype);
+            for (let i = 0; i < values.length; ++i) values[i] *= scale;
+            raw.base64 = encodeWireValues(values, raw.dtype);
+          }
+        }
+        if (id === 'draw_pad') matchClearedPad(current, padStep);
+        stage(id, current);
+        originals.set(id, current);
+      }
+      let releaseRound = () => {};
+      const wait = new Promise<void>(resolve => { releaseRound = resolve; });
+      mock.panelWaits = { draw_pad: wait, pool_inspector: wait, dense_layers: wait };
+      await page.evaluate(() => { void (window as any).caliperBlueprint.refresh(); });
+      await expect.poll(() => mock.requests.some(r =>
+        r.name === 'panel.data' && r.args.panel === 'conv_layers' && r.responseVersion === `ready-${cycle}`)).toBe(true);
+      try {
+        await capture(`${cycle * 2 + 2}-ready-partial`);
+      } finally {
+        releaseRound();
+        delete mock.panelWaits;
+      }
+      for (const id of ['draw_pad', ...graphIds])
+        await expect.poll(() => mock.requests.some(r =>
+          r.name === 'panel.data' && r.args.panel === id && r.responseVersion === `ready-${cycle}`)).toBe(true);
+      await settled(page, 4);
+      await capture(`${cycle * 2 + 2}-ready`);
+    }
+    const panelIds = ['draw_pad', ...graphIds];
+    let previous: Record<string, Buffer> | null = null;
+    let baselineInk: Record<string, number> = {};
+    let padPlate: number | null = null;
+    let padGround: number | null = null;
+    let atomicSwaps = 0;
+    const changes: string[][] = [];
+    for (const frame of frames) {
+      const current: Record<string, Buffer> = {};
+      for (const id of panelIds) {
+        const image = decodePng(frame.panels[id]);
+        const firstRow = id === 'draw_pad' ? Math.floor(image.height * .75) : 0;
+        current[id] = Buffer.from(image.data.buffer, image.data.byteOffset + firstRow * image.width * 4,
+          (image.height - firstRow) * image.width * 4);
+        let ink = 0;
+        for (let i = 0; i < current[id].length; i += 4) {
+          const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
+          if (Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70) ++ink;
+        }
+        if (!baselineInk[id]) baselineInk[id] = ink;
+        // One tenth of baseline chroma admits darker valid activations with unchanged graph geometry.
+        expect(ink * 10, `${frame.name}: ${id}`).toBeGreaterThanOrEqual(baselineInk[id]);
+        if (id === 'draw_pad') {
+          const counts = new Map<number, number>();
+          for (let i = 0; i < current[id].length; i += 4) {
+            const key = (current[id][i] * 256 + current[id][i + 1]) * 256 + current[id][i + 2];
+            counts.set(key, (counts.get(key) ?? 0) + 1);
+          }
+          if (padPlate === null) {
+            const ordered = [...counts].sort((a, b) => b[1] - a[1]);
+            padGround = ordered[0][0];
+            const sum = (key: number) => key % 256 + Math.floor(key / 256) % 256 + Math.floor(key / 65536) % 256;
+            padPlate = ordered.find(item => sum(item[0]) < sum(padGround!))?.[0] ?? padGround;
+          }
+          const pr = Math.floor(padPlate / 65536) % 256, pg = Math.floor(padPlate / 256) % 256, pb = padPlate % 256;
+          const gr = Math.floor(padGround / 65536) % 256, gg = Math.floor(padGround / 256) % 256, gb = padGround % 256;
+          const mask = Buffer.alloc(current[id].length / 4);
+          for (let i = 0; i < current[id].length; i += 4) {
+            const onPlate = current[id][i] === pr && current[id][i + 1] === pg && current[id][i + 2] === pb;
+            const onGround = current[id][i] === gr && current[id][i + 1] === gg && current[id][i + 2] === gb;
+            mask[i / 4] = !onPlate && !onGround ? 1 : 0;
+          }
+          current[id] = mask;
+        }
+      }
+      if (previous) {
+        const changed = panelIds.filter(id => !current[id].equals(previous[id]));
+        const pendingPad = changed.length === 1 && changed[0] === 'draw_pad' &&
+          frame.graphsHeld;
+        // Ink and retained marks can precede the result. A later graph-only swap still fails.
+        expect(changed.length === 0 || changed.length === panelIds.length || pendingPad,
+          `${frame.name}: ${changed}`).toBe(true);
+        if (changed.length === panelIds.length) ++atomicSwaps;
+        changes.push(changed);
+      }
+      previous = current;
+    }
+    expect(atomicSwaps).toBeGreaterThan(0);
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ frames: frames.length, changes, atomicSwaps }, null, 2));
+  });
+
+  test('Draw live training keeps native replies atomic in the browser', async ({ page }, info) => {
+    const url = process.env.CALIPER_DRAW_LIVE_URL;
+    test.skip(!url, 'Requires the live MNIST Draw acceptance URL');
+    test.setTimeout(120_000);
+    const output = process.env.CALIPER_DRAW_RECOMPUTE_CAPTURES ?? info.outputPath('draw-live');
+    fs.mkdirSync(output, { recursive: true });
+    const writes: string[] = [];
+    page.on('request', request => {
+      const match = /\/commands\/([^?]+)/.exec(request.url());
+      if (request.method() === 'POST' && match && !['blueprint.get', 'panel.data'].includes(match[1])) writes.push(match[1]);
+    });
+    await installCaptureHook(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(url!, { waitUntil: 'domcontentloaded' });
+    const panelIds = ['draw_pad', 'conv_layers', 'pool_inspector', 'dense_layers'];
+    for (const id of panelIds) await waitUiStats(page, id, { minFrames: 3, expectErrorCard: false }, []);
+    const frames: { panels: Record<string, Buffer> }[] = [];
+    let minFrames = 1;
+    for (let index = 0; index < 32; ++index) {
+      const shot = await captureComposite(page, { minFrames, expectErrorCard: false, expectClicks: null }, []);
+      minFrames = Math.max(...Object.values(shot.uiStats).map(s => s.frames)) + 1;
+      const panels = await page.evaluate(() => {
+        const snaps = (window as any).__uiParity.snaps as Map<string, HTMLCanvasElement>;
+        return Object.fromEntries([...snaps].map(([id, canvas]) => [id, canvas.toDataURL('image/png')]));
+      });
+      const buffers = Object.fromEntries(Object.entries(panels).map(([id, url]) =>
+        [id, Buffer.from((url as string).split(',')[1], 'base64')]));
+      frames.push({ panels: buffers });
+      fs.writeFileSync(path.join(output, `${String(index).padStart(4, '0')}.png`),
+        encodePng(shot.width, shot.height, Buffer.from(shot.rgba, 'base64')));
+      for (const id of panelIds)
+        fs.writeFileSync(path.join(output, `${String(index).padStart(4, '0')}-${id}.png`), buffers[id]);
+      for (const id of panelIds.slice(1)) expect(shot.uiStats[id].partialFrame).toBe(false);
+      if (index === 0 && process.env.CALIPER_DRAW_LIVE_READY)
+        fs.writeFileSync(process.env.CALIPER_DRAW_LIVE_READY!, 'ready');
+      await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    }
+    let previous: Record<string, Buffer> | null = null;
+    let baselineInk: Record<string, number> = {};
+    let atomicSwaps = 0;
+    const changes: string[][] = [];
+    for (const frame of frames) {
+      const current: Record<string, Buffer> = {};
+      for (const id of panelIds) {
+        const image = decodePng(frame.panels[id]);
+        const firstRow = id === 'draw_pad' ? Math.floor(image.height * .75) : 0;
+        current[id] = Buffer.from(image.data.buffer, image.data.byteOffset + firstRow * image.width * 4,
+          (image.height - firstRow) * image.width * 4);
+        let ink = 0;
+        for (let i = 0; i < current[id].length; i += 4) {
+          const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
+          if (Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70) ++ink;
+        }
+        if (!baselineInk[id]) baselineInk[id] = ink;
+        expect(ink * 10, `live Draw: ${id}`).toBeGreaterThanOrEqual(baselineInk[id]);
+        if (id === 'draw_pad') {
+          const mask = Buffer.alloc(current[id].length / 4);
+          for (let i = 0; i < current[id].length; i += 4) {
+            const r = current[id][i], g = current[id][i + 1], b = current[id][i + 2];
+            mask[i / 4] = Math.max(r, g, b) - Math.min(r, g, b) > 20 && Math.max(r, g, b) > 70 ? 1 : 0;
+          }
+          current[id] = mask;
+        }
+      }
+      if (previous) {
+        const changed = panelIds.filter(id => {
+          let different = 0;
+          for (let i = 0; i < current[id].length; ++i)
+            if (current[id][i] !== previous[id][i]) ++different;
+          return id === 'draw_pad' ? different > 0 : different * 100 > current[id].length;
+        });
+        expect(changed.length === 0 || changed.length === panelIds.length ||
+          (changed.length === 1 && changed[0] === 'draw_pad'), `live Draw: ${changed}`).toBe(true);
+        if (changed.length === panelIds.length) ++atomicSwaps;
+        changes.push(changed);
+      }
+      previous = current;
+    }
+    expect(atomicSwaps).toBeGreaterThan(0);
+    expect(writes).toEqual([]);
+    fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ frames: frames.length, changes, atomicSwaps }, null, 2));
+  });
+
   test('source gate accepts mixed cadences and a cold evaluation binding', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
@@ -708,6 +999,16 @@ end }`;
     panel.version = 'live-30';
     const latest = await waitGate('ready', 3, 30);
     expect(latest.stateValues.left_value).toBe(30);
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true };
+    delete panel.data.tensors.probs;
+    panel.version = 'held-evaluation-30';
+    const heldEvaluation = await waitGate('ready', 3, 30);
+    expect(heldEvaluation.stateValues.has_evaluation).toBe(true);
+    expect(heldEvaluation.partialFrame).toBe(false);
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 30, on_demand: true };
+    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
+    panel.version = 'restored-evaluation-30';
+    await waitGate('ready', 3, 30);
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
@@ -721,6 +1022,17 @@ end }`;
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
     expect(retained.stateValues.has_evaluation).toBe(false);
+
+    panel.data.programs = [{ run_attached: true }];
+    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
+    panel.version = 'run-can-evaluate';
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(true);
+    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'disconnected' }; });
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {

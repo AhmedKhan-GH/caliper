@@ -70,6 +70,7 @@ public:
     // in RunControls' words.
     virtual std::string send(const std::string& op, const std::string& name, const caliper_net::Json& value,
                              uint32_t count) = 0;
+    virtual bool interpretation_supported() { return false; }
     virtual caliper_net::Json interpret(const std::string&, const caliper_net::Json&, uint32_t) {
         auto out = caliper_net::Json::object(), error = caliper_net::Json::object();
         error.set("code", caliper_codes::kInterpretUnsupported); error.set("message", "This link does not support interpretation.");

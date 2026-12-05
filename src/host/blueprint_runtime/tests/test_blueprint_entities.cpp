@@ -2151,6 +2151,7 @@ struct StubRunControl final : caliper_builder::RunControl {
         st.params.push_back(lr);
     }
     caliper_builder::RunState state() override { return st; }
+    bool interpretation_supported() override { return true; }
     caliper_builder::Error set_param(const std::string&, const nlohmann::json&) override {
         ++set_param_calls;
         return {};
@@ -2527,6 +2528,7 @@ return {
             cmd.run("run.pause", { op = "pause" })
             cmd.run("run.set_param", { name = "lr", value = 0.001 })
         end
+        state.set("can_evaluate", ctx.can_evaluate)
         ui.text("cmds")
     end,
 }
@@ -2547,6 +2549,11 @@ type = "number"
 default = 0.0
 min = 0.0
 max = 1.0
+
+[[state]]
+id = "can_evaluate"
+type = "boolean"
+default = false
 
 [[panel]]
 id = "ctrl"
@@ -2583,13 +2590,16 @@ title = "Control"
     rt.set_instrument_state(&ses->values(), &ses->history());
     rt.set_blueprint(open_bp);
 
-    ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(ImVec2(640.0f, 360.0f));
-    ImGui::Begin("##review_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
-    rt.draw(ImRect(ImVec2(0.0f, 0.0f), ImVec2(640.0f, 360.0f)), caliper_host::BlueprintLook{});
-    ImGui::End();
-    ImGui::Render();
+    auto draw_frame = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 360.0f));
+        ImGui::Begin("##review_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        rt.draw(ImRect(ImVec2(0.0f, 0.0f), ImVec2(640.0f, 360.0f)), caliper_host::BlueprintLook{});
+        ImGui::End();
+        ImGui::Render();
+    };
+    draw_frame();
 
     // state.set applied directly during draw(): ValueStore updated, no state writes left for queue.
     blueprint::Reference gain_ref;
@@ -2625,6 +2635,33 @@ title = "Control"
     CHECK(run_ctrl.pause_calls == 0);
     CHECK(run_ctrl.set_param_calls == 0);
 
+    blueprint::Reference evaluate_ref;
+    evaluate_ref.kind = blueprint::Reference::Kind::state;
+    evaluate_ref.target = "can_evaluate";
+    CHECK(ses->values().value(evaluate_ref) == true);
+    run_ctrl.st.state = "exited";
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == false);
+    run_ctrl.st.state = "finished";
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == true);
+    run_ctrl.st.state = "failed";
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == false);
+    run_ctrl.st.state = "disconnected";
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == false);
+    run_ctrl.st.state = "none";
+    run_ctrl.st.attached = true;
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == true);
+    run_ctrl.st.attached = false;
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == false);
     ses->set_run_control(nullptr);
+    rt.set_instruments(&ses->events(), nullptr);
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == false);
+
     ImGui::DestroyContext(ctx);
 }

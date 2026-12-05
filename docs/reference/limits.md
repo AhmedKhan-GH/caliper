@@ -49,6 +49,7 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 
 | Limit | Rule or Value | Override | Summary | Source |
 |---|---|---|---|---|
+| `load_stage_hint_seconds` | `1.0` | None | Stage wait before a host hint appears above a retained complete frame. | Estimate for a long wait in the staged loading model. |
 | `progress_watchdog_default` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_WATCHDOG_SILENCE_MS` | Default silence window shared by progress watchdogs across C++ and Caliper Py. | Three missed 10 s heartbeats of the Caliper Net wire protocol. Matches CALIPER_NET_IDLE_TIMEOUT_MS. |
 | `acp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_ACP_SILENCE_MS` | Silence watchdog for ACP initialization, session setup, and active agent turns. | Three missed 10 s heartbeats of the Caliper Net wire protocol. Progress frames and stderr reset the timer. |
 | `mcp_silence_watchdog` | silence_watchdog (default_ms=30000, heartbeat_ms=10000, heartbeats=3) | `CALIPER_MCP_SILENCE_MS` | Silence watchdog for Caliper MCP loopback HTTP exchanges while bytes flow. | Three missed 10 s heartbeats of the Caliper Net wire protocol. Socket reads and writes reset the timer. |
@@ -569,6 +570,7 @@ Tuning constants record measured thresholds and capacities for graphics, layout,
 |---|---|---|---|---|
 | `hub_series_retained_ring` | `1048576` | None | Per-series circular history target inside the hub before retained memory eviction. | HubOptions keeps up to 1,048,576 values per series view as documented in docs/python/stream-links.md. |
 | `session_event_ring` | `1024` | None | Event ring slot count for recent session notifications read by events.wait. | EventRing drops the oldest entries past 1,024 events and reports the dropped count in lost. |
+| `morph_live_request_ring` | `1024` | None | Recent Morph evaluation inputs retained for newest-first reply matching. | Matches the 1,024-slot CommandQueue bound in commands/queue.h. One 3,136-byte input per slot uses at most 3 MiB. |
 | `telemetry_feed_ring` | `4096` | None | Circular telemetry sample count per channel in the macOS and Windows providers. | Holds 4,096 samples per channel, covering more than 6 minutes at the 10 Hz sample rate. |
 | `side_chat_items_ring` | `4000` | None | Conversation item ring count kept in UI state by the side chat pane. | Drops the oldest chat items past 4,000 entries to keep ImGui list traversal fast. |
 | `landing_activity_log_ring` | `500` | None | Activity log line count shown on the landing screen of Caliper App. | Keeps the newest 500 activity lines for recent status display on the landing page. |

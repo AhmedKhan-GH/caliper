@@ -38,7 +38,7 @@ import { UiPieceViews } from './ui_pieces.js';
 import { COL, ColorKey } from './look.js';
 import { drawCloseButton, drawPanel, drawProgressOverlay, drawState, drawTabs, type PanelProgress, type PanelView } from './draw.js';
 import { preparePanel, type BoundTextLive, type PreparedPanel } from './prepare.js';
-import type { CursorInfo, LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, SceneData, UiPiecePayload } from './types.js';
+import type { CursorInfo, LayoutNode, PanelDataResult, ProgressPanelState, RunProgress, Blueprint, BlueprintPanel, SceneData, UiPiecePayload } from './types.js';
 
 export interface CommandEnvelope { ok: boolean; result?: any; error?: { code: string; message: string; where: string } }
 export interface CloseResult { ok: boolean; error?: { code: string; message: string; where: string } }
@@ -95,6 +95,7 @@ export const NOT_OPEN_BANNER = 'The app does not have this instrument open. It s
 export const NOT_OPEN_STATE = { label: 'Instrument not open in the app', detail: 'shows data when it is open in the app' };
 
 interface PanelEntry { version: string; prepared: PreparedPanel | null; busy: boolean; view: PanelView; control: ControlData | null }
+type UiPieceBatch = Map<string, { panel: BlueprintPanel; payload: UiPiecePayload }>;
 
 /** What a test reads of the page. */
 export interface BlueprintPageState {
@@ -388,8 +389,12 @@ export class BlueprintPage {
       document.title = `${t} · ${PRODUCTS.web.title}`;
     }
     this.setStatus('connected');
+    this.uiPieces.setRunState(this.runProgress?.state ?? '');
     this.draw();   // the layout of this blueprint, whose leaves the round fetches
-    await Promise.all(this.layout.panels.map((lp) => this.fetchPanel(lp.id, false)));
+    const uiBatch: UiPieceBatch = new Map();
+    await Promise.all(this.layout.panels.map((lp) => this.fetchPanel(lp.id, false, uiBatch)));
+    for (const { panel, payload } of uiBatch.values()) this.uiPieces.update(panel, payload);
+    this.uiPieces.syncStates();
     this.redraw();
   }
 
@@ -450,7 +455,7 @@ export class BlueprintPage {
   }
 
   /** The data of one leaf, a panel or a control; `redraw` false when the caller draws after a round. */
-  private async fetchPanel(id: string, redraw = true): Promise<void> {
+  private async fetchPanel(id: string, redraw = true, uiBatch?: UiPieceBatch): Promise<void> {
     const blueprint = this.blueprint;
     if (!blueprint) return;
     const panel = findPanel(blueprint, id);
@@ -512,7 +517,8 @@ export class BlueprintPage {
               ...(Array.isArray(rawUi?.programs) ? { programs: rawUi.programs } : {}),
             };
             e.prepared.uiPiece = uiPayload;
-            this.uiPieces.update(panel!, uiPayload);
+            if (uiBatch) uiBatch.set(id, { panel: panel!, payload: uiPayload });
+            else this.uiPieces.update(panel!, uiPayload);
           }
         }
       }

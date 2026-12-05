@@ -10,9 +10,12 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace caliper_host { struct LoadSurface; }
 
 namespace caliper_ui {
 
@@ -39,9 +42,13 @@ struct UiLookColors {
 
 UiLookColors sternbild_ui_look();
 
+void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
+                       const caliper_host::LoadSurface& surface, const UiLookColors& look);
+void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, float scale);
+
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
-                           bool include_run_state = true);
+                           const caliper::LoadStage* work = nullptr, bool held = false);
 
 void draw_ui_error_card(
     ImVec2 rect_min,
@@ -247,6 +254,12 @@ public:
     virtual void abort_viewport() = 0;
 };
 
+struct UiPanelCommit {
+    std::function<bool()> ready;
+    std::uint64_t generation = 0;
+    const std::set<std::string>* sources = nullptr;
+};
+
 class UiPanelHost {
 public:
     UiPanelHost();
@@ -270,8 +283,12 @@ public:
         ImVec2 content_min,
         ImVec2 content_max,
         const UiFrameInput& input,
-        const UiLookColors& look);
+        const UiLookColors& look,
+        const UiPanelCommit* commit = nullptr);
 
+    std::uint64_t publication_generation() const;
+    bool publication_eligible() const;
+    bool publication_ready(std::uint64_t generation);
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;
     std::size_t collect_garbage();

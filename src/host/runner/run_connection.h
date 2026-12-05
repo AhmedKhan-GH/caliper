@@ -117,6 +117,7 @@ public:
     const std::string& close_reason() const { return close_reason_; }
     // Whether WELCOME allowed control.
     bool control_allowed() const { return control_allowed_; }
+    bool interpretation_supported() const { return interpretation_; }
     // The session id of the script, from WELCOME; "" before.
     const std::string& session() const { return session_; }
     // The latest CONTROLS as {run, params, actions}; null before the first.

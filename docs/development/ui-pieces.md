@@ -464,13 +464,29 @@ return {
 
 ### Host Loading Gate
 
-Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. A piece needs no loading code. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. A UI piece can request an evaluation when its bound `live:eval.*` source has no result at or before the cursor.
+Caliper presents each view as one complete frame. The C++ host checks every panel binding and every published resource of its draw programs. Each timed source supplies its latest complete publication at or before the cursor step. Static sources have no step stamp and serve every step. A UI piece can request an evaluation when its bound `live:eval.*` source has no result at or before the cursor.
 
-An absent evaluation result returns nil. A scalar history snapshot supplies one series sample at its recorded step.
+An absent evaluation result returns nil before the first complete frame. After one, a same-step wait in an evaluation-capable run retains the complete on-demand input set. Otherwise the absent result stays nil. A scalar history snapshot supplies one series sample at its recorded step.
 
-Before the first complete frame, the view shows a bar with the count of ready sources. The bar uses Sternbild colors and the UI font. Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the bar.
+When you open a project or an instrument, Caliper App identifies the selection in the next frame. The loading surface covers the work area until the visible panels have a complete frame. The surface uses the same colors, type, and activity mark as the panel controls.
 
-During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. An incomplete candidate sends no commands or state writes. Scene previews use private values and cursor history until the complete frame appears.
+After the first complete frame, a new step or tab selection keeps that frame until its replacement is complete. A same-step on-demand wait also holds the complete snapshot. A backward cursor cannot reuse a future frame and restores the loading surface. A stage hint appears on the Caliper App strip after one second. This threshold is an estimate from the stage model. An unavailable source or a cursor before the retained history removes the held frame and restores the loading surface.
+
+Each stage has a name. A stage can also report a completed count and a total. For example, the interface stage counts pieces, and the transfer stage counts distinct sources. Two panels that use the same source count it once. A step wait shows the current step. Caliper App shows a target only when the run supplies one.
+
+A scan piece calls `ui.scan_progress(completed, total)` until it has a complete result. An adaptive scan calls `ui.scan_progress()` when later passes depend on earlier results. Caliper sends the evaluation requests and holds the scan display and state writes. The project presents the result after linked panels read the final values.
+
+A piece can test `ctx.can_evaluate` before it starts a model scan. This field is false in a frozen replay. Its controls can still use the stored inputs.
+
+The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. A counted stage also shows them when its ratio cannot advance the held fill. Time alone adds no fill.
+
+For each saved instrument, the app uses the stage durations from its last complete cold load on this machine. If the previous load has no duration for a stage, its own measured fraction can advance the bar. The app reads that record once per selection and stores new durations in its local data folder. A canceled load or a wait over retained content keeps the previous record.
+
+A paused run shows how to resume. A finished run offers its final data for inspection, and an ended run shows how to start again. Caliper App can show this state in a strip above a complete view. An unavailable source keeps its recovery instructions.
+
+Caliper holds a complete candidate until its GPU queue completes the uploads. It also checks the renderer status of ImGui textures. Then the complete candidate replaces the surface.
+
+During a live run, the last complete frame stays visible while a new step arrives. Its textures stay immutable until the replacement is ready. The same cache supports recovery after a runaway guard. Only the evaluation requests of a scan can leave an incomplete candidate. Scene previews use private values and cursor history until the complete frame appears.
 
 Retained draw resources stay on the GPU in Caliper App and Caliper Web. Caliper uploads retained versions before the first complete frame. A cursor change selects an existing allocation and does not wait for an upload. Immutable source textures also stay resident while their history owns the source bytes. Ordinary scene draws do not create an upload barrier.
 
@@ -728,7 +744,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 
 | Type Name | Fields |
 |---|---|
-| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean` |
+| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean`, `can_evaluate: boolean` |
 | `SliderOpts` | `logarithmic: boolean?`, `format: string?` |
 | `InputTextOpts` | `hint: string?`, `max_length: number?`, `enter_only: boolean?` |
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
@@ -836,8 +852,8 @@ return {
 The built-in MNIST workspace (`examples/mnist/`) ships three blueprint instruments in `examples/mnist/instruments/` backed by eight versioned pieces in `examples/mnist/pieces/`:
 
 1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@2` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
-2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@3` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
-3. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@2` to trace class flips across probe digits.
+2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Pairs `digit_draw_pad@4` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
+3. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`, [MNIST](../examples/mnist.md#draw-and-morph)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@1` and `morph_boundary_stage@3` to trace class flips across probe digits.
 
 Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web. [Instrument Design](../agents/instrument-design.md) explains the design method, reference breakdowns, readability budgets, and UI lint rules for UI pieces.
 

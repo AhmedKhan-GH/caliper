@@ -384,7 +384,7 @@ public:
     void set_scene_layer(SceneLayer layer);
     // Isolates this runtime from the process-wide DrawHost singleton and sets an explicit
     // workspace path for resolving workspace pieces (used by offscreen gesture replay).
-    void set_isolated(std::string workspace = {});
+    void set_isolated(std::string workspace = {}, bool can_evaluate = false);
     // Returns true when any scene panel or UI scene viewport has a GPU click pick in flight.
     bool has_pending_scene_pick() const;
     // Per-frame link-write and geometry summary from the last draw().
@@ -450,6 +450,8 @@ public:
     // A panel's prepared data, or null when it has none yet (a panel in a
     // hidden tab, or a change not drawn yet).
     const PreparedPanel* prepared(const std::string& panel_id) const;
+    // Count ready panels as well as waiting panels when the project needs a source count.
+    void collect_loading_sources() const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
     // Post-GC live allocations for offscreen replay telemetry.

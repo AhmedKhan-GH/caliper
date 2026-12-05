@@ -468,6 +468,8 @@ bool WebUiPieceController::feed_data(const char* data_json) {
     if (j.is_discarded() || !j.is_object()) return false;
 
     ++source_revision_;
+    if (const auto it = j.find("can_evaluate"); it != j.end() && it->is_boolean())
+        can_evaluate_ = it->get<bool>();
     if (const auto it = j.find("bound_sources"); it != j.end() && it->is_array()) {
         bound_sources_.clear();
         for (const auto& value : *it) {
@@ -688,6 +690,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.frame = host_.frames_drawn();
     input.step = step_;
     input.viewer_only = true;
+    input.can_evaluate = can_evaluate_;
     input.states = states_.is_object() ? states_ : nlohmann::json::object();
     input.params = params_;
     input.series = series_;
@@ -704,7 +707,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             input.raw_sources.erase(source.slot);
             input.tables.erase(source.slot);
             input.resources.erase(source.slot);
-            source.state = caliper::SourceState::pending;
+            source.state = source.on_demand ? caliper::SourceState::unavailable : caliper::SourceState::pending;
             source.step.reset();
         }
         for (auto it = input.resources.begin(); it != input.resources.end();) {
@@ -994,6 +997,7 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"frameMs", out ? out->frame_ms : 0.0},
         {"slowFrame", out ? out->slow_frame : false},
         {"errorCard", error_card},
+        {"canEvaluate", can_evaluate_},
         {"sourcesReady", out ? out->source_gate.ready : 0},
         {"sourcesBound", out ? out->source_gate.total : 0},
         {"partialFrame", out && out->partial_frame},

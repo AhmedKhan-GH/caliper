@@ -169,6 +169,7 @@ public:
         const nlohmann::json& params,
         std::uint32_t request,
         const caliper_builder::EvalBinaryPayload& payload) override;
+    bool interpretation_supported() override;
     bool interventions_supported() override;
     std::vector<caliper_builder::InterventionPoint> intervention_points() override;
     std::vector<caliper_builder::Intervention> interventions() override;

@@ -162,6 +162,17 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     CHECK(swapped.count(near(0xffbe9628u)).n == 0);
     CHECK(runtime->ui_panel_output("main")->shown_step == 2);
     check_reference(dir / "live_swap.png", swapped, update);
+    const auto latest_step = source.value;
+    source.value = first_step;
+    source.value.sources[1].state = caliper::SourceState::pending;
+    source.value.sources[1].step.reset();
+    ++source.rev;
+    const auto backward_held = frame();
+    CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
+    CHECK(backward_held.px == swapped.px);
+    source.value = latest_step;
+    ++source.rev;
+    complete_frame();
     std::vector<caliper_builder::PanelData> retained{first_step, source.value};
     // The installed Stable Diffusion demo uses 51 PNDM evaluations.
     for (std::int64_t step = 3; step <= 51; ++step) {

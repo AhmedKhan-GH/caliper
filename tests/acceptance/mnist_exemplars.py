@@ -29,14 +29,212 @@ def prepare_workspace(ws: Path) -> None:
     shutil.copy2(demo / "mnist.py", ws / "mnist.py")
 
 
-def morph_replay(work: Path, timeout: int) -> None:
+def morph_replay(work: Path, timeout: int, captures: Path) -> None:
+    os.environ["CALIPER_TEST_BLUEPRINT_UI_SHOTS"] = str(captures)
+    for mode in ("native", "build", "live-native", "live-build", "browser"):
+        (captures / mode).mkdir(parents=True, exist_ok=True)
     # Logical panel coordinates from the recorded 1280 x 800 acceptance layout.
     rail = "drag panel:morph_stage .40 230 to panel:morph_stage .78 230 steps 4"
     plot = "click panel:morph_stage .29 .65"
     steps = [f"patience {timeout}"]
-    for name, gesture in (("rail", rail), ("plot", plot)):
+    draw_strokes = ((.35, .30, .45, .34), (.42, .37, .52, .41), (.49, .27, .59, .31))
+    for index, (x, y, x2, y2) in enumerate(draw_strokes):
+        steps.extend((f"wait-file {work / f'draw-recompute-{index}-go'}",
+                      f"drag panel:draw_pad {x} {y} to panel:draw_pad {x2} {y2} steps 2",
+                      "leave", f"touch {work / f'draw-recompute-{index}-done'}",
+                      f"shot native/{index + 1:04d}-pending"))
+    steps.append(f"wait-file {work / 'draw-recompute-resume'}")
+    for index in range(12):
+        steps.append(f"shot native/{index + 4:04d}-settled")
+    x, y, x2, y2 = draw_strokes[0]
+    steps.extend((f"touch {work / 'draw-recompute-captures-done'}", "key cmd+b",
+                  f"wait-file {work / 'draw-build-go'}",
+                  f"drag panel:draw_pad {x} {y} to panel:draw_pad {x2} {y2} steps 2", "leave",
+                  "shot build/0000-pending", f"wait-file {work / 'draw-build-resume'}"))
+    for index in range(12):
+        steps.append(f"shot build/{index + 1:04d}-settled")
+    steps.extend((f"touch {work / 'draw-build-done'}", "key cmd+b"))
+    for mode in ("live-native", "live-build"):
+        lx, ly, lx2, ly2 = (x, y, x2, y2) if mode == "live-native" else (.70, .30, .82, .38)
+        steps.extend((f"shot {mode}/0000-ready", f"wait-file {work / f'{mode}-go'}",
+                      f"drag panel:draw_pad {lx} {ly} to panel:draw_pad {lx2} {ly2} steps 2", "leave",
+                      f"shot {mode}/0001-pending"))
+        for index in range(14):
+            steps.append(f"shot {mode}/{index + 2:04d}-settled")
+        steps.extend((f"touch {work / f'{mode}-done'}", "key cmd+b"))
+    gestures = (("rail", rail), ("plot", plot),
+                ("play", "click ui:morph_stage:Play"), ("pause", "click ui:morph_stage:Pause"))
+    for name, gesture in gestures:
         steps.extend((f"wait-file {work / (name + '-go')}", gesture, "leave", f"touch {work / (name + '-done')}"))
     os.environ["CALIPER_TEST_BLUEPRINT_UI"] = "; ".join(steps)
+
+
+def review_draw_frames(files: list[Path]) -> dict:
+    boxes = {
+        "draw_pad": (20, 630, 500, 730),
+        "conv_layers": (276, 130, 1258, 410),
+        # The bottom caption reports the pool's own-cadence filter statistics, not the shared evaluation.
+        "pool_inspector": (276, 630, 596, 690),
+        "dense_layers": (626, 630, 1258, 720),
+    }
+    previous = None
+    previous_ink = None
+    previous_banner = None
+    baseline_ink = None
+    bar_ground = None
+    bar_plate = None
+    changes = []
+    for file in files:
+        with Image.open(file) as shot:
+            pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST)).astype(int)
+        current = {name: pixels[y0:y1, x0:x1] for name, (x0, y0, x1, y1) in boxes.items()}
+        banner = pixels[90:150, 20:250]
+        pad_pending = pixels[140, 30, 0] > 200 and pixels[140, 30, 1] > 150 and pixels[140, 30, 2] < 120
+        ink = {name: ((np.ptp(panel, axis=2) > 20) & (panel.max(axis=2) > 70)) for name, panel in current.items()}
+        if bar_plate is None:
+            colors, counts = np.unique(current["draw_pad"].reshape(-1, 3), axis=0, return_counts=True)
+            bar_ground = colors[counts.argmax()]
+            darker = np.where(colors.sum(axis=1) < bar_ground.sum())[0]
+            bar_plate = colors[darker[np.argmax(counts[darker])]]
+        pad = current["draw_pad"]
+        ink["draw_pad"] = np.any(pad != bar_plate, axis=2) & np.any(pad != bar_ground, axis=2)
+        if baseline_ink is None:
+            baseline_ink = {name: int(mask.sum()) for name, mask in ink.items()}
+            assert all(count > 0 for count in baseline_ink.values()), f"Draw graph is empty in {file}"
+        for name, mask in ink.items():
+            # The graphs keep their geometry. One tenth of baseline chroma admits darker valid activations.
+            assert int(mask.sum()) * 10 >= baseline_ink[name], f"Draw graph blanked or covered in {file}: {name}"
+        if previous is not None:
+            # A result changes the graph field. Isolated pending labels below 1% of a panel are not a swap.
+            # The pad's background mask ignores dimming but retains the bar geometry.
+            changed = []
+            for name, panel in current.items():
+                now = ink[name] if name == "draw_pad" else panel
+                before = previous_ink[name] if name == "draw_pad" else previous[name]
+                different = np.count_nonzero(now != before)
+                if name == "draw_pad" and previous_banner is not None and not np.array_equal(banner, previous_banner):
+                    different += 1
+                if different and (name == "draw_pad" or different * 100 > panel.shape[0] * panel.shape[1]):
+                    changed.append(name)
+            pending_pad = changed == ["draw_pad"] and pad_pending
+            assert not changed or len(changed) == len(boxes) or pending_pad, \
+                f"Draw panels swapped separately in {file}: {changed}"
+            changes.append(changed)
+        previous = current
+        previous_ink = ink
+        previous_banner = banner
+    return {"frames": len(files), "changes": changes, "atomic_swaps": sum(len(c) == len(boxes) for c in changes)}
+
+
+def check_draw_recompute(s: Session, ws: Path) -> None:
+    folder = s.capture_dir / "draw-recompute" / "native"
+    folder.mkdir(parents=True, exist_ok=True)
+    work = ws.parent
+    app_pid = json.loads((work / "data/api.json").read_text())["pid"]
+    pid, = (p for p in pids_of(ws / "mnist.py")
+            if subprocess.check_output(["ps", "-o", "ppid=", "-p", str(p)], text=True).strip() == str(app_pid))
+
+    def result_generation():
+        data = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
+        result = data.get("tensors", {}).get("eval_result") or {}
+        return int(result.get("generation", 0)) if result.get("shape") == [1, 795] else None
+
+    initial_generation = s.until("Draw initial classification", result_generation, 30)
+    files = [Path(s.capture("draw-recompute/native/0000-ready"))]
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        s.until("Draw child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+        for index in range(3):
+            (work / f"draw-recompute-{index}-go").touch()
+            s.until(f"Draw recompute stroke {index}", (work / f"draw-recompute-{index}-done").is_file, 30)
+            pending = folder / f"{index + 1:04d}-pending.png"
+            s.until(f"Draw pending frame {index}", pending.is_file, 30)
+            files.append(pending)
+        (work / "draw-recompute-resume").touch()
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    s.until("Draw reply after rapid strokes", lambda: (g := result_generation()) is not None and g > initial_generation, 30)
+    s.until("Draw consecutive captures", (work / "draw-recompute-captures-done").is_file, 30)
+    files.extend(sorted(folder.glob("*-settled.png")))
+    report = review_draw_frames(files)
+    assert report["atomic_swaps"] > 0, "Draw graphs never presented the completed recompute"
+    (folder / "report.json").write_text(json.dumps(report, indent=2))
+
+
+def check_draw_build(s: Session, ws: Path) -> None:
+    folder = s.capture_dir / "draw-recompute" / "build"
+    folder.mkdir(parents=True, exist_ok=True)
+    work = ws.parent
+    app_pid = json.loads((work / "data/api.json").read_text())["pid"]
+    pid, = (p for p in pids_of(ws / "mnist.py")
+            if subprocess.check_output(["ps", "-o", "ppid=", "-p", str(p)], text=True).strip() == str(app_pid))
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        s.until("Draw build child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+        (work / "draw-build-go").touch()
+        pending = folder / "0000-pending.png"
+        s.until("Draw build pending frame", pending.is_file, 30)
+        (work / "draw-build-resume").touch()
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    s.until("Draw build consecutive captures", (work / "draw-build-done").is_file, 30)
+    files = sorted(folder.glob("*.png"))
+    report = review_draw_frames(files)
+    assert report["atomic_swaps"] > 0, "Draw build mode never presented the completed recompute"
+    (folder / "report.json").write_text(json.dumps(report, indent=2))
+
+
+def check_draw_live(s: Session, ws: Path, run: str) -> None:
+    work = ws.parent
+    for mode in ("live-native", "live-build"):
+        folder = s.capture_dir / "draw-recompute" / mode
+        folder.mkdir(parents=True, exist_ok=True)
+        ready_file = folder / "0000-ready.png"
+        s.until(f"Draw {mode} initial capture", ready_file.is_file, 30)
+        data = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
+        initial = int((data.get("tensors", {}).get("eval_result") or {}).get("generation", 0))
+        browser = None
+        if mode == "live-native":
+            api = json.loads((work / "data/api.json").read_text())
+            ready = work / "draw-browser-ready"
+            env = os.environ.copy()
+            env["CI"] = "1"
+            env["CALIPER_DRAW_LIVE_URL"] = api["blueprint_url"] + "&instrument=draw"
+            env["CALIPER_DRAW_LIVE_READY"] = str(ready)
+            env["CALIPER_DRAW_RECOMPUTE_CAPTURES"] = str(s.capture_dir / "draw-recompute" / "browser")
+            with (folder.parent / "browser.log").open("w") as log:
+                browser = subprocess.Popen([
+                    "npx", "playwright", "test", "ui_parity.spec.ts", "--project=swiftshader",
+                    "--grep", "Draw live training", "--workers=1",
+                ], cwd=ROOT / "web", env=env, stdout=log, stderr=subprocess.STDOUT)
+            s.until("Draw browser ready", ready.is_file, 60)
+        try:
+            s.call("run_pause", {"op": "resume", "run": run})
+            s.until(f"Draw {mode} live training", lambda: s.runs()[run]["state"] == "running", 30)
+            (work / f"{mode}-go").touch()
+            def new_reply():
+                current = s.call("panel_data", {"panel": "draw_pad"}).get("data") or {}
+                generation = int((current.get("tensors", {}).get("eval_result") or {}).get("generation", 0))
+                return generation > initial
+            s.until(f"Draw {mode} reply during training", new_reply, 30)
+            s.until(f"Draw {mode} consecutive captures", (work / f"{mode}-done").is_file, 30)
+            files = sorted(folder.glob("*.png"))
+            report = review_draw_frames(files)
+            assert len(files) == 16, f"Draw {mode} captured {len(files)} frames instead of 16"
+            assert report["atomic_swaps"] > 0, f"Draw {mode} never presented a shared live reply"
+            (folder / "report.json").write_text(json.dumps(report, indent=2))
+            if browser:
+                rc = browser.wait(timeout=60)
+                if rc != 0:
+                    raise Fail(f"Draw browser live proof failed; see {folder.parent / 'browser.log'}")
+        finally:
+            if browser and browser.poll() is None:
+                browser.terminate()
+                browser.wait(timeout=10)
+            s.call("run_pause", {"op": "pause", "run": run})
+            s.until(f"Draw {mode} paused after proof", lambda: s.runs()[run]["state"] == "paused", 30)
 
 
 def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
@@ -65,26 +263,51 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         if np.allclose(row[1:785], expected.ravel(), rtol=0, atol=1e-6):
             return row[0], row[785:]
 
+    def any_scores():
+        result = panel()["tensors"].get("eval_result")
+        if not result or result["truncated"] or result["shape"] != [1, 795]:
+            return None
+        row = decode_values(result["values"])
+        delta = (right - left).ravel()
+        if not np.dot(delta, delta):
+            return None
+        blend = row[1:785].reshape(28, 28) * .3081 + .1307
+        alpha = np.dot((blend - left).ravel(), delta) / np.dot(delta, delta)
+        expected = ((1 - alpha) * left + alpha * right - .1307) / .3081
+        if not -.0001 <= alpha <= 1.0001 or not np.allclose(row[1:785], expected.ravel(), rtol=0, atol=1e-6):
+            return None
+        return float(np.clip(alpha, 0, 1)), row[0], row[785:]
+
     def capture(name, alpha):
         file = s.capture(name)
         with Image.open(file) as shot:
             pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
         # Sample the 28 texel centers and ten bar centers measured in the acceptance layout.
         centers = (np.arange(28) + .5) * 86 / 28
-        digit = pixels[(139 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
+        digit = pixels[(190 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
         # Two 8-bit levels cover greyscale quantization and raster rounding.
         np.testing.assert_allclose(digit, ((1 - alpha) * left + alpha * right) * 255, atol=2, rtol=0)
         columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
         return pixels[686:736, columns]
 
+    def check_bars(bars, scores):
+        background = bars[0, scores.argmin()]
+        heights = np.any(bars != background, axis=2).sum(axis=0)
+        # The area above has 50 logical pixels. Allow two pixels at each bar edge.
+        np.testing.assert_allclose(heights, scores * len(bars), atol=2, rtol=0)
+
+    def stop_child():
+        os.kill(pid, signal.SIGSTOP)
+        s.until("MNIST child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+
     alpha = state["morph_alpha"]
-    s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+    _, scores = s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+    capture("morph-initial", alpha)
     for name in ("rail", "plot"):
         previous_alpha = alpha
-        os.kill(pid, signal.SIGSTOP)
+        stop_child()
         try:
-            s.until("MNIST child stopped", lambda: subprocess.check_output(
-                ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
             (work / (name + "-go")).touch()
             s.until(f"Morph {name} gesture", (work / (name + "-done")).is_file, 30)
             alpha = panel()["states"]["morph_alpha"]
@@ -95,11 +318,48 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
             os.kill(pid, signal.SIGCONT)
         reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
         assert reply_step == paused_step
-        bars = capture(f"morph-{name}-settled", alpha)
-        background = bars[0, scores.argmin()]
-        heights = np.any(bars != background, axis=2).sum(axis=0)
-        # The area above has 50 logical pixels. Allow two pixels at each bar edge.
-        np.testing.assert_allclose(heights, scores * len(bars), atol=2, rtol=0)
+        check_bars(capture(f"morph-{name}-settled", alpha), scores)
+
+    stop_child()
+    try:
+        (work / "play-go").touch()
+        s.until("Morph Play gesture", (work / "play-done").is_file, 30)
+        s.pace(.1)
+        assert panel()["states"]["morph_alpha"] != alpha
+        for index in range(3):
+            check_bars(capture(f"morph-play-held-{index}", alpha), scores)
+            s.pace(.05)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+    for index in range(3):
+        previous_alpha = alpha
+        def newer_scores():
+            found = any_scores()
+            return found if found and abs(found[0] - previous_alpha) > 1e-6 else None
+        alpha, _, scores = s.until(f"Morph Play reply {index}", newer_scores, 30)
+        stop_child()
+        def capture_latest():
+            found = any_scores()
+            if not found:
+                return None
+            next_alpha, _, next_scores = found
+            bars = capture(f"morph-play-frame-{index}", next_alpha)
+            return {"alpha": next_alpha, "scores": next_scores, "bars": bars}
+        try:
+            s.pace(.1)
+            presented = s.until(f"Morph presented reply {index}", capture_latest, 10)
+            alpha, scores = presented["alpha"], presented["scores"]
+            check_bars(presented["bars"], scores)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+
+    stop_child()
+    try:
+        (work / "pause-go").touch()
+        s.until("Morph Pause gesture", (work / "pause-done").is_file, 30)
+    finally:
+        os.kill(pid, signal.SIGCONT)
 
 
 def check_morph_frames(s: Session, replay: list[dict]) -> dict:
@@ -111,6 +371,10 @@ def check_morph_frames(s: Session, replay: list[dict]) -> dict:
     if response.get("isError"):
         raise Fail(f"Morph frame replay failed: {response['content'][0].get('text')}")
     frames = [block for block in response["content"] if block["type"] == "image"][-len(steps):]
+    folder = s.capture_dir / "draw-recompute" / "morph-build"
+    folder.mkdir(parents=True, exist_ok=True)
+    for index, block in enumerate(frames):
+        (folder / f"{index:04d}.png").write_bytes(base64.b64decode(block["data"]))
 
     def view(index):
         with Image.open(BytesIO(base64.b64decode(frames[index]["data"]))) as shot:
@@ -125,7 +389,8 @@ def check_morph_frames(s: Session, replay: list[dict]) -> dict:
         old_image, old_cursor = view(before)
         image, cursor = view(gesture)
         new_image, new_cursor = view(after)
-        assert old_cursor != new_cursor and not np.array_equal(old_image, new_image)
+        assert old_cursor != new_cursor and not np.array_equal(old_image, new_image), (
+            f"cursor {old_cursor}->{new_cursor}; image differences {np.count_nonzero(old_image != new_image)}")
         # On the input frame the blend and cursor must both show the same selection.
         assert ((cursor == old_cursor and np.array_equal(image, old_image))
                 or (cursor == new_cursor and np.array_equal(image, new_image)))
@@ -222,6 +487,10 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 s.call("state_set", {"id": "probe_digit", "value": 511})
                 s.pace(1)
                 s.until("last probe digit", scan_complete, 120)
+            if name == "draw":
+                check_draw_recompute(s, ws)
+                check_draw_build(s, ws)
+                check_draw_live(s, ws, run)
             if name == "morph":
                 def morph_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -283,7 +552,7 @@ if __name__ == "__main__":
     args = build_parser().parse_args()
     args.work = args.work or str(Path(args.capture_dir) / "work")
     Path(args.capture_dir).mkdir(parents=True, exist_ok=True)
-    morph_replay(Path(args.work).resolve(), args.limit_s)
+    morph_replay(Path(args.work).resolve(), args.limit_s, Path(args.capture_dir).resolve() / "draw-recompute")
     result = run_all(args, driver=drive, prepare_workspace=prepare_workspace)
     (Path(args.capture_dir) / "fix-pr9-results.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2))

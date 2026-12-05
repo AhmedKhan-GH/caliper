@@ -170,7 +170,6 @@ public:
             ImGui::Begin("##instrument-process-loading", nullptr, flags | ImGuiWindowFlags_NoInputs);
 #if CALIPER_WITH_BUILDER
             caliper::SourceGate first_frame;
-            first_frame.total = 1;
             caliper_ui::draw_ui_loading_state(area.Min, area.Max, first_frame, caliper_ui::sternbild_ui_look());
 #else
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), {-1, 0}, "Loading instrument");

@@ -152,6 +152,7 @@ class ConnectionControl final : public cb::RunControl {
 public:
     ConnectionControl(RunnerState* state, std::string id) : state_(state), id_(std::move(id)) {}
     cb::RunState state() override;
+    bool interpretation_supported() override;
     cb::CommandOutput interpret(const std::string& method, const json& params, std::uint32_t request) override;
     cb::CommandOutput interpret_with_binary(
         const std::string& method,
@@ -391,6 +392,12 @@ std::vector<cb::Intervention> ConnectionControl::interventions() {
     }
     pending.insert(pending.end(), rest.begin(), rest.end());
     return pending;
+}
+
+bool ConnectionControl::interpretation_supported() {
+    std::lock_guard<std::mutex> lock(state_->m);
+    Run* run = state_->find(id_);
+    return run && run->conn && run->conn->state() == RunConnection::State::open && run->conn->interpretation_supported();
 }
 
 cb::CommandOutput ConnectionControl::interpret(const std::string& method, const json& params, std::uint32_t request) {
