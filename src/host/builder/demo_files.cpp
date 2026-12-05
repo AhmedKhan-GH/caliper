@@ -23,6 +23,11 @@ constexpr std::size_t kMaxRetiredEntries = 4096;
 // Retired names are <id>, <id>.2, <id>.3 and so on. An instrument id never holds a dot.
 constexpr int kMaxRetiredNames = 1000;
 
+// Files that Finder and Windows Explorer write into a folder that a person only looked at.
+bool system_file(const fs::path& name) {
+    return name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini";
+}
+
 // A blueprint can pin a whole version. Keep its files together if any member is local.
 fs::path ownership_path(const fs::path& path) {
     auto end = path.begin();
@@ -83,7 +88,8 @@ std::string instrument_id(const fs::path& group) {
 enum class Leftover { gone, unchanged, changed };
 
 // A folder is unchanged when it holds exactly the listed files, and each file has its listed digest.
-// An extra or missing file, a link or a different digest makes it the person's.
+// An extra or missing file, a link or a different digest makes it the person's. A system file of the
+// file browser is not an edit, and it moves with the folder.
 Leftover check_leftover(const fs::path& root, const fs::path& workspace, const fs::path& folder,
                         const std::map<std::string, std::string>& listed) {
     const auto base = root / workspace;
@@ -108,6 +114,7 @@ Leftover check_leftover(const fs::path& root, const fs::path& workspace, const f
             if (!parents.count(name)) return Leftover::changed;
             continue;
         }
+        if (fs::is_regular_file(entry) && !listed.count(name) && system_file(it->path().filename())) continue;
         if (!fs::is_regular_file(entry) || !listed.count(name)) return Leftover::changed;
         ++found;
     }

@@ -459,6 +459,18 @@ TEST_CASE("demo update: an instrument with one extra file stays in place") {
     CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
 }
 
+TEST_CASE("demo update: a folder with only a file browser's system files added still retires, with those files") {
+    RetireFixture f("retire_system_files");
+    REQUIRE(f.publish(f.first));
+    for (const char* name : {".DS_Store", "Thumbs.db", "desktop.ini"})
+        write_text_file(f.ws / "instruments/morph" / name, "view settings\n");
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK(folder_bytes(f.retired("morph")) == before);
+    CHECK(f.notes == Notes{{"demo instrument retired", ".caliper-retired/instruments/morph"}});
+}
+
 TEST_CASE("demo update: a saved copy of an instrument that left the bundle stays in place") {
     RetireFixture f("retire_copy");
     REQUIRE(f.publish(f.first));
