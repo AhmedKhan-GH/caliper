@@ -831,6 +831,36 @@ return {
 }
 ```
 
+#### Scores Reply
+
+A panel that needs only the class scores of a batch sends `reply = "scores"`. The run then evaluates the batch without module hooks and publishes one source, `live:eval.reply`. It does not publish `eval.input`, `eval.output`, `eval.probs`, `eval.classification`, or any `eval.<module>.act` source. Thus a batch of 530 MNIST rows sends 25,440 bytes of scores instead of every module activation of every row.
+
+`live:eval.reply` is a `float32` tensor of shape `[R, 2 + K]`, with one row for each evaluated row. Column 0 holds the tag of the request. Column 1 holds the model step, or `-1` before the first step. The last `K` columns hold the log-probabilities from `log_softmax` of the model output. When the output already holds probabilities, these columns hold their logarithm, and a zero probability becomes the logarithm of `1.17549435e-38`, the smallest normal `float32`. The reply result adds `tag` to the summary, and its `sources` list is `["eval.reply"]`.
+
+`tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
+
+`expand` builds the batch from one input of shape `[1, C, H, W]` on the model device. Row 0 is always the input, and the batch holds at most `4,194,304` values (`eval_input_elements_max`). `fill` is in model input space, thus an empty pixel of the normalized MNIST model is `(0 - 0.1307) / 0.3081`.
+
+| Expansion | Keys | Rows After Row 0 |
+|---|---|---|
+| `occlude` | `size`, `stride`, `fill` | One row for each square origin, `oy` outer and `ox` inner, from `0` to `H - size` and `W - size` in steps of `stride`, with the square set to `fill` on every channel |
+| `affine` | `dx`, `dy`, `angles`, `fill` | One row for each grid point, `dx` outer, `dy` middle, and `angles` inner |
+
+An `affine` row rotates the input about its center by the angle in degrees, then translates it by `dx` and `dy` pixels, with one bilinear resample. This procedure follows Engstrom and others, "Exploring the Landscape of Spatial Robustness" (ICML 2019), Section 3. A positive angle turns the image counterclockwise as displayed, and a positive `dx` or `dy` moves it right or down. Samples outside the input take `fill`.
+
+The run serves a request at its next checkpoint, and at once while it is paused or finished. A script that calls `caliper.watch(model, optimizer, pace=seconds)` also serves requests while each checkpoint holds. A reply that is stamped after a held cursor does not stall the panel, because an evaluation answers the present model.
+
+```luau
+local empty = (0.0 - 0.1307) / 0.3081
+cmd.run("run.eval", {
+    shape = { 1, 1, 28, 28 },
+    values = normalized,
+    reply = "scores",
+    tag = request_tag,
+    expand = { occlude = { size = 6, stride = 1, fill = empty } },
+})
+```
+
 ### Example Instruments
 
 The built-in MNIST workspace (`examples/mnist/`) ships three blueprint instruments in `examples/mnist/instruments/` backed by eight versioned pieces in `examples/mnist/pieces/`:
