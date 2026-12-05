@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pages/load_progress.h"
+#include <caliper_builder/session/runner_commands.h>
 #include <filesystem>
 
 struct ImRect;
@@ -33,6 +34,7 @@ private:
     bool record_selection_ = false;
     bool real_load_ = false;
     bool had_attachment_ = false;
+    std::vector<caliper_builder::RunEntry> run_entries_;
     bool starting_ = false;
     bool scan_pending_ = false;
     bool scan_pending_held_ = false;

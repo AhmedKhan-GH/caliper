@@ -94,7 +94,9 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
     }
     if ((state.empty() || state == "none") && session.model_runner()) {
         const auto run = session.history().run();
-        const auto entries = session.model_runner()->list();
+        // The frame never waits on the runner: while a start holds its lock, the last list stands.
+        if (auto fresh = session.model_runner()->try_list()) run_entries_ = std::move(*fresh);
+        const auto& entries = run_entries_;
         for (const auto& entry : entries)
             if (entry.id == run || entry.attached || (entries.size() == 1 && !attached && run.empty())) {
                 state = entry.state;
