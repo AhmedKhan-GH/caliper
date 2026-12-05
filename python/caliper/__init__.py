@@ -781,9 +781,29 @@ def offer(name: str, sources, kind: str = "heatmap", dims=None, *, data_view=Non
     if items is not None:
         _CTL.view_items_call(name, kind, items)
     opts = _dv_options(kind, options)
-    _dataview.REGISTRY.offer_view(name, sources, kind, dims, default=data_view, rate=rate,
-                                  options=opts)
+    entry = _dataview.REGISTRY.offer_view(name, sources, kind, dims, default=data_view, rate=rate,
+                                          options=opts)
+    for r in _routes:
+        _list_offered(r.ring, [entry])
     return _dataview.REGISTRY.resolved(name)
+
+
+def _list_offered(ring, entries) -> None:
+    """List offered views on the network route's ring (``ring``) before their first update, both
+    for an ``offer()`` after ``serve()`` and, from ``serve()``, for one before it: a viewer then
+    sees them in VIEWS and subscribes before the script's first ``update()``, so that the first
+    update takes the run's first frame. The offer comes from the registry, with no device work."""
+    take_call = getattr(ring, "take_call", None)
+    if take_call is None:
+        return
+    now = time.perf_counter()
+    with LOCK:
+        for e in entries:
+            source = e.sources.get(e.state[2])
+            if e.name in ring.views or source is None or source.get is None:
+                continue
+            call = _dataview.DataCall(e, source.name, None, e.options)
+            take_call(e.name, _dataview.net_plan(call), now, None)   # registers the view, takes nothing
 
 
 def update(name: str | None = None):

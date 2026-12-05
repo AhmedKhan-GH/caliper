@@ -746,6 +746,34 @@ def test_a_finished_run_shows_its_last_step(server, ctl, monkeypatch):
         thread.join(10)                                          # hang guard
 
 
+def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl):
+    """A view offered before serve() is in VIEWS as soon as a viewer attaches, before the script's
+    first update, so the viewer subscribes in time and keeps the frame of step 1."""
+    from caliper import _dataview
+
+    probe = torch.zeros(4, 3)
+    caliper.offer("probe", probe, dims=("row", "col"))
+
+    def body(i):
+        probe.fill_(float(ctl.n))
+        caliper.update("probe")
+
+    async def go(server):
+        async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES]) as v:
+            await v.expect(w.Views, lambda m: "probe" in {x["name"] for x in m.views})
+            await v.send(w.Subscribe(1, "probe", 1))
+            await until(lambda: bool(server.ring.views["probe"].groups))
+            with Loop(body=body, delay=0.0005):
+                first = await v.expect(w.Snapshot, lambda m: m.view == "probe")
+            assert first.stamp.array().tolist()[0] == 1
+            assert set(first.data.array().ravel().tolist()) == {1.0}
+
+    try:
+        run(go(make_server()))
+    finally:
+        _dataview.REGISTRY.clear()
+
+
 def test_finished_state_is_paused_for_a_peer_without_finished_runs():
     import types
     from caliper import _net_controls
