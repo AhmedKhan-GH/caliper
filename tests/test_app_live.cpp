@@ -298,8 +298,10 @@ void script_touches(Proc& app, const std::string& file, int ms) {
     std::string stop;
     const bool touched =
         eventually(app, [&] { return fs::exists(file) || !(stop = script_stop(app)).empty(); }, ms) && fs::exists(file);
-    REQUIRE_MESSAGE(touched, (stop.empty() ? std::string() : "the input script stopped before it touched " + file + ": " + stop + "\n")
-                                 << app.text);
+    const std::string why = stop.empty() ? "the input script did not touch " + file + " within " + std::to_string(ms) + " ms"
+                                         : "the input script stopped before it touched " + file + " (a wait of up to " +
+                                               std::to_string(ms) + " ms): " + stop;
+    REQUIRE_MESSAGE(touched, why << "\n" << app.text);
 }
 
 }  // namespace
