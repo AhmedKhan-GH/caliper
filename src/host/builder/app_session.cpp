@@ -1,5 +1,6 @@
 // The builder session in the app (app_session.h).
 #include "builder/app_session.h"
+#include "stderr_line.h"
 #include "../../caliper_codes.gen.h"
 #include "env_gen.h"
 
@@ -42,13 +43,6 @@
 #include <utility>
 
 namespace caliper_host {
-
-void write_stderr_line(const std::string& line) {
-    static std::mutex m;
-    std::lock_guard<std::mutex> lock(m);
-    std::cerr << (line + "\n");
-    std::cerr.flush();
-}
 
 namespace {
 
@@ -1588,7 +1582,7 @@ struct AppSession::Impl {
         caliper_gfx::metal_shrink_caches();
 #endif
         if (level == MemoryPressureLevel::kCritical) {
-            std::cerr << "[session] critical system memory pressure: shrank caches" << std::endl;
+            caliper_host::StderrLine() << "[session] critical system memory pressure: shrank caches";
         }
     }
 };

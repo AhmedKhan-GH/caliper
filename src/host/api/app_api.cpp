@@ -1,5 +1,6 @@
 // Caliper API v0 for the caliper executable (app_api.h).
 #include "api/app_api.h"
+#include "stderr_line.h"
 
 #include "api/blueprint_page.h"
 #include "../app_paths.h"   // executable_dir, for the blueprint page's views
@@ -90,7 +91,7 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     o.encode_png = [](const uint8_t* rgba, uint32_t w, uint32_t h, std::string* png) {
         return export_encode_png(rgba, w, h, png);
     };
-    o.log = [](const std::string& line) { std::cerr << "[api] " << line << std::endl; };
+    o.log = [](const std::string& line) { caliper_host::StderrLine() << "[api] " << line; };
     auto server = std::make_unique<caliper_api::Server>(std::move(o));
     server->set_command_gateway(gateway_);
     if (!server->start(err)) {
