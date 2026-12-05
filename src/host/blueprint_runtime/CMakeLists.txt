@@ -75,6 +75,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_scene.cpp
         tests/test_blueprint_generation.cpp
         tests/test_blueprint_draw.cpp
+        tests/test_panel_frame_model.cpp
         tests/test_panel_render.cpp
         tests/test_blueprint_shot.cpp
         tests/test_blueprint_pixels.cpp

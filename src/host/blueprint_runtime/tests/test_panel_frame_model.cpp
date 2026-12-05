@@ -1,0 +1,425 @@
+// The panel frame model at the host: each data panel's stored state in its scope (the run
+// identity, the instrument and the panel id) and the page cover of the instrument scope. The page
+// opens in the first frame in which no visible data panel is Loading and never covers again in
+// that scope; explicit states are answers; a busy loader never keeps the old scope's frame.
+// Test suite "gpu": the ctest entry caliper_blueprint_runtime_gpu.
+#include "../../../caliper_codes.gen.h"
+#include "blueprint_runtime/blueprint_runtime.h"
+#include "pages/view_loading.h"
+
+#include "blueprint_test_canvas.h"
+#include "blueprint_test_data.h"
+
+#include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/history.h>
+#include <caliper_builder/session/values.h>
+
+#include <doctest/doctest.h>
+
+#include <map>
+#include <memory>
+#include <string>
+
+using namespace caliper_host;
+using namespace blueprint_test;
+
+namespace {
+
+// Each panel's data as the session would resolve it now; a busy loader answers resolve.busy.
+struct Answers final : BlueprintPanelSource {
+    std::map<std::string, PanelData> by_panel;
+    bool busy = false;
+    std::uint64_t rev = 1;
+    PanelData resolve(const blueprint::Blueprint&, std::string_view id) override {
+        if (busy) {
+            PanelData d;
+            d.panel = std::string(id);
+            d.error = caliper_builder::Error(caliper_codes::kResolveBusy, "A loader is running.", "worker");
+            return d;
+        }
+        const auto it = by_panel.find(std::string(id));
+        return it == by_panel.end() ? failed(caliper_codes::kPanelNotFound, std::string(id), std::string(id)) : it->second;
+    }
+    std::uint64_t revision() const override { return rev; }
+};
+
+// A heatmap of one live source: waiting for its step, or its data at that step.
+PanelData waiting(const std::string& panel) {
+    PanelData d = data({}, blueprint::Primitive::heatmap, panel);
+    d.sources = {{"values", "live", caliper::SourceState::pending, {}}};
+    return d;
+}
+PanelData arrived(const std::string& panel, std::int64_t step, float value = 1.0f) {
+    std::vector<float> v(16 * 16);
+    for (int i = 0; i < 256; ++i) v[i] = (i % 17 == 0) ? value : 0.0f;
+    PanelData d = data({f32("values", "live", {16, 16}, v)}, blueprint::Primitive::heatmap, panel);
+    d.sources = {{"values", "live", caliper::SourceState::ready, step}};
+    return d;
+}
+
+// A series with no values: the panel's empty state.
+PanelData empty_series(const std::string& panel) {
+    return data({column("x", "m.step", json::array()), column("y", "m.loss", json::array())},
+                blueprint::Primitive::series, panel);
+}
+
+blueprint::Piece inline_piece(const std::string& name, const std::string& luau) {
+    blueprint::Piece p;
+    p.name = name;
+    p.version = 1;
+    p.ui = blueprint::Ui{16.0};
+    p.files["ui.luau"] = luau;
+    p.hash = caliper_builder::programs::piece_hash(p);
+    return p;
+}
+
+void add_ui_program(blueprint::Blueprint& bp, const blueprint::Piece& piece, const std::string& panel,
+                    const std::string& pinned_hash) {
+    bp.pieces.push_back(piece);
+    blueprint::Program prog;
+    prog.id = "p_" + panel;
+    prog.panel = panel;
+    prog.piece = blueprint::PieceRef{piece.name, piece.version, pinned_hash, blueprint::PieceFrom::inline_piece};
+    bp.programs.push_back(prog);
+}
+
+// The page's frame: while the page cover is on, the panels leave their loading surfaces to the
+// page (ViewLoading's project mode), as blueprint_page.cpp draws them.
+struct Page {
+    BlueprintOffscreen* c;
+    BlueprintRuntime& rt;
+    int openings = 0;
+    bool was_covered = true;
+    Image frame(int w = 960, int h = 600) {
+        const Image img = render(w, h, [&](const ImRect& area) {
+            ViewLoading loading(true, rt.page_covered());
+            rt.draw(area, c->look());
+        }, 1);
+        if (was_covered && !rt.page_covered()) ++openings;
+        was_covered = rt.page_covered();
+        return img;
+    }
+};
+
+const char* kTwoControls = R"(caliper_blueprint = 4
+[[source]]
+id = "live"
+catalog = "live:act"
+[[source]]
+id = "m"
+catalog = "table:run"
+[[panel]]
+id = "live"
+primitive = "heatmap"
+bind = { values = "live" }
+[[panel]]
+id = "empty"
+primitive = "series"
+bind = { x = "m.step", y = ["m.loss"] }
+[[control]]
+id = "lr"
+kind = "slider"
+title = "Learning rate"
+bind = "param:lr"
+options = { max = 0.1, min = 0.001 }
+[[control]]
+id = "pause"
+kind = "button"
+bind = "run:pause"
+[layout]
+split = "vertical"
+children = ["live", "empty", { split = "horizontal", children = ["lr", "pause"] }]
+)";
+
+}  // namespace
+
+TEST_SUITE("gpu") {
+
+TEST_CASE("frame model: with two controls, an empty panel and a panel that waits for each live step, the page opens once") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    Answers source;
+    source.by_panel["live"] = waiting("live");
+    source.by_panel["empty"] = empty_series("empty");
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_blueprint(parse(kTwoControls));
+    Page page{c, *rt};
+    CHECK(rt->page_covered());
+    page.frame();
+    // The empty state is an answer; the live panel has no frame yet, so the page stays covered.
+    CHECK(rt->page_covered());
+    REQUIRE(rt->prepared("empty"));
+    CHECK(rt->prepared("empty")->state.kind == PanelStateKind::empty);
+    CHECK(rt->panel_phase("empty") == BlueprintPanelPhase::settled);
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::loading);
+    CHECK(rt->panel_phase("lr") == BlueprintPanelPhase::loading);   // a control has no state; it never counts
+    source.by_panel["live"] = arrived("live", 1);
+    ++source.rev;
+    page.frame();
+    CHECK_FALSE(rt->page_covered());
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::settled);
+    // Each live step waits, then arrives; no later frame covers a settled panel.
+    for (std::int64_t step = 2; step <= 5; ++step) {
+        CAPTURE(step);
+        source.by_panel["live"] = waiting("live");
+        ++source.rev;
+        page.frame();
+        CHECK_FALSE(rt->page_covered());
+        CHECK(rt->panel_phase("live") == BlueprintPanelPhase::held);
+        CHECK(rt->panel_phase("empty") == BlueprintPanelPhase::settled);
+        source.by_panel["live"] = arrived("live", step);
+        ++source.rev;
+        page.frame();
+        CHECK_FALSE(rt->page_covered());
+        CHECK(rt->panel_phase("live") == BlueprintPanelPhase::settled);
+    }
+    CHECK(page.openings == 1);
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("frame model: a second instrument opened in the same run starts covered and opens once") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    caliper_builder::StepHistory history;
+    caliper_builder::ValueStore values;
+    history.select_run("run-a");
+    Answers source;
+    source.by_panel["live"] = arrived("live", 1);
+    source.by_panel["empty"] = empty_series("empty");
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_instrument_state(&values, &history);
+    rt->set_blueprint(parse(kTwoControls));
+    Page page{c, *rt};
+    page.frame();
+    CHECK_FALSE(rt->page_covered());
+    // The page reuses its runtime for the next instrument: clear_blueprint, then the new blueprint.
+    rt->clear_blueprint();
+    blueprint::Blueprint second = parse(kTwoControls);
+    second.instrument.title = "Second";
+    source.by_panel["live"] = waiting("live");
+    ++source.rev;
+    rt->set_blueprint(second);
+    CHECK(rt->page_covered());
+    page.was_covered = true;
+    page.openings = 0;
+    page.frame();
+    CHECK(rt->page_covered());
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::loading);
+    source.by_panel["live"] = arrived("live", 2);
+    ++source.rev;
+    page.frame();
+    CHECK_FALSE(rt->page_covered());
+    for (int i = 0; i < 3; ++i) {
+        source.by_panel["live"] = i % 2 ? arrived("live", 3 + i) : waiting("live");
+        ++source.rev;
+        page.frame();
+    }
+    CHECK(page.openings == 1);
+    CHECK_FALSE(rt->page_covered());
+    rt->set_instrument_state(nullptr, nullptr);
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("frame model: an error card, a refusal and Source Unavailable do not keep the page covered") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    blueprint::Blueprint bp = parse(R"(caliper_blueprint = 4
+[[source]]
+id = "live"
+catalog = "live:act"
+[[source]]
+id = "gone"
+catalog = "live:gone"
+[[panel]]
+id = "live"
+primitive = "heatmap"
+bind = { values = "live" }
+[[panel]]
+id = "gone"
+primitive = "heatmap"
+bind = { values = "gone" }
+[[panel]]
+id = "broken"
+primitive = "ui"
+[[panel]]
+id = "refused"
+primitive = "ui"
+[layout]
+split = "horizontal"
+children = ["live", "gone", "broken", "refused"]
+)");
+    const blueprint::Piece broken = inline_piece("broken_piece", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    error("the piece fails")
+end }
+)luau");
+    const blueprint::Piece pinned = inline_piece("pinned_piece", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    ui.text("never drawn")
+end }
+)luau");
+    add_ui_program(bp, broken, "broken", broken.hash);
+    // A pin whose hash is not the piece's: the host refuses the program and shows the refusal.
+    add_ui_program(bp, pinned, "refused", "sha256:" + std::string(64, '0'));
+    Answers source;
+    source.by_panel["live"] = waiting("live");
+    PanelData gone = data({}, blueprint::Primitive::heatmap, "gone");
+    gone.sources = {{"values", "gone", caliper::SourceState::unavailable, {}}};
+    source.by_panel["gone"] = gone;
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_blueprint(bp);
+    Page page{c, *rt};
+    page.frame(1440, 600);
+    CHECK(rt->page_covered());
+    for (const char* id : {"gone", "broken", "refused"}) {
+        CAPTURE(id);
+        CHECK(rt->panel_phase(id) == BlueprintPanelPhase::settled);
+    }
+    REQUIRE(rt->ui_panel_output("broken"));
+    CHECK(rt->ui_panel_output("broken")->error_card);
+    REQUIRE(rt->ui_panel_output("refused"));
+    CHECK(rt->ui_panel_output("refused")->error.code == caliper_builder::programs::kPieceHashMismatch);
+    CHECK(rt->prepared("gone")->state.kind != PanelStateKind::waiting);
+    source.by_panel["live"] = arrived("live", 1);
+    ++source.rev;
+    page.frame(1440, 600);
+    CHECK_FALSE(rt->page_covered());
+    for (int i = 0; i < 3; ++i) {
+        source.by_panel["live"] = i % 2 ? arrived("live", 2 + i) : waiting("live");
+        ++source.rev;
+        page.frame(1440, 600);
+        CHECK_FALSE(rt->page_covered());
+    }
+    CHECK(page.openings == 1);
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("frame model: a new panel after the page opened shows its own loading surface and the others keep their frames") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    Answers source;
+    source.by_panel["live"] = arrived("live", 1);
+    source.by_panel["empty"] = empty_series("empty");
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    const blueprint::Blueprint first = parse(kTwoControls);
+    rt->set_blueprint(first);
+    Page page{c, *rt};
+    const Image before = page.frame();
+    REQUIRE_FALSE(rt->page_covered());
+    const BlueprintLayoutPanel* live_before = rt->layout().find("live");
+    REQUIRE(live_before);
+    const BlueprintRect live_rect = live_before->rect;
+    // The person adds a panel whose source has no data yet.
+    blueprint::Blueprint added = first;
+    blueprint::Panel extra = *first.find_panel("live");
+    extra.id = "extra";
+    added.panels.push_back(extra);
+    added.layout = parse(R"(caliper_blueprint = 4
+[[panel]]
+id = "live"
+primitive = "text"
+[[panel]]
+id = "empty"
+primitive = "text"
+[[panel]]
+id = "extra"
+primitive = "text"
+[[control]]
+id = "lr"
+kind = "slider"
+bind = "param:lr"
+[[control]]
+id = "pause"
+kind = "button"
+bind = "run:pause"
+[layout]
+split = "vertical"
+children = [{ split = "horizontal", children = ["live", "extra"] }, "empty", { split = "horizontal", children = ["lr", "pause"] }]
+)").layout;
+    source.by_panel["extra"] = waiting("extra");
+    rt->set_blueprint(added);
+    ViewLoading::Reports reported{};
+    bool project = true;
+    const Image after = render(960, 600, [&](const ImRect& area) {
+        ViewLoading loading(true, rt->page_covered());
+        project = ViewLoading::project();
+        reported = ViewLoading::reports();
+        rt->draw(area, c->look());
+    }, 1);
+    CHECK_FALSE(rt->page_covered());
+    CHECK_FALSE(project);   // the panels draw their own loading surfaces
+    CHECK(ViewLoading::reports().waits > reported.waits);
+    CHECK(rt->panel_phase("extra") == BlueprintPanelPhase::loading);
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::settled);
+    CHECK(rt->panel_phase("empty") == BlueprintPanelPhase::settled);
+    // The new panel's own surface: its loading bar in the accent colour inside its rectangle.
+    const BlueprintLayoutPanel* extra_panel = rt->layout().find("extra");
+    REQUIRE(extra_panel);
+    const BlueprintRect er = extra_panel->rect;
+    CHECK(after.count(near(c->look().accent & 0xffffff, 8), (int)er.x, (int)er.y, (int)er.right(), (int)er.bottom()).n > 0);
+    // The settled panel keeps its frame at full strength: its key colours in its rectangle.
+    const BlueprintLayoutPanel* live_after = rt->layout().find("live");
+    REQUIRE(live_after);
+    const BlueprintRect lr = live_after->rect;
+    CHECK(after.count(bright, (int)lr.x, (int)lr.y, (int)lr.right(), (int)lr.bottom()).n > 50);
+    CHECK(before.count(bright, (int)live_rect.x, (int)live_rect.y, (int)live_rect.right(), (int)live_rect.bottom()).n > 50);
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("frame model: a busy loader at a run switch draws no frame of the old run in the new scope") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    caliper_builder::StepHistory history;
+    caliper_builder::ValueStore values;
+    history.select_run("run-a");
+    Answers source;
+    source.by_panel["live"] = arrived("live", 1, 1.0f);
+    source.by_panel["empty"] = empty_series("empty");
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_instrument_state(&values, &history);
+    rt->set_blueprint(parse(kTwoControls));
+    Page page{c, *rt};
+    const Image run_a = page.frame();
+    REQUIRE_FALSE(rt->page_covered());
+    REQUIRE(rt->prepared("live"));
+    REQUIRE(rt->prepared("live")->state.ready());
+    const BlueprintRect lr = rt->layout().find("live")->rect;
+    const auto old_pixels = run_a.count(bright, (int)lr.x, (int)lr.y, (int)lr.right(), (int)lr.bottom()).n;
+    REQUIRE(old_pixels > 50);
+    // Within the old scope a busy loader holds the settled frame.
+    source.busy = true;
+    ++source.rev;
+    page.frame();
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::held);
+    CHECK(rt->prepared("live")->state.ready());
+    // Another run while the loader is still busy: a new scope, which wins over the busy loader.
+    history.select_run("run-b");
+    ++source.rev;
+    page.frame();
+    CHECK(rt->page_covered());
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::loading);
+    REQUIRE(rt->prepared("live"));
+    CHECK(rt->prepared("live")->state.kind == PanelStateKind::waiting);
+    // Drawn without the page cover, the panel shows its loading surface and no data of run-a.
+    const Image uncovered = render(960, 600, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+    const BlueprintRect lr_b = rt->layout().find("live")->rect;
+    // The heatmap's bright diagonal of run-a is gone: only the surface's text stays bright.
+    CHECK(uncovered.count(bright, (int)lr_b.x, (int)lr_b.y, (int)lr_b.right(), (int)lr_b.bottom()).n < old_pixels / 4);
+    CHECK(rt->prepared("live")->state.kind == PanelStateKind::waiting);
+    rt->set_instrument_state(nullptr, nullptr);
+    c->with_context([&] { rt.reset(); });
+}
+
+}  // TEST_SUITE("gpu")
