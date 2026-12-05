@@ -35,6 +35,8 @@ export interface MockApp {
   requests: { name: string; args: Json; headers: Record<string, string>; responseVersion?: string }[];
   /** blueprint.get's open_in_app for an instrument: whether the app has it open; absent when not set. */
   openInApp?: Record<string, boolean>;
+  /** Optional test gates that hold a panel.data response until the test releases it. */
+  panelWaits?: Record<string, Promise<void>>;
 }
 
 /** A seeded pseudo-random sequence, so captures repeat. */
@@ -150,6 +152,8 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
         ...(app.openInApp && args.instrument in app.openInApp ? { open_in_app: app.openInApp[args.instrument] } : {}) });
     } else if (name === 'panel.data') {
       const d = app.data[args.instrument]?.[args.panel];
+      const wait = app.panelWaits?.[args.panel];
+      if (wait) await wait;
       if (!d) await fail('panel.not_found');
       else if (args.known && args.known === d.version) await ok({ ...d, unchanged: true, data: null });
       else await ok(d);

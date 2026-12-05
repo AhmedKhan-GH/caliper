@@ -666,8 +666,11 @@ test.describe('standalone browser UI pieces', () => {
       }
     };
     await capture('0000-ready');
-    const publish = async (id: string, current: any) => {
+    const stage = (id: string, current: any) => {
       mock.data.draw[id] = current;
+    };
+    const publish = async (id: string, current: any) => {
+      stage(id, current);
       await page.evaluate(() => (window as any).caliperBlueprint.refresh());
       expect(mock.requests.some(r =>
         r.name === 'panel.data' && r.args.panel === id && r.responseVersion === current.version)).toBe(true);
@@ -745,9 +748,24 @@ test.describe('standalone browser UI pieces', () => {
           }
         }
         if (id === 'draw_pad') matchClearedPad(current, padStep);
-        await publish(id, current);
+        stage(id, current);
         originals.set(id, current);
       }
+      let releaseRound = () => {};
+      const wait = new Promise<void>(resolve => { releaseRound = resolve; });
+      mock.panelWaits = { draw_pad: wait, pool_inspector: wait, dense_layers: wait };
+      await page.evaluate(() => { void (window as any).caliperBlueprint.refresh(); });
+      await expect.poll(() => mock.requests.some(r =>
+        r.name === 'panel.data' && r.args.panel === 'conv_layers' && r.responseVersion === `ready-${cycle}`)).toBe(true);
+      try {
+        await capture(`${cycle * 2 + 2}-ready-partial`);
+      } finally {
+        releaseRound();
+        delete mock.panelWaits;
+      }
+      for (const id of ['draw_pad', ...graphIds])
+        await expect.poll(() => mock.requests.some(r =>
+          r.name === 'panel.data' && r.args.panel === id && r.responseVersion === `ready-${cycle}`)).toBe(true);
       await settled(page, 4);
       await capture(`${cycle * 2 + 2}-ready`);
     }
@@ -916,8 +934,6 @@ end }`;
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
     panel.data.bound_sources[0].step = 10;
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true };
-    delete panel.data.tensors.probs;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);

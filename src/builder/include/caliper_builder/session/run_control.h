@@ -166,6 +166,7 @@ public:
     // Sends {op: "pause"}, {op: "resume"} or {op: "step", count}.
     virtual Error pause(RunPauseOp op, std::int64_t count) = 0;
 
+    virtual bool interpretation_supported() { return false; }
     virtual CommandOutput interpret(const std::string&, const nlohmann::json&, std::uint32_t) {
         return CommandOutput::fail(Error(caliper_codes::kInterpretUnsupported, "This run has no interpretation transport."));
     }

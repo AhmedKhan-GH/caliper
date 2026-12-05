@@ -2151,6 +2151,7 @@ struct StubRunControl final : caliper_builder::RunControl {
         st.params.push_back(lr);
     }
     caliper_builder::RunState state() override { return st; }
+    bool interpretation_supported() override { return true; }
     caliper_builder::Error set_param(const std::string&, const nlohmann::json&) override {
         ++set_param_calls;
         return {};
@@ -2651,6 +2652,9 @@ title = "Control"
     draw_frame();
     CHECK(ses->values().value(evaluate_ref) == false);
     run_ctrl.st.state = "none";
+    run_ctrl.st.attached = true;
+    draw_frame();
+    CHECK(ses->values().value(evaluate_ref) == true);
     run_ctrl.st.attached = false;
     draw_frame();
     CHECK(ses->values().value(evaluate_ref) == false);
