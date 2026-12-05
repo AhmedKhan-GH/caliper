@@ -251,3 +251,90 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
     std::lock_guard<std::mutex> lk(mu);
     check_newest_last(delivered);
 }
+
+TEST_CASE("selection: a snapshot for a newly attached viewer never reaches it after a newer selection") {
+    // The sender marks a link attached before the pump thread hands the link its snapshot, thus a broadcast can
+    // reach a new viewer first. The pump is held in the hand-off of a snapshot that shows item 1 while the script
+    // selects item 2. When a snapshot built before that selection could reach the viewer after its broadcast, the
+    // viewer kept item 1. With the fix the script's hand-off waits for the snapshot, thus the test releases the pump
+    // once the script has set item 2 and built its frame. Without the fix the order depends on which thread runs
+    // first after the release, thus the test fails without the fix in part of its runs, not in all of them.
+    struct Script {  // shared with the details thread, which ControlsState detaches
+        std::mutex mu;
+        std::condition_variable cv;
+        bool built = false;
+    };
+    auto script = std::make_shared<Script>();
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<std::string> viewer;  // the frames that reach the new viewer, in order
+    bool pump_holds = false;
+    bool released = false;
+    bool expired = false;
+
+    auto cs = std::make_shared<ControlsState>();
+    cs->set_hooks(selection_hooks([&](const std::string& items) {
+        std::lock_guard<std::mutex> lk(mu);
+        viewer.push_back(items);
+    }));
+    caliper::ItemSpaceOptions opts;
+    opts.details_json = [script](const std::vector<int64_t>& ids) {
+        if (ids == std::vector<int64_t>{2}) {  // item 2 is set and its frame is built, before its hand-off
+            std::lock_guard<std::mutex> lk(script->mu);
+            script->built = true;
+            script->cv.notify_all();
+        }
+        return std::string();
+    };
+    auto space = cs->register_items("cells", opts);
+    cs->script_select(*space, {1});
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        viewer.clear();  // the viewer attaches now, and the earlier frames did not reach it
+    }
+
+    // Releases the pump and joins both threads also when an assertion ends the test early.
+    struct Threads {
+        std::mutex& mu;
+        std::condition_variable& cv;
+        bool& released;
+        std::thread pump, scripter;
+        void release() {
+            std::lock_guard<std::mutex> lk(mu);
+            released = true;
+            cv.notify_all();
+        }
+        ~Threads() {
+            release();
+            if (pump.joinable()) pump.join();
+            if (scripter.joinable()) scripter.join();
+        }
+    } threads{mu, cv, released};
+
+    threads.pump = std::thread([&] {
+        cs->deliver_selection_snapshot([&](const wire::Selection& s) {
+            std::unique_lock<std::mutex> lk(mu);
+            pump_holds = true;
+            cv.notify_all();
+            expired = !cv.wait_for(lk, kHangGuard, [&] { return released; });
+            viewer.push_back(selected_items(s));
+        });
+    });
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        REQUIRE(cv.wait_for(lk, kHangGuard, [&] { return pump_holds; }));
+    }
+    threads.scripter = std::thread([&] { cs->script_select(*space, {2}); });
+    {
+        std::unique_lock<std::mutex> lk(script->mu);
+        REQUIRE(script->cv.wait_for(lk, kHangGuard, [&] { return script->built; }));
+    }
+    threads.release();
+    threads.pump.join();
+    threads.scripter.join();
+
+    CHECK(cs->read_selection(*space) == std::vector<int64_t>{2});
+    std::lock_guard<std::mutex> lk(mu);
+    CHECK_FALSE(expired);
+    check_newest_last(viewer);
+}
