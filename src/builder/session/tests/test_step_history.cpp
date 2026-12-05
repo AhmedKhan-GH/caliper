@@ -181,6 +181,26 @@ TEST_CASE("saved instruments keep their own source shapes at the same step") {
     CHECK(h.at("eval_result", 400)->second.element(0) == 3);
 }
 
+TEST_CASE("a new instrument never inherits raw evaluations from another instrument") {
+    const blueprint::Blueprint morph = parse(std::string(kHead) +
+        "[[source]]\nid = \"eval_result\"\ncatalog = \"live:eval.classification\"\nhistory = 64\n");
+    const blueprint::Blueprint draw = parse(std::string(kHead) +
+        "[[source]]\nid = \"eval_result\"\ncatalog = \"live:eval.single.classification\"\nhistory = 64\n");
+    StepHistory h;
+    h.configure(morph, "morph");
+    h.append_view("live:eval.single.classification", 400, filled({1, 2}, 7));
+    h.configure(draw, "draw");
+    CHECK_FALSE(h.at("eval_result", 400));
+    REQUIRE(h.at("live:eval.single.classification", 400));
+
+    h.append_view("live:eval.single.classification", 400, filled({1, 2}, 9));
+    h.configure(morph, "morph");
+    h.configure(draw, "draw");
+    const auto kept = h.at("eval_result", 400);
+    REQUIRE(kept);
+    CHECK(kept->second.element(0) == 9);
+}
+
 TEST_CASE("saved instruments rebuild training sources from newer raw snapshots") {
     const blueprint::Blueprint s = parse(std::string(kHead) +
                                          "[[source]]\nid = \"accuracy_history\"\ncatalog = \"live:accuracy\"\nhistory = 64\n");

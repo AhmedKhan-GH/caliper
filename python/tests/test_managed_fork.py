@@ -122,6 +122,15 @@ def test_a_checkpoint_too_large_for_two_turns_the_keeping_off(tmp_path, capsys):
     assert os.listdir(_folder(tmp_path)) == ["checkpoint-1.pt"]
 
 
+def test_a_final_checkpoint_replaces_regular_keeping_that_stopped(tmp_path):
+    ks = M.KeptCheckpoints(_folder(tmp_path), clock=Clock(), share=1e9, bytes_max=150)
+    assert ks.keep(1, lambda: b"x" * 100) is not None
+    assert ks.off is True
+    assert ks.keep(400, lambda: b"y" * 100, force=True) is not None
+    assert os.listdir(_folder(tmp_path)) == ["checkpoint-400.pt"]
+    assert (pathlib.Path(_folder(tmp_path)) / "checkpoint-400.pt").read_bytes() == b"y" * 100
+
+
 def _linked_run(tmp_path):
     """A managed run whose kept folder is a symlink, with a stand-in package."""
     real = tmp_path / "elsewhere"

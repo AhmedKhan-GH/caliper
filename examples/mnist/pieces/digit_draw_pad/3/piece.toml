@@ -1,0 +1,7 @@
+name = "digit_draw_pad"
+version = 3
+description = "Interactive 28x28 MNIST digit drawing canvas with live run.eval inference and class probability bars"
+hash = "sha256:402bf01c62d046d18be2d495ae8c541e9e31860d8b224727d9c0c6f71e098c1d"
+
+[ui]
+frame_ms = 8

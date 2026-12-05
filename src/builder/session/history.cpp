@@ -662,7 +662,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
                 ring.steps.push_back(t);
             }
             const auto raw = next.find(plan->catalog);
-            if (raw != next.end() && (!raw->second.series || plan->declared)) {
+            const bool evaluation = plan->catalog.rfind("live:eval.", 0) == 0;
+            if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
                 for (const auto& [step, value] : raw->second.values) {
                     TensorData kept = value;
                     if (!ring.steps.empty()) {

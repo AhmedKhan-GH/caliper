@@ -202,7 +202,7 @@ bind = { loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 =
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 2, hash = "sha256:66b7b2adc1ab1d8c1e4b1032c2a05a1c9d0fb66af01c218a70c2854d3b75bacb" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 3, hash = "sha256:5d906a91e026ee91d27566525fd28a3b10b7513fc99d6400ae76a8d4ab5da946" }
 
 [[panel]]
 id = "probe_scores"

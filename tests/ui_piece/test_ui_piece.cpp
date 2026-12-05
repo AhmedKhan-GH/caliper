@@ -7076,7 +7076,7 @@ caliper_ui::UiTensorData mnist_classification_reply(
 
 TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained history") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/digit_draw_pad/2/ui.luau";
+        / "examples/mnist/pieces/digit_draw_pad/3/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
 
@@ -7179,7 +7179,7 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/2/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/3/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     HeadlessVectorBackend backend;
@@ -7230,6 +7230,17 @@ TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover sca
     CHECK(input.states.at("completed") == 1);
     CHECK(input.states.at("score_step") == 13);
     CHECK(input.states.at("score_7").get<double>() == doctest::Approx(0.875));
+
+    input.cursor.live = false;
+    input.step = 400;
+    input.cursor.step = input.cursor.latest = 400;
+    input.series["loss"] = {{399, 400}, {0.5, 0.4}};
+    auto final = mnist_classification_reply(frame(), 400, 7, 0.625, 51);
+    CHECK(input.states.at("scan_step") == 400);
+    input.tensors["eval_result"] = std::move(final);
+    frame();
+    CHECK(input.states.at("completed") == 1);
+    CHECK(input.states.at("score_step") == 400);
 }
 
 TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and measure all shift pairs") {

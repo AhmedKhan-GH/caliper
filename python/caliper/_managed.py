@@ -61,7 +61,9 @@ of the kept checkpoints stays within ``KEEP_SHARE`` of the run's wall clock. Whe
 ``KEEP_MAX`` are kept, every second one goes, the oldest and the newest stay, and the stride
 doubles, thus the kept checkpoints span the whole run evenly, as the kept versions of a resource
 do. They hold at most ``KEEP_BYTES`` together: a run whose checkpoint is too large for two keeps
-only its first.
+only its first during training. ``ManagedRun.finish`` writes the final kept checkpoint after the
+last update, even when regular keeping stopped. That checkpoint records ``finished`` and resumes
+at the next step.
 """
 from __future__ import annotations
 
@@ -205,8 +207,8 @@ class KeptCheckpoints:
     ``stride`` steps past the newest kept one while the time of the kept checkpoints is at most
     ``share`` of the wall clock since the first. When more than ``limit`` are kept, the second,
     fourth and every other second one goes, the oldest and the newest stay, and the stride
-    doubles. The limit is also at most ``bytes_max`` over the size of one checkpoint; below 2, the
-    run keeps no more than its first.
+    doubles. The limit is also at most ``bytes_max`` over the size of one checkpoint; below 2,
+    regular keeping stops after its first checkpoint. A forced final checkpoint replaces it.
 
     Attributes:
         kept (list[tuple[int, str]]): The kept steps and their files, oldest first.
@@ -238,13 +240,15 @@ class KeptCheckpoints:
             return False
         return self._spent <= self.share * (self.clock() - self._since)
 
-    def keep(self, step: int, state) -> str | None:
+    def keep(self, step: int, state, force=False) -> str | None:
         """Write the checkpoint of ``step`` when it is due, and thin the kept ones.
 
         Args:
             step (int): The step of the boundary.
-            state (Callable[[], bytes]): Gives the bytes of the checkpoint; it runs only when the
-                checkpoint is due.
+            state (Callable[[], bytes]): Gives the bytes of the checkpoint; it runs only when a
+                checkpoint is written.
+            force (bool): Keep the final checkpoint even when the stride or byte budget stopped
+                regular checkpoints.
 
         Returns:
             str | None: The new file's path, or ``None`` when the step is not kept.
@@ -252,7 +256,8 @@ class KeptCheckpoints:
         Raises:
             OSError: When the folder or the file cannot be written.
         """
-        if not self.due(step):
+        replace = force and self.kept and self.kept[-1][0] == step
+        if not force and not self.due(step):
             return None
         start = self.clock()
         if self._since is None:
@@ -263,10 +268,20 @@ class KeptCheckpoints:
         data = state()
         path = os.path.join(self.folder, f"checkpoint-{step}{self.extension}")
         _write(path, data)
-        self.kept.append((step, path))
+        if replace:
+            self.kept[-1] = (step, path)
+        else:
+            self.kept.append((step, path))
         self._spent += self.clock() - start
         limit = min(self.limit, self.bytes_max // max(len(data), 1))
         if limit < 2:
+            if force and len(self.kept) > 1:
+                gone, self.kept = self.kept[:-1], self.kept[-1:]
+                for _, old_path in gone:
+                    try:
+                        os.unlink(old_path)
+                    except FileNotFoundError:
+                        pass
             self.off = True
             print(f"caliper: the run keeps no checkpoint after step {step}: one holds "
                   f"{len(data)} bytes, and two pass {self.bytes_max}", flush=True)
@@ -319,6 +334,8 @@ class ManagedRun:
         self.stopping = False
         self._resumed = False
         self._pkg = None
+        self._model = None
+        self._optimizer = None
         self.inference = None           # built-in hosted inference metadata owner
 
     @classmethod
@@ -416,6 +433,7 @@ class ManagedRun:
             optimizer (torch.optim.Optimizer | None): Its optimizer, or ``None``.
         """
         pkg = self._pkg
+        self._model, self._optimizer = model, optimizer
         handle._actions.append(pkg.action(
             CHECKPOINT, lambda: self.checkpoint(model, optimizer),
             help="Saves the model, the optimizer, the step and the parameter values into the run "
@@ -543,15 +561,25 @@ class ManagedRun:
         from ._net import current_server
 
         server = current_server()
-        ctl = self._pkg._CTL if self._pkg is not None else None
-        print(f"caliper: run {self.id} finish guard pkg={self._pkg is not None} "
-              f"stopping={self.stopping} server={server is not None} "
-              f"eval={ctl is not None and ctl.eval_service is not None} "
-              f"stop={ctl is not None and STOP in ctl.actions}", flush=True)
         if self._pkg is None or self.stopping or server is None:
             return
         ctl = self._pkg._CTL
+        print(f"caliper: run {self.id} finish guard pkg=True "
+              f"stopping=False server=True "
+              f"eval={ctl.eval_service is not None} "
+              f"stop={STOP in ctl.actions}", flush=True)
         if ctl.eval_service is not None and STOP in ctl.actions:
+            if self._model is not None and self._optimizer is not None:
+                step = ctl.n
+                with ctl.lock:
+                    ctl.state = RUN_FINISHED
+                try:
+                    self.kept.keep(step, lambda: self._state(self._model, self._optimizer, step),
+                                   force=True)
+                except Exception as e:           # noqa: BLE001 - the finished run stays available
+                    self.kept.off = True
+                    warnings.warn(f"caliper: run {self.id} keeps no final checkpoint: "
+                                  f"{type(e).__name__}: {e}", RuntimeWarning, stacklevel=2)
             ctl._wait(finished_run=self)
             self.exit()
 

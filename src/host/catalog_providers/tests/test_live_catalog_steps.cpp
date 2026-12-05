@@ -124,6 +124,22 @@ TEST_CASE("an unchanged live series refills a missing history step") {
     CHECK(kept->second.element(0) == 2);
 }
 
+TEST_CASE("a finished run keeps the stamp of an unchanged series") {
+    Fixture f("history = 2\n");
+    const std::vector<float> values{1, 2};
+    auto series = frame("act", 1, values, 350);
+    series.kind = CALIPER_LIVE_KIND_SERIES;
+    f.catalog->apply(true, "s1", {series});
+    f.run_step = 400;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {series});
+    CHECK(f.catalog->step("live:act") == 350);
+    const ServedData served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.step == 350);
+    CHECK(f.history.kept_steps() == std::vector<std::int64_t>{350});
+}
+
 TEST_CASE("a new attachment clears the kept steps, and a held cursor that falls out says clamped") {
     Fixture f("history = 2\n");
     const std::vector<float> v{1};

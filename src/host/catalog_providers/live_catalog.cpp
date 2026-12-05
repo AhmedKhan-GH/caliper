@@ -424,7 +424,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             }
             const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
             const bool finished = options_.run_finished ? options_.run_finished() : publication_.ended;
-            if (series && finished && options_.run_step) v.step = options_.run_step();
+            if (series && finished && options_.run_step && !f.step) v.step = options_.run_step();
             const bool needs_history = series && options_.history && v.step && !f.retained &&
                 options_.history->window(make_catalog_id(CatalogKind::live, f.name), *v.step, *v.step).empty();
             if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;

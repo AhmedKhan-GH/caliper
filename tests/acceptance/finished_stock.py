@@ -27,6 +27,26 @@ def evaluate(s: Session, values: list[float], shape: list[int] | None = None) ->
     return s.until("direct run.eval", done, 45)
 
 
+def check_direct_evaluation(s: Session, name: str, values: list[float], probabilities: np.ndarray,
+                            prediction: int) -> None:
+    direct = evaluate(s, values)
+    if direct["step"] != 400 or direct["prediction"] != prediction:
+        raise Fail(f"{name} and direct evaluation differ: {prediction} vs {direct}")
+
+    def published_probabilities():
+        try:
+            sample = s.call("catalog_sample", {"id": "live:eval.probs", "start": [0, 0], "count": [1, 10]})
+            values = decode_values(sample["slice"]["values"])
+            if values.size == 10 and np.allclose(values.reshape(1, 10)[0], probabilities,
+                                                rtol=0, atol=1e-6):
+                return values
+        except (Fail, KeyError, TypeError):
+            pass
+        return None
+
+    s.until(f"{name} direct eval.probs source", published_probabilities, 45)
+
+
 def draw_complete(s: Session) -> bool:
     required = {
         "draw_pad": ["eval_input", "eval_result", "eval_probs"],
@@ -171,11 +191,13 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
     return check
 
 
-def drive(s: Session, work: Path, run: dict, run_dir: Path, captures: Path, history_step: int,
+def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: int | None,
           early_values: dict) -> dict:
     rid = run["id"]
     if run["state"] != "finished" or run.get("step") != 400:
         raise Fail(f"stock run did not finish at 400: {run}; {(run_dir / 'output.log').read_text()[-1200:]}")
+    if not (run_dir / "kept" / "checkpoint-400.pt").is_file():
+        raise Fail("finished run did not retain its final weights at step 400")
     output = (run_dir / "output.log").read_text()
     match = re.search(r"stream \S+ \(pid (\d+)\)", output)
     if not match:
@@ -197,6 +219,8 @@ def drive(s: Session, work: Path, run: dict, run_dir: Path, captures: Path, hist
     for name, panel, gesture in specs:
         s.log_step(f"finished stock {name}")
         s.call("instrument_open", {"id": name})
+        if history_step is None:
+            s.call("cursor_set", {"step": 400})
         if name == "draw":
             s.call("state_set", {"id": "stamp_digit", "value": 7})
         if name == "digit_occlusion":
@@ -230,7 +254,7 @@ def drive(s: Session, work: Path, run: dict, run_dir: Path, captures: Path, hist
             def final_accuracy_ready():
                 values = values_snapshot(s, "grand_tour")
                 steps = values["accuracy_x"][1]
-                return steps.size and int(steps[-1]) >= 399
+                return steps.size and int(steps[-1]) == 400
             try:
                 s.until("Grand Tour final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -244,7 +268,7 @@ def drive(s: Session, work: Path, run: dict, run_dir: Path, captures: Path, hist
         if name == "grand_tour":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) < 399 or not np.isfinite(accuracy).all():
+            if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
                 raise Fail(f"Grand Tour final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
         else:
             shape, flat = final_values["eval_result"]
@@ -275,36 +299,38 @@ def drive(s: Session, work: Path, run: dict, run_dir: Path, captures: Path, hist
         s.call("cursor_set", {"live": True})
         final_check = complete_frame(s, name, panel, gesture)
         final_capture = s.capture(f"finished-{name}")
-        held = s.call("cursor_set", {"step": history_step})["cursor"]
-        if held.get("live") is not False or held.get("step", 400) >= 400:
-            raise Fail(f"{name} did not scrub: {held}")
-        held_step = held["step"]
-        s.until(f"{name} cursor at {held_step}", lambda: s.call("cursor_get", {})["cursor"].get("step") == held_step, 45)
-        s.until(f"{name} historical frame", lambda: all(
-            not ((s.call("panel_data", {"panel": p["id"]}).get("data") or {}).get("loading"))
-            for p in s.call("blueprint_get")["json"]["panel"]), 45)
-        history_capture = s.capture(f"finished-{name}-history")
-        replay = complete_frame(s, name, panel, gesture)
-        if name != "grand_tour":
-            check_recorded_values(s, name, early_values[name])
-        if name == "grand_tour":
-            actual = values_snapshot(s, name)
-            final_steps = final_values["accuracy_x"][1]
-            final_accuracy = final_values["accuracy_y"][1]
-            kept = final_steps <= held_step
-            np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
-            np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
-            shape, logits = actual["logits"]
-            old_shape, old_logits = early_values[name]["logits"]
-            if shape != old_shape:
-                raise Fail("Grand Tour historical logits changed shape")
-            np.testing.assert_array_equal(logits, old_logits)
+        history_capture = None
+        replay = {"ok": True}
+        if history_step is not None:
+            held = s.call("cursor_set", {"step": history_step})["cursor"]
+            if held.get("live") is not False or held.get("step", 400) >= 400:
+                raise Fail(f"{name} did not scrub: {held}")
+            held_step = held["step"]
+            s.until(f"{name} cursor at {held_step}",
+                    lambda: s.call("cursor_get", {})["cursor"].get("step") == held_step, 45)
+            s.until(f"{name} historical frame", lambda: all(
+                not ((s.call("panel_data", {"panel": p["id"]}).get("data") or {}).get("loading"))
+                for p in s.call("blueprint_get")["json"]["panel"]), 45)
+            history_capture = s.capture(f"finished-{name}-history")
+            replay = complete_frame(s, name, panel, gesture)
+            if name != "grand_tour":
+                check_recorded_values(s, name, early_values[name])
+            if name == "grand_tour":
+                actual = values_snapshot(s, name)
+                final_steps = final_values["accuracy_x"][1]
+                final_accuracy = final_values["accuracy_y"][1]
+                kept = final_steps <= held_step
+                np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
+                np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
+                shape, logits = actual["logits"]
+                old_shape, old_logits = early_values[name]["logits"]
+                if shape != old_shape:
+                    raise Fail("Grand Tour historical logits changed shape")
+                np.testing.assert_array_equal(logits, old_logits)
         if name == "digit_occlusion":
             check_occlusion_map(s)
         elif direct_input is not None:
-            direct = evaluate(s, direct_input)
-            if direct["step"] != 400 or direct["prediction"] != direct_prediction:
-                raise Fail(f"{name} and direct evaluation differ: {direct_prediction} vs {direct}")
+            check_direct_evaluation(s, name, direct_input, probabilities[0], direct_prediction)
         s.call("cursor_set", {"live": True})
         results[name] = {"final": final_capture, "history": history_capture,
                          "check": final_check.get("ok") and replay.get("ok"), "step": 400}
@@ -349,20 +375,11 @@ def early_finish_drive(s: Session, run: dict, run_dir: Path, captures: Path) -> 
         except ProcessLookupError as error:
             raise Fail(f"early finished producer {pid} exited") from error
         s.pace(.5)
-    direct = evaluate(s, [0.0] * 784)
-    if direct["step"] != 400:
-        raise Fail(f"early finished evaluation has wrong step: {direct}")
     capture = s.capture("early-finished")
-    child = s.call("run_fork", {"run": rid, "id": "early-finished-fork"})["run"]["id"]
-    s.until("early fork advances", lambda: (s.runs().get(child, {}).get("step") or 0) > 400, 90)
-    if not (run_dir / "checkpoint-400.pt").is_file():
-        raise Fail("early fork did not write checkpoint 400")
-    s.call("run_stop", {"run": child})
-    s.until("early fork stopped", lambda: s.runs()[child]["state"] == "exited", 45)
-    s.call("run_stop", {"run": rid})
-    s.until("early parent stopped", lambda: s.runs()[rid]["state"] == "exited", 45)
+    instruments = drive(s, current, run_dir, captures, None, {})
     (captures / "early-run-record.json").write_text(json.dumps(records, indent=2))
-    return {"check": True, "capture": capture, "records": len(records), "step": 400}
+    return {"check": True, "capture": capture, "records": len(records), "step": 400,
+            "instruments": instruments}
 
 
 def packaged_app(args, work: Path) -> tuple[Path, Path]:
@@ -483,14 +500,14 @@ def main(args) -> dict:
         def reopened_history():
             values = values_snapshot(s, "grand_tour")
             steps = values["accuracy_x"][1]
-            return values if steps.size and int(steps[-1]) >= history_step - 1 else None
+            return values if steps.size and int(steps[-1]) == history_step else None
         early_values["grand_tour"] = s.until("reopened Grand Tour reaches the pause", reopened_history, 45)
         if early_values["grand_tour"]["accuracy_x"][1][-1] <= left_step:
             raise Fail("reopened Grand Tour retained only the pre-switch step")
         s.call("run_pause", {"op": "resume", "run": rid})
         run = s.until("stock finished state", lambda: (lambda r: r if r["state"] in ("finished", "exited", "failed") else None)
                       (s.runs()[rid]), 180)
-        results = drive(s, work, run, run_dir, captures, history_step, early_values)
+        results = drive(s, run, run_dir, captures, history_step, early_values)
         (work / "finished").touch()
         (captures / "results.json").write_text(json.dumps(results, indent=2))
         return results
