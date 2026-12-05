@@ -752,9 +752,10 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
             if (it != peers_.end()) info = it->second;
         }
         if (info.controls) {
-            wire::Controls cmsg = controls_->build_controls_msg();
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) net_->send_after_views_message(ctl.conn, cmsg);
+            controls_->deliver_controls_snapshot([&](const wire::Controls& cmsg) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->send_after_views_message(ctl.conn, cmsg);
+            });
         }
         if (info.selection) {
             auto smsgs = controls_->build_selection_msgs();

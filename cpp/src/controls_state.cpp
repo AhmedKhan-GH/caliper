@@ -1176,9 +1176,14 @@ wire::Controls ControlsState::build_controls_msg_locked() const {
     return m;
 }
 
-wire::Controls ControlsState::build_controls_msg() const {
-    std::lock_guard<std::mutex> lk(mu_);
-    return build_controls_msg_locked();
+void ControlsState::deliver_controls_snapshot(const std::function<void(const wire::Controls&)>& deliver) {
+    std::lock_guard<std::mutex> publish(publish_mu_);
+    wire::Controls msg;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        msg = build_controls_msg_locked();
+    }
+    deliver(msg);
 }
 
 wire::Selection ControlsState::build_selection_msg_locked(const ItemSpaceImpl& sp) const {
@@ -1202,6 +1207,7 @@ std::vector<wire::Selection> ControlsState::build_selection_msgs() const {
 }
 
 void ControlsState::broadcast_controls() {
+    std::lock_guard<std::mutex> publish(publish_mu_);
     std::function<void(const wire::Message&, const std::string&)> broadcast_fn;
     wire::Controls msg;
     {
