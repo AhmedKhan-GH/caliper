@@ -132,7 +132,8 @@ public:
 
     // Builds the CONTROLS snapshot for a newly attached viewer and hands it to `deliver` in publish order.
     void deliver_controls_snapshot(const std::function<void(const caliper_net::wire::Controls&)>& deliver);
-    // Hands the last SELECTION frame published for each space with a selection to `deliver`, in publish order.
+    // Hands the last SELECTION frame published for each space that has a selection to `deliver`, in the order of
+    // the space names. It runs under the publish lock, thus no older frame of a space reaches the viewer after it.
     void deliver_selection_snapshot(const std::function<void(const caliper_net::wire::Selection&)>& deliver);
 
 private:
