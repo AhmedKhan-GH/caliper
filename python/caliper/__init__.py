@@ -290,7 +290,8 @@ def _send_untaken() -> None:
     view that no pass took, so that the newest kept step of every view is its last call before the
     run announces its finished state. A call whose tensors no change moved since goes out with the
     step of the call; any other (a changed tensor, a getter, an array without a version counter)
-    sends the state at the finish, thus it goes out with the run's last completed step."""
+    sends the state at the finish, thus it goes out with the run's last completed step. A call that
+    fails does not stop the others."""
     last = _CTL.n
     for r in list(_routes):
         untaken = getattr(r.ring, "untaken", None)
@@ -304,8 +305,12 @@ def _send_untaken() -> None:
             same = versions is not None and _call_versions(args) == versions
             stamped.append((step if same else last, fn, args))
         for step, fn, args in sorted(stamped, key=lambda call: call[0]):
-            with r.ring.immediate_publish(step=step):
-                fn(*args)
+            try:
+                with r.ring.immediate_publish(step=step):
+                    fn(*args)
+            except Exception as e:      # noqa: BLE001 - the other views still go out
+                warnings.warn(f"caliper: the last value of a view could not be sent at the finish: {e!r}",
+                              RuntimeWarning, stacklevel=2)
 
 
 def _dispatch(kind, name, rate, make, a, b, c, d, e):

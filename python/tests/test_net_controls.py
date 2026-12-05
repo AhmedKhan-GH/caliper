@@ -802,6 +802,26 @@ def test_a_finished_run_stamps_each_untaken_call_by_what_it_sends(server, ctl, m
         thread.join(10)                                          # hang guard
 
 
+def test_one_failed_replay_at_the_finish_does_not_stop_the_others(monkeypatch):
+    """Rule G2 sends each untaken call at the finish; a call that raises is warned about, and the
+    calls after it still go out."""
+    import contextlib
+    import types
+
+    sent = []
+
+    def fails():
+        raise RuntimeError("no device")
+
+    ring = types.SimpleNamespace(untaken={("a", None): ((fails, ()), 1, None),
+                                          ("b", None): ((lambda: sent.append("b"), ()), 2, None)},
+                                 immediate_publish=lambda step: contextlib.nullcontext())
+    monkeypatch.setattr(caliper, "_routes", (types.SimpleNamespace(ring=ring),))
+    with pytest.warns(RuntimeWarning, match="could not be sent"):
+        caliper._send_untaken()
+    assert sent == ["b"] and ring.untaken == {}
+
+
 def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl):
     """A view offered before serve() is in VIEWS as soon as a viewer attaches, before the script's
     first update, so the viewer subscribes in time and keeps the frame of step 1."""
