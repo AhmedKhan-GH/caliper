@@ -323,6 +323,7 @@ class PausedPrograms:
         self.step = step
         self.preserve_published = preserve_published
         self.ran = set()
+        self.tried = set()           # due programs tried with the fence and the output drain free
         self.subscriptions = set()
         self.delivered = {}
 
@@ -332,11 +333,14 @@ class PausedPrograms:
                 (p.state != "waiting" or _inference_work(p, ())))
 
     def complete(self) -> bool:
-        """Whether every live program due at the held step ran."""
+        """Whether every live program due at the held step ran or was tried. A program tried with
+        the fence and the output drain free that did not run cannot run at the held step: its input
+        waits, it raised, or the native pass did not run it. The held state does not wait for it,
+        and the wait loop tries it again."""
         from . import _programs as _mod
 
         with _mod._LOCK:
-            return not any(self._due(p) for p in _mod._PROGS.values()
+            return not any(self._due(p) and p not in self.tried for p in _mod._PROGS.values()
                            if p.state in ("waiting", "compiled", "running"))
 
     def service(self, controls):
@@ -346,6 +350,9 @@ class PausedPrograms:
             self._service(controls)
         except Exception as e:
             _mod._warn_once(("paused",), f"caliper: GPU programs failed at paused step {self.step}: {e!r}")
+            with _mod._LOCK:                         # a try that raises does not hold the held state
+                self.tried.update(p for p in _mod._PROGS.values()
+                                  if p.state in ("waiting", "compiled", "running") and self._due(p))
 
     def _service(self, controls):
         from . import _programs as _mod, _routes
@@ -385,6 +392,7 @@ class PausedPrograms:
                         or p.state in ("stopped", "refused")):
                     continue
                 if p in due:
+                    self.tried.add(p)
                     ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
                     self.ran.update(ran)
                 elif p in self.ran and (p in replay or self._piece_needs_output(p)):

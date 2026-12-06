@@ -270,6 +270,102 @@ def test_an_interrupt_before_the_paused_state_releases_the_run(run, monkeypatch)
     assert ctl.state == _controls.RUN_RUNNING
 
 
+def _waiting_input(monkeypatch):
+    """Program t's input exists and has no tensor, as a gradient after zero_grad(set_to_none=True)."""
+    from caliper import _programs_step
+    from caliper._programs_types import _Waiting
+
+    refresh = _programs_step._refresh
+
+    def waits(p):
+        if p.id == "t":
+            raise _Waiting()
+        refresh(p)
+
+    monkeypatch.setattr(_programs_step, "_refresh", waits)
+
+
+def test_a_pause_with_a_program_whose_input_waits_announces(run, monkeypatch):
+    """A program that cannot run at the held step, because its input has no tensor, does not hold
+    the paused state: it was tried with the fence and the output drain free."""
+    published, first, runs = _held_state_announcements(
+        run, monkeypatch, _pause, before=lambda: _waiting_input(monkeypatch))
+    assert runs == 0 and first == published
+
+
+def test_a_program_that_raises_at_every_try_does_not_hold_the_pause(run, monkeypatch):
+    """A try that raises is a try: the paused state is announced after it."""
+    from caliper import _programs_step
+
+    def raises(*args, **kwargs):
+        raise ValueError("a program that fails at each try")
+
+    published, first, runs = _held_state_announcements(
+        run, monkeypatch, _pause,
+        before=lambda: monkeypatch.setattr(_programs_step, "_run_programs", raises))
+    assert runs == 0 and first == published
+
+
+def _finish_announcements(run, monkeypatch, before=None):
+    """The wait of a finish on a thread, with a program that did not run at the last step 5: the
+    outputs published before, the outputs published when the finished state was first announced,
+    the program's new runs and the tries of the held step's programs before the announcement."""
+    import threading
+    import time
+    import types
+    from caliper import _controls, _programs_step
+
+    net, opt, _, shown = run
+    P.install("t", DECL, AFFINE, sha256="ab")
+    _train(net, opt, 1)
+    ran = P.status()[0]["runs"]
+    ctl = caliper._CTL
+    ctl.n = 5
+    announced = []
+    tries = []
+    service = _programs_step.PausedPrograms.service
+    monkeypatch.setattr(_programs_step.PausedPrograms, "service",
+                        lambda self, controls: (tries.append(1), service(self, controls)))
+    monkeypatch.setattr(ctl, "_publish", lambda after_data=False: announced.append(
+        (ctl._run_obj()["state"], len(shown), len(tries))))
+    monkeypatch.setattr(ctl, "can_run_paused", lambda: True)
+    if before is not None:
+        before()
+    finished = types.SimpleNamespace(stopping=False)
+    with ctl.lock:
+        ctl.state = _controls.RUN_FINISHED
+    thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished})
+    published = len(shown)
+    try:
+        thread.start()
+        deadline = time.monotonic() + 10           # hang guard
+        while not any(a[0] == _controls.RUN_FINISHED for a in announced) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        _, first, before_announce = next(a for a in announced if a[0] == _controls.RUN_FINISHED)
+        return published, first, P.status()[0]["runs"] - ran, before_announce
+    finally:
+        finished.stopping = True
+        with ctl.lock:
+            ctl.cond.notify_all()
+        thread.join(10)                           # hang guard
+        assert not thread.is_alive()
+
+
+def test_a_finish_with_a_program_whose_input_waits_announces(run, monkeypatch):
+    """The finish shares the held-step loop: a program whose input waits does not hold the
+    finished state."""
+    published, first, runs, _ = _finish_announcements(run, monkeypatch,
+                                                      before=lambda: _waiting_input(monkeypatch))
+    assert runs == 0 and first == published
+
+
+def test_a_finish_without_an_early_return_announces_after_one_try(run, monkeypatch):
+    """With the output drain free and no request at the fence, the finish runs the held step's
+    programs in one try and announces, as before the held-step loop."""
+    published, first, runs, tries = _finish_announcements(run, monkeypatch)
+    assert runs == 1 and first == published + 1 and tries == 1
+
+
 def test_a_tensor_program_supports_more_than_four_axes(run):
     net, opt, _, shown = run
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
