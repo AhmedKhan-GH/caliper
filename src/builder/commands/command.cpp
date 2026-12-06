@@ -1,4 +1,5 @@
 #include <caliper_builder/commands/command.h>
+#include <caliper_builder/commands/registry.h>   // CommandOutput
 #include <caliper_builder/commands/schema.h>
 
 #include "../../caliper_codes.gen.h"
@@ -298,6 +299,30 @@ CommandResultParse command_result_from_json(const json& v) {
     if (e.contains("message")) r.error.message = e["message"].get<std::string>();
     if (e.contains("where")) r.error.where = e["where"].get<std::string>();
     if (e.contains("approval")) r.approval = e["approval"].get<std::string>();
+    return out;
+}
+
+// The constructors of a handler's output (registry.h), here so that code that returns one, such as a
+// RunControl, needs only this file and not the registry.
+
+CommandOutput CommandOutput::ok(json result, UndoRecord undo) {
+    CommandOutput out;
+    out.result = std::move(result);
+    out.undo = std::move(undo);
+    return out;
+}
+
+CommandOutput CommandOutput::unchanged(json result) {
+    CommandOutput out;
+    out.result = std::move(result);
+    out.no_effect = true;
+    return out;
+}
+
+CommandOutput CommandOutput::fail(Error error) {
+    CommandOutput out;
+    out.error = std::move(error);
+    if (out.error.code.empty()) out.error.code = caliper_codes::kCommandFailed;
     return out;
 }
 

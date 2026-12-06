@@ -965,6 +965,41 @@ return {
     s.close();
 }
 
+TEST_CASE("blueprint.check: an empty keyed reply source keeps its true view name, a trailing dot included") {
+    if (!canvas()) return;
+    // eval.reply.<key> takes the view name grammar of caliper.show, which allows a key that ends with a dot.
+    for (const std::string catalog : {std::string("live:eval.reply.scan"), std::string("live:eval.reply.scan.")}) {
+        INFO(catalog);
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Keyed Reply";
+        caliper_builder::blueprint::Source src;
+        src.id = "reply";
+        src.catalog = catalog;
+        bp.sources.push_back(src);
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "scores";
+        panel.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        panel.title = "Scores";
+        panel.bind["values"] = caliper_builder::blueprint::SlotValue{{"reply"}};
+        bp.panels.push_back(panel);
+        OffscreenPanelRenderer direct(canvas());
+        // The resolver names the source in the place of the error or only in its message.
+        for (const std::string where : {catalog, std::string()}) {
+            INFO("where " << where);
+            caliper_builder::PanelData pd;
+            pd.panel = "scores";
+            pd.primitive = caliper_builder::blueprint::Primitive::heatmap;
+            pd.error = caliper_builder::Error("resolve.unavailable", "Live source " + catalog + " is not populated.", where);
+            const BlueprintCheckResult res = direct.check_blueprint(bp, {pd}, 960, 540);
+            REQUIRE_MESSAGE(res.ok(), res.error);
+            CHECK(res.missing_sources.empty());
+            REQUIRE(res.empty_sources.size() == 1);
+            CHECK(res.empty_sources[0] == "scores: " + catalog);
+        }
+    }
+}
+
 TEST_CASE("blueprint.check reports peak heap, heap growth, guard_usage, and slow-frame lint") {
     if (!canvas()) return;
 
