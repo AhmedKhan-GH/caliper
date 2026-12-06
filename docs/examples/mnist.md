@@ -32,7 +32,7 @@ Open **MNIST** under **Projects** on Home, then approve its run review card.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Grand Tour, Draw, Digit Occlusion, and Spatial Invariance.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Grand Tour, Draw, Digit Occlusion, and Spatial Robustness.
 
 ## Grand Tour
 
@@ -127,21 +127,31 @@ The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.
 
 Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
 
-## Spatial Invariance
+## Spatial Robustness
 
-Spatial Invariance measures prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
+Spatial Robustness has three panels: Digit Probe, Scores And Measures and the loss landscape. Digit Probe and Scores And Measures measure prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
 
-The progress bar counts positions across the probe set. The map appears after all nine shifts of every digit have scores for one model step.
+The map appears after all nine shifts of every digit have scores. The scan sends scores requests, each with whole digits, and the number of requests follows from the largest scores reply (two today). A scan that crosses two checkpoints is labeled with both steps, and one that fits in one request is labeled with one step. The shown scan, its label and its measures stay until a newer scan is complete. A new model step starts the next scan only when none is in flight, and a new scan never clears the shown one. The progress bar shows only before the first scan is complete.
 
 The summary uses top-1 change from [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares each digit at its original position with the same digit one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It counts equal predictions across all 81 ordered pairs of the nine offsets, then averages across complete digits. The panel reports how many probe digits have complete results.
 
-Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and pause training for a complete scan at one step. These MNIST views use the published measures with a one-pixel neighborhood. They do not reproduce the papers' ImageNet benchmark results. Rotation and scale controls require a separate published schedule and are absent.
+Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and read the label of the shown scan. These MNIST views use the published measures with a one-pixel neighborhood. They do not reproduce the papers' ImageNet benchmark results. Rotation and scale controls require a separate published schedule and are absent.
 
 Both probe instruments require the watched Python model for `run.eval`. Read-only Caliper Web sessions show the input and controls, but cannot request model evaluations.
 
 Compute bridges expose the 512 probe images and labels through the live catalog. Eight pages contain 64 digits each. Each page contains 50,176 values and has a 224 × 224 shape. This shape fits the 512-value display extent and the 65,536-value serialization limit. Evaluation snapshots set an exact display budget to preserve their input and class values.
 
 A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
+
+### Loss Landscape
+
+The landscape panel answers one question: how small a rotation and shift turns a correct digit into a wrong one. It follows [Engstrom, Tran, Tsipras, Schmidt and Madry, ICML 2019](https://arxiv.org/abs/1712.02779). Section 5 of the paper gives the MNIST grid: shifts of at most 3 pixels in each direction and rotations of at most 30 degrees, with 5 equally spaced values for each shift and 31 for the rotation, end points included, and black fill. That makes 775 transformed digits, and the natural digit is a separate row and not a grid point. The paper does not give the resampling. The order follows the reference code of the authors (`MadryLab/adversarial_spatial`, commit `a1c9e36`, `resnet.py` lines 40 to 49): the digit is padded by half its size, rotated about its center, translated with a second bilinear resample, and cropped to its center. The loss is the cross-entropy of the true label (Section 6). The paper reports 99.31 percent natural accuracy and 26.02 percent grid accuracy for a standard MNIST model (Table 1).
+
+Its piece is `spatial_robustness@1`. On the left, the test digit shows the cursor transform inside a rotation ring, above ten class bars. On the right, a heat map gives the loss over horizontal shift (5 columns) and rotation (31 rows) at the vertical shift of the cursor. The color scale runs from 0 to the largest loss of the reply. A strip of five cells counts the wrong points for each vertical shift. Wrong cells and the cursor cell have outlines, and the header gives the digit, its label, the count of wrong grid points out of 775, and the model step of the reply. The count covers the 775 transformed points, rows 1 to 775 of the reply. It leaves out row 0, the untransformed digit, thus it answers how many transformations break the digit and never reaches 776.
+
+Drag the digit to move the shift in steps of 1.5 pixels, and drag the handle on the ring to set the rotation in steps of 2 degrees. Drag in the heat map to move the cursor, and click a cell of the strip to select a vertical shift. The bars and the cursor follow in the same frame, because one reply holds all 776 rows. The Probe Digit slider of Digit Probe picks the test digit, and the states `sr_dx`, `sr_dy` and `sr_angle` stay in a saved instrument.
+
+The piece sends one `run.eval` request with `reply = "scores"`, a tag and the `affine` expansion of the grid ([Scores Reply](../development/ui-pieces.md#scores-reply)). A new test digit sends a request, and so does a new newest step after the last reply. The request carries the key `landscape`, and the Digit Probe scan carries the key `scan`, so that each panel has its own request and its own reply view. The piece takes a reply only when its tag names a kept request for the selected digit that no reply has answered. One request is in flight, and the newest input wins. The last frame stays at full strength until the next reply replaces it, and the header names the step of the shown reply. Another test digit removes the old landscape, header values and bars in the same frame, shows "Waiting for scores" in place of the landscape, and refuses a late reply for the old digit by its tag. Until the first reply, the panel shows "View Loading".
 
 ## Draw
 

@@ -3,14 +3,60 @@
 using namespace exemplar_test;
 
 namespace {
+// The affine expansion of a scores request, in the order of the reference code of Engstrom and others (padded by
+// half the size, rotated about the center, translated with a second bilinear resample, cropped to the center).
+constexpr int kPad = 14;
+constexpr int kCanvas = 28 + 2 * kPad;
+
+double canvas_pixel(const std::vector<double>& a, int col, int row) {
+    return (col < 0 || col >= kCanvas || row < 0 || row >= kCanvas) ? 0.0 : a[static_cast<std::size_t>(row * kCanvas + col)];
+}
+
+double bilinear(const std::vector<double>& a, double ix, double iy) {
+    const int x0 = static_cast<int>(std::floor(ix)), y0 = static_cast<int>(std::floor(iy));
+    const double fx = ix - x0, fy = iy - y0;
+    return canvas_pixel(a, x0, y0) * (1 - fx) * (1 - fy) + canvas_pixel(a, x0 + 1, y0) * fx * (1 - fy) +
+           canvas_pixel(a, x0, y0 + 1) * (1 - fx) * fy + canvas_pixel(a, x0 + 1, y0 + 1) * fx * fy;
+}
+
+std::vector<float> affine_row(const float* x, double dx, double dy, double degrees, double fill) {
+    const double rad = degrees * 3.14159265358979323846 / 180.0;
+    const double c = std::cos(rad), s = std::sin(rad), mid = (kCanvas - 1) / 2.0;
+    std::vector<double> canvas(kCanvas * kCanvas, 0.0), turned(kCanvas * kCanvas, 0.0);
+    for (int row = 0; row < 28; ++row)
+        for (int col = 0; col < 28; ++col) canvas[static_cast<std::size_t>((row + kPad) * kCanvas + col + kPad)] = x[row * 28 + col] - fill;
+    for (int row = 0; row < kCanvas; ++row)
+        for (int col = 0; col < kCanvas; ++col)
+            turned[static_cast<std::size_t>(row * kCanvas + col)] =
+                bilinear(canvas, c * (col - mid) - s * (row - mid) + mid, s * (col - mid) + c * (row - mid) + mid);
+    std::vector<float> out(784);
+    for (int oy = 0; oy < 28; ++oy)
+        for (int ox = 0; ox < 28; ++ox)
+            out[static_cast<std::size_t>(oy * 28 + ox)] = static_cast<float>(bilinear(turned, ox + kPad - dx, oy + kPad - dy) + fill);
+    return out;
+}
+
 // The gallery uses a deterministic distance classifier, not saved or invented MNIST model scores.
 // Every reply comes from the piece's actual normalized input buffer.
 void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::UiCommandCall& call) {
     if (call.name != "run.eval" || !call.buffers.count("values")) return;
     const auto& bytes = *call.buffers.at("values");
-    const std::size_t rows = bytes.size() / (784 * sizeof(float));
+    std::size_t rows = bytes.size() / (784 * sizeof(float));
     std::vector<float> input(rows * 784);
     std::memcpy(input.data(), bytes.data(), bytes.size());
+    if (call.args.contains("expand") && call.args["expand"].contains("affine")) {
+        const auto& a = call.args["expand"]["affine"];
+        const double fill = a.at("fill").get<double>();
+        std::vector<float> expanded(input.begin(), input.begin() + 784);
+        for (const double dx : a.at("dx"))
+            for (const double dy : a.at("dy"))
+                for (const double deg : a.at("angles")) {
+                    const auto row = affine_row(input.data(), dx, dy, deg, fill);
+                    expanded.insert(expanded.end(), row.begin(), row.end());
+                }
+        input = std::move(expanded);
+        rows = input.size() / 784;
+    }
     std::vector<float> probs(rows * 10);
     for (std::size_t row = 0; row < rows; ++row) {
         double sum = 0;
@@ -36,7 +82,8 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
             for (int label = 0; label < 10; ++label)
                 reply[row * 12 + 2 + static_cast<std::size_t>(label)] = std::log(std::max(probs[row * 10 + static_cast<std::size_t>(label)], 1.17549435e-38f));
         }
-        live.set_tensor("live:eval.reply", make_f32_tensor({static_cast<int64_t>(rows), 12}, reply));
+        const std::string key = call.args.value("key", std::string());
+        live.set_tensor(key.empty() ? "live:eval.reply" : "live:eval.reply." + key, make_f32_tensor({static_cast<int64_t>(rows), 12}, reply));
         return;
     }
     std::vector<float> paired(rows * 795);

@@ -28,7 +28,7 @@ local REPLY_COLS = 12 -- the tag, the model step, then 10 log-probabilities
 
 type ScanRequest = { first: number, last: number }
 type Scan = { reqs: { ScanRequest }, rows: number, nextreq: number, scores: { { number } }, done: number, step_lo: number, step_hi: number }
-type Shown = { scores: { { number } }, step_lo: number, step_hi: number }
+type Shown = { scores: { { number } }, step_lo: number, step_hi: number, digits: number, top1: number, consistency: number }
 type Pending = { tag: number, first: number, last: number, generation: number, values: buffer }
 local scan: Scan? = nil
 local shown: Shown? = nil
@@ -145,6 +145,43 @@ local function new_scan(count: number): Scan
     return { reqs = reqs, rows = count * 9, nextreq = 1, scores = {}, done = 0, step_lo = math.huge, step_hi = -1 }
 end
 
+-- A normalized probe digit, 784 float32 values. The request copies rows of it with buffer.copy: a loop that wrote
+-- each value would not fit in the time budget of a frame for 2,304 rows.
+local normalized_digits: { [number]: buffer } = {}
+local fill_image: buffer? = nil
+
+local function normalized_digit(digit: number): buffer?
+    local cached = normalized_digits[digit]
+    if cached then return cached end
+    local page = bank[math.floor(digit / PAGE_DIGITS) + 1]
+    if not page then return nil end
+    local image = buffer.create(784 * 4)
+    local base = (digit % PAGE_DIGITS) * 784
+    for k = 0, 783 do buffer.writef32(image, k * 4, ((page.values[base + k + 1] or 0.0) - MEAN) / STD) end
+    normalized_digits[digit] = image
+    return image
+end
+
+-- The 28 by 28 image of one digit moved by (dx, dy) pixels, with the empty pixels at the value of a black pixel.
+local function write_shifted(request: buffer, offset: number, image: buffer, dx: number, dy: number): ()
+    local blank = fill_image
+    if not blank then
+        blank = buffer.create(784 * 4)
+        for k = 0, 783 do buffer.writef32(blank, k * 4, (0.0 - MEAN) / STD) end
+        fill_image = blank
+    end
+    buffer.copy(request, offset, blank :: buffer, 0, 784 * 4)
+    local width = 28 - math.abs(dx)
+    local from_x = math.max(0, -dx)
+    local to_x = math.max(0, dx)
+    for y = 0, 27 do
+        local source_y = y - dy
+        if source_y >= 0 and source_y < 28 then
+            buffer.copy(request, offset + (y * 28 + to_x) * 4, image, (source_y * 28 + from_x) * 4, width * 4)
+        end
+    end
+end
+
 local function shift_send(): ()
     local current = scan
     if not current then return end
@@ -153,15 +190,15 @@ local function shift_send(): ()
     local request = buffer.create(rows * 784 * 4)
     for row = 0, rows - 1 do
         local d, x, y = coordinates(req.first + row, 0, 3, true)
-        local values = image_values(d, x, y, 3, true)
-        for i, v in values do buffer.writef32(request, (row * 784 + i - 1) * 4, (v - MEAN) / STD) end
+        local image = normalized_digit(d)
+        if image then write_shifted(request, row * 784 * 4, image, x, y) end
     end
     local tag = next_tag
     next_tag = if next_tag >= 16777215 then 1 else next_tag + 1
     local reply = sources.tensor("eval_reply")
     shift_pending = { tag = tag, first = req.first, last = req.last, generation = if reply then reply.generation or 0 else 0, values = request }
     shift_age, shift_delay = 0.0, 1.0
-    cmd.run("run.eval", { shape = { rows, 1, 28, 28 }, values = request, reply = "scores", tag = tag })
+    cmd.run("run.eval", { shape = { rows, 1, 28, 28 }, values = request, reply = "scores", key = "scan", tag = tag })
 end
 
 local function shift_receive(): ()
@@ -189,13 +226,29 @@ local function shift_receive(): ()
     shift_pending = nil
 end
 
+-- The measures of a complete scan, computed once when the scan is complete (not in the draw): the digits with
+-- all nine shifts, Top-1 Change (center against one pixel down, Azulay and Weiss) and Consistency (all 81
+-- pairs of the nine shifts, Zhang).
+local function measure_scan(all_scores: { { number } }, count: number): (number, number, number)
+    local n, changed, consistency = 0, 0, 0.0
+    for d = 0, count - 1 do
+        local votes = table.create(10, 0)
+        for cell = 1, 9 do votes[top_class(all_scores[d * 9 + cell]) + 1] += 1 end
+        n += 1
+        for _, v in votes do consistency += v * v / 81 end
+        if top_class(all_scores[d * 9 + 5]) ~= top_class(all_scores[d * 9 + 8]) then changed += 1 end
+    end
+    return n, if n > 0 then changed / n else -1, if n > 0 then consistency / n else -1
+end
+
 -- One scan is in flight at a time. A scan starts when the model has a newer step than the shown scan, with
 -- the newest step at that moment, and it never clears the shown scan.
 local function shift_update(dt: number, count: number, model_step: number, viewer_only: boolean): ()
     shift_receive()
     local current = scan
     if current and current.nextreq > #current.reqs then
-        shown = { scores = current.scores, step_lo = current.step_lo, step_hi = current.step_hi }
+        local n, top1, consistency = measure_scan(current.scores, count)
+        shown = { scores = current.scores, step_lo = current.step_lo, step_hi = current.step_hi, digits = n, top1 = top1, consistency = consistency }
         scan = nil
     end
     if viewer_only then return end
@@ -212,7 +265,7 @@ local function shift_update(dt: number, count: number, model_step: number, viewe
         shift_age += dt
         if shift_age >= shift_delay then
             local pend = shift_pending
-            cmd.run("run.eval", { shape = { pend.last - pend.first + 1, 1, 28, 28 }, values = pend.values, reply = "scores", tag = pend.tag })
+            cmd.run("run.eval", { shape = { pend.last - pend.first + 1, 1, 28, 28 }, values = pend.values, reply = "scores", key = "scan", tag = pend.tag })
             shift_age, shift_delay = 0, math.min(shift_delay * 2, 30)
         end
     end
@@ -246,23 +299,11 @@ local function publish(selected: number, count: number, shift: boolean, label: n
     state.set("completed", completed)
     for c = 0, 9 do state.set("score_" .. c, last_scores[c + 1] or -1) end
     if not shift then return end
-    local n, changed, consistency = 0, 0, 0.0
-    for d = 0, count - 1 do
-        local votes = table.create(10, 0)
-        local ready = true
-        for cell = 1, 9 do
-            local row = scores[d * 9 + cell]
-            if row then votes[top_class(row) + 1] += 1 else ready = false end
-        end
-        if ready then
-            n += 1
-            for _, v in votes do consistency += v * v / 81 end
-            if top_class(scores[d * 9 + 5]) ~= top_class(scores[d * 9 + 8]) then changed += 1 end
-        end
-    end
-    state.set("complete_digits", n)
-    state.set("top1_change", if n > 0 then changed / n else -1)
-    state.set("consistency", if n > 0 then consistency / n else -1)
+    -- The measures come from the scan that is shown, computed when that scan was complete.
+    local held = shown
+    state.set("complete_digits", if held then held.digits else 0)
+    state.set("top1_change", if held then held.top1 else -1)
+    state.set("consistency", if held then held.consistency else -1)
 end
 
 return {

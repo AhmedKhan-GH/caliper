@@ -61,6 +61,8 @@ struct Probe {
     caliper_ui::UiFrameInput input;
     std::vector<caliper_ui::UiCommandCall> sent;
     std::uint64_t generation = 0;
+    std::uint64_t last_steps = 0;
+    double last_ms = 0.0;
     int next_id = 1;  // first position of the next request that a reply answers
 
     Probe() {
@@ -91,6 +93,8 @@ struct Probe {
         ++input.frame;
         const auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
+        last_steps = out.steps_used;
+        last_ms = out.frame_ms;
         for (const auto& w : out.state_writes) input.states[w.id] = w.value;
         for (const auto& c : out.commands) sent.push_back(c);
     }
@@ -139,6 +143,7 @@ TEST_CASE("probe scan: the shift scan sends requests of whole digits that cover 
     REQUIRE(p.sent.size() == 1);
     CHECK(p.sent[0].name == "run.eval");
     CHECK(p.sent[0].args.at("reply") == "scores");
+    CHECK(p.sent[0].args.at("key") == "scan");
     const std::size_t first = Probe::rows_of(p.sent[0]);
     CHECK(first % 9 == 0);
     p.answer_last(10);
@@ -146,6 +151,59 @@ TEST_CASE("probe scan: the shift scan sends requests of whole digits that cover 
     const std::size_t second = Probe::rows_of(p.sent[1]);
     CHECK(second % 9 == 0);
     CHECK(first + second == static_cast<std::size_t>(kDigits * 9));
+}
+
+TEST_CASE("probe scan: the request holds each digit moved by each of the nine one-pixel shifts with black fill") {
+    Probe p;
+    // A bright pixel at column 5, row 5 of digit 0, on a gray background.
+    for (std::size_t k = 0; k < 784; ++k) p.input.tensors["images_0"].values[k] = 0.25;
+    p.input.tensors["images_0"].values[5 * 28 + 5] = 1.0;
+    p.frame();
+    REQUIRE(p.sent.size() == 1);
+    const auto& bytes = *p.sent[0].buffers.at("values");
+    auto value = [&](int cell, int row, int col) {
+        float v;
+        std::memcpy(&v, bytes.data() + ((static_cast<std::size_t>(cell) * 784) + static_cast<std::size_t>(row * 28 + col)) * sizeof(float), sizeof(float));
+        return static_cast<double>(v);
+    };
+    const double fill = (0.0 - 0.1307) / 0.3081;
+    const double gray = (0.25 - 0.1307) / 0.3081;
+    const double bright = (1.0 - 0.1307) / 0.3081;
+    // Cell 5 is the shift of +1 pixel right and 0 down (cell = (dy + 1) * 3 + dx + 1).
+    CHECK(value(5, 5, 6) == doctest::Approx(bright));
+    CHECK(value(5, 5, 5) == doctest::Approx(gray));
+    CHECK(value(5, 5, 0) == doctest::Approx(fill));
+    // Cell 0 is the shift of 1 pixel left and 1 up, and cell 8 is 1 pixel right and 1 down.
+    CHECK(value(0, 4, 4) == doctest::Approx(bright));
+    CHECK(value(0, 27, 27) == doctest::Approx(fill));
+    CHECK(value(8, 6, 6) == doctest::Approx(bright));
+    CHECK(value(8, 0, 10) == doctest::Approx(fill));
+    // Cell 4 is no shift.
+    CHECK(value(4, 5, 5) == doctest::Approx(bright));
+    CHECK(value(4, 20, 20) == doctest::Approx(gray));
+}
+
+TEST_CASE("probe scan: a complete scan is processed once, and the frames after it cost a fraction of the frame that took it") {
+    Probe p;
+    p.frame();
+    const double request_ms = p.last_ms;
+    p.answer_last(10);
+    const std::uint64_t request_frame = p.last_steps;
+    p.answer_last(11);
+    const std::uint64_t accept_frame = p.last_steps;
+    const double accept_ms = p.last_ms;
+    double steady_ms = 0.0;  // the frame that takes the last reply and measures the scan
+    p.next_id = 1;
+    // The scan is complete, the model has no newer step, and nothing changes: the draw reads cached values.
+    std::uint64_t most = 0;
+    for (int k = 0; k < 40; ++k) {
+        p.frame();
+        steady_ms = std::max(steady_ms, p.last_ms);
+        most = std::max(most, p.last_steps);
+        CHECK(p.input.states.at("complete_digits") == kDigits);
+    }
+    CHECK(most * 3 < accept_frame);
+    MESSAGE("frame ms: first request " << request_ms << ", accept " << accept_ms << ", steady max " << steady_ms << "; steps: request " << request_frame << ", accept " << accept_frame << ", steady max " << most);
 }
 
 TEST_CASE("probe scan: a complete scan gives the measures and a label with both steps") {
@@ -273,7 +331,7 @@ TEST_CASE("probe scan: a request without a reply is sent again with the same tag
     CHECK(p.sent.size() == 2);  // the delay is now longer than 1.5 s
 }
 
-TEST_CASE("probe scan: a read-only view sends nothing") {
+TEST_CASE("probe scan: a read-only view sends nothing (the old piece also passes this)") {
     Probe p;
     p.input.viewer_only = true;
     p.frame();

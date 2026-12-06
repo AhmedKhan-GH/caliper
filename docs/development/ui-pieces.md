@@ -869,7 +869,7 @@ The built-in MNIST workspace (`examples/mnist/`) ships four blueprint instrument
 1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@2` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
 2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw)): Pairs `digit_draw_pad@3` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
 3. **Digit Occlusion** ([MNIST](../examples/mnist.md#digit-occlusion)): Moves an occlusion square over a probe digit and shows the linked class scores through `run.eval`.
-4. **Spatial Invariance** ([MNIST](../examples/mnist.md#spatial-invariance)): Moves a translation handle over a probe digit and shows the prediction across nine shifts through `run.eval`.
+4. **Spatial Robustness** ([MNIST](../examples/mnist.md#spatial-robustness)): Moves a translation handle over a probe digit and shows the prediction across nine shifts and the loss landscape over rotation and shift through `run.eval`.
 
 Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web. [Instrument Design](../agents/instrument-design.md) explains the design method, reference breakdowns, readability budgets, and UI lint rules for UI pieces.
 

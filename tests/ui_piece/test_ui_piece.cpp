@@ -5832,7 +5832,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
          mnist_dir / "instruments/digit_occlusion/digit_occlusion.blueprint.toml", "digit_occlusion.blueprint.toml", 2u},
         {"spatial_invariance", mnist_dir / "instruments/spatial_invariance/spatial_invariance.caliper.toml",
-         mnist_dir / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "spatial_invariance.blueprint.toml", 2u},
+         mnist_dir / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "spatial_invariance.blueprint.toml", 3u},
     };
 
     std::set<std::string> verified_pieces;
@@ -5900,7 +5900,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 8u);
+    CHECK(disk_pieces.size() == 9u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -6045,6 +6045,15 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
                 };
             }
         }
+        if (piece_name == "spatial_robustness") {
+            for (int page = 0; page < 8; ++page)
+                in.tensors["images_" + std::to_string(page)] =
+                    make_tensor({64, 784}, std::vector<double>(64 * 784, 0.3));
+            in.tensors["labels"] = make_tensor({512}, std::vector<double>(512, 3.0));
+            // An earlier reply of another request, which the piece ignores.
+            in.tensors["eval_reply"] = make_tensor({776, 12}, std::vector<double>(776u * 12u, 0.0));
+            in.tensors["eval_reply"].generation = 1;
+        }
         if (piece_name == "mnist_transform_probe") {
             for (int page = 0; page < 8; ++page)
                 in.tensors["images_" + std::to_string(page)] =
@@ -6121,7 +6130,32 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         const caliper_ui::UiPanelDrawOutput pop_out = draw_host_frame(pop_input);
         CHECK_FALSE(pop_out.error_card);
         CHECK_MESSAGE(pop_out.error.ok(), pop_out.error.code << ": " << pop_out.error.message);
-        CHECK(pop_out.canvas_primitives_drawn > 0u);
+        // A piece that draws only from a scores reply sends its request in the populated frame. The next frame
+        // answers it with the tag of the request, as the run does, and the primitive check reads that frame.
+        caliper_ui::UiFrameInput answered_input = pop_input;
+        answered_input.frame += 1;
+        bool awaits_reply = false;
+        for (const auto& call : pop_out.commands) {
+            if (call.name != "run.eval" || call.args.value("reply", std::string("full")) != "scores" ||
+                call.args.value("key", std::string()) != "landscape")
+                continue;
+            awaits_reply = true;
+            std::vector<double> reply(776u * 12u, -3.0);
+            for (std::size_t r = 0; r < 776u; ++r) {
+                reply[r * 12u] = call.args.at("tag").get<double>();
+                reply[r * 12u + 1u] = 80.0;
+                reply[r * 12u + 2u + 3u] = -0.1;
+            }
+            answered_input.tensors["eval_reply"] = make_tensor({776, 12}, std::move(reply));
+            answered_input.tensors["eval_reply"].generation = 2;
+        }
+        if (awaits_reply) {
+            const caliper_ui::UiPanelDrawOutput answered_out = draw_host_frame(answered_input);
+            CHECK_FALSE(answered_out.error_card);
+            CHECK(answered_out.canvas_primitives_drawn > 0u);
+        } else {
+            CHECK(pop_out.canvas_primitives_drawn > 0u);
+        }
 
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
@@ -6167,7 +6201,7 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
 
     const fs::path repo_root = find_repo_root();
 
-    // All eight pieces of the MNIST workspace must compile without lint warnings.
+    // All nine pieces of the MNIST workspace must compile without lint warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -6177,10 +6211,12 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
         "dense_layer_response",
         "mnist_transform_probe",
         "mnist_probe_scores",
+        "spatial_robustness",
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));
-        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / "1" / "ui.luau");
+        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name /
+                                        (std::string_view(name) == "mnist_transform_probe" ? "4" : "1") / "ui.luau");
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
         REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
         CHECK_FALSE(res.bytecode.empty());

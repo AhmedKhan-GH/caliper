@@ -2,7 +2,7 @@ caliper_blueprint = 4
 
 [instrument]
 title = "Spatial Robustness"
-description = "Measure prediction changes and classification consistency under one-pixel shifts."
+description = "Measure prediction changes and classification consistency under one-pixel shifts, and see the loss landscape of rotation and shift."
 
 [[source]]
 id = "labels"
@@ -14,8 +14,12 @@ id = "eval_result"
 catalog = "live:eval.classification"
 
 [[source]]
-id = "eval_reply"
-catalog = "live:eval.reply"
+id = "eval_reply_scan"
+catalog = "live:eval.reply.scan"
+
+[[source]]
+id = "eval_reply_landscape"
+catalog = "live:eval.reply.landscape"
 
 [[source]]
 id = "loss"
@@ -197,16 +201,40 @@ id = "score_9"
 type = "number"
 default = -1
 
+[[state]]
+id = "sr_dx"
+title = "Horizontal Shift"
+type = "number"
+default = 0.0
+min = -3.0
+max = 3.0
+
+[[state]]
+id = "sr_dy"
+title = "Vertical Shift"
+type = "number"
+default = 0.0
+min = -3.0
+max = 3.0
+
+[[state]]
+id = "sr_angle"
+title = "Rotation"
+type = "integer"
+default = 0
+min = -30.0
+max = 30.0
+
 [[panel]]
 id = "probe_stage"
 primitive = "ui"
 title = "Digit Probe"
-bind = { eval_reply = "eval_reply", loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_result = "eval_result" }
+bind = { eval_reply = "eval_reply_scan", loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_result = "eval_result" }
 
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 4, hash = "sha256:1c75e2aff86c0084287a7b1557795ee56654c77fb9ae51706b81e7e855e1bb47" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 4, hash = "sha256:dbe113ce0e55c8a49f9225bbc94bc457aca6ba2cbd305e551289cdb0a066a4b7" }
 
 [[panel]]
 id = "probe_scores"
@@ -217,6 +245,18 @@ title = "Scores And Measures"
 id = "probe_scores_ui"
 panel = "probe_scores"
 piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "sha256:158d7db1e62647eca2a6c619d65760605e3c7d618ec2771751a0db6508d42967" }
+
+[[panel]]
+id = "landscape"
+primitive = "ui"
+title = "Spatial Robustness"
+bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_landscape" }
+
+[[program]]
+id = "landscape_ui"
+title = "Spatial Robustness UI"
+panel = "landscape"
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:63643938556a056809cd44df56af3b9e03b7e26083e0ceb579de726610545dd1" }
 
 [[program]]
 id = "probe_images_0"
@@ -409,5 +449,5 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 [layout]
 split = "horizontal"
-shares = [68.0, 32.0]
-children = [{ panel = "probe_stage", min = [42, 25] }, { panel = "probe_scores", min = [24, 25] }]
+shares = [38.0, 18.0, 44.0]
+children = [{ panel = "probe_stage", min = [42, 25] }, { panel = "probe_scores", min = [24, 25] }, { panel = "landscape", min = [60, 40] }]

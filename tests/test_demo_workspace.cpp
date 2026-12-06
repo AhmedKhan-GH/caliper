@@ -237,7 +237,7 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     REQUIRE(it->part_names.size() == 4u);
     CHECK(it->part_names.front() == "Grand Tour");
     CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_invariance"});
-    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Invariance"});
+    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Robustness"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -310,7 +310,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     for (const auto& entry : fs::directory_iterator(pieces_dir)) {
         if (entry.is_directory()) ++piece_dirs;
     }
-    CHECK(piece_dirs == 8);
+    CHECK(piece_dirs == 9);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;
