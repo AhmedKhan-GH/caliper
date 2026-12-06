@@ -17,8 +17,10 @@ programs every
 steps of ``CEILING_S`` seconds. In training runs, when even that ceiling costs more than the share,
 programs other than built-in library pieces carry a recoverable ``program.over_budget`` warning
 while they keep running; built-in library pieces get no hard stop or budget warning, and
-interpretability runs skip the training-overhead cadence and time only program work. A real hang
-still stops every program with ``program.timeout``. It gives each geometry output to the
+interpretability runs skip the training-overhead cadence and time only program work. A pass is
+waited for until the GPU ends it; a pass that the driver ends is a failed pass
+(``program.pass_failed``), and a lost device (``program.device_lost``) moves every program to a new
+runtime. It gives each geometry output to the
 publish path of ``caliper.scene`` and each pixels output to ``caliper.show`` as the live view
 ``program.<id>``. A tensor output, the f32 array ``out`` that the program writes, goes to
 ``caliper.show`` as the same live view, in the declared shape, and :func:`set_params` gives new
@@ -225,7 +227,6 @@ _IMPORTS: dict = {}     # input name -> its newest _Import
 _LIVE: dict = {}        # handle -> each _Import not released yet (an older one may still be bound)
 _ACTS: dict = {}        # module name -> its last output, for the inputs <module>.act
 _ACT_HOOKS: dict = {}   # module name -> the forward hook's handle
-_ABANDONED: list = []   # runtimes given up after a timeout, kept until the GPU ends their last pass
 _STATE = {"rt": None, "mod": None, "model": None, "optimizer": None, "marks": None, "step": None,
           "dense": True, "drained": 0, "short": 0, "long": 0, "switches": 0, "pass": None,
           "pass_budget": True, "floor": 0, "view_s": deque(maxlen=VIEW_SAMPLES), "interp": False}
@@ -591,8 +592,6 @@ def install(program_id: str, declaration: dict, wgsl: str, *, scene: str | None 
     with _LOCK:
         _check_output_capacity(program_id)
         _remove(program_id)
-        if _ABANDONED:
-            _reap()
         if not ACTIVE:
             _CAD.reset()                             # the measurement starts again from this install
             _STATE.update(dense=True, drained=0, short=0, long=0, switches=0,
@@ -722,14 +721,7 @@ def stats() -> dict:
 
 
 def _stop_all(code: str, message: str) -> list:
-    """A timeout or a lost device: every program stops, and the training thread goes on at once.
-
-    Caliper cannot stop a pass that runs on the GPU. It stops waiting for it, and the GPU stays
-    busy until the driver ends the work. Thus the runtime is given up without a wait
-    (``Runtime.abandon()``): its GPU objects wait in the layer's reaper, and the facade keeps the
-    runtime, with the capsules of its imports, in ``_ABANDONED`` until the GPU ended the last pass
-    (:func:`_reap`) or the process exits. Nothing touches its imports again.
-    """
+    """Every program stops with ``code``, and the runtime and its imports go."""
     changed = []
     for p in _PROGS.values():
         if p.state in ("waiting", "compiled", "running"):
@@ -744,12 +736,7 @@ def _stop_all(code: str, message: str) -> list:
     rt = _STATE["rt"]
     _STATE["rt"] = None
     if rt is not None:
-        abandon = getattr(rt, "abandon", None)
-        if abandon is None:
-            rt.close()
-        else:
-            abandon()
-            _ABANDONED.append(rt)
+        rt.close()
     return changed
 
 
@@ -778,17 +765,6 @@ def _recover_lost(message: str) -> list:
         p.warning = None
         changed.append(p)
     return changed
-
-
-def _reap() -> None:
-    """Let the runtimes given up after a timeout go once the GPU ended their last passes."""
-    mod = _STATE["mod"]
-    try:
-        done = mod is None or mod.reaping() == 0
-    except Exception:                                # an older module: keep them until exit
-        done = False
-    if done:
-        _ABANDONED.clear()
 
 
 _PACES: dict = {}       # each paced watch (its hooks) -> its pace in seconds, the newest last

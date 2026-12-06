@@ -62,7 +62,7 @@ struct ProducerApi {
     caliper_producer_status (*rebind)(caliper_producer*, uint32_t, uint32_t, uint32_t,
                                       caliper_producer_error*) = nullptr;
     caliper_producer_status (*run)(caliper_producer*, const uint32_t*, size_t, const caliper_producer_frame*,
-                                   double, caliper_producer_pass*, caliper_producer_error*) = nullptr;
+                                   caliper_producer_pass*, caliper_producer_error*) = nullptr;
     caliper_producer_status (*read_output)(caliper_producer*, uint32_t, const char*, caliper_producer_output*,
                                            caliper_producer_error*) = nullptr;
     caliper_producer_status (*set_params)(caliper_producer*, uint32_t, const caliper_producer_param*, size_t,
@@ -819,39 +819,8 @@ struct ProgramManager::Impl {
     std::map<std::string, ProgramRecord> programs;
     std::vector<std::string> program_order;
     std::vector<uint32_t> pending_remove_handles;
-    std::vector<std::shared_ptr<const void>> abandoned_owners;
     uint64_t split_version = 0;
     bool shutting_down = false;
-
-    void reap_abandoned_locked() {
-        if (!abandoned_owners.empty() && g_loaded.load(std::memory_order_acquire) && g_api.reaping &&
-            g_api.reaping() == 0) {
-            abandoned_owners.clear();
-        }
-    }
-
-    void abandon_runtime_locked(const std::string& code, const std::string& msg) {
-        for (auto& [pid, p] : programs) {
-            if (p.state == "compiled" || p.state == "running") {
-                p.state = "stopped";
-                p.error = make_prog_error(code, msg);
-            }
-            p.compiled = false;
-            p.handle = 0;
-            p.bound_handles.clear();
-            p.bound_keys.clear();
-        }
-        for (auto& [h, rec] : imports) {
-            if (rec.owner) abandoned_owners.push_back(std::move(rec.owner));
-        }
-        imports.clear();
-        newest_import.clear();
-        pending_remove_handles.clear();
-        if (rt && g_loaded.load(std::memory_order_acquire)) {
-            g_api.destroy(rt);
-        }
-        rt = nullptr;
-    }
 
     // A lost device: the runtime and its imports go, and every live program waits to compile
     // again on a new runtime at its next step, with the error program.device_lost until then.
@@ -1459,7 +1428,6 @@ void ProgramManager::run_at_step(int64_t step) {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (impl_->shutting_down) return;
-        impl_->reap_abandoned_locked();
         if (impl_->programs.empty() && impl_->pending_remove_handles.empty()) return;
         sync_fn = impl_->pre_sync;
     }
@@ -1475,7 +1443,6 @@ void ProgramManager::run_at_step(int64_t step) {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (impl_->shutting_down) return;
-        impl_->reap_abandoned_locked();
         broadcast = impl_->cbs.broadcast;
         if (!impl_->pending_remove_handles.empty() && impl_->rt) {
             for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
@@ -1601,16 +1568,12 @@ void ProgramManager::run_at_step(int64_t step) {
                 caliper_producer_pass pass{};
                 caliper_producer_error pe{};
                 const uint32_t handle = p.handle;
-                const caliper_producer_status run_st = g_api.run(impl_->rt, &handle, 1, &frame, 0.0, &pass, &pe);
+                const caliper_producer_status run_st = g_api.run(impl_->rt, &handle, 1, &frame, &pass, &pe);
                 state_changed = true;
                 if (run_st != CALIPER_PRODUCER_OK) {
-                    const std::string code = pe.code ? pe.code : caliper_codes::kProgramTimeout;
+                    const std::string code = pe.code ? pe.code : caliper_codes::kProgramUnavailable;
                     const std::string msg = pe.message ? pe.message : "GPU program run failed.";
                     g_api.error_free(&pe);
-                    if (run_st == CALIPER_PRODUCER_TIMEOUT) {
-                        impl_->abandon_runtime_locked(code, msg);
-                        break;
-                    }
                     if (run_st == CALIPER_PRODUCER_DEVICE_LOST) {
                         impl_->lose_runtime_locked(msg);
                         break;
@@ -1641,7 +1604,7 @@ void ProgramManager::run_at_step(int64_t step) {
                     if (pst.state == CALIPER_PRODUCER_RUNNING) p.state = "running";
                     else if (pst.state == CALIPER_PRODUCER_STOPPED) {
                         p.state = "stopped";
-                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramTimeout,
+                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramUnavailable,
                                                   "The runtime stopped the program.");
                     }
                 }
@@ -1812,10 +1775,6 @@ void ProgramManager::shutdown() {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         impl_->shutting_down = true;
-        for (auto& o : impl_->abandoned_owners) {
-            if (o) keep_owners.push_back(std::move(o));
-        }
-        impl_->abandoned_owners.clear();
         for (auto& [h, rec] : impl_->imports) {
             if (rec.owner) keep_owners.push_back(std::move(rec.owner));
         }
@@ -1842,7 +1801,7 @@ void ProgramManager::shutdown() {
     }
     if (!keep_owners.empty() && g_loaded.load(std::memory_order_acquire) && g_api.reaping &&
         g_api.reaping() > 0) {
-        // Keep imported Metal buffers alive until the GPU driver finishes any timed-out pass.
+        // Keep imported Metal buffers alive until the GPU ends any pass of a destroyed runtime.
         std::thread([owners = std::move(keep_owners)]() mutable {
             while (g_api.reaping() > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(kReaperPollMs));

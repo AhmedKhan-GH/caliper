@@ -71,8 +71,6 @@ def install_piece(program_id: str, *, piece: dict, manifest: dict, bind: dict | 
     with _mod._LOCK:
         _mod._check_output_capacity(program_id)
         _mod._remove(program_id)
-        if _mod._ABANDONED:
-            _mod._reap()
         if not _mod.ACTIVE:
             _mod._CAD.reset()
             _mod._STATE.update(dense=True, drained=0, short=0, long=0, switches=0,

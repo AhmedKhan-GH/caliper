@@ -500,8 +500,7 @@ def _update_over_budget() -> list:
     """Set or clear recoverable ``program.over_budget`` warnings in a training run.
 
     Built-in library pieces get no hard stop and no budget warning. Agent-written pieces and
-    other programs carry a warning while keeping running; a hard stop happens only on a real
-    hang (``program.timeout``).
+    other programs carry a warning while they keep running.
     """
     from . import _programs as _mod
 

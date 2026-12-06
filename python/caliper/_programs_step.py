@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from time import perf_counter
 
 from . import _controls
-from ._codes_gen import PROGRAM_DEVICE_LOST, PROGRAM_PASS_FAILED, PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
+from ._codes_gen import PROGRAM_DEVICE_LOST, PROGRAM_PASS_FAILED, PROGRAM_UNAVAILABLE, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
@@ -122,8 +122,6 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 state["marks"].clear()
             if interp:
                 changed.extend(_mod._clear_over_budget_warnings())
-        if _mod._ABANDONED:
-            _mod._reap()
         # Under a library pace, the pace is the base step time and each pass is timed by itself.
         paced = cad.pace > 0 and not interp
         now = _mod._clock()
@@ -289,7 +287,7 @@ def _run_programs(due, step, now, immediate, changed):
                 p.error = {"code": PROGRAM_PASS_FAILED, "message": _clamp_text(text), "line": None,
                            "column": None}
                 changed.append(p)
-    except RuntimeError as e:                # a timeout or a lost device
+    except RuntimeError as e:                # a lost device
         r = _mod._refusal(e)
         if r.error["code"] == PROGRAM_DEVICE_LOST:   # a new runtime runs them again
             changed.extend(_mod._recover_lost(r.error["message"]))
@@ -305,7 +303,7 @@ def _run_programs(due, step, now, immediate, changed):
             changed.append(p)
         p.every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
         if st.get("state") == "stopped":
-            code = st.get("stop_code") or PROGRAM_TIMEOUT
+            code = st.get("stop_code") or PROGRAM_UNAVAILABLE
             p.state = "stopped"
             p.error = {"code": code, "message": _STOP_TEXT.get(code, code), "line": None,
                        "column": None}

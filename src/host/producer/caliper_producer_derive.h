@@ -29,9 +29,9 @@
  *     checked, as a one-pass program is.
  *   - Sizes: every count, side, stride and byte size is bounded before
  *     allocation, in 64-bit arithmetic that cannot wrap.
- *   - Time and memory: one run of all passes is one submit under the time
- *     watchdog and the timeout of caliper_producer_run(), and the resources,
- *     counters and bound tensors stay inside memory_limit_bytes.
+ *   - Time and memory: one run of all passes is one submit, whose GPU time
+ *     the caller compares with time_limit_ms to set the program's rate, and
+ *     the resources, counters and bound tensors stay inside memory_limit_bytes.
  * On a platform without the Metal runtime, both functions answer
  * CALIPER_PRODUCER_UNSUPPORTED with the code "program.unavailable".
  */

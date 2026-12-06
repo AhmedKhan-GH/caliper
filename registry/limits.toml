@@ -855,26 +855,6 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTypeCheckMsMax = (?P<value>\d+)\.0;' },
 ]
 
-[limit.producer_pass_timeout_floor_ms]
-summary = "Minimum wait in milliseconds before the native GPU producer stops a stuck compute pass."
-source = "Producer hang guard floor of 100 ms in src/host/producer/producer.mm."
-status = "active"
-class = "wait"
-value = 100
-copies = [
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr double kTimeoutFloorMs = (?P<value>\d+)\.0;' },
-]
-
-[limit.producer_pass_timeout_factor]
-summary = "Multiplier on total due program budgets for the native GPU producer pass timeout."
-source = "Ten-times budget multiple for stuck compute passes in src/host/producer/producer.mm."
-status = "active"
-class = "wait"
-value = 10
-copies = [
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr double kTimeoutFactor = (?P<value>\d+)\.0;' },
-]
-
 [limit.vulkan_timeline_wait_ns]
 summary = "Wait timeout in nanoseconds on a Vulkan timeline semaphore before fallback to a staged frame."
 source = "2 s hang guard in vulkan_renderer.cpp so a stuck GPU never deadlocks the UI thread."

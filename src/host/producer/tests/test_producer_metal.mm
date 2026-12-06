@@ -250,7 +250,7 @@ TEST_CASE("the runtime imports a tensor in place, runs a geometry pass and reads
 
     caliper_producer_frame frame{7, 0.5, 3};
     caliper_producer_pass pass{};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);
     CHECK(pass.stopped == 0);
     CHECK(pass.wall_ms >= 0);
@@ -280,7 +280,7 @@ TEST_CASE("the runtime imports a tensor in place, runs a geometry pass and reads
     // The script changes the tensor in place: the same import reads the new values.
     f.fill(2.0f);
     frame.step = 8;
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(caliper_producer_read_output(f.rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
     check_norms(2.0f, 8.0f);
 
@@ -310,7 +310,7 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     CHECK(prepared == CALIPER_PRODUCER_OK);
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
 
     // The gradient's new storage: rows of r + 5.
     id<MTLBuffer> moved = [f.device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
@@ -323,7 +323,7 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     REQUIRE(caliper_producer_import(f.rt, &t, &h, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(caliper_producer_rebind(f.rt, prog, f.w, h, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_release(f.rt, f.w);   // the old storage goes; the program no longer binds it
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
@@ -344,7 +344,7 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     REQUIRE(e.code);
     CHECK(std::string(e.code) == "program.import_refused");
     caliper_producer_error_free(&e);
-    CHECK(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    CHECK(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_error_free(&e);
 }
 
@@ -366,7 +366,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_output out{};
     REQUIRE(caliper_producer_read_output(f.rt, prog, "pixels", &out, &e) == CALIPER_PRODUCER_OK);
     CHECK(out.count == 8);
@@ -449,7 +449,7 @@ TEST_CASE("a store far outside an output leaves a tensor after it and the rest o
     MESSAGE("the store aims ", delta, " bytes from the output's first element");
 
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     size_t changed = 0;
     for (size_t i = 0; i < 65536 / 4; ++i) changed += g[i] != kSentinel;
     CHECK(changed == 0);
@@ -491,7 +491,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_output out{};
     REQUIRE(caliper_producer_read_output(f.rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(out.count == 4);
@@ -603,12 +603,12 @@ TEST_CASE("a pass whose command buffer ends with an error is not a run, and the 
     }
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
-    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);
 
     g_fail_next = 1;   // the command buffer of the next pass ends with an error
     frame.step = 2;
-    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(g_fail_next == 0);
     CHECK(pass.ran == 0);   // a failed pass is not a run
     CHECK(pass.failed == 1);
@@ -630,7 +630,7 @@ TEST_CASE("a pass whose command buffer ends with an error is not a run, and the 
     CHECK(failure.find("runs again at its next pass") != std::string::npos);
 
     frame.step = 3;   // the next pass runs
-    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);
     CHECK(pass.failed == 0);
     REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
@@ -673,7 +673,7 @@ TEST_CASE("a command buffer that loses the device stops every program with progr
         caliper_producer_pass pass{};
         g_fail_code = code;
         g_fail_next = 1;
-        CHECK(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
+        CHECK(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
         g_fail_code = MTLCommandBufferErrorPageFault;
         REQUIRE(e.code);
         CHECK(std::string(e.code) == "program.device_lost");
@@ -691,7 +691,7 @@ TEST_CASE("a command buffer that loses the device stops every program with progr
             CHECK(std::string(st.stop_code) == "program.device_lost");
         }
         // The runtime is lost: a later call answers the same code, and a new runtime is needed.
-        CHECK(caliper_producer_run(rt, &other, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
+        CHECK(caliper_producer_run(rt, &other, 1, &frame, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
         caliper_producer_error_free(&e);
         caliper_producer_destroy(rt);
     }
@@ -710,7 +710,7 @@ TEST_CASE("a program without a stated time limit compiles with 0 and is never st
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
     for (int i = 0; i < 5; ++i) {
-        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
         CHECK(pass.ran == 1);
     }
     caliper_producer_program_status st{};
@@ -720,7 +720,7 @@ TEST_CASE("a program without a stated time limit compiles with 0 and is never st
     CHECK(st.stop_code == nullptr);
 }
 
-TEST_CASE("a program over its time limit keeps running, and a timeout stops every program") {
+TEST_CASE("a program over its time limit keeps running") {
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
     // A long loop over the row, thus every pass is over the sandbox's least limit of 0.01 ms.
@@ -733,7 +733,7 @@ TEST_CASE("a program over its time limit keeps running, and a timeout stops ever
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
-    for (int i = 0; i < 3; ++i) REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    for (int i = 0; i < 3; ++i) REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.stopped == 0);   // over its time limit on 3 passes: it keeps running (the library lowers its rate)
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
@@ -741,33 +741,17 @@ TEST_CASE("a program over its time limit keeps running, and a timeout stops ever
     CHECK(st.runs == 3);
     CHECK(st.stop_code == nullptr);
     CHECK(st.last_pass_ms > d.d.time_limit_ms);
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);       // a fourth pass runs
 
-    d.d.time_limit_ms = 50.0;
-    d.d.id = "norms2";
-    uint32_t again = 0;
-    REQUIRE(caliper_producer_compile(f.rt, &d.d, &again, &e) == CALIPER_PRODUCER_OK);
-    CHECK(caliper_producer_run(f.rt, &again, 1, &frame, 1e-9, &pass, &e) == CALIPER_PRODUCER_TIMEOUT);
-    CHECK(std::string(e.code) == "program.timeout");
-    caliper_producer_error_free(&e);
-    REQUIRE(caliper_producer_read_status(f.rt, again, &st) == CALIPER_PRODUCER_OK);
-    CHECK(st.state == CALIPER_PRODUCER_STOPPED);
-    uint32_t after = 0;
-    CHECK(caliper_producer_compile(f.rt, &d.d, &after, &e) == CALIPER_PRODUCER_TIMEOUT);
-    caliper_producer_error_free(&e);
 }
 
-TEST_CASE("after a timeout the runtime goes without a wait while its pass still runs on the GPU") {
+TEST_CASE("a long pass is waited for until the GPU ends it") {
     using clock = std::chrono::steady_clock;
-    const auto settle = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper of earlier cases
-    while (caliper_producer_reaping() != 0 && clock::now() < settle)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    REQUIRE(caliper_producer_reaping() == 0);
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
     // One invocation that loops w[1] times: the case sets the count so that the pass lasts
-    // about 400 ms, far past a timeout of 50 ms.
+    // about 400 ms, longer than the old wait of max(100 ms, 10 x 1 ms).
     Desc d(R"(@group(0) @binding(0) var<storage, read> w: array<f32>;
 @group(0) @binding(1) var<storage, read_write> positions: array<f32>;
 @group(0) @binding(2) var<storage, read_write> count: atomic<u32>;
@@ -783,6 +767,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 )", f.w);
     d.d.max_count = 1;
+    d.d.time_limit_ms = 1.0;
     d.d.workgroups[0] = d.d.workgroups[1] = d.d.workgroups[2] = 1;
     auto* w = static_cast<float*>([f.tensor contents]);
     w[1] = 100000.0f;
@@ -790,34 +775,27 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 5000.0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
     REQUIRE(st.last_pass_ms > 0.0);
     w[1] = float(std::min(1e9, 100000.0 * 400.0 / st.last_pass_ms));
     MESSAGE("100000 iterations took ", st.last_pass_ms, " ms; the long pass runs ", w[1], " of them");
 
+    caliper_producer_pass pass{};
     const auto t0 = clock::now();
-    CHECK(caliper_producer_run(f.rt, &prog, 1, &frame, 50.0, nullptr, &e) == CALIPER_PRODUCER_TIMEOUT);
-    REQUIRE(e.code);
-    CHECK(std::string(e.code) == "program.timeout");
-    CHECK(std::string(e.message).find("cannot be stopped") != std::string::npos);
-    caliper_producer_error_free(&e);
-    const auto t1 = clock::now();
-    caliper_producer_destroy(f.rt);   // no wait for the pass that still runs
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
+    const double waited_ms = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+    CHECK(pass.ran == 1);
+    REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+    MESSAGE("the long pass took ", st.last_pass_ms, " ms of GPU time; the run waited ", waited_ms, " ms");
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.stop_code == nullptr);
+    CHECK(st.last_pass_ms >= 300.0);
+    CHECK(pass.wall_ms >= st.last_pass_ms);
+    caliper_producer_destroy(f.rt);
     f.rt = nullptr;
-    const double destroy_ms = std::chrono::duration<double, std::milli>(clock::now() - t1).count();
-    const size_t reaping = caliper_producer_reaping();
-    MESSAGE("the timeout came after ", std::chrono::duration<double, std::milli>(t1 - t0).count(),
-            " ms; the destroy took ", destroy_ms, " ms");
-    // The destroy did not wait for the pass: the pass still ran when it
-    // returned, thus the reaper holds the runtime's objects.
-    CHECK(reaping == 1);
-    // The reaper lets the runtime's objects go when the GPU ends the pass.
-    const auto deadline = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper to finish
-    while (caliper_producer_reaping() != 0 && clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    CHECK(caliper_producer_reaping() == 0);
+    CHECK(caliper_producer_reaping() == 0);   // nothing of it still runs on the GPU
 }
 
 // ---- helpers for the operator cases (test_producer_operators.cpp), which are plain C++

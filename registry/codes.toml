@@ -3976,15 +3976,6 @@ copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramTargetCycle\b' },
 ]
 
-[entries."program.timeout"]
-summary = "A producer GPU compute pass times out and halts all programs on the runtime."
-source = "src/builder/include/caliper_builder/programs/sandbox.h"
-status = "active"
-copies = [
-    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramTimeout\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramTimeout\b' },
-]
-
 [entries."program.too_large"]
 summary = "The program WGSL source exceeds the 64 KiB maximum byte limit."
 source = "src/builder/include/caliper_builder/programs/sandbox.h"
