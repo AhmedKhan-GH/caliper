@@ -595,8 +595,10 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
 }
 
 // A keyed scores request replies in eval.reply.<key>; every place that knows an evaluation source by its
-// name (caliper::is_on_demand_catalog) treats that view as it treats eval.reply.
-TEST_CASE("a keyed evaluation reply is on demand and in range at a held cursor, as eval.reply is") {
+// name (caliper::is_on_demand_catalog) treats that view as it treats eval.reply. This is a guard, not a
+// proof of new behavior: it passes before keys too, because the predicate matches the prefix live:eval.,
+// and it fails if an exact name check of eval.reply comes in.
+TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held cursor, as eval.reply is") {
     class LiveReplies final : public CatalogDataSource {
     public:
         std::map<std::string, ServedData> values;

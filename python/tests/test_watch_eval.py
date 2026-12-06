@@ -1726,15 +1726,19 @@ def test_unkeyed_and_keyed_requests_do_not_replace_each_other(eval_env):
     model = _RecordingClassifier(4, 3)
     handle = caliper.watch(model, activations=False, groups=False)
     try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
         svc = eval_env.eval_service
         draw, scan = torch.full((1, 4), 1.0), torch.full((2, 4), 2.0)
         replies = []
-        # Draw's full form waits beside a keyed scores request: each is served with its own reply.
+        # Draw's full form waits beside a keyed scores request: both are served at this checkpoint, at one
+        # step, each with its own reply.
         svc.submit(_eval_request(draw), lambda *r: replies.append(("draw",) + r))
         svc.submit(_keyed(scan, "scan", 4), lambda *r: replies.append(("scan",) + r))
         assert svc.step(6) == 2
         results = {name: result for name, status, result, _ in replies if status == "ok"}
         assert set(results) == {"draw", "scan"}
+        assert results["draw"]["step"] == results["scan"]["step"] == 6
         assert "eval.input" in results["draw"]["sources"] and "eval.reply.scan" not in results["draw"]["sources"]
         assert results["scan"]["sources"] == ["eval.reply.scan"] and results["scan"]["input_shape"] == [2, 4]
         assert torch.equal(_publish._TENSORS["eval.input"], draw)
@@ -1831,4 +1835,95 @@ def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env
         eval_env._release()
         if thread.is_alive():
             thread.join(10)
+        handle.remove()
+
+
+def test_keys_of_one_checkpoint_publish_after_every_forward_pass_in_one_batch(eval_env):
+    publications = []
+
+    class Watcher(_RecordingClassifier):
+        def forward(self, x):
+            # What a reader can see while this checkpoint still evaluates.
+            publications.append(sorted(n for n in _publish._TENSORS if n.startswith("eval.reply")))
+            return super().forward(x)
+
+    model = Watcher(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    batches = []
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            outer = ring.immediate_publish
+
+            def counted(*args, **kwargs):
+                if getattr(ring._immediate, "depth", 0) == 0:
+                    batches.append(sorted(n for n in ring.views if n.startswith("eval.reply")))
+                return outer(*args, **kwargs)
+
+            ring.immediate_publish = counted
+            try:
+                svc = eval_env.eval_service
+                replies = []
+                svc.submit(_keyed(torch.rand(1, 4), "a", 1), lambda *r: replies.append(r))
+                svc.submit(_keyed(torch.rand(2, 4), "b", 2), lambda *r: replies.append(r))
+                assert svc.step(3) == 2
+                assert [r[0] for r in replies] == ["ok", "ok"]
+                assert {"eval.reply.a", "eval.reply.b"} <= set(_publish._TENSORS) & set(ring.views)
+            finally:
+                ring.immediate_publish = outer
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+    # Neither key's reply is published while the other key's forward pass runs.
+    assert publications == [[], []]
+    # Both reply views go out in one immediate batch, after both passes.
+    assert batches == [[]]
+
+
+def test_a_new_key_past_the_view_limit_is_refused_and_harms_no_view_or_key(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.rand(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            svc = eval_env.eval_service
+            replies = []
+            svc.submit(_keyed(x, "first", 1), lambda *r: replies.append(r))
+            assert svc.step(1) == 1 and replies[-1][0] == "ok"
+            assert "eval.reply.first" in ring.views
+            # Other views fill the session until one view is left of the limit (wire_max_views).
+            for i in range(w.MAX_VIEWS - len(ring.views) - 1):
+                caliper.show(torch.zeros(2), f"filler.{i}", rate=0)
+            assert len(ring.views) == w.MAX_VIEWS - 1
+            replies.clear()
+            # A new key that waits takes the last view; the next new key is refused at once and plainly.
+            svc.submit(_keyed(x, "last", 2), lambda *r: replies.append(("last",) + r))
+            with pytest.raises(WE.Refused) as refused:
+                svc.submit(_keyed(x, "over", 3), lambda *r: replies.append(("over",) + r))
+            assert refused.value.code == "interpret.refused"
+            assert str(w.MAX_VIEWS) in str(refused.value) and "wire_max_views" in str(refused.value)
+            assert "eval.reply.over" in str(refused.value)
+            # A key with its view, the waiting key and a request without a key are not harmed.
+            svc.submit(_keyed(x, "first", 4), lambda *r: replies.append(("first",) + r))
+            svc.submit(_scores_request(x, reply="scores", tag=6), lambda *r: replies.append(("unkeyed",) + r))
+            assert svc.step(2) == 3
+            assert sorted((name, status) for name, status, *_ in replies) == [
+                ("first", "ok"), ("last", "ok"), ("unkeyed", "ok")]
+            assert {"eval.reply.first", "eval.reply.last"} <= set(ring.views)
+            assert "eval.reply.over" not in ring.views
+            # Once the limit is reached, a new key is refused at once while no key waits.
+            with pytest.raises(WE.Refused) as again:
+                svc.submit(_keyed(x, "over", 5), lambda *r: None)
+            assert again.value.code == "interpret.refused"
+
+    try:
+        run(go())
+    finally:
         handle.remove()
