@@ -300,9 +300,23 @@ return {
         if probs and top_digit >= 0 then
             canvas.circle_filled(12, 23, 4.0, theme.status_run)
             canvas.text(24, 14, "PREDICTION", theme.secondary, { size = theme.small_size, align_y = 0.5 })
-            canvas.text(24, 33, string.format("margin +%.1f%%", (top_prob - second_prob) * 100.0), theme.faint, { mono = true, size = theme.small_size, align_y = 0.5 })
-            canvas.text(w - 94, 23, string.format("%d", top_digit), theme.accent, { mono = true, size = 28, align_x = 1.0, align_y = 0.5 })
-            canvas.text(w - 10, 23, string.format("%5.1f%%", top_prob * 100.0), theme.text, { mono = true, size = 18, align_x = 1.0, align_y = 0.5 })
+            local margin_text = string.format("margin +%.1f%%", (top_prob - second_prob) * 100.0)
+            canvas.text(24, 33, margin_text, theme.faint, { mono = true, size = theme.small_size, align_y = 0.5 })
+            -- The digit and the percentage keep their place right of the margin text at every width: they shrink
+            -- together if the measured widths do not fit.
+            local digit_text = string.format("%d", top_digit)
+            local pct_text = string.format("%5.1f%%", top_prob * 100.0)
+            local margin_w = canvas.text_size(margin_text, { mono = true, size = theme.small_size })
+            local room = w - 24 - margin_w - 8 - 10
+            local digit_w = canvas.text_size(digit_text, { mono = true, size = 28 })
+            local pct_w = canvas.text_size(pct_text, { mono = true, size = 18 })
+            local scale = math.min(1.0, room / (digit_w + 8 + pct_w))
+            local digit_size = math.max(10, math.floor(28 * scale))
+            local pct_size = math.max(10, math.floor(18 * scale))
+            local pct_right = w - 10
+            local digit_right = pct_right - canvas.text_size(pct_text, { mono = true, size = pct_size }) - 8
+            canvas.text(digit_right, 23, digit_text, theme.accent, { mono = true, size = digit_size, align_x = 1.0, align_y = 0.5 })
+            canvas.text(pct_right, 23, pct_text, theme.text, { mono = true, size = pct_size, align_x = 1.0, align_y = 0.5 })
         else
             canvas.circle_filled(12, 23, 4.0, theme.status_wait)
             canvas.text(24, 23, "Awaiting eval", theme.secondary, { align_y = 0.5 })

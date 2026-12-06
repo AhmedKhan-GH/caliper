@@ -7076,6 +7076,36 @@ TEST_CASE("ui_piece: Draw Clear removes every result of the old ink in the same 
     CHECK(input.states.at("draw_inputs") == "");
 }
 
+TEST_CASE("ui_piece: Draw stamp replaces the input, so the results of the old input leave at once") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/4/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    RecordingBackend backend;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.step = 12;
+    auto frame = [&]() {
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    input.states["stamp_digit"] = 3;
+    frame();
+    const std::string first = input.states.at("draw_inputs").get<std::string>();
+    REQUIRE(first != "");
+    CHECK(first.find(',') == std::string::npos);
+    // A second stamp is a replacement: only the hash of the new input stays in the list.
+    input.states["stamp_digit"] = 7;
+    frame();
+    const std::string second = input.states.at("draw_inputs").get<std::string>();
+    CHECK(second != first);
+    CHECK(second.find(',') == std::string::npos);
+}
+
 TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the pad sent") {
     struct Panel { const char* piece; const char* version; std::vector<std::pair<const char*, std::int64_t>> sources; };
     const Panel panels[] = {
