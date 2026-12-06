@@ -1211,6 +1211,7 @@ public:
             h.capture_unavailable = caliper_host::WindowCaptures::unsupported(renderer_->name());
         h.request_capture = [this] { captures_.add(caliper_host::AppSession::kCaptureTicket); };
         h.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
+        h.log_own = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log_own(e, o, d); };
         session_->start(std::move(so), std::move(h));
         blueprint_page_->set_hidden(hidden_);
         // The attached script's run (design/instruments.md, Run Control in
@@ -1977,7 +1978,7 @@ private:
         agent_blueprint_note_.clear();
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log_navigation("home", left);
+        landing_.log_own("home", left);
     }
 
     // Home from the live page, after the frame that drew its views. The
@@ -1987,7 +1988,7 @@ private:
     void leave_live_page() {
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log_navigation("home", live_script_);
+        landing_.log_own("home", live_script_);
     }
 
     // F5 Live page on the landing (or Enter on the attached session's row of
@@ -2020,7 +2021,7 @@ private:
         demo_open_inflight_ = false;
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         blueprint_page_->enter(*session_);   // reads the open blueprint
-        if (page_ != AppPage::Blueprint) landing_.log_navigation("open", blueprint_page_->title(), "blueprint");
+        if (page_ != AppPage::Blueprint) landing_.log_own("open", blueprint_page_->title(), "blueprint");
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         // The workspace's blueprint-based instrument that the page shows is ACTIVE,
@@ -2037,7 +2038,7 @@ private:
         mark_blueprint_entry(-1);
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log_navigation("home", left);
+        landing_.log_own("home", left);
     }
 
     // The blueprint-based instrument the blueprint page shows is ACTIVE while it shows
@@ -2150,7 +2151,7 @@ private:
             landing_.log("launch failed", name, *why);
             return false;
         }
-        landing_.log_navigation("open", blueprint_page_->title(), "blueprint");
+        landing_.log_own("open", blueprint_page_->title(), "blueprint");
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         mark_blueprint_entry(idx);

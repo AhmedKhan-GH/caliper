@@ -660,6 +660,41 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     CHECK(err.find("[session] command panel.create (agent): panel.exists\n") != std::string::npos);
 }
 
+// A command of the person's own, from the "ui" origin, goes to log_own, which
+// the start screen's status bar skips; the other origins go to log. Without
+// log_own every line goes to log (the test above).
+TEST_CASE("app session: the journal line of a command from the ui origin goes to log_own") {
+    TempDir t("own");
+    std::mutex m;
+    std::vector<std::array<std::string, 3>> own;
+    auto own_lines = [&] {
+        std::lock_guard<std::mutex> lock(m);
+        return own;
+    };
+    FrameLoop loop;
+    AppSession::Hooks h;
+    h.log_own = [&](const std::string& e, const std::string& ob, const std::string& d) {
+        std::lock_guard<std::mutex> lock(m);
+        own.push_back({e, ob, d});
+    };
+    loop.run(options(t.str("ws")), h);
+    cb::Session& s = loop.open();
+    const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}};
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("panel.create", note, cb::CommandOrigin::api)).ok);
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while ((own_lines().empty() || loop.lines().size() < 2) && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(2ms);
+    loop.finish();
+    const auto mine = own_lines();
+    REQUIRE(mine.size() == 1);
+    CHECK(mine[0] == std::array<std::string, 3>{"ui command", "blueprint.new", ""});
+    const auto lines = loop.lines();
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0][0] == "workspace");
+    CHECK(lines[1] == std::array<std::string, 3>{"api command", "panel.create", ""});
+}
+
 TEST_CASE("app session: the default workspace opens only on demand, a chosen one after the first frame") {
     TempDir t("lazy");
     {

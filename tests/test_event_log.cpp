@@ -38,16 +38,16 @@ TEST_CASE("landing screen: the status bar skips the person's own navigation, whi
     auto draw = [&] { landing.draw(ctx); };
     float r[4] = {};
     // Only navigation: the left of the bar stays empty.
-    landing.log_navigation("open", "Attention Map", "blueprint");
-    landing.log_navigation("home", "Attention Map");
+    landing.log_own("open", "Attention Map", "blueprint");
+    landing.log_own("home", "Attention Map");
     for (int i = 0; i < 2; ++i) ui.frame(draw);
     CHECK(landing.status_event().empty());
     CHECK_FALSE(landing.item_rect("status:event", r));
     CHECK(landing.log_size() == 2);
     // An event before them shows, and the navigation after it does not hide it.
     landing.log("saved", "run-42");
-    landing.log_navigation("open", "Run 42", "blueprint");
-    landing.log_navigation("home", "Run 42");
+    landing.log_own("open", "Run 42", "blueprint");
+    landing.log_own("home", "Run 42");
     for (int i = 0; i < 2; ++i) ui.frame(draw);
     CHECK(landing.status_event() == "saved  run-42");
     REQUIRE(landing.item_rect("status:event", r));

@@ -941,9 +941,9 @@ void LandingScreen::draw(const Context& ctx) {
     }
 }
 
-void LandingScreen::log_navigation(std::string event, std::string object, std::string detail) {
+void LandingScreen::log_own(std::string event, std::string object, std::string detail) {
     log(std::move(event), std::move(object), std::move(detail));
-    log_.back().kind = LogKind::navigation;
+    log_.back().kind = LogKind::own;
 }
 
 void LandingScreen::log(std::string event, std::string object,
@@ -2601,8 +2601,8 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
 // table (When, Event, Object, Detail), newest first and with a relative When.
 // The log stays in memory, kLogCap lines. Drawn from the status bar only.
 void LandingScreen::draw_event_log(float room) {
-    // The newest entry that is not the person's own navigation, which the
-    // log keeps but the start screen does not show: on Home no instrument is
+    // The newest entry that is not the person's own action, which the log
+    // keeps but the start screen does not show: on Home no instrument is
     // current (the JetBrains Welcome window shows no project or file).
     const LogLine* newest = nullptr;
     for (auto it = log_.rbegin(); it != log_.rend() && !newest; ++it)

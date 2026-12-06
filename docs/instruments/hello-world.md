@@ -187,9 +187,9 @@ Hello World appears in the **Instruments** section of the landing screen. Select
 
 Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, press Esc or click `esc Home` to show the landing screen.
 
-The landing screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right.
+The landing screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right. The status bar does not show your own actions: opening an instrument, going Home, and the commands that you give in the interface. The Event Log window lists them.
 
-Click the newest event to open the **Event Log** window. The window shows each event with its time, its name, its object, and its detail, newest first. Click the event again, or press Esc in the window, to close it. The app keeps the newest 500 events in memory and stores none of them.
+Click the event at the left of the status bar to open the **Event Log** window. The window shows each event with its time, its name, its object, and its detail, newest first. Click the event again, or press Esc in the window, to close it. The app keeps the newest 500 events in memory and stores none of them.
 
 The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below them are four sections. Click a section, or press `⌘1` to `⌘4`, to show it in the content area.
 

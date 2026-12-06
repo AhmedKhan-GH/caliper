@@ -548,6 +548,7 @@ struct AppSession::Impl {
     struct Line {
         std::string name, origin, error, allowed_by;
         bool ok = true;
+        bool own = false;   // from the "ui" origin: the person's own action
     };
     struct ActivityLog {
         std::string event, object, detail;
@@ -883,6 +884,7 @@ struct AppSession::Impl {
         Line l;
         l.name = e.name;
         l.origin = cb::command_origin_name(e.origin);
+        l.own = e.origin == cb::CommandOrigin::ui;
         l.ok = e.ok;
         l.error = e.error;
         l.allowed_by = e.allowed_by;
@@ -907,7 +909,8 @@ struct AppSession::Impl {
             // the OBJECT column; DETAIL holds the error code of a failure.
             // A command a mode or a rule let run without a card says what did.
             const std::string detail = !l.ok ? l.error : l.allowed_by.empty() ? std::string() : "allowed by " + l.allowed_by;
-            log(l.origin + " command", l.name, detail);
+            if (l.own && hooks.log_own) hooks.log_own(l.origin + " command", l.name, detail);
+            else log(l.origin + " command", l.name, detail);
             say("command " + l.name + " (" + l.origin + ")" + (detail.empty() ? std::string() : ": " + detail));
         }
         for (const ActivityLog& p : activity) {

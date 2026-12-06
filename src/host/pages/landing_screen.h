@@ -193,9 +193,10 @@ public:
     // `object` the thing it acted on; `detail` optional.
     void log(std::string event, std::string object = {},
              std::string detail = {});
-    // The same for the person's own navigation ("open <title>", "home
-    // <title>"): the Event Log lists it, and the status bar on Home skips it.
-    void log_navigation(std::string event, std::string object = {}, std::string detail = {});
+    // The same for the person's own actions: navigation ("open <title>",
+    // "home <title>") and the journal lines of commands from the "ui" origin.
+    // The Event Log lists them, and the status bar on Home skips them.
+    void log_own(std::string event, std::string object = {}, std::string detail = {});
 
     // The command line's text, as the line holds it (the hidden input
     // driver's `command-line` step reads it).
@@ -261,7 +262,7 @@ public:
                                                     const std::vector<std::string>& missing_features);
 
 private:
-    enum class LogKind { event, navigation };
+    enum class LogKind { event, own };
     struct LogLine {
         double time_sec = 0.0;   // wall clock at log(), seconds since the epoch
         std::string event;
