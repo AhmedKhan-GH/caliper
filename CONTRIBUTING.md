@@ -2,7 +2,7 @@
 
 ## Build and Test
 
-[Quick Start](README.md#quick-start) and [Prerequisites](README.md#prerequisites) in `README.md` describe a local build. Run these commands from the repository root:
+[Source Build](README.md#source-build) in `README.md` and [Setup and Build](docs/development/setup-and-build.md) describe a local build. Run these commands from the repository root:
 
 ```sh
 ./init-submodules.sh

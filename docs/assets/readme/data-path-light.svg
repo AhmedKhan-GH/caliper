@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="412" viewBox="0 0 1000 412" role="img" aria-labelledby="title desc">
+  <title id="title">Caliper Data Path</title>
+  <desc id="desc">A training script runs a PyTorch model on the GPU. Caliper Py takes the model tensors through DLPack with no copy. On the local route, a snapshot makes one GPU copy into a shared-memory ring, and Caliper App reads that ring in place in its own process. On the network route, the network sender reduces each snapshot on the GPU and copies it to host memory. The Caliper Net wire protocol then carries it over a WebSocket to the hub that caliper serve runs, and the hub sends it on /v3/stream to Caliper Web, which draws with WebAssembly views on WebGPU.</desc>
+  <style>
+    .frame { fill: none; stroke: #d1d9e0; stroke-width: 1.5; stroke-dasharray: 6 5; }
+    .box { fill: #f6f8fa; stroke: #818b98; stroke-width: 1.5; }
+    .name { fill: #1f2328; font: 600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .note { fill: #59636e; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .code { fill: #59636e; font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .group { fill: #59636e; font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .wire { fill: none; stroke-width: 2; }
+    .plain { stroke: #59636e; }
+    .local { stroke: #0969da; }
+    .net { stroke: #bc4c00; }
+    .head-plain { fill: #59636e; }
+    .head-local { fill: #0969da; }
+    .head-net { fill: #bc4c00; }
+    .label-local { fill: #0969da; font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .label-net { fill: #bc4c00; font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .label-plain { fill: #59636e; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  </style>
+  <defs>
+    <marker id="arrow-plain" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head-plain" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="arrow-local" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head-local" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="arrow-net" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head-net" d="M0 0 L10 5 L0 10 z"/></marker>
+  </defs>
+
+  <!-- Training script process -->
+  <rect class="frame" x="16" y="16" width="292" height="356" rx="12"/>
+  <text class="group" x="36" y="44">Training script process</text>
+
+  <rect class="box" x="40" y="64" width="252" height="68" rx="8"/>
+  <text class="name" x="58" y="92">PyTorch model</text>
+  <text class="note" x="58" y="116">Tensors in GPU memory (MPS)</text>
+
+  <path class="wire plain" d="M166 132 V174" marker-end="url(#arrow-plain)"/>
+  <text class="label-plain" x="176" y="158">DLPack, no copy</text>
+
+  <rect class="box" x="40" y="176" width="252" height="68" rx="8"/>
+  <text class="name" x="58" y="204">Caliper Py</text>
+  <text class="code" x="58" y="228">caliper.show · series · watch</text>
+
+  <path class="wire plain" d="M166 244 V286" marker-end="url(#arrow-plain)"/>
+
+  <rect class="box" x="40" y="288" width="252" height="68" rx="8"/>
+  <text class="name" x="58" y="316">Network sender</text>
+  <text class="note" x="58" y="340">Reduces on the GPU, copies to host</text>
+
+  <!-- Local route -->
+  <path class="wire local" d="M292 210 H418" marker-end="url(#arrow-local)"/>
+  <text class="label-local" x="364" y="200" text-anchor="middle">1 GPU copy</text>
+
+  <rect class="box" x="420" y="176" width="220" height="68" rx="8"/>
+  <text class="name" x="438" y="204">Snapshot ring</text>
+  <text class="note" x="438" y="228">Shared memory, 3 slots</text>
+
+  <path class="wire local" d="M640 210 H738" marker-end="url(#arrow-local)"/>
+  <text class="label-local" x="689" y="200" text-anchor="middle">read in place</text>
+
+  <rect class="box" x="740" y="176" width="244" height="68" rx="8"/>
+  <text class="name" x="758" y="204">Caliper App</text>
+  <text class="note" x="758" y="228">Metal renderer, own process</text>
+
+  <!-- Network route -->
+  <path class="wire net" d="M292 322 H418" marker-end="url(#arrow-net)"/>
+  <text class="label-net" x="364" y="312" text-anchor="middle">Caliper Net</text>
+  <text class="label-plain" x="364" y="342" text-anchor="middle">WebSocket</text>
+
+  <rect class="box" x="420" y="288" width="220" height="68" rx="8"/>
+  <text class="name" x="438" y="316">Hub</text>
+  <text class="code" x="438" y="340">caliper serve</text>
+
+  <path class="wire net" d="M640 322 H738" marker-end="url(#arrow-net)"/>
+  <text class="label-net" x="689" y="312" text-anchor="middle">/v3/stream</text>
+
+  <rect class="box" x="740" y="288" width="244" height="68" rx="8"/>
+  <text class="name" x="758" y="316">Caliper Web</text>
+  <text class="note" x="758" y="340">WebAssembly views on WebGPU</text>
+
+  <!-- Legend -->
+  <path class="wire local" d="M420 380 H452"/>
+  <text class="note" x="462" y="384">Local route: no copy through host memory</text>
+  <path class="wire net" d="M420 400 H452"/>
+  <text class="note" x="462" y="404">Network route: reduced snapshots pass through host memory, loopback only</text>
+</svg>
