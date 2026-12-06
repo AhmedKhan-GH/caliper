@@ -288,7 +288,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:23aee9a522105180d434fd01e0ea9cceee2fefc0679fe68276dfd85e1b6e1e6e" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:fe659e63d3632a447dfe81e5c3f0953d610dab191e422ff4f044a3092047c0aa" }
 
 [[panel]]
 id = "probe_scores"
@@ -299,7 +299,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:9f5ee4b780d538c784d8a1f2cb885ff01b423ba820a0785df06e3524268b082b" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:70b33e251265f942a2c6a3034c7b9d937690a3220dd6901a535f607c62a93d26" }
 
 [[panel]]
 id = "robustness_chart"

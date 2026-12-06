@@ -363,6 +363,7 @@ TEST_CASE("landscape: a panel that cannot evaluate sends nothing, shows no loadi
     CHECK(h.sent.empty());
     CHECK_FALSE(h.backend.shows("View Loading"));
     CHECK_FALSE(h.backend.shows("Waiting for scores"));
+    CHECK(h.backend.shows("Read-only view: model evaluation is unavailable."));
     CHECK(h.backend.digit_images == 1);
     CHECK(h.backend.shows("Digit 0  label 3"));
 }

@@ -308,7 +308,7 @@ return {
 				local label_text = if held.step_lo == held.step_hi then string.format("Shifts scanned at step %d.", held.step_hi) else string.format("Shifts scanned at steps %d to %d.", held.step_lo, held.step_hi)
 				ui.text_muted(label_text)
 			else
-				ui.text_muted("Awaiting all nine shifts per digit.")
+				ui.text_muted(if ctx.can_evaluate then "Awaiting all nine shifts per digit." else "Read-only view: model evaluation is unavailable.")
 			end
 			ui.text_muted("Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)")
 			if ui.small_button("Rescan") then

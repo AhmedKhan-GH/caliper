@@ -335,7 +335,8 @@ TEST_CASE("probe scan: a panel that cannot evaluate sends nothing and shows no l
     CHECK(p.sent.empty());
     CHECK(p.backend.progress_bars == 0);
     CHECK_FALSE(p.backend.shows("Loading"));
-    CHECK(p.backend.shows("Awaiting all nine shifts per digit."));
+    CHECK_FALSE(p.backend.shows("Awaiting"));
+    CHECK(p.backend.shows("Read-only view: model evaluation is unavailable."));
 }
 
 TEST_CASE("probe scan: a read-only view sends nothing (the old piece also passes this)") {

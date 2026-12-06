@@ -682,6 +682,10 @@ return {
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
 
+		if frame == nil and not ctx.can_evaluate then
+			-- The words that the old probe showed for a view that cannot evaluate the model.
+			canvas.text(rx, top, "Read-only view: model evaluation is unavailable.", theme.secondary, true)
+		end
 		if frame ~= nil then
 			-- The loss landscape at the up-down shift of the cursor: rotation down the rows, left-right shift
 			-- across the columns.
