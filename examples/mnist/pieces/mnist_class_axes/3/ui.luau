@@ -195,10 +195,16 @@ local HOVER_RATE = 0.2 -- TeaserOverlay.js:444-450, the step size on a hovered h
 local TRANSITION_SECONDS = 0.5 -- TeaserRenderer.js:6, 30 frames at 60 Hz
 local TOUR_LABEL = "Grand Tour Rotation"
 
--- GrandTour.js:10-16, one angle factor for each of the 10 x 10 entries.
+-- GrandTour.js:10-16, one angle factor for each of the 10 x 10 entries: (random + 0.5) * pi. The reference draws
+-- them at random. This piece draws them from a fixed linear congruential sequence, so that a capture, a test and a
+-- replay show the same motion. The seed is a decision of this piece, not a value of the reference.
 local thetas: { number } = table.create(100, 0.0)
-for k = 1, 100 do
-	thetas[k] = (math.random() + 0.5) * math.pi
+do
+	local seed = 20201
+	for k = 1, 100 do
+		seed = (seed * 1103515245 + 12345) % 2147483648
+		thetas[k] = (seed / 2147483648 + 0.5) * math.pi
+	end
 end
 
 -- GrandTour.js:84-99, multiplyRotationMatrix: rotate columns i and j of the matrix.
@@ -252,6 +258,22 @@ local transition = 1.0
 local have_frame = false
 -- The view radius of each projection space, grown from the data (see the scene section).
 local view_extent: { number } = { 0.0, 0.0 }
+local last_latest_step = 0
+-- The trail of a new digit is taken only when its tensor differs from the one of the old digit.
+local old_traj_signature = ""
+local traj_signature = ""
+local awaiting_traj = false
+local cent_x: { number } = table.create(10, 0.0)
+local cent_y: { number } = table.create(10, 0.0)
+local cent_n: { number } = table.create(10, 0)
+
+local function tensor_signature(values: { number }): string
+	local sum = 0.0
+	for k = 1, #values do
+		sum += values[k] * ((k % 7) + 1)
+	end
+	return string.format("%d:%.9g", #values, sum)
+end
 local cached_preds: { number } = table.create(MAX_DIGITS, 0)
 local cached_confs: { number } = table.create(MAX_DIGITS, 0.0)
 local cached_second_cls: { number } = table.create(MAX_DIGITS, 0)
@@ -777,6 +799,12 @@ local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 	table.clear(proj_err_indices)
 	local want_errors = filter_mode == 2
 	local want_class = class_filter - 2
+	for c = 1, 10 do
+		cent_x[c] = 0.0
+		cent_y[c] = 0.0
+		cent_n[c] = 0
+	end
+	local radius_sq = 0.0
 
 	for i = 0, n - 1 do
 		local base = i * 10
@@ -795,8 +823,27 @@ local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 		proj_ys[i + 1] = x1*v1 + x2*v2 + x3*v3 + x4*v4 + x5*v5 + x6*v6 + x7*v7 + x8*v8 + x9*v9 + x10*v10
 
 		local lbl = cached_labels[i + 1]
-		local is_err = cached_errors[i + 1]
+		-- The error flag and the centroids come from the drawn (interpolated) values, so that they move with the point.
+		local top = x1
+		local top_c = 0
+		if x2 > top then top = x2; top_c = 1 end
+		if x3 > top then top = x3; top_c = 2 end
+		if x4 > top then top = x4; top_c = 3 end
+		if x5 > top then top = x5; top_c = 4 end
+		if x6 > top then top = x6; top_c = 5 end
+		if x7 > top then top = x7; top_c = 6 end
+		if x8 > top then top = x8; top_c = 7 end
+		if x9 > top then top = x9; top_c = 8 end
+		if x10 > top then top = x10; top_c = 9 end
+		local is_err = top_c ~= lbl
 		local match = (not want_errors or is_err) and (want_class < 0 or lbl == want_class)
+		local px = proj_xs[i + 1]
+		local py = proj_ys[i + 1]
+		cent_x[lbl + 1] += px
+		cent_y[lbl + 1] += py
+		cent_n[lbl + 1] += 1
+		local r2 = px * px + py * py
+		if r2 > radius_sq then radius_sq = r2 end
 
 		if i == sel_idx then
 			proj_colors[i + 1] = class_color(lbl, 255)
@@ -809,6 +856,17 @@ local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 		if is_err and match then
 			table.insert(proj_err_indices, i + 1)
 		end
+	end
+	for c = 1, 10 do
+		if cent_n[c] > 0 then
+			cent_x[c] /= cent_n[c]
+			cent_y[c] /= cent_n[c]
+		end
+	end
+	local space = if use_logits then 2 else 1
+	local radius = math.sqrt(radius_sq)
+	if radius > view_extent[space] then
+		view_extent[space] = radius
 	end
 end
 
@@ -860,6 +918,34 @@ return {
 
 		local cur_info = cursor.get()
 
+		-- Reset every result of the old run when the step numbers restart in the same session.
+		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
+			labels_loaded = false
+			cached_n = 0
+			have_frame = false
+			transition = 1.0
+			last_logits_step = -1
+			last_traj_sel = -1
+			cached_traj_steps = 0
+			traj_xs = {}
+			traj_ys = {}
+			awaiting_traj = false
+			table.clear(step_summaries)
+			table.clear(observed_steps)
+			cached_caption_line1 = "Waiting for MNIST probe batch..."
+			table.clear(cached_outlier_chips)
+			table.clear(proj_err_indices)
+			proj_key = ""
+			traj_proj_key = ""
+			view_extent[1] = 0.0
+			view_extent[2] = 0.0
+			data_ver += 1
+			traj_ver += 1
+		end
+		if cur_info.latest > 0 then
+			last_latest_step = cur_info.latest
+		end
+
 		-- Lazy fetch static labels ONCE
 		if not labels_loaded then
 			local labels_t = sources.tensor("labels")
@@ -887,7 +973,7 @@ return {
 						from_clogits[k] = cached_clogits[k]
 					end
 				end
-				recompute_step_cache(logits_t.values, n, cur_info.step)
+				recompute_step_cache(logits_t.values, n, shown)
 				for k = 1, n * 10 do
 					to_probs[k] = cached_probs[k]
 					to_clogits[k] = cached_clogits[k]
@@ -928,6 +1014,8 @@ return {
 		-- Another digit replaces the input: the trail of the old digit goes in this frame.
 		local sel_changed = sel_idx ~= last_traj_sel
 		if sel_changed then
+			old_traj_signature = traj_signature
+			awaiting_traj = true
 			cached_traj_steps = 0
 			traj_xs = {}
 			traj_ys = {}
@@ -937,7 +1025,13 @@ return {
 			last_traj_sel = sel_idx
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
-				recompute_traj_cache(traj_t.values)
+				-- The tensor of the old digit may still be served for a frame or two after the selection changed.
+				local signature = tensor_signature(traj_t.values)
+				if not awaiting_traj or signature ~= old_traj_signature then
+					awaiting_traj = false
+					traj_signature = signature
+					recompute_traj_cache(traj_t.values)
+				end
 			end
 		elseif sel_changed then
 			last_traj_sel = sel_idx
@@ -991,7 +1085,7 @@ return {
 			ui.text_mono(
 				string.format(
 					"step %d  acc %.1f%%  err %d/%d",
-					cur_info.step,
+					last_logits_step,
 					cached_acc * 100.0,
 					cached_error_count,
 					cached_n
@@ -1130,10 +1224,6 @@ return {
 					local hr = math.sqrt(basis[c][1] * basis[c][1] + basis[c][2] * basis[c][2])
 					if hr > ext then ext = hr end
 				end
-				for i = 1, #proj_xs do
-					local pr = math.sqrt(proj_xs[i] * proj_xs[i] + proj_ys[i] * proj_ys[i])
-					if pr > ext then ext = pr end
-				end
 				view_extent[space_idx] = ext
 			end
 
@@ -1176,9 +1266,7 @@ return {
 				local ca = CIRCLE_COS[s]
 				local sa = CIRCLE_SIN[s]
 				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
-				if extent * 1.06 >= 1.0 then
-					canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
-				end
+				canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
 				prev_ux, prev_uy = ux, uy
 
 				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
@@ -1188,10 +1276,8 @@ return {
 			canvas.line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
 			canvas.line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
 
-			if extent * 1.06 >= 1.0 then
-				local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
-				canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
-			end
+			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
+			canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
 
 			-- 5. Hollow error rings over misclassified test digits
 			local err_ring_col = theme.with_alpha(theme.text, 210)
@@ -1202,15 +1288,9 @@ return {
 
 			-- 6. 10 class centroids (diamonds)
 			if show_centroids and cached_n > 0 then
-				local cents = if use_logits then cached_centroid_logits else cached_centroid_probs
 				for c = 1, 10 do
-					if cached_class_counts[c] > 0 then
-						local cv = cents[c]
-						local cx_w = cv[1]*basis[1][1] + cv[2]*basis[2][1] + cv[3]*basis[3][1] + cv[4]*basis[4][1] + cv[5]*basis[5][1]
-							+ cv[6]*basis[6][1] + cv[7]*basis[7][1] + cv[8]*basis[8][1] + cv[9]*basis[9][1] + cv[10]*basis[10][1]
-						local cy_w = cv[1]*basis[1][2] + cv[2]*basis[2][2] + cv[3]*basis[3][2] + cv[4]*basis[4][2] + cv[5]*basis[5][2]
-							+ cv[6]*basis[6][2] + cv[7]*basis[7][2] + cv[8]*basis[8][2] + cv[9]*basis[9][2] + cv[10]*basis[10][2]
-						local cpx, cpy = scene.world_to_pixels(cx_w, cy_w, 0.0)
+					if cent_n[c] > 0 then
+						local cpx, cpy = scene.world_to_pixels(cent_x[c], cent_y[c], 0.0)
 						local d = 5.5
 						local cc = class_color(c - 1, 245)
 						canvas.line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)

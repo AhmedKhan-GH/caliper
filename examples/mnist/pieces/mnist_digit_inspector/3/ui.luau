@@ -41,6 +41,22 @@ local cached_traj_vals: { number } = {}
 local cached_traj_steps = 0
 local traj_ver = 0
 local trace_cache_key = ""
+local last_latest_step = 0
+-- The image and the trail of a new digit are taken only when their tensors differ from those of the old digit.
+local img_signature = ""
+local old_img_signature = ""
+local traj_signature = ""
+local old_traj_signature = ""
+local awaiting_img = false
+local awaiting_traj = false
+
+local function tensor_signature(values: { number }): string
+	local sum = 0.0
+	for k = 1, #values do
+		sum += values[k] * ((k % 7) + 1)
+	end
+	return string.format("%d:%.9g", #values, sum)
+end
 local cached_trace_xs: { number } = {}
 local cached_trace_ys_true: { number } = {}
 local cached_trace_ys_pred: { number } = {}
@@ -98,6 +114,25 @@ return {
 
 		local cur_info = cursor.get()
 
+		-- Reset every result of the old run when the step numbers restart in the same session.
+		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
+			labels_loaded = false
+			cached_n = 0
+			last_logits_step = -1
+			last_img_sel = -1
+			has_stitched_img = false
+			awaiting_img = false
+			awaiting_traj = false
+			last_traj_sel = -1
+			cached_traj_vals = {}
+			cached_traj_steps = 0
+			traj_ver += 1
+			trace_cache_key = ""
+		end
+		if cur_info.latest > 0 then
+			last_latest_step = cur_info.latest
+		end
+
 		-- Lazy load static labels once
 		if not labels_loaded then
 			local labels_t = sources.tensor("labels")
@@ -128,6 +163,10 @@ return {
 		if sel_idx ~= last_img_sel then
 			last_img_sel = sel_idx
 			has_stitched_img = false
+			old_img_signature = img_signature
+			old_traj_signature = traj_signature
+			awaiting_img = true
+			awaiting_traj = true
 			cached_traj_vals = {}
 			cached_traj_steps = 0
 			traj_ver += 1
@@ -139,23 +178,34 @@ return {
 			if img_top_t ~= nil and img_bot_t ~= nil and #img_top_t.values >= 392 and #img_bot_t.values >= 392 then
 				local top_v = img_top_t.values
 				local bot_v = img_bot_t.values
-				for k = 1, 392 do
-					cached_img_vals[k] = top_v[k] or 0.0
-					cached_img_vals[392 + k] = bot_v[k] or 0.0
+				local signature = tensor_signature(top_v) .. tensor_signature(bot_v)
+				-- The tensors of the old digit may still be served for a frame or two after the selection changed.
+				if not awaiting_img or signature ~= old_img_signature then
+					awaiting_img = false
+					img_signature = signature
+					for k = 1, 392 do
+						cached_img_vals[k] = top_v[k] or 0.0
+						cached_img_vals[392 + k] = bot_v[k] or 0.0
+					end
+					has_stitched_img = true
 				end
-				has_stitched_img = true
 			end
 		end
 
 		-- The trajectory of the selected digit follows each new frame and each new selection.
 		local sel_changed = sel_idx ~= last_traj_sel
-		if frame_loaded or sel_changed then
+		if frame_loaded or sel_changed or awaiting_traj then
 			last_traj_sel = sel_idx
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
-				cached_traj_vals = traj_t.values
-				cached_traj_steps = math.floor(#traj_t.values / 10)
-				traj_ver += 1
+				local signature = tensor_signature(traj_t.values)
+				if not awaiting_traj or signature ~= old_traj_signature then
+					awaiting_traj = false
+					traj_signature = signature
+					cached_traj_vals = traj_t.values
+					cached_traj_steps = math.floor(#traj_t.values / 10)
+					traj_ver += 1
+				end
 			elseif sel_changed then
 				cached_traj_vals = {}
 				cached_traj_steps = 0
@@ -437,7 +487,7 @@ return {
 					"%d:%d:%d:%d:%d:%d:%d",
 					sel_idx,
 					cur_info.latest,
-					cur_info.step,
+					last_logits_step,
 					#cached_traj_vals,
 					traj_ver,
 					true_lbl,
