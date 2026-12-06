@@ -13,6 +13,11 @@ namespace caliper_workspace {
 inline constexpr char kBundledFiles[] = ".caliper-bundled-files.json";
 // Estimate for the compact path/digest map of a demo with thousands of files.
 inline constexpr std::size_t kBundledFilesBytes = 2 * 1024 * 1024;
+// A member of the list named kRemovedPrefix + <instrument id> says that an update deleted that instrument from a
+// demo workspace. Its value is the SHA-256 of the id, so that the member has the shape of every other entry
+// (a relative path and a digest) and older readers accept it. A saved session reads it to tell that deletion from
+// a person's own deletion outside Caliper.
+inline constexpr char kRemovedPrefix[] = ".caliper-removed/";
 bool valid_bundled_file(const std::string& name, const std::string& digest);
 
 // Serializes workspace file changes across processes. The system releases
@@ -39,6 +44,10 @@ std::error_code copy_regular(const std::filesystem::path& source_root, const std
                              const StreamCopy& copy);
 std::error_code move_directory(const std::filesystem::path& root, const std::filesystem::path& from,
                                const std::filesystem::path& to);
+// Deletes one regular file, or one empty directory, below root. Each directory of the path stays pinned, and a link
+// or another kind of entry is refused, so that a link in the path cannot redirect the delete.
+std::error_code remove_regular(const std::filesystem::path& root, const std::filesystem::path& relative);
+std::error_code remove_empty_directory(const std::filesystem::path& root, const std::filesystem::path& relative);
 inline constexpr char kStageFiles[] = "files";
 std::error_code make_stage(const std::filesystem::path& root, std::filesystem::path& stage);
 std::error_code discard_stage(const std::filesystem::path& root, const std::filesystem::path& stage);

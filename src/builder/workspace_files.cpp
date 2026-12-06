@@ -388,6 +388,33 @@ std::error_code move_directory(const fs::path& root, const fs::path& from, const
     return {};
 }
 
+static std::error_code remove_entry(const fs::path& root, const fs::path& relative, bool directory) {
+    ParentDirectory parent;
+    if (auto ec = parent.open(root, relative, false)) return ec;
+    const auto name = relative.filename();
+#ifdef _WIN32
+    const auto path = parent.path / name;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return last_error();
+    if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) || bool(attr & FILE_ATTRIBUTE_DIRECTORY) != directory)
+        return std::make_error_code(std::errc::invalid_argument);
+    if (directory) return RemoveDirectoryW(path.c_str()) ? std::error_code{} : last_error();
+    if ((attr & FILE_ATTRIBUTE_READONLY)) {
+        if (auto ec = make_writable(path)) return ec;
+    }
+    return DeleteFileW(path.c_str()) ? std::error_code{} : last_error();
+#else
+    struct stat info{};
+    if (::fstatat(parent.dir.value, name.c_str(), &info, AT_SYMLINK_NOFOLLOW)) return last_error();
+    if (directory ? !S_ISDIR(info.st_mode) : !S_ISREG(info.st_mode)) return std::make_error_code(std::errc::invalid_argument);
+    if (::unlinkat(parent.dir.value, name.c_str(), directory ? AT_REMOVEDIR : 0)) return last_error();
+    return {};
+#endif
+}
+
+std::error_code remove_regular(const fs::path& root, const fs::path& relative) { return remove_entry(root, relative, false); }
+std::error_code remove_empty_directory(const fs::path& root, const fs::path& relative) { return remove_entry(root, relative, true); }
+
 static std::error_code discard_directory(const fs::path& root, const fs::path& stage, bool marker_only) {
     ParentDirectory parent;
     if (auto ec = parent.open(root, stage, false)) return ec;

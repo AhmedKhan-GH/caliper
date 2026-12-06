@@ -50,7 +50,10 @@ struct SaveTarget {
 Error read_save_target(const std::filesystem::path& workspace, const std::string& id, SaveTarget& target);
 ManifestInfo manifest_info(const std::string& text, const std::string& path);
 
-Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids);
+// `ids` gets the instruments of the bundled files. `removed`, when given, gets the instruments that an update
+// of the app deleted from the demo workspace.
+Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids,
+                          std::set<std::string>* removed = nullptr);
 Error writable_instrument(const std::filesystem::path& workspace, const std::string& id);
 Error read_instrument_files(const std::filesystem::path& workspace, const std::string& id, SavedInstrument& out);
 Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy,
