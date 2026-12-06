@@ -212,24 +212,7 @@ bool Session::Impl::instrument_saved(const std::string& id) const {
 
 std::string Session::Impl::default_save_id(const Document& d) const {
     if (d.instrument_id) return *d.instrument_id;
-    const std::string title = d.blueprint.instrument.title.value_or("");
-    std::string id;
-    bool dash = false;
-    for (char c : title) {
-        const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) {
-            if (dash && !id.empty()) id += '-';
-            dash = false;
-            id += l;
-        } else {
-            dash = true;
-        }
-    }
-    if (id.empty()) id = "dashboard";
-    if (id[0] < 'a' || id[0] > 'z') id = "d-" + id;
-    if (id.size() > 56) id.resize(56);
-    while (!id.empty() && id.back() == '-') id.pop_back();
-    if (id.empty()) id = "dashboard";
+    const std::string id = session_detail::title_save_id(d.blueprint.instrument.title.value_or(""));
     if (!instrument_saved(id)) return id;
     for (int n = 2;; ++n) {
         const std::string suffix = "-" + std::to_string(n);

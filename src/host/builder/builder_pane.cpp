@@ -1470,8 +1470,11 @@ bool BuilderPane::can_redo() const { return port_->ready() && port_->can_redo();
 
 bool BuilderPane::save() {
     if (blocked()) return false;
-    if (open_->id && save_copy_ && save_copy_(*open_->id, [this, id = *open_->id] {
-            if (!blocked() && open_->id == id) save_current();
+    // A bundled original offers Save as Copy, and an instrument that was never
+    // saved asks for its name (the seam gets "" for it); else the save is direct.
+    const std::string id = open_->id.value_or("");
+    if (save_copy_ && save_copy_(id, [this, id] {
+            if (!blocked() && open_->id.value_or("") == id) save_current();
         })) return true;
     return save_current();
 }

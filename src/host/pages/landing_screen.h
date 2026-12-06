@@ -95,7 +95,9 @@ public:
         bool dirty = false;
     };
     using SavedRows = std::map<std::string, SavedRow>;
-    enum class FileAction { open_copy, duplicate, rename, remove, save_copy };
+    // A saved instrument's file actions, and `save`: the first save of an
+    // instrument that was never saved, which asks for its name.
+    enum class FileAction { open_copy, duplicate, rename, remove, save_copy, save };
 
     // Everything the screen reads each frame. The loader is read live so
     // statuses are always fresh; `launch` reproduces a row activation.

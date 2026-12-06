@@ -8,11 +8,15 @@ The pane is not on the live page, and Caliper Web shows a blueprint without it.
 
 There are three ways to the pane:
 
-- **A new instrument.** In a project's workspace, F3 New Instrument in the page bar, **+** at the end of the tabs, or **New Instrument** in a project without instruments makes a new blueprint and opens it in build mode. The new blueprint is called Untitled. Set its title in Properties. When you save an unsaved blueprint, `instrument.save` derives its workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
+- **A new instrument.** In a project's workspace, F3 New Instrument in the page bar, **+** at the end of the tabs, or **New Instrument** in a project without instruments makes a new blueprint and opens it in build mode. The new blueprint is called Untitled. Give it a name in Properties, or when you first save it. When `instrument.save` gets no id, it derives the workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
 - **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled instrument opens when no blueprint is open. On the live page, a new Untitled instrument opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
 - **An open blueprint.** ⌘B Build in the page bar (Ctrl+B Build elsewhere) turns build mode on and off. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
 
-⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
+⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace.
+
+The first save of an instrument that was never saved opens the **Save** dialog. **Name** shows the title, and **New ID** shows the id that the name gives, as `instrument.save` derives it. When the first proposal is in use, it gets `-2`, `-3`, and so on. Edit either field, then press Enter or choose **Save**. The dialog sets the title and saves the instrument under the id. Esc or **Cancel** saves nothing.
+
+The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
 
 The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before New Instrument, before you open another instrument or another project, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
 

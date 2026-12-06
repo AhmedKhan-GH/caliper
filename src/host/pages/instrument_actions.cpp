@@ -6,6 +6,7 @@
 #include "instrument_loader.h"
 #include "ui/sternbild_theme.h"
 
+#include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/loaders/loader.h>
 
@@ -33,6 +34,7 @@ const char* label(Action action) {
         case Action::rename:    return "Rename";
         case Action::remove:    return "Remove";
         case Action::save_copy: return "Save as Copy";
+        case Action::save:      return "Save";
     }
     return "";
 }
@@ -113,6 +115,11 @@ std::optional<bool> InstrumentActions::original(AppSession& app, const std::stri
 }
 
 bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::function<void()> save) {
+    // Never saved: the first save asks for the name.
+    if (id.empty()) {
+        save_untitled(app);
+        return true;
+    }
     const auto state = original(app, id);
     if (!state) {
         source_ = id;
@@ -126,6 +133,31 @@ bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::
 void InstrumentActions::save_original(const std::string& id, std::function<void(bool)> done) {
     begin(Action::save_copy, id);
     done_ = std::move(done);
+}
+
+void InstrumentActions::save_untitled(AppSession& app, std::function<void(bool)> done) {
+    action_ = Action::save;
+    source_.clear();
+    published_ = custom_id_ = false;
+    error_.clear();
+    done_ = std::move(done);
+    std::string title = "Untitled";
+    if (app.session())
+        if (const auto open = app.session()->open_blueprint()) title = open->blueprint.instrument.title.value_or(title);
+    std::snprintf(title_.data(), title_.size(), "%s", title.c_str());
+    // The ID that a save derives from the name today (Run 42 gives run-42),
+    // so the first save's IDs stay as they were; one in use takes -2, -3 and
+    // so on, as that save does, so keeping "Untitled" still saves.
+    const std::string base = caliper_builder::session_detail::title_save_id(title);
+    std::string target = base;
+    for (unsigned n = 2; name_in_use(target, true); ++n) {
+        const std::string suffix = "-" + std::to_string(n);
+        std::string stem = base;
+        if (stem.size() + suffix.size() > caliper_builder::blueprint::limits::kIdChars)
+            stem.resize(caliper_builder::blueprint::limits::kIdChars - suffix.size());
+        target = stem + suffix;
+    }
+    std::snprintf(target_.data(), target_.size(), "%s", target.c_str());
 }
 
 bool InstrumentActions::name_in_use(const std::string& id, bool new_manifest) const {
@@ -168,7 +200,7 @@ void InstrumentActions::begin(Action action, const std::string& id) {
 
 std::string InstrumentActions::validation() const {
     if (published_ || *action_ == Action::remove) return {};
-    if (*action_ == Action::duplicate || *action_ == Action::open_copy) {
+    if (*action_ == Action::duplicate || *action_ == Action::open_copy || *action_ == Action::save) {
         if (std::string_view(title_.data()).find_first_not_of(" \t") == std::string_view::npos) return "Enter a name.";
         if (caliper_builder::command_code_points(title_.data()) > caliper_builder::blueprint::limits::kTitleChars)
             return "The name exceeds the title limit.";
@@ -203,6 +235,21 @@ bool InstrumentActions::apply(AppSession& app) {
             if (!run("instrument.save", {{"id", target}})) return false;
             break;
         }
+        case Action::save: {
+            // The open instrument, still never saved: its name, then the save
+            // under the ID. The open document becomes the saved instrument.
+            const auto open = app.session()->open_blueprint();
+            if (!open || open->id) {
+                error_ = "The open instrument changed.";
+                return false;
+            }
+            if (open->blueprint.instrument.title.value_or("") != title_.data()) {
+                auto named = open->blueprint;
+                named.instrument.title = std::string(title_.data());
+                if (!run("blueprint.set_text", {{"text", caliper_builder::blueprint::to_toml(named)}})) return false;
+            }
+            return run("instrument.save", {{"id", target}});
+        }
     }
     // A save before another navigation already has its destination.
     if (*action_ == Action::duplicate || done_) return true;
@@ -226,16 +273,17 @@ void InstrumentActions::draw(AppSession& app) {
     const char* title = label(*action_);
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted(source_.c_str());
+    if (!source_.empty()) ImGui::TextUnformatted(source_.c_str());
     if (published_) {
         ImGui::Text("Saved as %s", target_.data());
     } else if (*action_ != Action::remove) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (*action_ == Action::open_copy || *action_ == Action::duplicate) {
+        if (*action_ == Action::open_copy || *action_ == Action::duplicate || *action_ == Action::save) {
             if (ImGui::InputText("Name", title_.data(), title_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
                 error_.clear();
                 if (!custom_id_) {
-                    const auto id = caliper_builder::make_id(title_.data());
+                    const auto id = *action_ == Action::save ? caliper_builder::session_detail::title_save_id(title_.data())
+                                                             : caliper_builder::make_id(title_.data());
                     std::snprintf(target_.data(), target_.size(), "%s", id.c_str());
                 }
             }

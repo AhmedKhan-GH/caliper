@@ -4,6 +4,7 @@
 #include "../workspace_files.h"
 #include "../blueprint/internal.h"
 
+#include <cctype>
 #include <cstdio>
 #include <string_view>
 #include <fstream>
@@ -143,6 +144,27 @@ std::string manifest_text(const std::string& manifest_id, const std::string& nam
     out += "kind = \"blueprint\"\n";
     out += "blueprint = " + toml_quote(blueprint_file) + "\n";
     return out;
+}
+
+std::string title_save_id(const std::string& title) {
+    std::string id;
+    bool dash = false;
+    for (char c : title) {
+        const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) {
+            if (dash && !id.empty()) id += '-';
+            dash = false;
+            id += l;
+        } else {
+            dash = true;
+        }
+    }
+    if (id.empty()) id = "dashboard";
+    if (id[0] < 'a' || id[0] > 'z') id = "d-" + id;
+    if (id.size() > 56) id.resize(56);
+    while (!id.empty() && id.back() == '-') id.pop_back();
+    if (id.empty()) id = "dashboard";
+    return id;
 }
 
 std::string manifest_id_for(const std::string& workspace_id) {

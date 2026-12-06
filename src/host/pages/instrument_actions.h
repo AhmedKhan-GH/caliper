@@ -40,6 +40,12 @@ public:
     std::optional<bool> original(AppSession& app, const std::string& id);
     bool offer_save(AppSession& app, const std::string& id, std::function<void()> save);
     void save_original(const std::string& id, std::function<void(bool)> done = {});
+    // The first save of the open instrument that was never saved (VS Code,
+    // Xcode and JetBrains ask for an untitled document's name at its first
+    // save): the Save dialog, with Name prefilled with the title and the ID
+    // derived from it, as Duplicate has them. Save sets the title and saves
+    // under the ID; `done` gets whether it saved (false for Cancel).
+    void save_untitled(AppSession& app, std::function<void(bool)> done = {});
     bool active() const { return action_.has_value() || writable_save_ || !open_copy_.empty(); }
     void draw(AppSession& app);
 

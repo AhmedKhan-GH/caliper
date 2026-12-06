@@ -104,7 +104,8 @@ std::string acceptance_script(const std::string& data) {
         "chat open", "wait 40", "leave", "wait 10", "shot app-builder-5-with-chat", "chat close",
         // Saved, Home, and opened again from the landing's command line: the
         // project's search, whose Enter opens the project on its open instrument.
-        "key cmd+s", "wait 20",
+        // The first save asks for the name, prefilled with the title.
+        "key cmd+s", "dialog Save", "key enter", "wait 20",
         "key escape", "wait 5", "key escape",
         "page landing", "wait 30",
         "key cmd+k", "wait 5", "type ws", "wait 5", "key enter",
@@ -751,7 +752,7 @@ TEST_CASE("builder app: Home from a new instrument shows its project open, and F
         "click prop:blueprint.title; key cmd+a; type Training run; key enter; "
         "drop " + data + "/run42_metrics.parquet; pane source table:run42_metrics; "
         "click source:table:run42_metrics 0.6 0.5; click primitive:series; pane focus series; "
-        "key cmd+s; wait 20; key escape; wait 5; key escape; page landing; wait 20; "
+        "key cmd+s; dialog Save; key enter; wait 20; key escape; wait 5; key escape; page landing; wait 20; "
         "landing recent ws:OPEN; leave; wait 5; shot home; "
         "key f6; page blueprint; tabs training-run; tab training-run; quit";
     caliper_builder::acp::SpawnOptions o;

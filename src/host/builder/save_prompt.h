@@ -187,6 +187,7 @@ public:
             const auto original = instruments.original(app, id);
             if (!original) return;
             original_id_ = *original ? id : "";
+            untitled_ = id.empty();
 #endif
             state_ = State::asking;
             say("save changes", "Save changes to " + name_ + "? waiting for Save, Don't Save or Cancel (" + what_ + ")");
@@ -204,6 +205,21 @@ public:
 #if CALIPER_WITH_BUILDER
             } else if (!original_id_.empty()) {
                 instruments.save_original(original_id_, [this](bool saved) { state_ = saved ? State::copied : State::asking; });
+                state_ = State::copying;
+            } else if (untitled_) {
+                // Never saved: the Save dialog asks for its name first (VS Code,
+                // Xcode, JetBrains). Its Cancel cancels what waited, as Cancel
+                // here does.
+                instruments.save_untitled(app, [this](bool saved) {
+                    if (saved) {
+                        state_ = State::copied;
+                        return;
+                    }
+                    say("cancel", "Cancel: " + what_ + " is not done");
+                    state_ = State::idle;
+                    go_ = nullptr;
+                    keep_ = nullptr;
+                });
                 state_ = State::copying;
 #endif
             } else if (!submit_save(app)) {
@@ -331,6 +347,7 @@ private:
     State state_ = State::idle;
     Answer pending_ = Answer::none;
     std::string what_, name_, error_, keep_id_, original_id_;
+    bool untitled_ = false;   // the open blueprint was never saved: Save asks for its name
     std::function<void()> go_, keep_;
     bool resume_workspace_ = false;
     int waited_ = 0;                             // frames the check has waited for the worker

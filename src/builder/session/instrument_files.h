@@ -72,6 +72,12 @@ std::string manifest_text(const std::string& manifest_id, const std::string& nam
 
 // "local.<id>" with each `_` replaced by `-`, as the manifest's grammar needs.
 std::string manifest_id_for(const std::string& workspace_id);
+// The workspace id that a save without an id derives from a blueprint's title:
+// its letters and digits in lower case, with one '-' for every other run of
+// characters, "d-" before a leading digit, at most 56 characters, and
+// "dashboard" for a title with no letter or digit. A save then takes -2, -3 and
+// so on when that id is saved already (Session::Impl::default_save_id).
+std::string title_save_id(const std::string& title);
 
 // A file name only: no `/`, `\`, `..` segment or control character.
 bool plain_file_name(const std::string& name);
