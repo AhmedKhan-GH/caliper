@@ -1,12 +1,13 @@
 # CI
 
-Caliper builds and checks code on GitHub Actions. Ten workflows validate native binaries, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
+Caliper builds and checks code on GitHub Actions. Eleven workflows validate native binaries, sanitizer builds, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
 
 ## Workflows
 
 | Workflow | File | Triggers | Scope |
 |---|---|---|---|
 | Build | `.github/workflows/build.yml` | Pushes to `main`, pull requests outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Py, builder, and Caliper SDK targets on macOS and Windows. |
+| Sanitizers | `.github/workflows/sanitizers.yml` | The same events and paths as Build | Builds Caliper with AddressSanitizer and UndefinedBehaviorSanitizer, and with ThreadSanitizer, on macOS, and runs the native suites against the list of known failures ([Sanitizer Workflow](#sanitizer-workflow)). |
 | `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper JS at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
 | Nightly Tests | `.github/workflows/nightly.yml` | Daily at 09:23 UTC and manual runs | Runs native tests with the `nightly` label on macOS and Windows, plus browser bounds, pixel parity, and packaged install on macOS. |
 | Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
@@ -31,7 +32,7 @@ Pull requests and pushes use the merge lane. The nightly workflow, which starts 
 
 The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, and SDK checks. The packaged install check runs nightly. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
 
-The hosted macOS runner has no Metal device, thus the GPU and acceptance suites skip there. At the end of each native job, the step `CTest summary` reads the JUnit files of every `ctest` step and runs `scripts/ctest_summary.py`. The script writes a table of passed, failed, and `NOT RUN ON THIS RUNNER` tests to the job summary, lists each test that did not run with its reason, and adds one `notice` annotation with the count. A skipped test never counts as passed there. The result of the job does not change. The `ctest` line "tests passed" counts skipped tests as passed, thus read the job summary for the real counts.
+The hosted macOS runner has an Apple Paravirtual device. Caliper's Metal renderer runs on it, thus the suites with a GPU label run there. Torch finds no MPS device on it, thus the acceptance suites and the MPS cases skip there. At the end of each native job, the step `CTest summary` reads the JUnit files of every `ctest` step and runs `scripts/ctest_summary.py`. The script writes a table of passed, failed, and `NOT RUN ON THIS RUNNER` tests to the job summary, lists each test that did not run with its reason, and adds one `notice` annotation with the count. A skipped test never counts as passed there. The result of the job does not change. The `ctest` line "tests passed" counts skipped tests as passed, thus read the job summary for the real counts.
 
 Before a merge, the lead runs the eight [local real-model acceptance suites](testing.md#local-real-model-gate) with `CALIPER_REQUIRE_GPU=1` on a Mac with Metal. Every suite must pass, and a skip fails the gate. The pull request records each result.
 
@@ -74,6 +75,23 @@ The nightly `macos-package` job in `.github/workflows/build.yml` runs on `macos-
 Hosted runners do not guarantee a GPU. GPU suites (`gfx`, `embed`, `torch`, `live`) exit with code 77 and report as skipped without a Metal or Vulkan device. On Windows, Caliper has no fallback renderer, so `caliper_gfx_tests`, drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp`, `caliper_cli_shot_data_dir`, and the offscreen run of `caliper_embed_install` skip with explicit reasons. The refusal suites (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl`, and `embed/refusal`) need no GPU and pass on both lanes. Set `CALIPER_REQUIRE_GPU=1` on a dedicated GPU lane to make skips fail.
 
 To reproduce a lane locally, run the same configure, build, and test commands. [Setup and Build](setup-and-build.md) covers prerequisites and toolchains.
+
+## Sanitizer Workflow
+
+`.github/workflows/sanitizers.yml` runs on the same events and paths as Build, in parallel with it. It has one job for AddressSanitizer with UndefinedBehaviorSanitizer (`asan`) and one job for ThreadSanitizer (`tsan`), both on `macos-15`. Each job runs `tools/sanitize.sh`, the script of the local sanitizer gate. The script builds the release preset with the sanitizer flags in `cmake-build-asan` or `cmake-build-tsan`. Then it runs the CPU suites and the suites with a GPU label, without the acceptance, `slow`, `soak`, `nightly` and `manual` labels, `builder_agent_py` and `caliper_cpp_install`. The script holds the flags, the sanitizer options, the label filters, the worker counts and the test timeouts, thus a result in CI and a local result mean the same. `tools/sanitizer-suppressions/` holds the suppressions of known false positives.
+
+`tools/sanitizer-expectations.txt` lists the failures that are known on `main`. Each line names the sanitizers, the CTest test, the file and line of the failed assertion, and the reason. After each suite, `scripts/sanitizer_expectations.py` reads the JUnit file of the run. A failed test that is not in the list fails the job. A listed test also fails the job when it fails at another location, crashes or times out. The job summary shows each listed failure of the run with its reason. Each line of the list is a debt, and the fix of the test or the code removes the line.
+
+A sanitizer report alone does not fail the job. An ASan or TSan report fails the test that made it, and a UBSan report only writes a file. The job summary lists each distinct report with its first Caliper frame (`tools/sanitize-summary.py`). The artifact `sanitizer-asan` or `sanitizer-tsan` keeps the reports, the logs and the JUnit files.
+
+To run a suite on a Mac, give the script the worktree, the sanitizer and the step, and then the configure arguments of the machine. The configure arguments apply to the first configure of the build folder only:
+
+```bash
+tools/sanitize.sh "$PWD" asan build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+tools/sanitize.sh "$PWD" asan test-cpu
+python3 tools/sanitize-summary.py cmake-build-asan/sanitizer-reports-test-cpu
+```
 
 ## WGSL Library Workflow
 
@@ -129,7 +147,7 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 
 **Submodules.** `.github/actions/submodule-cache` stores `.git/modules` under a key with the hash of the pinned submodule commits and sets `CALIPER_KEEP_SUBMODULE_GIT=1`. Then `init-submodules.sh` keeps that folder, checks out each pinned commit from it, and fetches only a commit that it lacks. The job saves the cache only when it succeeds, and every job initializes the same nine submodules, so they share one key. The script ends with a line for each submodule that is not at its pinned commit.
 
-**Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
+**Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed. The sanitizer builds use other flags, thus their objects are entries of their own beside the release objects.
 
 **Docs packages.** `.github/workflows/docs.yml` and `.github/workflows/pages.yml` cache pip downloads through `actions/setup-python`, with a key from `pyproject.toml`. When the pinned docs packages do not change, the install step reads them from the cache.
 
