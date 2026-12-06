@@ -746,10 +746,11 @@ void retitle(SaveApp& a, const std::string& from, const std::string& to) {
 }  // namespace
 
 // New Instrument is the workspace's (F3 on its page): the start screen lists
-// projects only. A person names each new instrument: Alpha and Gamma in
-// Properties, Beta in the Save dialog of its first save. The driver waits for
-// the test to see each new instrument before it types, so the name never goes
-// to the one before.
+// projects only. A person names a new instrument in the Save dialog of its
+// first save, which shows at every window size: at the suite's 800x500 window
+// the builder shows no Properties column (compute_builder_pane_layout drops the
+// right column first). The driver waits for the test to see each new
+// instrument before it goes on.
 TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes first; Cancel keeps the blueprint, "
           "Don't Save and Save go on") {
     const Env env = test_env();
@@ -759,55 +760,49 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     fs::create_directories(t.str("user-instruments"));
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     const std::string shot = shot_name(env, "save-changes");
-    auto name = [](const std::string& title) {
-        return "click prop:blueprint.title;key cmd+a;type " + title + ";key enter;";
-    };
     auto title = [&](SaveApp& app) { return app.blueprint()["json"]["instrument"]["title"]; };
     // The project opens on its empty workspace; F3 makes each new instrument there.
     // From F3 to the builder, every frame holds the empty state or the builder, never a blank area.
     const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;"
-                               "hold empty:new-instrument until canvas;wait-file " + t.str("n1") + ";" +
-                               name("Alpha") + "touch " + t.str("a1") + ";key f3;save until;touch " + t.str("a2") +
-                               ";shot " + shot + ";save cancel;wait 10;touch " + t.str("a3") + ";wait-file " + t.str("a3go") +
-                               ";key f3;save dont-save;wait-file " + t.str("n2") + ";" + name("Beta") + "touch " +
-                               t.str("a4") + ";wait-file " + t.str("a4go") +
-                               ";key f3;save save;dialog Save Instrument;key enter;wait-file " + t.str("n3") + ";" +
-                               name("Gamma") + "touch " + t.str("a5");
+                               "hold empty:new-instrument until canvas;wait-file " + t.str("n1") + ";touch " + t.str("a1") +
+                               ";key f3;save until;touch " + t.str("a2") + ";shot " + shot + ";save cancel;wait 10;touch " +
+                               t.str("a3") + ";wait-file " + t.str("a3go") + ";key f3;save dont-save;wait-file " + t.str("n2") +
+                               ";touch " + t.str("a4") + ";wait-file " + t.str("a4go") +
+                               ";key f3;save save;dialog Save Instrument;key cmd+a;type Beta;key enter;wait-file " + t.str("n3") +
+                               ";touch " + t.str("a5");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
 
     CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
     go_on(t, "n1");
     a.reach(t, "a1");
-    CHECK(eventually(a.app, [&] { return title(a) == "Alpha"; }));
     CHECK(a.blueprint()["id"].is_null());
-    CHECK(a.blueprint()["dirty"] == true);
+    CHECK(a.blueprint()["dirty"] == true);   // a new instrument has no file yet
     // F3 again: the question holds the new blueprint back.
     a.reach(t, "a2");
     CHECK(a.blueprint()["id"].is_null());
-    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Alpha");
-    CHECK(app_says(a.app, "[save] Save changes to Alpha? waiting", 10000));
+    CHECK(title(a) == "Untitled");
+    CHECK(app_says(a.app, "[save] Save changes to Untitled? waiting", 10000));
     // Cancel: nothing changed.
     a.reach(t, "a3");
+    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done", 10000));
     CHECK(a.blueprint()["id"].is_null());
-    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Alpha");
+    CHECK(title(a) == "Untitled");
     CHECK(a.blueprint()["dirty"] == true);
     go_on(t, "a3go");
-    // Don't Save: the new blueprint, and Alpha was never written.
-    CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
-    CHECK(a.blueprint()["id"].is_null());
-    CHECK_FALSE(fs::exists(t.str("ws/instruments/alpha")));
+    // Don't Save: the new blueprint, and the first one was never written.
+    CHECK(app_says(a.app, "[save] Don't Save: Untitled is left unsaved", 10000));
     go_on(t, "n2");
     a.reach(t, "a4");
-    CHECK(eventually(a.app, [&] { return title(a) == "Beta"; }));
-    CHECK(a.blueprint()["dirty"] == true);
+    CHECK(title(a) == "Untitled");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK_FALSE(fs::exists(t.str("ws/instruments/untitled")));
     go_on(t, "a4go");
-    // Save: the Save dialog takes Beta's name and writes beta, then the new blueprint.
+    // Save: the Save dialog takes the name Beta and writes beta, then the new blueprint.
     CHECK(eventually(a.app, [&] { return fs::exists(t.str("ws/instruments/beta/beta.blueprint.toml")); }));
-    CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
     go_on(t, "n3");
     a.reach(t, "a5");
-    CHECK(eventually(a.app, [&] { return title(a) == "Gamma"; }));
+    CHECK(title(a) == "Untitled");
     CHECK(a.blueprint()["id"].is_null());
     {
         std::ifstream f(t.str("ws/instruments/beta/beta.blueprint.toml"));
