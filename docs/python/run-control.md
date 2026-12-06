@@ -33,6 +33,8 @@ While paused inside `caliper.step()`, the checkpoint continues to apply new para
 
 A finished managed run holds the weights from its last update. Call `caliper.finish()` before explicit cleanup if your script removes its watch. The app can evaluate or fork the model at that step. The call also writes `kept/checkpoint-<step>.pt` after the last update. This final checkpoint records the finished state, and a fork resumes at the next step. The MNIST Draw instrument binds stable `eval.single.*` sources and retains one evaluation per step for up to 64 steps. Batch evaluations from other instruments do not erase its history.
 
+When a run finishes, a viewer gets the data of the final step before the finished state. In a run without a pace, the last frame of a `show`, `points` or `histogram` view can be from a step before the last step, and the view shows the step of that frame.
+
 ## Parameters and Actions
 
 `caliper.param()` registers a typed live value: `bool` (`boolean`), `int` (`integer`), `float` (`number`), or `str` with `choices` (`choice`), up to 64 parameters per script. When a viewer sends a new value, the control layer validates its type, clamps numbers to `[min, max]`, and stores the value in `Param._pending`. Multiple viewer updates before the next checkpoint coalesce so the newest value wins. At `caliper.step()`, pending values move atomically into `Param.value`, and every viewer receives an updated `CONTROLS` snapshot.

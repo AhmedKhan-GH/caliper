@@ -988,7 +988,7 @@ class _Entry:
     explicit request) or None for the registered default, ``selected`` the
     source it reads. ``cache`` belongs to the view call (the caliper lock)."""
     __slots__ = ("name", "kind", "sources", "given", "rate", "options", "call", "state",
-                 "pending", "cache", "warned")
+                 "pending", "cache", "warned", "library", "updated")
 
     def __init__(self, name, kind, sources, given, rate, options, call):
         self.name = name
@@ -1004,6 +1004,8 @@ class _Entry:
         self.pending = None
         self.cache = None
         self.warned = -1
+        self.library = False        # read through a getter of the library's own (watch's weights)
+        self.updated = set()        # sources that a caliper.update call read (rule G2)
 
     def specs(self) -> tuple:
         return tuple(s for s in (src.spec() for src in self.sources.values()) if s is not None)

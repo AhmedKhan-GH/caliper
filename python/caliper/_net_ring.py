@@ -262,10 +262,12 @@ class NetRing:
         self.publish_s = 0.0                    # the sender thread's CPU seconds so far (it adds)
         self.held_t = math.inf                  # when a view the passes leave out is overdue (_hold_t)
         self.held: ViewState | None = None      # the view whose call due() let through the gate
-        # (view, source) -> ((function, arguments with its values copied), step) of the last call of a
-        # subscribed view that took no snapshot; caliper.finish() sends them before the finished state
-        # (caliper._untaken). At most one for each subscribed view.
+        # Rule G2 (caliper._send_final_reads): (view, source) -> the step of the last caliper.update
+        # call of an offered source that took no snapshot, and the step of the last snapshot of each
+        # source read through its getter. Numbers only, one of each for each source.
         self.untaken: dict = {}
+        self.taken_steps: dict = {}
+        self.stamp_step = None                  # the step of the latest snapshot (take_call)
         self._immediate = threading.local()
 
     def _is_immediate(self) -> bool:
@@ -633,6 +635,7 @@ class NetRing:
         stamp = time.monotonic_ns()
         step = getattr(self._immediate, "step", None)
         steps = (_run_step() if step is None else step, time.time_ns())
+        self.stamp_step = steps[0]
         taken = 0
         serves = getattr(self.engine, "serves", None)
         for g in groups:
@@ -895,13 +898,16 @@ class NetRing:
                 return left
             time.sleep(0.001)
 
-    def drop_untaken(self, name: str) -> None:
-        """View ``name`` lost its last subscriber or went: the copy of its skipped call goes."""
-        for key in [k for k in list(self.untaken) if k[0] == name]:
-            self.untaken.pop(key, None)
+    def selects(self, name: str, source: str) -> bool:
+        """Whether a subscription to view ``name`` selects source ``source``."""
+        v = self.views.get(name)
+        if v is None:
+            return False
+        with self.lock:
+            groups = list(v.groups.values())
+        return any(g.resolved.get("source") == source for g in groups)
 
     def forget(self, name: str) -> None:
-        self.drop_untaken(name)
         if self.tick is not None:
             self._close_tick()
         with self.lock:
@@ -919,9 +925,8 @@ class NetRing:
     def close(self) -> None:
         """The server closed: the shared cadence stops gating this ring, so that a later step
         neither keeps the programs at the share of attached views nor gates the scene colors for
-        a route that is gone. The copies of skipped calls go."""
+        a route that is gone."""
         self.closed = True
-        self.untaken.clear()
         if self.registered:
             self.registered = False
             from . import _programs

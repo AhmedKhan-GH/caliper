@@ -703,19 +703,21 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
         unregister_service(service, controls=ctl)
 
 
-def test_a_finished_run_shows_its_last_step(server, ctl, monkeypatch):
-    """Rule G2: when a run finishes, each subscribed view whose newest call no pass took sends that
-    call, stamped with its step, before the CONTROLS that says "finished", so that a viewer that reads
-    the finished state holds the run's last step at once."""
+def test_a_shown_value_keeps_the_step_of_its_newest_frame(server, ctl, monkeypatch):
+    """Rule G2 cannot read again a value that the script passed to a view call, so it does not send
+    one that no pass took: the view's newest frame keeps its own step, and the finished state does
+    not relabel it."""
     import types
     from caliper import _programs
+
+    passing = threading.Event()
+    passing.set()
 
     def body(i):
         caliper.show(torch.full((4, 4), float(ctl.n)), name="h")
 
-    # No step is a pass: the cadence decides none and the views get no floor pass, so the gate holds
-    # every call of h back.
-    monkeypatch.setattr(_programs._CAD, "due", lambda step: False)
+    # The steps are passes until the viewer has a frame of h, and then none is.
+    monkeypatch.setattr(_programs._CAD, "due", lambda step: passing.is_set())
     monkeypatch.setattr(_programs, "_floor_due", lambda ring, now: False)
     finished = types.SimpleNamespace(stopping=False)
     thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished}, daemon=True)
@@ -725,17 +727,19 @@ def test_a_finished_run_shows_its_last_step(server, ctl, monkeypatch):
             with Loop(body=body, delay=0.0005) as loop:
                 await v.expect(w.Views, lambda m: "h" in {x["name"] for x in m.views})
                 await v.send(w.Subscribe(1, "h", 1))
-                await until(lambda: bool(server.ring.views["h"].groups))
+                await v.expect(w.Snapshot, lambda m: m.view == "h")
+                passing.clear()
+                await v.drain(0.3)
                 start = loop.count
-                await until(lambda: loop.count > start + 5)       # steps whose calls the gate held
-            last = ctl.n                                          # the loop's last step
-            assert not any(isinstance(m, w.Snapshot) for m in v.seen)
+                await until(lambda: loop.count > start + 5)       # calls that no pass took
+            await v.drain(0.3)
+            frames = [m for m in v.seen if isinstance(m, w.Snapshot) and m.view == "h"]
+            newest = frames[-1].stamp.array().tolist()[0]
+            assert newest < ctl.n
             thread.start()
             done = await v.state(lambda m: m.run["state"] == "finished")
-            snaps = [m for m in _before(v, done) if isinstance(m, w.Snapshot) and m.view == "h"]
-            assert snaps, "the finished state came before the last step's snapshot"
-            assert snaps[-1].stamp.array().tolist()[0] == last
-            assert set(snaps[-1].data.array().ravel().tolist()) == {float(last)}
+            ends = [m for m in _before(v, done) if isinstance(m, w.Snapshot) and m.view == "h"]
+            assert len(ends) == len(frames) and ends[-1].stamp.array().tolist()[0] == newest
 
     try:
         run(go())
@@ -743,13 +747,15 @@ def test_a_finished_run_shows_its_last_step(server, ctl, monkeypatch):
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                                          # hang guard
+        if thread.is_alive():
+            thread.join(10)                                      # hang guard
 
 
-def _finish_after_untaken_calls(server, ctl, monkeypatch, names, call, after):
+def _finish_after_untaken_calls(server, ctl, monkeypatch, names, call, after, viewer=None):
     """Rule G2's harness: steps whose calls (``call()``) the gate holds back, with ``names``
-    subscribed; then steps without calls, ``after()``, and the finish. Returns the step of the last
-    calls and the last snapshot of each view before the CONTROLS that says "finished"."""
+    subscribed; then steps without calls, ``after()``, and the finish. ``viewer(v, loop)`` gets the
+    viewer and its event loop before the finish. Returns the step of the last calls, the last
+    snapshot of each view before the CONTROLS that says "finished", and the ring's records then."""
     import types
     from caliper import _programs
 
@@ -782,6 +788,8 @@ def _finish_after_untaken_calls(server, ctl, monkeypatch, names, call, after):
                 await until(lambda: ctl.n > called[0] + 2)       # steps after the last calls
             out["step"] = called[0]
             after()
+            if viewer is not None:
+                viewer(v, asyncio.get_running_loop())
             thread.start()
             done = await v.state(lambda m: m.run["state"] == "finished")
             out["snaps"] = {m.view: m for m in _before(v, done) if isinstance(m, w.Snapshot)}
@@ -802,141 +810,158 @@ def _as_it_was(snap, step):
     return snap.stamp.array().tolist()[0] == step and set(snap.data.array().ravel().tolist()) == {float(step)}
 
 
-def test_a_tensor_changed_in_place_after_its_skipped_call_goes_out_as_it_was(server, ctl, monkeypatch):
-    """Rule G2 copies the value of a call that no pass took, as a logging tool does: a tensor changed
-    in place after the call goes out at the finish with the call's step and its value then; the
-    finish frees the copy."""
-    t = torch.zeros(4, 4)
-    call = lambda: (t.fill_(float(ctl.n)), caliper.show(t, name="h"))          # noqa: E731
-    step, snaps, held = _finish_after_untaken_calls(server, ctl, monkeypatch, ("h",), call,
-                                                    lambda: t.add_(100.0))
-    assert _as_it_was(snaps["h"], step) and held == {}
-
-
-def test_a_data_alias_changed_after_its_skipped_call_goes_out_as_it_was(server, ctl, monkeypatch):
-    """A .data alias has a version counter of its own, which a change of its base does not move: the
-    copy, not a counter, keeps the call's value."""
-    base = torch.zeros(4, 4)
-    call = lambda: (base.fill_(float(ctl.n)), caliper.show(base.data, name="h"))   # noqa: E731
-    step, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("h",), call,
-                                                 lambda: base.add_(100.0))
-    assert _as_it_was(snaps["h"], step)
-
-
-def test_a_tensor_made_under_inference_mode_is_copied_without_an_error(server, ctl, monkeypatch):
-    """A tensor made under torch.inference_mode() has no version counter: a skipped call of it raises
-    nothing in the script, and its copy goes out at the finish with the call's step."""
-    def call():
-        with torch.inference_mode():
-            t = torch.full((4, 4), float(ctl.n))
-        caliper.show(t, name="h")
-    step, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("h",), call, lambda: None)
-    assert _as_it_was(snaps["h"], step)
-
-
-def test_points_with_numpy_labels_go_out_with_the_step_of_their_call(server, ctl, monkeypatch):
-    """The value of a view must be a tensor to be copied, but an array beside it, such as NumPy
-    labels, is copied too: a points view with NumPy labels goes out at the finish with its step."""
-    import numpy as np
-
-    z, labels = torch.zeros(5, 2), np.zeros(5, dtype=np.int64)
-    call = lambda: (z.fill_(float(ctl.n)), caliper.points(z, labels, "p", classes=3))   # noqa: E731
-    step, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("p",), call,
-                                                 lambda: labels.fill(2))
-    assert snaps["p"].stamp.array().tolist()[0] == step
-
-
 def test_an_offered_buffer_goes_out_with_the_step_of_its_last_update(server, ctl, monkeypatch):
-    """An offered view's getter is read at the skipped update and its value copied: a buffer last
-    written and updated at step k goes out at the finish, at a later step K, saying k with the value
-    of k, also when the buffer changed after it."""
+    """An offered buffer belongs to the step of its last caliper.update: the finish reads it once and
+    sends it with that step, k, with the buffer's value, though the run ends at a later step K."""
     from caliper import _dataview
 
     buf = torch.zeros(4, 4)
     caliper.offer("buffer", buf, dims=("row", "col"))
     call = lambda: (buf.fill_(float(ctl.n)), caliper.update("buffer"))          # noqa: E731
     try:
-        step, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("buffer",), call,
-                                                     lambda: buf.add_(100.0))
+        step, snaps, held = _finish_after_untaken_calls(server, ctl, monkeypatch, ("buffer",), call,
+                                                        lambda: None)
     finally:
         _dataview.REGISTRY.clear()
-    assert _as_it_was(snaps["buffer"], step) and step < ctl.n
+    assert _as_it_was(snaps["buffer"], step) and step < ctl.n and held == {}
 
 
-def test_an_untaken_copy_is_freed_on_each_path(server, ctl, monkeypatch):
-    """Rule G2 holds at most one copy for each subscribed view and none for a view without a
-    subscriber. The copy goes when a later call of the view passes, when a later value cannot be
-    copied (with one warning), when the view loses its subscriber, when an error leaves the watch
-    and when the route closes, as a stop does; the finish frees it in the tests above."""
-    import numpy as np
-    from caliper import _programs
+def test_an_offered_source_without_updates_goes_out_with_the_last_step(server, ctl, monkeypatch):
+    """An offered source that never gets a caliper.update call is live state, such as a parameter or
+    a callable that returns the current tensor: the finish reads it once and sends it with the run's
+    last completed step and its value then."""
+    from caliper import _dataview
+
+    caliper.offer("live", lambda: torch.full((4, 4), float(ctl.n)), dims=("row", "col"))
+    try:
+        _, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("live",), lambda: None,
+                                                  lambda: None)
+    finally:
+        _dataview.REGISTRY.clear()
+    assert _as_it_was(snaps["live"], ctl.n)
+
+
+def test_watch_weights_go_out_with_the_last_step(server, ctl, monkeypatch):
+    """watch's weights are state that the library reads through its own getter: the finish reads
+    them once and sends them with the run's last completed step and the final weights."""
+    model = torch.nn.Linear(4, 3, bias=False)
+    handle = caliper.watch(model, activations=False, scene=False)
+
+    def call():
+        with torch.no_grad():
+            model.weight.fill_(float(ctl.n))
+        caliper.update()                                         # reads the weights for the views
+
+    def after():
+        with torch.no_grad():
+            model.weight.fill_(float(ctl.n))                     # the final weights
+
+    try:
+        _, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("weights",), call, after)
+    finally:
+        handle.remove()
+    assert _as_it_was(snaps["weights"], ctl.n)
+
+
+def test_a_skipped_call_runs_no_getter_and_no_clone(server, ctl, monkeypatch):
+    """Rule G2 keeps one number for a call that no pass took, the step of a skipped update: no
+    getter runs and no tensor is cloned at a skipped call."""
+    from caliper import _dataview, _programs
+
+    reads = [0]
+
+    def getter():
+        reads[0] += 1
+        return torch.ones(4, 4)
+
+    caliper.offer("o", getter, dims=("row", "col"))
+    t = torch.ones(4, 4)
+    clones = [0]
+    real_clone = torch.Tensor.clone
+
+    def counting_clone(self, *args, **kwargs):
+        clones[0] += 1
+        return real_clone(self, *args, **kwargs)
 
     monkeypatch.setattr(_programs._CAD, "due", lambda step: False)
     monkeypatch.setattr(_programs, "_floor_due", lambda ring, now: False)
-    monkeypatch.setattr(caliper, "_UNCOPIED", set())
-    t = torch.ones(4, 4)
-    held = lambda: ("h", None) in server.ring.untaken        # noqa: E731
-
-    def gated(name, value=t):
-        caliper.step()                                       # a checkpoint that opens no pass
-        caliper.show(value, name=name)
 
     async def go():
         async with Viewer(server, caps=CAPS) as v:
             caliper.step()
             caliper.show(t, name="h")
-            caliper.show(t, name="u")
-            await v.expect(w.Views, lambda m: {"h", "u"} <= {x["name"] for x in m.views})
+            await v.expect(w.Views, lambda m: {"h", "o"} <= {x["name"] for x in m.views})
             await v.send(w.Subscribe(1, "h", 1))
-            await until(lambda: bool(server.ring.views["h"].groups))
-            gated("h")
-            gated("u")
-            assert held() and ("u", None) not in server.ring.untaken    # no subscriber, no copy
-            with server.ring.immediate_publish(step=ctl.n):
-                caliper.show(t, name="h")                    # a later call that a pass takes
-            assert not held()
-            gated("h")
-            with pytest.warns(RuntimeWarning, match="keeps no copy"):
-                gated("h", np.ones((4, 4), dtype=np.float32))  # not a tensor: no copy, no older one
-            assert not held()
-            gated("h")
-            assert held()
-            await v.send(w.Unsubscribe(1))                    # the last subscriber goes
-            await until(lambda: not held())
-            await v.send(w.Subscribe(2, "h", 2))
-            await until(lambda: bool(server.ring.views["h"].groups))
-            gated("h")
-            assert held()
-            with pytest.raises(ZeroDivisionError):
-                with caliper.watch(torch.nn.Linear(2, 2), scene=False):
-                    1 / 0                                    # the run ends with an error
-            assert not held()
-            gated("h")
-            assert held()
-        server.close()                                       # the route closes, as a stop does
-        assert server.ring.untaken == {}
+            await v.send(w.Subscribe(2, "o", 2))
+            await until(lambda: bool(server.ring.views["h"].groups and server.ring.views["o"].groups))
+            before = reads[0]
+            monkeypatch.setattr(torch.Tensor, "clone", counting_clone)
+            try:
+                for _ in range(5):
+                    caliper.step()                           # a checkpoint that opens no pass
+                    caliper.show(t, name="h")
+                    caliper.update("o")
+            finally:
+                monkeypatch.setattr(torch.Tensor, "clone", real_clone)
+            assert reads[0] == before and clones[0] == 0
+            assert server.ring.untaken == {("o", "o"): ctl.n}
 
-    run(go())
+    try:
+        run(go())
+    finally:
+        _dataview.REGISTRY.clear()
 
 
-def test_one_failed_replay_at_the_finish_does_not_stop_the_others(monkeypatch):
-    """Rule G2 sends each untaken call at the finish; a call that raises is warned about, and the
-    calls after it still go out."""
-    import contextlib
-    import types
+def test_an_unsubscribe_during_the_finish_does_not_stop_it(server, ctl, monkeypatch):
+    """An unsubscribe that the network thread handles while the finish reads does not break the
+    finish: the view that lost its subscriber is left out, and the finished state still comes after
+    the data of the other view."""
+    from caliper import _dataview
 
-    sent = []
+    box = {}
+
+    def first():                    # read at the finish: the viewer unsubscribes from b meanwhile
+        if "v" in box and not box.get("done"):
+            box["done"] = True
+            asyncio.run_coroutine_threadsafe(box["v"].send(w.Unsubscribe(2)), box["loop"]).result(5)
+            deadline = time.monotonic() + 5
+            while server.ring.views["b"].groups and time.monotonic() < deadline:
+                time.sleep(0.005)
+        return torch.full((4, 4), float(ctl.n))
+
+    caliper.offer("a", first, dims=("row", "col"))
+    caliper.offer("b", lambda: torch.full((4, 4), float(ctl.n)), dims=("row", "col"))
+    try:
+        _, snaps, _ = _finish_after_untaken_calls(
+            server, ctl, monkeypatch, ("a", "b"), lambda: None, lambda: None,
+            viewer=lambda v, loop: box.update(v=v, loop=loop))
+    finally:
+        _dataview.REGISTRY.clear()
+    assert box.get("done") and not server.ring.views["b"].groups
+    assert _as_it_was(snaps["a"], ctl.n) and "b" not in snaps
+
+
+def test_a_read_that_fails_at_the_finish_is_skipped_with_a_warning(server, ctl, monkeypatch):
+    """A source whose read raises at the finish is skipped with a warning, the other source still
+    goes out, and nothing raises into the script."""
+    from caliper import _dataview
+
+    broken = threading.Event()
 
     def fails():
-        raise RuntimeError("no device")
+        if broken.is_set():
+            raise RuntimeError("no device")
+        return torch.zeros(4, 4)
 
-    ring = types.SimpleNamespace(untaken={("a", None): ((fails, ()), 1),
-                                          ("b", None): ((lambda: sent.append("b"), ()), 2)},
-                                 immediate_publish=lambda step: contextlib.nullcontext())
-    monkeypatch.setattr(caliper, "_routes", (types.SimpleNamespace(ring=ring),))
-    with pytest.warns(RuntimeWarning, match="could not be sent"):
-        caliper._send_untaken()
-    assert sent == ["b"] and ring.untaken == {}
+    caliper.offer("a", fails, dims=("row", "col"))
+    caliper.offer("b", lambda: torch.full((4, 4), float(ctl.n)), dims=("row", "col"))
+    try:
+        with pytest.warns(RuntimeWarning, match="could not be read at the finish"):
+            _, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("a", "b"),
+                                                      lambda: None, broken.set)
+    finally:
+        _dataview.REGISTRY.clear()
+    assert "a" not in snaps and _as_it_was(snaps["b"], ctl.n)
 
 
 def test_each_finish_announces_its_state_after_its_data(ctl, monkeypatch):

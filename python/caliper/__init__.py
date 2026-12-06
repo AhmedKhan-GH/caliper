@@ -242,119 +242,71 @@ def _route_attached(r, name: str | None = None) -> bool:
     return getattr(r.transport, "n_attached", 0) > 0 and hasattr(ring, "views") and name not in ring.views
 
 
-_UNCOPIED: set = set()  # views whose skipped call could not be copied, warned once each
-
-
-def _untaken(r, name: str, source, replay, copied=None):
-    """Route ``r`` took no snapshot of a call of view ``name`` (``source``: the source of an offered
-    view, else None) while a viewer subscribes to it, at a step that no pass opened. As a logging
-    tool does, the route keeps a copy of the call's value (``_copy_call``) with the run's step, in
-    place of the copy of the view's earlier skipped call, and caliper.finish() sends it before the
-    run's finished state (rule G2). The copy goes when a later call of the view passes, at the
-    finish, when the view loses its last subscriber, when the route closes, and when a later call's
-    value cannot be copied. Only the network route's ring (``NetRing.untaken``) keeps copies.
-    ``copied`` is the copy that an earlier route made of the same call (False: it failed); the
-    return value is the copy for the next route."""
+def _untaken(r, name: str, source) -> None:
+    """Route ``r`` took no snapshot of a ``caliper.update`` call of source ``source`` of offered view
+    ``name``. The network ring keeps the step of that call, one number for each view and source,
+    which the finish needs (rule G2, ``_send_final_reads``). Nothing else is kept: no tensor, no
+    clone and no getter call."""
     untaken = getattr(r.ring, "untaken", None)
-    if untaken is None or getattr(r.transport, "n_attached", 0) <= 0:
-        return copied
-    v = r.ring.views.get(name)
-    if v is None or not v.groups:
-        return copied
-    if copied is None:
-        copied = _copy_call(name, replay) or False
-    if copied is False:
-        untaken.pop((name, source), None)
-    else:
-        untaken[(name, source)] = (copied, _CTL.n)
-    return copied
-
-
-def _clone(t):
-    import torch
-    with torch.no_grad():
-        return t.detach().clone()
-
-
-def _copy_call(name: str, replay):
-    """A copy of a skipped view call that later changes of its tensors cannot reach: (function,
-    arguments) with each tensor argument cloned, detached, on its device; a getter (the source of an
-    offered view) is read now and its value cloned. None, with one warning for the view, when the
-    value is not a tensor or the clone raises; nothing raises into the person's script."""
-    fn, args = replay
-    torch = sys.modules.get("torch")
-    try:
-        if fn is _dv_dispatch:
-            entry, source = args[0], args[1]
-            t = args[2] if len(args) > 2 else None
-            if t is None:
-                src = entry.sources.get(source)
-                t = src.fetch() if src is not None else None
-            if torch is None or not isinstance(t, torch.Tensor):
-                raise TypeError(f"its value is a {type(t).__name__}, not a tensor")
-            return fn, (entry, source, _clone(t))
-        out = list(args)
-        for i in range(4, len(args)):       # _dispatch(kind, name, rate, make, a, b, c, d, e)
-            a = args[i]
-            if torch is not None and isinstance(a, torch.Tensor):
-                out[i] = _clone(a)
-            elif i == 4:
-                raise TypeError(f"its value is a {type(a).__name__}, not a tensor")
-            elif hasattr(a, "__array__"):   # an array beside the value, such as NumPy labels
-                import numpy
-                out[i] = numpy.array(a, copy=True)
-        return fn, tuple(out)
-    except Exception as e:                  # noqa: BLE001 - the call goes on without a copy
-        if name not in _UNCOPIED:
-            _UNCOPIED.add(name)
-            warnings.warn(f"caliper: view {name!r} keeps no copy of a call that no pass took ({e}), so the "
-                          "end of the run cannot send it", RuntimeWarning, stacklevel=4)
-        return None
-
-
-def _untaken_all(name: str, replay) -> None:
-    """A view call that no route took because the pass gate held it back (``_untaken``), copied once
-    for all routes."""
-    copied = None
-    for r in _routes:
-        copied = _untaken(r, name, None, replay, copied)
-
-
-def _drop_untaken() -> None:
-    """A run that ends with an error gets no finish to send its copies (rule G2): every route frees
-    them."""
-    for r in list(_routes):
-        untaken = getattr(r.ring, "untaken", None)
-        if untaken:
-            with LOCK:
-                untaken.clear()
+    if untaken is not None:
+        untaken[(name, source)] = _CTL.n
 
 
 def _took(r, name: str, source) -> None:
-    untaken = getattr(r.ring, "untaken", None)
-    if untaken:
+    """Route ``r`` took a snapshot of source ``source`` of view ``name`` read through its getter: the
+    network ring forgets the skipped update and keeps the step of the snapshot."""
+    ring = r.ring
+    untaken = getattr(ring, "untaken", None)
+    if untaken is not None:
         untaken.pop((name, source), None)
+        ring.taken_steps[(name, source)] = ring.stamp_step
 
 
-def _send_untaken() -> None:
-    """Rule G2, at the end of a run: each network route sends the copy of the last skipped call of
-    each subscribed view, with the step of that call, so that the newest kept step of every view is
-    its last call, with its value then, before the run announces its finished state. A call that
-    fails does not stop the others."""
+def _send_final_reads() -> None:
+    """Rule G2, at the end of a run: each network route reads once each offered source that a
+    subscription selects and that the viewer does not hold at the step it belongs to, through the
+    same reduction as a pass, and sends it with that step before the run announces its finished
+    state. A source that the script updates with ``caliper.update`` belongs to the step of its last
+    update, and goes out when no pass took that update. Any other offered source and the weights of
+    ``watch`` are live state, which belongs to the run's last completed step. A value that the script
+    passes to a view call cannot be read again: it keeps the step of its newest frame. A read that
+    fails is skipped with a warning, and nothing raises into the script."""
+    last = _CTL.n
+    entries = _dataview.REGISTRY.fetchable()
     for r in list(_routes):
-        untaken = getattr(r.ring, "untaken", None)
-        if not untaken:
+        ring = r.ring
+        untaken = getattr(ring, "untaken", None)
+        if untaken is None:
             continue
-        with LOCK:
-            calls = sorted(untaken.values(), key=lambda call: call[1])
+        with LOCK:                              # the snapshot of what to send
+            records = dict(untaken)
             untaken.clear()
-        for (fn, args), step in calls:
+            taken = dict(ring.taken_steps)
+        reads = []
+        for e in entries:
+            for src, s in list(e.sources.items()):
+                if s.get is None or not ring.selects(e.name, src):
+                    continue
+                if src in e.updated and not e.library:
+                    step = records.get((e.name, src))
+                    if step is None:
+                        continue                # a pass took its last update
+                else:
+                    step = last
+                    got = taken.get((e.name, src))
+                    if got is not None and step is not None and got >= step:
+                        continue                # the viewer holds the last step
+                reads.append((step if step is not None else -1, e, src))
+        for step, e, src in sorted(reads, key=lambda read: read[0]):
             try:
-                with r.ring.immediate_publish(step=step):
-                    fn(*args)
-            except Exception as e:      # noqa: BLE001 - the other views still go out
-                warnings.warn(f"caliper: the last value of a view could not be sent at the finish: {e!r}",
-                              RuntimeWarning, stacklevel=2)
+                with ring.immediate_publish(step=None if step < 0 else step):
+                    _dv_dispatch(e, src)
+            except Exception as ex:             # noqa: BLE001 - the other sources still go out
+                warnings.warn(f"caliper: source {src!r} of view {e.name!r} could not be read at the "
+                              f"finish: {ex!r}", RuntimeWarning, stacklevel=2)
+        with LOCK:
+            for _, e, src in reads:             # a read at the finish leaves no record behind
+                untaken.pop((e.name, src), None)
 
 
 def _dispatch(kind, name, rate, make, a, b, c, d, e):
@@ -366,12 +318,10 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
         plan = None
         for r in _routes:
             if not _route_attached(r, name):
-                _untaken(r, name, None, (_dispatch, (kind, name, rate, make, a, b, c, d, e)))
                 continue
             ring = r.ring
             iv = ring.default_interval if rate is None else rate_interval(rate)
             if not ring.due(name, iv, now):
-                _untaken(r, name, None, (_dispatch, (kind, name, rate, make, a, b, c, d, e)))
                 continue
             if plan is None:
                 plan = make(a, b, c, d, e)
@@ -381,11 +331,8 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
             if (take_call(name, plan, now, (a, b, c, d, e)) if take_call is not None
                     else ring.take(name, plan, now)):
                 taken = True
-                _took(r, name, None)
                 if r.sync:
                     sync = r
-            else:
-                _untaken(r, name, None, (_dispatch, (kind, name, rate, make, a, b, c, d, e)))
         if sync is not None:
             sync.complete(name)
             res = _sync_result(sync, name, plan.kind, now)
@@ -472,7 +419,6 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
         if _route_attached(r, name):
             break
     else:
-        _untaken_all(name, (_dispatch, args))
         return False
     return _dispatch(*args)
 
@@ -534,7 +480,6 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
         if _route_attached(r, name):
             break
     else:
-        _untaken_all(name, (_dispatch, args))
         return False
     return _dispatch(*args)
 
@@ -579,7 +524,6 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
         if _route_attached(r, name):
             break
     else:
-        _untaken_all(name, (_dispatch, args))
         return False
     return _dispatch(*args)
 
@@ -886,6 +830,9 @@ def update(name: str | None = None):
     that each route needs: the one of the default data view for the window and the session, and the
     ones of the subscriptions for a server. Call it in the training loop.
 
+    After `update`, the content of each source of the view belongs to the step of the call until
+    the next `update`, so a script that calls `update` writes the buffer only there.
+
     Args:
         name (str | None): The view to update. `None` updates every view that is due.
 
@@ -911,14 +858,18 @@ def update(name: str | None = None):
             break
     else:
         for e in entries or _dataview.REGISTRY.fetchable():
+            if e.library:
+                continue
             for src, s in list(e.sources.items()):
                 if s.get is not None:
-                    copied = None
+                    e.updated.add(src)
                     for r in _routes:
-                        copied = _untaken(r, e.name, src, (_dv_dispatch, (e, src)), copied)
+                        _untaken(r, e.name, src)
         return False
     taken = False
     for e in entries or _dataview.REGISTRY.fetchable():
+        if not e.library:
+            e.updated.update(src for src, s in list(e.sources.items()) if s.get is not None)
         for src, s in list(e.sources.items()):
             if s.get is not None:
                 got = _dv_dispatch(e, src)
@@ -1017,11 +968,13 @@ def _dv_dispatch(entry, source, tensor=None):
     taken = False
     sync = None
     name = entry.name
+    update_call = tensor is None and not entry.library   # an offered source, read for caliper.update
     with LOCK:
         call = plan = net = None
         for r in _routes:
             if not _route_attached(r, name):
-                _untaken(r, name, source, (_dv_dispatch, (entry, source, tensor)))
+                if update_call:
+                    _untaken(r, name, source)
                 continue
             ring = r.ring
             take_call = getattr(ring, "take_call", None)
@@ -1032,7 +985,8 @@ def _dv_dispatch(entry, source, tensor=None):
                 continue
             iv = ring.default_interval if entry.rate is None else rate_interval(entry.rate)
             if not ring.due(name, iv, now):
-                _untaken(r, name, source, (_dv_dispatch, (entry, source, tensor)))
+                if update_call:
+                    _untaken(r, name, source)
                 continue
             if call is None:
                 call = _dataview.DataCall(entry, source, tensor, entry.options)
@@ -1048,11 +1002,12 @@ def _dv_dispatch(entry, source, tensor=None):
                 ok = take_call(name, net, now, None)
             if ok:
                 taken = True
-                _took(r, name, source)
+                if tensor is None:
+                    _took(r, name, source)
                 if r.sync:
                     sync = r
-            else:
-                _untaken(r, name, source, (_dv_dispatch, (entry, source, tensor)))
+            elif update_call:
+                _untaken(r, name, source)
         if sync is not None:
             sync.complete(name)
             res = _sync_result(sync, name, plan.kind, now)
@@ -1068,9 +1023,6 @@ def _dv_hook(entry, source, t):
         if _route_attached(r, entry.name):
             break
     else:
-        copied = None
-        for r in _routes:
-            copied = _untaken(r, entry.name, source, (_dv_dispatch, (entry, source, t)), copied)
         return False
     if t is not None:
         _dataview.REGISTRY.observe(entry, source, t)
@@ -1792,6 +1744,11 @@ def finish() -> None:
 
     Call this after the last update and before explicit watch or stream cleanup.
     Standalone scripts return immediately.
+
+    A viewer gets the data of the final step before the finished state. A view of a value that the
+    script passes to `show`, `points` or `histogram`, or that `watch` gets from a hook, keeps the
+    step of its newest frame, which in a run without a pace can be up to N - 1 steps before the end,
+    where N is the number of steps between passes.
     """
     from . import _managed
     managed = _managed.current()

@@ -480,16 +480,17 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             raise
 
     def _finish_data(self, programs) -> None:
-        """Rule G2, at the end of a run that finishes: the views send each call that no pass took,
+        """Rule G2, at the end of a run that finishes: the offered sources and watch's weights that a
+        viewer does not hold at their step are read once and sent (``caliper._send_final_reads``),
         and the programs of the held step take their pass, before the finished state is announced.
         Until then the run state reads running, so that the finished state follows the data of the
         last step on every connection (the wait hooks and ``after_data`` hold it until that data
         has gone out)."""
-        from . import _programs, _send_untaken
+        from . import _programs, _send_final_reads
         try:
-            _send_untaken()
+            _send_final_reads()
         except Exception:
-            _log.debug("the untaken view calls failed", exc_info=True)
+            _log.debug("the reads at the finish failed", exc_info=True)
         if _programs.ACTIVE:
             programs.service(self)
 
