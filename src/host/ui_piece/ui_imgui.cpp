@@ -2646,6 +2646,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             &impl_->image_pool,
             vlim);
         backend_out->defer_key_mask_commit = true;
+        backend_out->set_control_chrome(active_input->control_chrome);
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)

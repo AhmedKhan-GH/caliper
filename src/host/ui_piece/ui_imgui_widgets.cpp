@@ -427,12 +427,28 @@ void ImGuiUiBackend::indent_end(float w) {
 
 void ImGuiUiBackend::disabled_begin(bool disabled) {
     finish_open_canvas_for_imgui();
+    const bool tokens = disabled && control_chrome_;
+    disabled_tokens_.push_back(tokens);
+    if (tokens) {
+        // The alpha must be 1 before BeginDisabled reads it, so that the tokens are not dimmed twice.
+        ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, look_.faint ? look_.faint : sternbild::col::faint);
+        ImGui::PushStyleColor(ImGuiCol_Border, look_.rule_faint ? look_.rule_faint : sternbild::col::rule_faint);
+        ImGui::PushStyleColor(ImGuiCol_Button, 0);   // the chrome's disabled plate has no fill
+    }
     ImGui::BeginDisabled(disabled);
 }
 
 void ImGuiUiBackend::disabled_end() {
     finish_open_canvas_for_imgui();
     ImGui::EndDisabled();
+    if (!disabled_tokens_.empty()) {
+        if (disabled_tokens_.back()) {
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar();
+        }
+        disabled_tokens_.pop_back();
+    }
 }
 
 void ImGuiUiBackend::set_cursor_pos(float x, float y) {

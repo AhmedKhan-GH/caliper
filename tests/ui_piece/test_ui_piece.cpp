@@ -7337,3 +7337,101 @@ TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freeh
         end}
     )") == 0);
 }
+
+namespace {
+
+struct DisabledDraw {
+    std::set<ImU32> colors;     // every vertex colour that the frame drew
+    bool tooltip = false;       // a tooltip window was active
+    bool error_card = false;
+    int imgui_errors = 0;
+    bool stacks_restored = false;
+};
+
+// One piece with a disabled button, drawn for three frames with the pointer on the button when `hover`.
+DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, bool hover) {
+    DisabledDraw out;
+    HeadlessImGui imgui;
+    ImGuiErrorCounter errors;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const float alpha = g.Style.DisabledAlpha;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("disabled_tokens", "sha256:disabled_tokens", src);
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    for (int frame = 0; frame < 3; ++frame) {
+        if (hover) ImGui::GetIO().AddMousePosEvent(60.0f, 14.0f);
+        imgui.new_frame();
+        const int colors_before = g.ColorStack.Size, vars_before = g.StyleVarStack.Size;
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(400, 60));
+        ImGui::Begin("##disabled_tokens", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiFrameInput in;
+        in.width = 400.0f;
+        in.height = 30.0f;
+        in.flush_padding = true;
+        in.control_chrome = control_chrome;
+        const caliper_ui::UiPanelDrawOutput drawn = host.draw(ImVec2(0, 0), ImVec2(400, 30), in, look);
+        out.error_card = drawn.error_card;
+        out.colors.clear();
+        out.tooltip = false;
+        for (ImGuiWindow* window : g.Windows) {
+            if (window->Active && std::string(window->Name).rfind("##Tooltip", 0) == 0) out.tooltip = true;
+            for (const ImDrawVert& v : window->DrawList->VtxBuffer) out.colors.insert(v.col);
+        }
+        ImGui::End();
+        out.stacks_restored = g.ColorStack.Size == colors_before && g.StyleVarStack.Size == vars_before &&
+                              g.Style.DisabledAlpha == alpha;
+        imgui.end_frame();
+    }
+    out.imgui_errors = errors.count;
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("ui.disabled in the control chrome draws the chrome's disabled tokens and keeps the hover reason") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            local _p: boolean = ui.button("Pause###b", 200, 24)
+        end)
+        if ui.item_hovered(true) then
+            ui.tooltip("No script is attached.")
+        end
+    end,
+}
+)luau";
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const DisabledDraw chrome = draw_disabled_button(src, true, true);
+    CHECK_FALSE(chrome.error_card);
+    CHECK(chrome.imgui_errors == 0);
+    CHECK(chrome.stacks_restored);
+    CHECK(chrome.colors.count(look.faint) > 0);        // the label
+    CHECK(chrome.colors.count(look.rule_faint) > 0);   // the border
+    CHECK(chrome.tooltip);                             // the reason shows on hover while disabled
+    // Outside the chrome, a disabled block keeps the alpha look and the label is not the faint token.
+    const DisabledDraw panel = draw_disabled_button(src, false, false);
+    CHECK(panel.imgui_errors == 0);
+    CHECK(panel.colors.count(look.faint) == 0);
+    CHECK_FALSE(panel.tooltip);
+}
+
+TEST_CASE("ui.disabled in the control chrome restores the style stacks when its body raises") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            local _p: boolean = ui.button("Pause###b", 200, 24)
+            error("boom inside disabled")
+        end)
+    end,
+}
+)luau";
+    const DisabledDraw out = draw_disabled_button(src, true, false);
+    CHECK(out.error_card);
+    CHECK(out.imgui_errors == 0);
+    CHECK(out.stacks_restored);
+}
