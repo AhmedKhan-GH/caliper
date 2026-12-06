@@ -1278,12 +1278,12 @@ return {
 
 			-- 4. Reference unit circle (r = 1.0) and equal-weight circle (r = sqrt(2/10))
 			local ox, oy = scene.world_to_pixels(0.0, 0.0, 0.0)
-			-- The unit circle and its label draw only when the whole circle lies inside the scene area.
+			-- The unit circle and its label draw only when the whole circle lies inside the scene area (the pixels of the scene are local to its rectangle).
 			local scene_rect = scene.rect()
 			local unit_inside = true
 			for _, e in { { 1.0, 0.0 }, { -1.0, 0.0 }, { 0.0, 1.0 }, { 0.0, -1.0 } } do
 				local ex, ey = scene.world_to_pixels(e[1], e[2], 0.0)
-				if ex < scene_rect.x or ex > scene_rect.x + scene_rect.w or ey < scene_rect.y or ey > scene_rect.y + scene_rect.h then
+				if ex < 0 or ex > scene_rect.w or ey < 0 or ey > scene_rect.h then
 					unit_inside = false
 				end
 			end
@@ -1392,8 +1392,23 @@ return {
 						end
 					end
 				end
-				local leader_x = if overlaps_axis then math.clamp(spx, lx, lx + pill_w) else spx + dir_x * 21.0
-				local leader_y = if overlaps_axis then math.clamp(spy, ly, ly + pill_h) else spy + dir_y * 21.0
+				-- The tag stays inside the scene area, also for a digit near its edge: it moves to the other side of
+				-- the digit when it would leave the area, and then its leader goes to the nearest point of the tag.
+				local moved = false
+				if ly < 2.0 then
+					ly = spy + 22.0
+					moved = true
+				elseif ly + pill_h > scene_rect.h - 2.0 then
+					ly = spy - 22.0 - pill_h
+					moved = true
+				end
+				if lx < 2.0 or lx + pill_w > scene_rect.w - 2.0 then
+					lx = math.clamp(lx, 2.0, math.max(2.0, scene_rect.w - pill_w - 2.0))
+					moved = true
+				end
+				ly = math.clamp(ly, 2.0, math.max(2.0, scene_rect.h - pill_h - 2.0))
+				local leader_x = if overlaps_axis or moved then math.clamp(spx, lx, lx + pill_w) else spx + dir_x * 21.0
+				local leader_y = if overlaps_axis or moved then math.clamp(spy, ly, ly + pill_h) else spy + dir_y * 21.0
 				canvas.line(spx + dir_x * 12.5, spy + dir_y * 12.5, leader_x, leader_y, theme.accent, 1.2)
 				canvas.rect_filled(lx, ly, pill_w, pill_h, theme.with_alpha(theme.plate, 238))
 				canvas.rect(lx, ly, pill_w, pill_h, theme.accent, 1.0)

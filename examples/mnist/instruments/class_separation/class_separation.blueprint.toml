@@ -158,7 +158,7 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:56a92aa4cf3c7e5224c7e71780058dddc7f68b383c288b01783b519e6a5b3e58", name = "mnist_class_axes", version = 3 }
+piece = { from = "workspace", hash = "sha256:d05ba6c0635cc8ad5e1ddd22bd92cf64ae0bfc783dc7edb26c5822621dbe92a8", name = "mnist_class_axes", version = 3 }
 panel = "class_projection"
 
 [[program]]
