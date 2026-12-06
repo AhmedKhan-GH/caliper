@@ -367,8 +367,9 @@ TEST_CASE("Caliper::Caliper emits wire-valid VIEWS, SNAPSHOT, SERIES, CONTROLS, 
     std::shared_ptr<const caliper_net::Bytes> ser_raw;
     REQUIRE(viewer.wait_for<wire::Series>(&ser, [](const wire::Series& s) { return s.view == "loss"; }, 5000,
                                           &ser_raw));
-    check_emitted_against_golden(ser_raw, "series.json", {"sub", "view", "start", "total", "stamp_ns", "sections"},
-                                 {"values"});
+    check_emitted_against_golden(ser_raw, fs::path("v3_2") / "series_stamps.json",
+                                 {"sub", "view", "start", "total", "stamp_ns", "sections"},
+                                 {"values", "stamps"});
     CHECK(ser.total == 2);
     REQUIRE(ser.values.size == 2 * sizeof(float));
     float svals[2];
