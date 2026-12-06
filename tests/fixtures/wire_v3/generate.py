@@ -427,6 +427,13 @@ def eval_reply_cases():
             reply="scores", expand={"affine": {"dx": [0], "dy": [0], "angles": [0]}})},
         {"name": "affine at the element limit", "accepted": False, "request": req(
             reply="scores", expand={"affine": largest})},
+        # 1 + 93 * 43 = 4,000 rows stay under the row limit, but 4,000 rows of 33 by 32 make 4,224,000 values.
+        {"name": "affine past the element limit alone", "accepted": False, "request": req(
+            (1, 1, 33, 32), reply="scores",
+            expand={"affine": {"dx": list(range(93)), "dy": list(range(43)), "angles": [0], "fill": 0}})},
+        {"name": "affine under the element limit", "accepted": True, "request": req(
+            (1, 1, 32, 32), reply="scores",
+            expand={"affine": {"dx": list(range(93)), "dy": list(range(43)), "angles": [0], "fill": 0}})},
         {"name": "affine past the row limit", "accepted": False, "request": req(
             reply="scores", expand={"affine": {**most_rows, "dx": list(range(64)), "dy": list(range(64))}})},
         {"name": "batch scores past the row limit", "accepted": False, "request": req((4097, 1), reply="scores")},
