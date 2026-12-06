@@ -891,7 +891,7 @@ Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explore
 
 ## Sandbox and Resource Limits
 
-Every UI piece runs inside an isolated Luau VM with strict capability removal and bounded memory. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken or memory-heavy script never aborts Caliper App or Caliper Web. No time or step limit interrupts a UI piece, thus a slow piece keeps drawing and shows the slow-frame mark. A piece that never returns needs a person to stop it. The removal of the time and step limits lands together with the Stop control of M28 ([Milestones](../roadmap/milestones.md#later-milestones)).
+Every UI piece runs inside an isolated Luau VM with strict capability removal and bounded memory. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken or memory-heavy script never aborts Caliper App or Caliper Web. No time or step limit interrupts a UI piece, thus a slow piece keeps drawing and shows the slow-frame mark. A piece that never returns needs a person to stop it. The removal of the time and step limits lands together with the Stop control of the roadmap item UI Pieces Off the UI Thread.
 
 ### Capability Isolation
 

@@ -482,12 +482,3 @@ features:
     depends_on: [SPC-51]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
-
-  - id: SPC-56
-    title: Off-Thread UI Pieces
-    status: planned
-    scope: core
-    summary: M28 (Off-Thread UI Pieces) runs UI piece scripts off the UI thread, thus a slow or runaway piece never freezes the app, and it lets a person stop a runaway piece from the interface.
-    depends_on: [SPC-15]
-    docs: docs/roadmap/milestones.md#later-milestones
-    issue: null
