@@ -3226,6 +3226,7 @@ void BlueprintRuntime::sync_scope() {
             if (host) host->reset_frames();
         for (auto& [id, entry] : entries_) drop_frame(entry);
         for (auto& [id, entry] : blueprint_preview_entries_) drop_frame(entry);
+        for (auto& [id, entry] : previews_) drop_frame(entry);
     }
     phases_.clear();
     page_open_ = false;
@@ -3263,10 +3264,12 @@ BlueprintPanelPhase BlueprintRuntime::panel_phase(const std::string& panel_id) c
 void BlueprintRuntime::set_preview(const blueprint::Panel& panel, const PanelData& data, const blueprint::Blueprint* blueprint) {
     Entry& e = previews_[panel.id];
     e.panel = panel;
+    preview_blueprints_[panel.id] = blueprint ? *blueprint : blueprint_ ? *blueprint_ : blueprint::Blueprint{};
     prepare(e, data, blueprint);
 }
 
 void BlueprintRuntime::clear_preview(const std::string& panel_id) {
+    preview_blueprints_.erase(panel_id);
     auto it = previews_.find(panel_id);
     if (it == previews_.end()) return;
     textures_.release(it->second.view.texture);
@@ -3315,6 +3318,23 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
         }
         prepare(e, data);
         if (!source_) e.view.data.state = {PanelStateKind::offline, "No data source", ""};
+    }
+    // A preview whose frame a new scope dropped resolves again against the blueprint it was shown with.
+    for (auto& [id, e] : previews_) {
+        if (!e.stale || (shown && !shown->find(id))) continue;
+        const blueprint::Blueprint& bp = preview_blueprints_[id];
+        PanelData data;
+        if ((e.panel.primitive == blueprint::Primitive::scene && e.panel.entities.empty()) ||
+            (e.panel.primitive == blueprint::Primitive::ui && e.panel.bind.empty())) {
+            data.panel = id;
+            data.primitive = e.panel.primitive;
+        } else if (source_) {
+            data = source_->resolve(bp, id);
+        } else {
+            data.panel = id;
+            data.error = caliper_builder::Error(caliper_codes::kResolveUnavailable, "No source of data is attached.", "");
+        }
+        prepare(e, data, &bp);
     }
     if (shown && blueprint_preview_) {
         for (const auto& lp : shown->panels) {

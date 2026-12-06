@@ -553,6 +553,8 @@ private:
     PrepareLimits limits_;
     std::map<std::string, Entry> entries_;
     std::map<std::string, Entry> previews_;
+    // The blueprint that each preview was shown with, so that a preview resolves again in a new scope.
+    std::map<std::string, caliper_builder::blueprint::Blueprint> preview_blueprints_;
     std::optional<caliper_builder::blueprint::Blueprint> blueprint_preview_;
     std::set<std::string> blueprint_preview_added_;
     std::map<std::string, Entry> blueprint_preview_entries_;

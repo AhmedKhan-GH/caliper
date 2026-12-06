@@ -421,4 +421,45 @@ TEST_CASE("frame model: a busy loader at a run switch draws no frame of the old 
     c->with_context([&] { rt.reset(); });
 }
 
+TEST_CASE("frame model: a builder preview open across a run change shows no data of the old run") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    caliper_builder::StepHistory history;
+    caliper_builder::ValueStore values;
+    history.select_run("run-a");
+    Answers source;
+    source.by_panel["live"] = waiting("live");
+    source.by_panel["empty"] = empty_series("empty");
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_instrument_state(&values, &history);
+    const blueprint::Blueprint bp = parse(kTwoControls);
+    rt->set_blueprint(bp);
+    // The builder shows a preview of the live panel with run-a's data.
+    blueprint::Panel edited = *bp.find_panel("live");
+    edited.title = "Edited";
+    rt->set_preview(edited, arrived("live", 1, 1.0f), &bp);
+    const Image run_a = render(960, 600, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+    const BlueprintRect lr = rt->layout().find("live")->rect;
+    const auto old_pixels = run_a.count(bright, (int)lr.x, (int)lr.y, (int)lr.right(), (int)lr.bottom()).n;
+    REQUIRE(old_pixels > 50);
+    // Another run while the preview stays open: the new run has no data for the panel yet.
+    history.select_run("run-b");
+    ++source.rev;
+    const Image run_b = render(960, 600, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+    const BlueprintRect lr_b = rt->layout().find("live")->rect;
+    CHECK(run_b.count(bright, (int)lr_b.x, (int)lr_b.y, (int)lr_b.right(), (int)lr_b.bottom()).n < old_pixels / 4);
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::loading);
+    // The new run's data arrives, and the preview shows it.
+    source.by_panel["live"] = arrived("live", 1, 1.0f);
+    ++source.rev;
+    rt->clear_preview("live");
+    rt->set_preview(edited, arrived("live", 1, 1.0f), &bp);
+    render(960, 600, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+    CHECK(rt->panel_phase("live") == BlueprintPanelPhase::settled);
+    rt->set_instrument_state(nullptr, nullptr);
+    c->with_context([&] { rt.reset(); });
+}
+
 }  // TEST_SUITE("gpu")
