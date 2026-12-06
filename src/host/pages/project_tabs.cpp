@@ -37,6 +37,11 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
     if (tabs_.empty()) return {};
     Request request;
     std::string target, visible;
+    // ImGui selects a tab on a right click, to mark its menu's target. The
+    // menu does not open the instrument (VS Code's tab menu acts on its tab
+    // and leaves the editor that shows), so the strip goes back to the
+    // current tab after it.
+    bool menu_click = false;
     if (current != last_current_) sync_selection_ = true;
     last_current_ = current;
     sternbild::control_bar_begin();
@@ -70,6 +75,9 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 ImGui::EndTabItem();
             }
             const bool clicked = ImGui::IsItemClicked();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
+                (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right)))
+                menu_click = true;
             ImGui::EndDisabled();
             ImGui::PopStyleColor();
             const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
@@ -118,7 +126,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
         ImGui::EndTabBar();
     }
     // Restore the displayed tab while the command or the save question is pending.
-    sync_selection_ = !target.empty() || busy || (!current.empty() && visible != current);
+    sync_selection_ = menu_click || !target.empty() || busy || (!current.empty() && visible != current);
     sternbild::control_bar_end();
     request.open = target;
     return request;
