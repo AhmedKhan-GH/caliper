@@ -14244,7 +14244,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs."
+      "summary": "Refuses until the Training Debugger arrives."
     },
     {
       "agents": true,
