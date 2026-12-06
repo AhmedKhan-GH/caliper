@@ -266,9 +266,10 @@ def _send_final_reads() -> None:
     """Rule G2, at the end of a run: each network route reads once each offered source that a
     subscription selects and that the viewer does not hold at the step it belongs to, through the
     same reduction as a pass, and sends it with that step before the run announces its finished
-    state. A source that the script updates with ``caliper.update`` belongs to the step of its last
-    update, and goes out when no pass took that update. Any other offered source and the weights of
-    ``watch`` are live state, which belongs to the run's last completed step. A value that the script
+    state. A tensor source that the script updates with ``caliper.update`` belongs to the step of
+    its last update, and goes out when no pass took that update. A callable source, a tensor source
+    without updates and the weights of ``watch`` are live state, which belongs to the run's last
+    completed step. A value that the script
     passes to a view call cannot be read again: it keeps the step of its newest frame. A read that
     fails is skipped with a warning, and nothing raises into the script."""
     last = _CTL.n
@@ -287,7 +288,7 @@ def _send_final_reads() -> None:
             for src, s in list(e.sources.items()):
                 if s.get is None or not ring.selects(e.name, src):
                     continue
-                if src in e.updated and not e.library:
+                if src in e.updated and not e.library and not s.live:
                     step = records.get((e.name, src))
                     if step is None:
                         continue                # a pass took its last update
@@ -830,8 +831,9 @@ def update(name: str | None = None):
     that each route needs: the one of the default data view for the window and the session, and the
     ones of the subscriptions for a server. Call it in the training loop.
 
-    After `update`, the content of each source of the view belongs to the step of the call until
-    the next `update`, so a script that calls `update` writes the buffer only there.
+    After `update`, the content of a tensor source belongs to the step of the call until the next
+    `update`, so a script that calls `update` writes that tensor only there. A callable source
+    gives the current state, so at the end of a run it goes out with the last step.
 
     Args:
         name (str | None): The view to update. `None` updates every view that is due.
@@ -861,7 +863,7 @@ def update(name: str | None = None):
             if e.library:
                 continue
             for src, s in list(e.sources.items()):
-                if s.get is not None:
+                if s.get is not None and not s.live:
                     e.updated.add(src)
                     for r in _routes:
                         _untaken(r, e.name, src)
@@ -869,7 +871,7 @@ def update(name: str | None = None):
     taken = False
     for e in entries or _dataview.REGISTRY.fetchable():
         if not e.library:
-            e.updated.update(src for src, s in list(e.sources.items()) if s.get is not None)
+            e.updated.update(src for src, s in list(e.sources.items()) if s.get is not None and not s.live)
         for src, s in list(e.sources.items()):
             if s.get is not None:
                 got = _dv_dispatch(e, src)
@@ -968,7 +970,9 @@ def _dv_dispatch(entry, source, tensor=None):
     taken = False
     sync = None
     name = entry.name
-    update_call = tensor is None and not entry.library   # an offered source, read for caliper.update
+    src_obj = entry.sources.get(source)
+    # an offered tensor source, read for caliper.update (a callable source is live state)
+    update_call = tensor is None and not entry.library and not (src_obj is not None and src_obj.live)
     with LOCK:
         call = plan = net = None
         for r in _routes:

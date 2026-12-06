@@ -841,6 +841,21 @@ def test_an_offered_source_without_updates_goes_out_with_the_last_step(server, c
     assert _as_it_was(snaps["live"], ctl.n)
 
 
+def test_a_callable_source_with_updates_goes_out_with_the_last_step(server, ctl, monkeypatch):
+    """A callable source computes its value from the current state, so it is live state also when
+    the script updates it: updated at step k, it goes out at the finish with the run's last
+    completed step K and the value that the callable returns then."""
+    from caliper import _dataview
+
+    caliper.offer("live", lambda: torch.full((4, 4), float(ctl.n)), dims=("row", "col"))
+    try:
+        step, snaps, held = _finish_after_untaken_calls(server, ctl, monkeypatch, ("live",),
+                                                        lambda: caliper.update("live"), lambda: None)
+    finally:
+        _dataview.REGISTRY.clear()
+    assert step < ctl.n and _as_it_was(snaps["live"], ctl.n) and held == {}
+
+
 def test_watch_weights_go_out_with_the_last_step(server, ctl, monkeypatch):
     """watch's weights are state that the library reads through its own getter: the finish reads
     them once and sends them with the run's last completed step and the final weights."""
@@ -864,8 +879,8 @@ def test_watch_weights_go_out_with_the_last_step(server, ctl, monkeypatch):
 
 
 def test_a_skipped_call_runs_no_getter_and_no_clone(server, ctl, monkeypatch):
-    """Rule G2 keeps one number for a call that no pass took, the step of a skipped update: no
-    getter runs and no tensor is cloned at a skipped call."""
+    """Rule G2 keeps one number for a call that no pass took, the step of a skipped update of a
+    tensor source: no getter runs and no tensor is cloned at a skipped call."""
     from caliper import _dataview, _programs
 
     reads = [0]
@@ -875,6 +890,7 @@ def test_a_skipped_call_runs_no_getter_and_no_clone(server, ctl, monkeypatch):
         return torch.ones(4, 4)
 
     caliper.offer("o", getter, dims=("row", "col"))
+    caliper.offer("b", torch.ones(4, 4), dims=("row", "col"))
     t = torch.ones(4, 4)
     clones = [0]
     real_clone = torch.Tensor.clone
@@ -890,10 +906,10 @@ def test_a_skipped_call_runs_no_getter_and_no_clone(server, ctl, monkeypatch):
         async with Viewer(server, caps=CAPS) as v:
             caliper.step()
             caliper.show(t, name="h")
-            await v.expect(w.Views, lambda m: {"h", "o"} <= {x["name"] for x in m.views})
-            await v.send(w.Subscribe(1, "h", 1))
-            await v.send(w.Subscribe(2, "o", 2))
-            await until(lambda: bool(server.ring.views["h"].groups and server.ring.views["o"].groups))
+            await v.expect(w.Views, lambda m: {"h", "o", "b"} <= {x["name"] for x in m.views})
+            for k, name in enumerate(("h", "o", "b"), 1):
+                await v.send(w.Subscribe(k, name, k))
+            await until(lambda: all(server.ring.views[n].groups for n in ("h", "o", "b")))
             before = reads[0]
             monkeypatch.setattr(torch.Tensor, "clone", counting_clone)
             try:
@@ -901,10 +917,11 @@ def test_a_skipped_call_runs_no_getter_and_no_clone(server, ctl, monkeypatch):
                     caliper.step()                           # a checkpoint that opens no pass
                     caliper.show(t, name="h")
                     caliper.update("o")
+                    caliper.update("b")
             finally:
                 monkeypatch.setattr(torch.Tensor, "clone", real_clone)
             assert reads[0] == before and clones[0] == 0
-            assert server.ring.untaken == {("o", "o"): ctl.n}
+            assert server.ring.untaken == {("b", "b"): ctl.n}   # none for the callable source
 
     try:
         run(go())
