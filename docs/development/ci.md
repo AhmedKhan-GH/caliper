@@ -31,6 +31,8 @@ Pull requests and pushes use the merge lane. The scheduled workflow calls the sa
 
 The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, and SDK checks. The packaged install check runs nightly. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
 
+The hosted macOS runner has no Metal device, thus the GPU and acceptance suites skip there. At the end of each native job, the step `CTest summary` reads the JUnit files of every `ctest` step and runs `scripts/ctest_summary.py`. The script writes a table of passed, failed, and `NOT RUN ON THIS RUNNER` tests to the job summary, lists each test that did not run with its reason, and adds one `notice` annotation with the count. A skipped test never counts as passed there. The result of the job does not change. The `ctest` line "tests passed" counts skipped tests as passed, thus read the job summary for the real counts.
+
 Before a merge, the lead runs the eight [local real-model acceptance suites](testing.md#local-real-model-gate) with `CALIPER_REQUIRE_GPU=1` on a Mac with Metal. Every suite must pass, and a skip fails the gate. The pull request records each result.
 
 The macOS agent and parity job supplies native interpretation fixtures and WebAssembly views in both lanes. Layout, hover, and selection checks run in the merge lane. The nightly lane compares native captures with headless SwiftShader output. It sets `CALIPER_REQUIRE_PARITY_APP=1`, thus missing fixtures or Metal fail the comparison. It uploads parity metrics and failure captures.
@@ -122,6 +124,8 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 ## Caches
 
 **LibTorch.** `actions/cache` stores `~/.cache/caliper/libtorch` under a key with `LIBTORCH_VERSION` from `build.yml`. Both `LIBTORCH_VERSION` and `PYTORCH_VERSION` in `cmake/Dependencies.cmake` track the `libtorch` entry in `registry/versions.toml`, and `scripts/registry.py` checks both copies.
+
+**Dependency archives.** `.github/actions/source-cache` stores the folder in `CALIPER_SOURCE_CACHE_DIR` under a key with the hash of `cmake/Dependencies.cmake` and `cmake/SternbildTokens.cmake`. See Run Failures for what a cold cache does.
 
 **Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
 

@@ -210,7 +210,8 @@ jobs:
           cmake-build-release/cpp/libcaliper_producer.dylib
       # The GPU suites (gfx, export, embed, torch) skip without a device and
       # report that as Skipped, not Passed. A hosted runner's Metal
-      # availability is not guaranteed, so skips are accepted here; a lane
+      # availability is not guaranteed, so skips are accepted here, and the CTest summary step at the end of the
+      # job lists them as not run, never as passed; a lane
       # that must have a GPU sets CALIPER_REQUIRE_GPU=1 to turn them into
       # failures. builder_agent_py runs in its own step below, and the 7
       # acceptance tests with dedicated skip-validation steps run in the Python group below
@@ -222,10 +223,10 @@ jobs:
           ncpu="$(sysctl -n hw.ncpu)"
           echo "Running CTest with --parallel ${ncpu}"
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --parallel "$ncpu" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
             exit
           fi
-          ctest --test-dir cmake-build-release --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
             -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|piece_path|mnist_agent|mnist_ui_piece)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
@@ -301,7 +302,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/builder-agent-py.log"
-          ctest --test-dir cmake-build-release -R '^builder_agent_py$' -LE '^(nightly|manual)$' --output-on-failure -V --timeout 900 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/builder_agent_py.xml" -R '^builder_agent_py$' -LE '^(nightly|manual)$' --output-on-failure -V --timeout 900 | tee "$log"
           if grep -q "builder_agent_py skipped" "$log"; then
             echo "::error::Builder agent Python tests: SKIPPED (CI setup error)"
             exit 1
@@ -479,7 +480,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/instrument-acceptance.log"
-          ctest --test-dir cmake-build-release -R caliper_instrument_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_instrument_acceptance.xml" -R caliper_instrument_acceptance --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_instrument_acceptance passed" "$log"; then
             echo "Instrument acceptance: RAN and passed"
           elif grep -q "caliper_instrument_acceptance skipped: .*Metal" "$log"; then
@@ -500,7 +501,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/hosted-runs-acceptance.log"
-          ctest --test-dir cmake-build-release -R caliper_hosted_runs_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_hosted_runs_acceptance.xml" -R caliper_hosted_runs_acceptance --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_hosted_runs_acceptance passed" "$log"; then
             echo "Hosted runs acceptance: RAN and passed"
           elif grep -q "caliper_hosted_runs_acceptance skipped: .*Metal" "$log"; then
@@ -523,7 +524,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/gpu-programs-acceptance.log"
-          ctest --test-dir cmake-build-release -R caliper_gpu_programs_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_gpu_programs_acceptance.xml" -R caliper_gpu_programs_acceptance --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_gpu_programs_acceptance passed" "$log"; then
             echo "GPU programs acceptance: RAN and passed"
           elif grep -qE "caliper_gpu_programs_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
@@ -548,7 +549,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/instrument-building-acceptance.log"
-          ctest --test-dir cmake-build-release -R caliper_instrument_building_acceptance --output-on-failure -V --timeout 600 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_instrument_building_acceptance.xml" -R caliper_instrument_building_acceptance --output-on-failure -V --timeout 600 | tee "$log"
           if grep -q "caliper_instrument_building_acceptance passed" "$log"; then
             echo "Instrument building acceptance: RAN and passed"
           elif grep -qE "caliper_instrument_building_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
@@ -571,7 +572,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/programmable-graphics-acceptance.log"
-          ctest --test-dir cmake-build-release -R caliper_programmable_graphics_acceptance --output-on-failure -V --timeout 900 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_programmable_graphics_acceptance.xml" -R caliper_programmable_graphics_acceptance --output-on-failure -V --timeout 900 | tee "$log"
           if grep -q "caliper_programmable_graphics_acceptance passed" "$log"; then
             echo "Programmable graphics acceptance: RAN and passed"
           elif grep -qE "caliper_programmable_graphics_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
@@ -592,7 +593,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/piece-path-acceptance.log"
-          ctest --test-dir cmake-build-release -R caliper_piece_path_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_piece_path_acceptance.xml" -R caliper_piece_path_acceptance --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_piece_path_acceptance passed" "$log"; then
             echo "Piece path acceptance: RAN and passed"
           elif grep -qE "caliper_piece_path_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
@@ -614,7 +615,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/mnist-agent-acceptance.log"
           CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release -R caliper_mnist_agent_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_mnist_agent_acceptance.xml" -R caliper_mnist_agent_acceptance --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_mnist_agent_acceptance passed" "$log"; then
             echo "MNIST agent instrument acceptance: RAN and passed"
           elif grep -qE "caliper_mnist_agent_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
@@ -634,7 +635,7 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/mnist-ui-piece-acceptance.log"
           CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release -R caliper_mnist_ui_piece_acceptance --output-on-failure -V --timeout 360 | tee "$log"
+            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_mnist_ui_piece_acceptance.xml" -R caliper_mnist_ui_piece_acceptance --output-on-failure -V --timeout 360 | tee "$log"
           if grep -q "caliper_mnist_ui_piece_acceptance passed" "$log"; then
             echo "MNIST UI piece instrument acceptance: RAN and passed"
           elif grep -qE "caliper_mnist_ui_piece_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
@@ -886,6 +887,12 @@ jobs:
             ${{ runner.temp }}/dashboard-parity-*.log
             ${{ runner.temp }}/ui-parity*
           if-no-files-found: ignore
+      # Every ctest step above wrote a JUnit file. A test that skipped did not run, and it is listed here as not run,
+      # never as passed. The job's result does not change.
+      - timeout-minutes: 45
+        if: always()
+        name: CTest summary
+        run: python3 scripts/ctest_summary.py "$RUNNER_TEMP/ctest-junit"
       - timeout-minutes: 45
         if: always()
         run: sccache --show-stats
@@ -1036,9 +1043,9 @@ jobs:
       - name: Run CTest Lane
         run: |
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
           else
-            ctest --test-dir cmake-build-release --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
+            ctest --test-dir cmake-build-release --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
           fi
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -1074,6 +1081,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk_prefix"
           cmake --build "$starter_build" --parallel
           ctest --test-dir "$starter_build" --output-on-failure
+      - if: always()
+        name: CTest summary
+        run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
       - if: always()
         run: sccache --show-stats
       - if: ${{ !cancelled() }}
