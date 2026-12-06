@@ -40,6 +40,17 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
         live.set_tensor("live:eval.single.classification", make_f32_tensor({1, 795}, paired));
         live.set_tensor("live:eval.single.input", make_f32_tensor({1, 28, 28}, input));
         live.set_tensor("live:eval.single.probs", make_f32_tensor({1, 10}, probs));
+        {
+            // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+            std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
+            for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
+                reply[r * 12] = 1;
+                reply[r * 12 + 1] = 40;
+                for (int c = 0; c < 10; ++c)
+                    reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+            }
+            live.set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
+        }
     }
 }
 } // namespace
@@ -101,8 +112,9 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .48 : .42;
                 gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
             }
-            // The pad drag is not replayed here: a stroke writes draw_inputs, which the layer panels read, and a replay
-            // has no model to answer it. The unit cases of the pad and the panels cover the stroke.
+            if (std::string(spec.name) == "draw")
+                gestures.push_back({{"op", "drag"}, {"panel", "draw_pad"}, {"fx", .40}, {"fy", .30},
+                                    {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
             const json result = invoke_ok(s, "blueprint.check", {{"width", size.first}, {"height", size.second}, {"gestures", gestures}});
             INFO("runtime=" << result["runtime_errors"].dump() << " lint=" << result["lint"].dump()
                  << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump());

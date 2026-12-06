@@ -5827,7 +5827,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             draw_dir / "draw.caliper.toml",
             draw_dir / "draw.blueprint.toml",
             "draw.blueprint.toml",
-            4u,
+            5u,
         },
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
          mnist_dir / "instruments/digit_occlusion/digit_occlusion.blueprint.toml", "digit_occlusion.blueprint.toml", 2u},
@@ -5900,7 +5900,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 8u);
+    CHECK(disk_pieces.size() == 9u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -6182,6 +6182,7 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
         "dense_layer_response",
         "mnist_transform_probe",
         "mnist_probe_scores",
+        "stroke_evidence",
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));
@@ -7135,6 +7136,113 @@ TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the 
         frame();
         CHECK_FALSE(waiting());
     }
+}
+
+namespace {
+
+// A scores reply for a request: the clean row and one row for each square origin, with the tag of the request.
+caliper_ui::UiTensorData scores_reply_for(
+    const caliper_ui::UiCommandCall& command, std::int64_t step, int predicted, std::uint64_t generation) {
+    const int size = command.args.at("expand").at("occlude").at("size").get<int>();
+    const int side = 29 - size;
+    const int rows = 1 + side * side;
+    std::vector<double> values(static_cast<std::size_t>(rows) * 12, 0.0);
+    for (int row = 0; row < rows; ++row) {
+        const std::size_t base = static_cast<std::size_t>(row) * 12;
+        values[base] = command.args.at("tag").get<double>();
+        values[base + 1] = static_cast<double>(step);
+        const double keep = row == 0 ? 0.9 : 0.9 - 0.5 * row / rows;
+        for (int c = 0; c < 10; ++c)
+            values[base + 2 + c] = std::log(c == predicted ? keep : (1.0 - keep) / 9.0);
+    }
+    return {{static_cast<std::int64_t>(rows), 12}, "f32", std::move(values), false, generation};
+}
+
+}  // namespace
+
+TEST_CASE("ui_piece: Stroke Evidence sends its own keyed scores request for the input that the pad counts") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/stroke_evidence/1/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct EvidenceBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        std::vector<int> image_sides;
+        void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t*, bool) override {
+            if (w == h) image_sides.push_back(w);
+        }
+    } backend;
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.cursor.live = true;
+    input.cursor.latest = 12;
+    auto frame = [&]() {
+        backend.labels.clear();
+        backend.image_sides.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto shows = [&](std::string_view text) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label.find(text) != std::string::npos; });
+    };
+    // The full evaluation that the layer panels show: step, the normalized input, ten probabilities.
+    std::vector<double> row(795, 0.0);
+    for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
+    row[0] = 12;
+    auto hash_of = [](const std::vector<double>& values) {
+        double h = 7;
+        for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(values[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
+        return static_cast<long long>(h);
+    };
+    input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 1};
+
+    // The pad counts nothing yet: no request, and the empty state shows.
+    input.states["draw_inputs"] = "";
+    CHECK(frame().commands.empty());
+    CHECK(shows("Draw a digit"));
+    // The pad counts this input: one scores request goes out under the key, and the panel waits for it.
+    input.states["draw_inputs"] = std::to_string(hash_of(row));
+    auto request = frame();
+    REQUIRE(request.commands.size() == 1);
+    const auto& command = request.commands.front();
+    CHECK(command.args.at("reply") == "scores");
+    CHECK(command.args.at("key") == "evidence");
+    CHECK(command.args.at("expand").at("occlude").at("size") == 6);
+    CHECK(shows("Waiting for evidence"));
+    CHECK(frame().commands.empty()); // one request in flight
+    // A reply with another tag is refused, and the matching reply shows the whole map at once.
+    auto wrong = scores_reply_for(command, 12, 3, 2);
+    for (std::size_t r = 0; r < wrong.values.size(); r += 12) wrong.values[r] += 1;
+    input.tensors["eval_reply"] = wrong;
+    frame();
+    CHECK(shows("Waiting for evidence"));
+    input.tensors["eval_reply"] = scores_reply_for(command, 12, 3, 3);
+    frame();
+    CHECK(shows("Step 12"));
+    CHECK(std::count(backend.image_sides.begin(), backend.image_sides.end(), 23) >= 1);
+    // Another input that the pad counts keeps the map until its reply is complete, and the marker shows.
+    row[10] += 0.5;
+    input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 2};
+    input.states["draw_inputs"] = input.states.at("draw_inputs").get<std::string>() + "," + std::to_string(hash_of(row));
+    auto next = frame();
+    REQUIRE(next.commands.size() == 1);
+    CHECK(shows("Step 12"));
+    CHECK(shows("Updating"));
+    // Clear removes the map at once, and a reply that arrives later is refused.
+    input.states["draw_inputs"] = "";
+    frame();
+    CHECK_FALSE(shows("Step 12"));
+    CHECK(shows("Draw a digit"));
+    input.tensors["eval_reply"] = scores_reply_for(next.commands.front(), 13, 3, 4);
+    frame();
+    CHECK_FALSE(shows("Step 13"));
+    CHECK(shows("Draw a digit"));
 }
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {

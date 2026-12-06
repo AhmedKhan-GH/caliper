@@ -190,6 +190,17 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
             const std::string base = std::string("live:eval.") + name;
             live->set_tensor("live:eval.single." + std::string(name), live->read(base, {}).tensor);
         }
+        {
+            // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+            std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
+            for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
+                reply[r * 12] = 1;
+                reply[r * 12 + 1] = 40;
+                for (int c = 0; c < 10; ++c)
+                    reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+            }
+            live->set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
+        }
     }
     return live;
 }
@@ -458,8 +469,8 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
     };
     const Case cases[] = {
         {"grand_tour", "instruments/grand_tour/grand_tour.blueprint.toml", true, 2},
-        {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
-        {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
+        {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 5},
+        {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 5},
     };
 
     for (const Case& c : cases) {

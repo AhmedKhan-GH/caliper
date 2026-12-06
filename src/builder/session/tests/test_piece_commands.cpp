@@ -969,6 +969,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         "dense_layer_response",
         "mnist_transform_probe",
         "mnist_probe_scores",
+        "stroke_evidence",
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(name);

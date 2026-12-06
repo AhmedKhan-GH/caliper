@@ -24,6 +24,7 @@ local live_pixels = table.create(784, 0.0)
 -- this list (`draw_inputs`), and an empty list is the state before the first evaluation.
 local sent_inputs: { number } = {}
 local empty_canvas = false
+local was_active = false
 local adopted_hash = -1
 local SENT_KEPT = 16
 
@@ -183,6 +184,8 @@ end
 
 local function stamp_digit_strokes(digit: number): ()
     clear_pixels()
+    -- A stamp replaces the input: the results of the old input leave in this frame.
+    sent_inputs = {}
     local r = 2.05
     if digit == 0 then
         stroke_arc(14.0, 14.0, 5.8, 8.2, 0.0, math.pi * 2.0, 28, r)
@@ -328,6 +331,10 @@ return {
         local erase_now = erase.active or erase.released or tool_mode == 2
         if erase.active or erase.released then x, y = ex, ey end
         local is_stroke = gesture.active or gesture.released
+        if is_stroke ~= was_active then
+            was_active = is_stroke
+            state.set("draw_active", is_stroke)
+        end
         canvas.rect_filled(0, 0, pad_size, pad_size, theme.deep)
         canvas.image(0, 0, pad_size, pad_size, img_data, {
             colormap = "greys",

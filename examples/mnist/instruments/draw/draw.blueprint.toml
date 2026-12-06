@@ -50,6 +50,10 @@ catalog = "live:eval.single.probs"
 history = 64
 
 [[source]]
+id = "eval_reply"
+catalog = "live:eval.reply.evidence"
+
+[[source]]
 id = "conv1_filters"
 catalog = "live:conv1.filters"
 
@@ -98,6 +102,28 @@ min = -1.0
 max = 9.0
 
 [[state]]
+id = "square_size"
+title = "Square"
+type = "integer"
+default = 6
+min = 1.0
+max = 6.0
+
+[[state]]
+id = "target_class"
+title = "Target Class"
+type = "integer"
+default = -1
+min = -1.0
+max = 9.0
+
+[[state]]
+id = "draw_active"
+title = "Drawing"
+type = "boolean"
+default = false
+
+[[state]]
 id = "draw_inputs"
 title = "Drawn Inputs"
 type = "text"
@@ -127,10 +153,16 @@ primitive = "ui"
 title = "Dense Layers & Profile"
 bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_fc1", eval_fc1_pre = "eval_fc1_pre", eval_fc2 = "eval_fc2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs", eval_result = "eval_result" }
 
+[[panel]]
+id = "evidence"
+primitive = "ui"
+title = "Stroke Evidence"
+bind = { eval_result = "eval_result", eval_reply = "eval_reply" }
+
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:92fb17ef6d1d2d3001f4998399f57c979091cb211acab0e117f4030137a67ef2", name = "digit_draw_pad", version = 4 }
+piece = { from = "workspace", hash = "sha256:cf18b549c88866ff3dc3112d49a6ca13af44d29c58a6f68e06dd7b0d89175dff", name = "digit_draw_pad", version = 4 }
 panel = "draw_pad"
 
 [[program]]
@@ -151,7 +183,13 @@ title = "Dense Layers & Profile"
 piece = { from = "workspace", hash = "sha256:d3cfbb0033a163a61bbe3750f0fccbed1f647bf4013b30e215d70a720da4928a", name = "dense_layer_response", version = 2 }
 panel = "dense_layers"
 
+[[program]]
+id = "evidence_ui"
+title = "Stroke Evidence"
+piece = { from = "workspace", hash = "sha256:ed5a8769f23f8980e97f7788178c8fa8362ac2c04cc6edee90f211526ee7cd30", name = "stroke_evidence", version = 1 }
+panel = "evidence"
+
 [layout]
 split = "horizontal"
 shares = [26.0, 74.0]
-children = [{ panel = "draw_pad", min = [30, 28] }, { split = "vertical", shares = [54.0, 46.0], children = [{ panel = "conv_layers", min = [60, 18] }, { split = "horizontal", shares = [50.0, 50.0], children = [{ panel = "pool_inspector", min = [32, 16] }, { panel = "dense_layers", min = [32, 16] }] }] }]
+children = [{ panel = "draw_pad", min = [30, 28] }, { split = "vertical", shares = [54.0, 46.0], children = [{ split = "horizontal", shares = [58.0, 42.0], children = [{ panel = "conv_layers", min = [60, 18] }, { panel = "evidence", min = [40, 18] }] }, { split = "horizontal", shares = [50.0, 50.0], children = [{ panel = "pool_inspector", min = [32, 16] }, { panel = "dense_layers", min = [32, 16] }] }] }]
