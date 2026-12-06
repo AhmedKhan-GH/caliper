@@ -295,6 +295,7 @@ struct BlueprintPage::Impl {
     std::function<std::string(const std::string&)> open_in_browser;
     std::string browser_why;
     std::string browser_given;   // the saved dashboard whose link went out
+    std::string status_note;     // a fact of the app that the status bar says beside the page's own
     // The names of a catalog source's dims, for the builder's Properties.
     std::function<std::vector<std::string>(const std::string&)> dim_names;
     ApiFiles api_files;         // the sidecar's own API file
@@ -900,6 +901,7 @@ struct BlueprintPage::Impl {
                 if (dirty) sternbild::status_item("unsaved");
                 if (const std::string note = browser_note(); !note.empty()) sternbild::status_item(note.c_str());
             }
+            if (!status_note.empty()) sternbild::status_item(status_note.c_str());
         }
         sternbild::status_bar_end();
         // The jobs tray's strip above the status bar while it is open (and
@@ -1514,6 +1516,8 @@ std::string BlueprintPage::source_frame_json() const {
 
 std::string BlueprintPage::browser_note() const { return impl_->browser_note(); }
 
+void BlueprintPage::set_status_note(const std::string& note) { impl_->status_note = note; }
+
 bool BlueprintPage::item_rect(const std::string& name, float rect[4]) const {
     const Impl& im = *impl_;
     if (const auto it = im.items.find(name); it != im.items.end()) {
@@ -1700,6 +1704,7 @@ void BlueprintPage::draw_opening(bool, bool) {}
 bool BlueprintPage::take_open(const AppSession&) { return false; }
 bool BlueprintPage::opened_by_agent() const { return false; }
 std::string BlueprintPage::browser_note() const { return {}; }
+void BlueprintPage::set_status_note(const std::string&) {}
 bool BlueprintPage::request_open(AppSession&, const std::string&, const caliper_api::CommandSource&) { return false; }
 BlueprintPage::OpenReview BlueprintPage::open_review(AppSession&, const caliper_api::CommandSource&) { return OpenReview::opens; }
 bool BlueprintPage::request_answered(std::string*, bool*) { return false; }

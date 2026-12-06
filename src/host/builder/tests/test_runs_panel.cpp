@@ -97,10 +97,9 @@ struct HeadlessUi {
 
 }  // namespace
 
-TEST_CASE("demo launch: shared instruments review one run and execute its approved fork") {
+TEST_CASE("demo launch: an installed demo starts no run here, and its approved fork is still executed") {
     const auto ws = fresh_dir("demo-launch");
     write_text(fs::path(ws) / "capture.py", "print('capture')\n");
-    auto session = open_session(ws);
     struct ScheduledRunner : FakeRunner {
         bool checkpoint_ready = false;
         cb::Error fork(const cb::RunForkRequest& r, cb::RunEntry* out) override {
@@ -108,9 +107,6 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
             return FakeRunner::fork(r, out);
         }
     } runner;
-    session->set_model_runner(&runner);
-    RunsPanel panel;
-    panel.frame(session.get(), &runner);
     caliper_host::BuiltInDemo demo;
     demo.demo_dir = ws;
     caliper_host::DemoRunSpec run;
@@ -122,17 +118,17 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     run.fork_step = 100;
     run.fork_params_json = R"({"lr":0.001})";
     demo.runs = {run};
-    REQUIRE(caliper_host::review_demo_run(demo, "model", panel, runner));
-    tick(*session, panel, &runner);
+    // The launch of an installed demo starts nothing: code runs only through the shipped demo and an approved request.
+    CHECK(caliper_host::start_demo_run(demo, ws, runner, true));
     CHECK(runner.starts.empty());
-    CHECK(panel.card().find("fork_step=100") != std::string::npos);
-    CHECK(panel.card().find("fork_lr=0.001") != std::string::npos);
-    REQUIRE(panel.approve());
-    tick(*session, panel, &runner);
-    REQUIRE(runner.starts.size() == 1);
-    CHECK(runner.starts[0].args == run.args);
-    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner));
-    CHECK(runner.starts.size() == 1);
+    // A parent that was approved elsewhere still gets its scheduled fork.
+    cb::RunStartRequest parent;
+    parent.script = "capture.py";
+    parent.id = "capture-1";
+    parent.args = run.args;
+    parent.params = json{{"fork_id", "capture-2"}, {"fork_step", 100}, {"fork_lr", 0.001}};
+    cb::RunEntry started;
+    REQUIRE(!runner.start(parent, &started));
     std::set<std::string> attempted;
     runner.runs[0].state = "running";
     runner.runs[0].step = 99;
@@ -150,12 +146,170 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     CHECK(runner.forks[0].params["lr"] == 0.001);
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     CHECK(runner.forks.size() == 1);
-    runner.runs[0].state = "exited";
-    std::string restored;
-    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner,
-        [&](const std::string& id) { restored = id; }));
-    CHECK(restored == "capture-1");
-    CHECK(runner.starts.size() == 1);
+}
+
+namespace {
+
+// A built-in demo as it ships: the app's copy of the run script, and the workspace copy made from it.
+struct ShippedDemo {
+    std::string source, ws;
+    FakeRunner runner;
+    caliper_host::DemoScriptCheck check;
+    caliper_host::BuiltInDemo demo;
+    explicit ShippedDemo(const std::string& name) {
+        source = fresh_dir(name + "-app");
+        ws = fresh_dir(name + "-ws");
+        write_text(fs::path(source) / "mnist.py", "print('shipped')\n");
+        write_text(fs::path(ws) / "mnist.py", "print('shipped')\n");
+        demo.id = "mnist";
+        demo.source_dir = source;
+        demo.run_script = "mnist.py";
+        demo.run_args = {"--mode", "app", "--steps", "400"};
+    }
+    bool launch(bool by_person = true, std::string* error = nullptr) {
+        return caliper_host::start_demo_run(demo, ws, runner, by_person, error);
+    }
+    void set_run(std::size_t at, const std::string& state) {
+        runner.runs[at].managed = true;
+        runner.runs[at].state = state;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo launch: the unchanged shipped demo starts directly, with the app's script and arguments") {
+    ShippedDemo d("demo-direct");
+    std::string error;
+    REQUIRE(d.launch(true, &error));
+    CHECK(error.empty());
+    REQUIRE(d.runner.starts.size() == 1);
+    const auto& start = d.runner.starts[0];
+    CHECK(start.shipped);
+    CHECK(start.script == "mnist.py");
+    CHECK(start.script_path == (fs::path(d.ws) / "mnist.py").u8string());
+    CHECK(start.args == d.demo.run_args);
+    CHECK_FALSE(d.check.changed(d.demo, d.ws));
+    CHECK(d.check.notice(d.demo, d.ws, false).empty());
+}
+
+TEST_CASE("demo launch: the script has the shipped bytes at the moment the run starts") {
+    // The compare and the start are one call on one thread. A runner that reads the script inside start()
+    // sees the bytes that were compared, and no edit comes between the two.
+    struct CheckingRunner : FakeRunner {
+        std::string seen;
+        cb::Error start(const cb::RunStartRequest& r, cb::RunEntry* out) override {
+            std::ifstream in(r.script_path, std::ios::binary);
+            seen.assign(std::istreambuf_iterator<char>(in), {});
+            return FakeRunner::start(r, out);
+        }
+    } runner;
+    ShippedDemo d("demo-compare-start");
+    REQUIRE(caliper_host::start_demo_run(d.demo, d.ws, runner, true));
+    REQUIRE(runner.starts.size() == 1);
+    CHECK(runner.seen == "print('shipped')\n");
+}
+
+TEST_CASE("demo launch: a new run starts after the earlier one ended, and none while one is live") {
+    ShippedDemo d("demo-restart");
+    REQUIRE(d.launch());
+    REQUIRE(d.runner.starts.size() == 1);
+    d.set_run(0, "running");
+    REQUIRE(d.launch());   // a live run: the instrument shows it, and nothing starts
+    CHECK(d.runner.starts.size() == 1);
+    for (const char* live : {"starting", "paused"}) {
+        d.set_run(0, live);
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.size() == 1);
+    }
+    std::size_t expected = 1;
+    for (const char* ended : {"finished", "failed", "stopped", "exited"}) {
+        d.set_run(d.runner.runs.size() - 1, ended);
+        for (auto& run : d.runner.runs) run.managed = true;
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.size() == ++expected);   // a new run each time
+        d.runner.runs.back().state = ended;
+    }
+    CHECK(d.runner.runs.size() == expected);   // the earlier runs stay in the list
+}
+
+TEST_CASE("demo launch: a changed, missing or linked script starts nothing, says so, and an attached run clears it") {
+    {
+        ShippedDemo d("demo-edited");
+        write_text(fs::path(d.ws) / "mnist.py", "print('edited')\n");
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.empty());
+        CHECK(d.check.changed(d.demo, d.ws));
+        CHECK(d.check.notice(d.demo, d.ws, false) ==
+              "The demo script was changed. Caliper App starts only the shipped script. "
+              "Run your script with Python, and Caliper App attaches to it.");
+        CHECK(d.check.notice(d.demo, d.ws, true).empty());   // a run that the app attached to clears it
+        write_text(fs::path(d.ws) / "mnist.py", "print('shipped')\n");   // the person undoes the edit
+        CHECK_FALSE(d.check.changed(d.demo, d.ws));
+        CHECK(d.check.notice(d.demo, d.ws, false).empty());
+        CHECK(d.launch());
+        CHECK(d.runner.starts.size() == 1);
+    }
+    {
+        ShippedDemo d("demo-missing");
+        fs::remove(fs::path(d.ws) / "mnist.py");
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.empty());
+        CHECK_FALSE(d.check.notice(d.demo, d.ws, false).empty());
+    }
+    {
+        ShippedDemo d("demo-linked");
+        write_text(fs::path(d.ws) / "other.py", "print('shipped')\n");
+        fs::remove(fs::path(d.ws) / "mnist.py");
+        fs::create_symlink(fs::path(d.ws) / "other.py", fs::path(d.ws) / "mnist.py");
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.empty());
+        CHECK_FALSE(d.check.notice(d.demo, d.ws, false).empty());
+    }
+    {
+        ShippedDemo d("demo-agent");   // not the person's own launch: nothing starts, though the script is unchanged
+        REQUIRE(d.launch(false));
+        CHECK(d.runner.starts.empty());
+    }
+    {
+        ShippedDemo d("demo-no-workspace");   // before the first launch no workspace exists, so no note
+        fs::remove_all(d.ws);
+        CHECK_FALSE(d.check.changed(d.demo, d.ws));
+    }
+}
+
+TEST_CASE("demo launch: an agent run.start raises a card, Approve starts the run, Cancel starts nothing") {
+    for (const bool approve : {true, false}) {
+        const auto ws = fresh_dir(approve ? "agent-approve" : "agent-cancel");
+        write_text(fs::path(ws) / "mnist.py", "print('x')\n");
+        auto session = open_session(ws);
+        FakeRunner runner;
+        session->set_model_runner(&runner);
+        cb::CommandInvocation inv;
+        inv.name = "run.start";
+        inv.origin = cb::CommandOrigin::agent;
+        inv.args = json{{"script", "mnist.py"}};
+        cb::SubmitOptions options;
+        options.wait_for_approval = false;
+        auto answer = session->queue().submit(inv, options);
+        session->queue().drain();
+        const cb::CommandResult result = answer.get();
+        CHECK_FALSE(result.ok);
+        CHECK(result.error.code == "command.needs_approval");
+        CHECK(runner.starts.empty());   // nothing runs before the person decides
+        const auto waiting = session->registry().pending_approvals();
+        REQUIRE(waiting.size() == 1);
+        if (approve) session->queue().approve(waiting[0].approval);
+        else session->queue().deny(waiting[0].approval);
+        session->queue().drain();
+        CHECK(session->registry().pending_approvals().empty());   // the card goes
+        if (approve) {
+            REQUIRE(runner.starts.size() == 1);
+            CHECK_FALSE(runner.starts[0].shipped);   // an ordinary start, never a shipped one
+        } else {
+            CHECK(runner.starts.empty());
+        }
+        session->set_model_runner(nullptr);
+    }
 }
 
 TEST_CASE("demo launch: saved run folders do not collide with the next session") {

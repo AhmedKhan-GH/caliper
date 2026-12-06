@@ -120,45 +120,70 @@ bool prepare_demo_launch(BuiltInDemo& demo, const std::string& workspace,
     }
 }
 
-bool review_demo_run(const BuiltInDemo& demo, const std::string& instrument,
-                     RunsPanel& panel, cb::ModelRunner& runner,
-                     const std::function<void(const std::string&)>& restore) {
-    DemoRunSpec wanted;
-    if (demo.demo_dir.empty()) {
-        wanted.script = demo.run_script;
-        wanted.args = demo.run_args;
-    } else {
-        for (const auto& run : demo.runs)
-            if (std::find(run.instruments.begin(), run.instruments.end(), instrument) != run.instruments.end()) wanted = run;
-    }
-    if (wanted.script.empty()) return true;
+bool shipped_run_script_unchanged(const BuiltInDemo& demo, const std::string& workspace) {
+    constexpr std::size_t kMaxScriptBytes = 1024 * 1024;
+    if (!demo.demo_dir.empty() || demo.run_script.empty() || workspace.empty()) return false;
+    const fs::path script = fs::u8path(demo.run_script);
+    if (script.is_absolute() || script.has_root_path() || script.lexically_normal() != script) return false;
+    for (const auto& part : script)
+        if (part == ".." || part == ".") return false;
+    std::string shipped, local;
+    if (caliper_workspace::read_regular(demo.source_dir, script, kMaxScriptBytes, shipped)) return false;
+    if (caliper_workspace::read_regular(workspace, script, kMaxScriptBytes, local)) return false;
+    // The run starts the canonical path, which must be the script's own path in the workspace.
+    std::error_code ec;
+    const fs::path root = fs::canonical(fs::u8path(workspace), ec);
+    if (ec) return false;
+    const fs::path canonical = fs::canonical(root / script, ec);
+    return !ec && canonical == root / script && shipped == local;
+}
+
+bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace, cb::ModelRunner& runner,
+                    bool by_person, std::string* error) {
+    if (!demo.demo_dir.empty() || demo.run_script.empty() || !by_person) return true;
     for (const auto& run : runner.list()) {
-        if (run.managed && ((!wanted.id.empty() && run.id == wanted.id) ||
-            (wanted.id.empty() && run.script == wanted.script && run.args == wanted.args))) {
-            if (restore && (run.state == "exited" || run.state == "failed")) restore(run.id);
-            return true;
+        if (run.managed && run.script == demo.run_script && run.args == demo.run_args &&
+            (run.state == "starting" || run.state == "running" || run.state == "paused"))
+            return true;   // the instrument shows that run, and a second one would race it
+    }
+    if (!shipped_run_script_unchanged(demo, workspace)) return true;
+    cb::RunStartRequest request;
+    request.script = demo.run_script;
+    request.script_path = (fs::canonical(fs::u8path(workspace)) / fs::u8path(demo.run_script)).u8string();
+    request.args = demo.run_args;
+    request.shipped = true;
+    cb::RunEntry started;
+    const auto failure = runner.start(request, &started);
+    if (failure && error) *error = failure.message;
+    return true;
+}
+
+bool DemoScriptCheck::changed(const BuiltInDemo& demo, const std::string& workspace) {
+    if (!demo.demo_dir.empty() || demo.run_script.empty() || workspace.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_directory(fs::u8path(workspace), ec)) return false;
+    auto stamp = [](const fs::path& path) {
+        std::error_code e;
+        const auto status = fs::symlink_status(path, e);
+        std::string out = std::to_string(static_cast<int>(status.type()));
+        if (!e && fs::is_regular_file(status)) {
+            out += ":" + std::to_string(fs::file_size(path, e));
+            out += ":" + std::to_string(fs::last_write_time(path, e).time_since_epoch().count());
         }
+        return out;
+    };
+    const std::string key = stamp(fs::u8path(workspace) / fs::u8path(demo.run_script)) + "|" +
+                            stamp(fs::u8path(demo.source_dir) / fs::u8path(demo.run_script));
+    Entry& entry = cache_[demo.id];
+    if (entry.key != key) {
+        entry.key = key;
+        entry.changed = !shipped_run_script_unchanged(demo, workspace);
     }
-    if (panel.busy()) return false;
-    json params = json::parse(wanted.params_json);
-    if (!wanted.fork_id.empty()) {
-        params["fork_id"] = wanted.fork_id;
-        params["fork_step"] = wanted.fork_step;
-        const auto fork_params = json::parse(wanted.fork_params_json);
-        for (const auto& [key, value] : fork_params.items()) params["fork_" + key] = value;
-    }
-    std::string args;
-    for (const auto& arg : wanted.args) {
-        if (!args.empty()) args += ' ';
-        args += json(arg).dump();
-    }
-    panel.set_open(true);
-    panel.cancel_fork();
-    panel.set_id(wanted.id);
-    panel.set_script(wanted.script);
-    panel.set_args(args);
-    panel.set_params(cb::run_params_text(params));
-    return panel.review();
+    return entry.changed;
+}
+
+std::string DemoScriptCheck::notice(const BuiltInDemo& demo, const std::string& workspace, bool run_attached) {
+    return !run_attached && changed(demo, workspace) ? std::string(kDemoScriptChangedNotice) : std::string();
 }
 
 std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,
