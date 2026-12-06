@@ -572,8 +572,14 @@ TEST_CASE("ui_piece: a Luau draw far longer than 100 ms keeps drawing, keeps its
     // The loop does its slow work in Luau, about one second per frame in a release build:
     // 300,000,000 safepoints, far past the removed 16,000,000-step guard and 100 ms watchdog.
     // Each frame must measure at least three times the removed 100 ms limit on the machine that
-    // runs the test, or the test proves nothing and fails.
+    // runs the test, or the test proves nothing and fails. The offline test launcher fixes the UI clock
+    // (CALIPER_TEST_UI_CLOCK=1), thus this test reads the real clock for its own scope.
     constexpr double kRemovedFrameLimitMs = 100.0;
+    struct RealUiClock {
+        caliper_ui::UiClock::Now previous = caliper_ui::UiClock::override_now();
+        RealUiClock() { caliper_ui::UiClock::override_now() = [] { return std::chrono::steady_clock::now(); }; }
+        ~RealUiClock() { caliper_ui::UiClock::override_now() = std::move(previous); }
+    } real_clock;
     HeadlessImGui ui;
     ImGuiErrorCounter errors;
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -693,7 +699,7 @@ TEST_CASE("ui_piece: the frame host memory guard counts the native data of a fra
         heavy = R"luau(
         local ys: { number } = table.create(50000, 0.0)
         for i = 1, 50000 do ys[i] = math.sin(i * 0.01) end
-        if plot.begin("many", { width = 400, height = 200 }) then
+        if plot.begin("many", { width = 400, height = 200, x_min = 0, x_max = 50000, y_min = -1, y_max = 1 }) then
             for _k = 1, 40 do plot.line("s", ys) end
             plot.finish()
         end)luau";
@@ -812,7 +818,7 @@ TEST_CASE("ui_piece: host calls that table.sort makes without a Luau interrupt a
     run_heavy_second_frame(R"luau(
         local t: { number } = table.create(100000, 0)
         for i = 1, 100000 do t[i] = (i * 7919) % 100000 end
-        if plot.begin("sorted", { width = 300, height = 200 }) then
+        if plot.begin("sorted", { width = 300, height = 200, x_min = 0, x_max = 1, y_min = 0, y_max = 100000 }) then
             table.sort(t, plot.hline :: any)
             plot.finish()
         end)luau", small_frame_budget());
@@ -849,7 +855,7 @@ TEST_CASE("ui_piece: a source plot reserves its rows before it copies them") {
     raw.data = reinterpret_cast<const std::uint8_t*>(data.data());
     raw.byte_len = data.size() * sizeof(float);
     const auto out = run_heavy_second_frame(R"luau(
-        if plot.begin("rows", { width = 300, height = 200 }) then
+        if plot.begin("rows", { width = 300, height = 200, x_min = 0, x_max = 1, y_min = 0, y_max = 1 }) then
             plot.scatter("pts", "src")
             plot.finish()
         end)luau", small_frame_budget(), base);
@@ -881,7 +887,7 @@ TEST_CASE("ui_piece: the largest plots that main allows draw inside the frame ho
     std::string body;
     SUBCASE("source scatter at the full row clamp") {
         body = R"luau(
-        if plot.begin("rows", { width = 600, height = 400 }) then
+        if plot.begin("rows", { width = 600, height = 400, x_min = 0, x_max = 1048576, y_min = 0, y_max = 1000 }) then
             plot.scatter("pts", "src")
             plot.finish()
         end)luau";
@@ -889,7 +895,7 @@ TEST_CASE("ui_piece: the largest plots that main allows draw inside the frame ho
     SUBCASE("1024 x 1024 array heatmap") {
         body = R"luau(
         local cells: { number } = table.create(1048576, 0.5)
-        if plot.begin("cells", { width = 600, height = 400 }) then
+        if plot.begin("cells", { width = 600, height = 400, x_min = 0, x_max = 1024, y_min = 0, y_max = 1024 }) then
             plot.heatmap("map", cells, 1024, 1024)
             plot.finish()
         end)luau";

@@ -30,7 +30,7 @@ import {
   PROGRAM_UI_ERROR,
   PROGRAM_UI_OVER_MEMORY,
 } from '../src/codes.gen.js';
-import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
+import { f64, mockApp, openBlueprint, ORIGIN, ready, settled, TOKEN, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 
@@ -915,7 +915,8 @@ end }`;
     const mock = standaloneUiMock('slow_luau', 'panel', 'Slow Luau', source, { frames: 0 }, false);
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 800, height: 600 });
-    await openBlueprint(page, 'slow_luau');
+    // openBlueprint fixes the UI clock for stable captures; this test measures real frame time.
+    await page.goto(`${ORIGIN}/v0/blueprint?token=${TOKEN}&instrument=slow_luau`);
 
     const stats = await waitUiStats(page, 'panel', { minFrames: 2, expectErrorCard: false }, consoleLines);
     expect(stats.errorCard).toBe(false);
