@@ -2352,7 +2352,7 @@ bind = { reply = "reply" }
     frame();
     frame();
     CHECK(run.asked.empty());
-    const std::string refused = "run.eval was refused:  This evaluation asks for 5,001 rows. The limit is 4,096.";
+    const std::string refused = "run.eval was refused  This evaluation asks for 5,001 rows. The limit is 4,096.";
     CHECK(rt.panel_notice("eval") == refused);
     frame();
     CHECK(rt.panel_notice("eval") == refused);
@@ -2375,7 +2375,7 @@ bind = { reply = "reply" }
     set_state("ask", 3);
     frame();
     frame();
-    CHECK(rt.panel_notice("eval").rfind("panel.data was refused:  ", 0) == 0);
+    CHECK(rt.panel_notice("eval").rfind("panel.data was refused  ", 0) == 0);
 
     ses->set_run_control(nullptr);
     ImGui::DestroyContext(ctx);

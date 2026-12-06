@@ -3254,7 +3254,7 @@ void BlueprintRuntime::note_command_result(const std::string& panel_id, const st
     }
     if (result.error.code == caliper_codes::kCommandNeedsApproval) return;
     ui_states_->command_notices[panel_id] = PanelState{
-        PanelStateKind::error, command + " was refused:",
+        PanelStateKind::error, command + " was refused",
         result.error.message.empty() ? result.error.code : result.error.message};
     ui_states_->command_notice_run = history_ ? history_->run() : std::string();
 }
