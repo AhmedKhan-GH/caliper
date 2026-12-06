@@ -122,6 +122,19 @@ TEST_CASE("every schema is closed, lists its required properties and describes e
     CHECK(cb::check_closed_command_schema(get->result, "result").where == "result.json");
 }
 
+TEST_CASE("every command has a unique one-sentence brief within the length limit") {
+    std::set<std::string> briefs;
+    for (const auto& d : cb::command_table()) {
+        CAPTURE(d.name);
+        REQUIRE_FALSE(d.brief.empty());
+        CHECK(cb::command_code_points(d.brief) <= cb::kMaxCommandBriefChars);
+        CHECK(d.brief.front() >= 'A');
+        CHECK(d.brief.front() <= 'Z');
+        CHECK(d.brief.back() == '.');
+        CHECK(briefs.insert(d.brief).second);
+    }
+}
+
 TEST_CASE("no command takes or returns a value named like a secret") {
     std::set<std::string> names;
     for (const auto& d : cb::command_table()) {
@@ -265,9 +278,9 @@ TEST_CASE("command_table.json is exactly the table's JSON, so the sidecar sees t
     CHECK(body["commands"].size() == cb::command_table().size());
     CHECK(body["commands"][0]["name"] == "app.info");
     for (const auto& c : body["commands"]) {
-        CHECK(c.size() == 10);
-        for (const char* k : {"name", "summary", "args", "result", "examples", "mutates", "destructive", "frame_thread",
-                              "agents", "effect"})
+        CHECK(c.size() == 11);
+        for (const char* k : {"name", "brief", "summary", "args", "result", "examples", "mutates", "destructive",
+                              "frame_thread", "agents", "effect"})
             CHECK(c.contains(k));
         CHECK(c["agents"] == (c["name"] != "history.undo" && c["name"] != "history.redo" && c["name"] != "approval.decide"));
     }

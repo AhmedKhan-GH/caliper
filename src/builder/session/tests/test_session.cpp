@@ -1234,6 +1234,7 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     const auto applied = f.s->registry().history_snapshot();
     CommandDescriptor replay;
     replay.name = "test.record";
+    replay.brief = "Installs a record from its JSON text.";
     replay.summary = "Install a record from its JSON text.";
     replay.args = replay.result = {{"type", "object"}};
     replay.mutates = true;

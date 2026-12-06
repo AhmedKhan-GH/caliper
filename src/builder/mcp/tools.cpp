@@ -94,6 +94,51 @@ bool is_valid_png_base64(const json& val) {
     return detail::base64_decode(b64.substr(0, 64), &bytes) && detail::png_size(bytes, &w, &h);
 }
 
+std::string fallback_brief_from_summary(std::string_view summary) {
+    std::string s;
+    for (char c : summary) {
+        const char ch = (c == '\r' || c == '\n' || c == '\t') ? ' ' : c;
+        if (ch == ' ' && (s.empty() || s.back() == ' ')) continue;
+        s.push_back(ch);
+    }
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    if (s.empty()) return {};
+
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if ((s[i] == '.' || s[i] == '!' || s[i] == '?') && (i + 1 == s.size() || s[i + 1] == ' ')) {
+            s.resize(i + 1);
+            break;
+        }
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == ',' || s.back() == ';' || s.back() == ':' ||
+                          s.back() == '-' || s.back() == '.' || s.back() == '!' || s.back() == '?')) {
+        s.pop_back();
+    }
+    if (s.empty()) return {};
+    if (command_code_points(s) + 1 <= kMaxCommandBriefChars) return s + ".";
+
+    std::size_t bytes = 0;
+    std::size_t cps = 0;
+    std::size_t last_space = 0;
+    while (bytes < s.size() && cps < kMaxCommandBriefChars - 1) {
+        const unsigned char b = static_cast<unsigned char>(s[bytes]);
+        if (s[bytes] == ' ') last_space = bytes;
+        std::size_t width = 1;
+        if ((b & 0xE0) == 0xC0) width = 2;
+        else if ((b & 0xF0) == 0xE0) width = 3;
+        else if ((b & 0xF8) == 0xF0) width = 4;
+        if (bytes + width > s.size()) break;
+        bytes += width;
+        ++cps;
+    }
+    std::string cut = s.substr(0, last_space > 0 ? last_space : bytes);
+    while (!cut.empty() && (cut.back() == ' ' || cut.back() == ',' || cut.back() == ';' || cut.back() == ':' ||
+                            cut.back() == '-' || cut.back() == '.' || cut.back() == '!' || cut.back() == '?')) {
+        cut.pop_back();
+    }
+    return cut.empty() ? std::string() : cut + ".";
+}
+
 }  // namespace
 
 bool is_valid_mcp_tool_name(std::string_view name) {
@@ -265,6 +310,15 @@ ToolTableBuild parse_app_command_table(const json& body) {
         CommandDescriptor d;
         d.name = name->get<std::string>();
         d.summary = summary->get<std::string>();
+        if (const auto brief = c.find("brief"); brief != c.end()) {
+            if (!brief->is_string()) {
+                dropped.push_back({caliper_codes::kMcpBadDescriptor, "The command's brief is not a string.", where});
+                continue;
+            }
+            d.brief = brief->get<std::string>();
+        } else {
+            d.brief = fallback_brief_from_summary(d.summary);
+        }
         d.args = *args;
         d.result = *result;
         for (const auto& e : *examples) d.examples.push_back(e);

@@ -64,6 +64,7 @@ inline constexpr std::size_t kMaxCommandBriefChars = 90;
 
 struct CommandDescriptor {
     std::string name;     // group.verb
+    std::string brief;    // one sentence of at most kMaxCommandBriefChars characters, for tool selection
     std::string summary;  // what the command does, for an agent that has never seen Caliper
     nlohmann::json args = nlohmann::json::object();    // JSON Schema of the arguments (an object schema)
     nlohmann::json result = nlohmann::json::object();  // JSON Schema of the result
@@ -81,12 +82,13 @@ struct CommandDescriptor {
 
 Error check_command_name(std::string_view name);
 
-// Checks the name, the summary, both schemas (within the subset; `args` an
-// object schema) and that every example passes `args` ("command.bad_descriptor").
+// Checks the name, the brief, the summary, both schemas (within the subset;
+// `args` an object schema) and that every example passes `args`
+// ("command.bad_descriptor").
 Error check_command_descriptor(const CommandDescriptor& descriptor);
 
-// {"name", "summary", "args", "result", "examples", "mutates", "destructive",
-// "frame_thread", "agents", "effect"}.
+// {"name", "brief", "summary", "args", "result", "examples", "mutates",
+// "destructive", "frame_thread", "agents", "effect"}.
 nlohmann::json command_descriptor_to_json(const CommandDescriptor& descriptor);
 
 // "panel_create" for "panel.create", and back; an empty string when the input

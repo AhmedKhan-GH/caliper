@@ -21,6 +21,7 @@ namespace {
 CommandDescriptor png_descriptor() {
     CommandDescriptor d;
     d.name = "test.picture";
+    d.brief = "Returns a picture.";
     d.summary = "Returns a picture.";
     d.args = {{"type", "object"}, {"properties", json::object()}, {"required", json::array()}, {"additionalProperties", false}};
     d.result = {{"type", "object"},
@@ -146,6 +147,27 @@ TEST_CASE("the app's table is parsed strictly and a bad command is dropped alone
     json older = body;
     for (auto& c : older["commands"]) c.erase("agents");
     CHECK(parse_app_command_table(older).table->commands.size() == command_table().size());
+
+    // An app that predates brief: parse_app_command_table derives a one-sentence brief at a word boundary.
+    json no_brief = body;
+    for (auto& c : no_brief["commands"]) c.erase("brief");
+    ToolTableBuild fallback = parse_app_command_table(no_brief);
+    REQUIRE(fallback.error.ok());
+    CHECK(fallback.dropped.empty());
+    CHECK(fallback.table->commands.size() == agents_may);
+    for (const auto& d : fallback.table->commands) {
+        CAPTURE(d.name);
+        CHECK_FALSE(d.brief.empty());
+        CHECK(command_code_points(d.brief) <= kMaxCommandBriefChars);
+        CHECK(d.brief.back() == '.');
+    }
+
+    json bad_brief = body;
+    bad_brief["commands"][0]["brief"] = 123;
+    bad_brief["commands"][1]["brief"] = std::string(kMaxCommandBriefChars + 1, 'a') + ".";
+    ToolTableBuild dropped_brief = parse_app_command_table(bad_brief);
+    REQUIRE(dropped_brief.error.ok());
+    CHECK(dropped_brief.dropped.size() == 2);
 
     CHECK(parse_app_command_table(json::array()).error.code == "mcp.bad_command_table");
     json v1 = body;
