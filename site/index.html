@@ -404,32 +404,32 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
       <div class="feat-grid">
         <article class="feat">
           <h3>Live GPU Views</h3>
-          <p>Caliper draws MPS and CUDA tensors from GPU memory while the model runs. On its Metal and Vulkan paths, the tensor bytes do not copy through the CPU.</p>
+          <p>Caliper draws tensors straight from GPU memory while the model runs. You see activations, weights and gradients as they change.</p>
           <a class="feat-link" href="docs/python/zero-copy-tensors/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Agent-Built Instruments</h3>
-          <p>You ask a question in the side chat, and an agent builds live panels and controls on the running model.</p>
+          <p>An agent builds live panels and controls on the running model. You describe what you want to see, and the instrument appears beside the run.</p>
           <a class="feat-link" href="docs/agents/">Docs →</a>
         </article>
         <article class="feat">
           <h3>GPU Programs</h3>
-          <p>Agents write sandboxed WGSL compute programs that run on the GPU over live model tensors and produce scene geometry, image pixels, or derived tensors.</p>
+          <p>Sandboxed GPU programs compute new views from live model tensors. Projections, filters and derived measures run on the GPU, next to the data.</p>
           <a class="feat-link" href="docs/agents/gpu-programs/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Steering and Intervention</h3>
-          <p>Caliper clamps features, patches activations, and runs attribution traces while a TransformerLens or ReplacementModel session runs.</p>
+          <p>Clamp features, patch activations and trace attributions on the running model. You change what the model computes and see the effect at once.</p>
           <a class="feat-link" href="docs/agents/interpretation/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Managed Runs</h3>
-          <p>You start, fork, and stop local model runs from Caliper App or over Caliper MCP. A fork starts from a checkpoint with changed parameters.</p>
+          <p>Start, pause, fork and stop model runs. Each run keeps its history, so you can scrub back through what happened.</p>
           <a class="feat-link" href="docs/agents/managed-runs/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Linked Views</h3>
-          <p>UI pieces update GPU views in the same frame in Caliper App, as in the Grand Tour of the MNIST demo.</p>
+          <p>Controls and GPU views update together in the same frame. A selection or a scrub in one view moves every linked view with it.</p>
           <a class="feat-link" href="docs/examples/mnist/">Docs →</a>
         </article>
       </div>
