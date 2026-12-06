@@ -50,8 +50,10 @@ extern "C" {
 #endif
 
 /* 2: the tensor output, the uniform `params` and caliper_producer_set_params().
- * 3: the derive half of a piece (caliper_producer_derive.h). */
-#define CALIPER_PRODUCER_ABI_VERSION 3u
+ * 3: the derive half of a piece (caliper_producer_derive.h).
+ * 4: no over_time_passes in the program status, and a time_limit_ms of 0 for none: a pass over its
+ *    time limit never stops a program. */
+#define CALIPER_PRODUCER_ABI_VERSION 4u
 
 typedef struct caliper_producer caliper_producer;
 
