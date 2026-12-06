@@ -92,8 +92,10 @@ struct SlotData {
     std::optional<std::int64_t> step;
     // The source snapshot stamp, also present in live mode.
     std::optional<std::int64_t> snapshot_step;
-    // The cursor is held but the source keeps no step at or before it, so the
-    // slot shows the newest value; the panel's info line says "Live only".
+    // The cursor is held but the slot shows the newest value: the source keeps
+    // no step at or before the cursor, or it reads the newest evaluation
+    // (reads_newest_evaluation). Set at a held cursor only; panel.data gives it
+    // as data.cursor.live_only.
     bool live_only = false;
     // After an operator (`surface`, `path`): its named geometry arrays;
     // empty otherwise (design/instrument-interface.md, Operators).
