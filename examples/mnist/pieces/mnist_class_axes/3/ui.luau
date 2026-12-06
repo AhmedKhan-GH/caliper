@@ -239,33 +239,6 @@ local function tour_step(m: { { number } }, dt: number, step_size: number): ()
 	end
 end
 
--- Liang-Barsky clip of the segment to the rectangle; returns nil when nothing of the segment is inside.
-local function clip_segment(x1: number, y1: number, x2: number, y2: number, rx: number, ry: number, rw: number, rh: number): (number?, number?, number?, number?)
-	local t0 = 0.0
-	local t1 = 1.0
-	local dx = x2 - x1
-	local dy = y2 - y1
-	local p = { -dx, dx, -dy, dy }
-	local q = { x1 - rx, rx + rw - x1, y1 - ry, ry + rh - y1 }
-	for k = 1, 4 do
-		if p[k] == 0 then
-			if q[k] < 0 then
-				return nil, nil, nil, nil
-			end
-		else
-			local r = q[k] / p[k]
-			if p[k] < 0 then
-				if r > t1 then return nil, nil, nil, nil end
-				if r > t0 then t0 = r end
-			else
-				if r < t0 then return nil, nil, nil, nil end
-				if r < t1 then t1 = r end
-			end
-		end
-	end
-	return x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy
-end
-
 -- Module-local interactive state
 local basis: { { number } } = make_initial_basis()
 local basis_ver = 1
@@ -1096,7 +1069,7 @@ return {
 				show_centroids = next_cent
 			end
 
-			local next_tour, tour_changed = ui.toggle(TOUR_LABEL, tour_on)
+			local next_tour, tour_changed = ui.checkbox(TOUR_LABEL, tour_on)
 			if tour_changed then
 				state.set("grand_tour_rotation", next_tour)
 				tour_on = next_tour
@@ -1294,8 +1267,15 @@ return {
 
 			-- 4. Reference unit circle (r = 1.0) and equal-weight circle (r = sqrt(2/10))
 			local ox, oy = scene.world_to_pixels(0.0, 0.0, 0.0)
-			-- The unit circle draws only where it lies inside the scene area, never over the toolbar.
+			-- The unit circle and its label draw only when the whole circle lies inside the scene area.
 			local scene_rect = scene.rect()
+			local unit_inside = true
+			for _, e in { { 1.0, 0.0 }, { -1.0, 0.0 }, { 0.0, 1.0 }, { 0.0, -1.0 } } do
+				local ex, ey = scene.world_to_pixels(e[1], e[2], 0.0)
+				if ex < scene_rect.x or ex > scene_rect.x + scene_rect.w or ey < scene_rect.y or ey > scene_rect.y + scene_rect.h then
+					unit_inside = false
+				end
+			end
 			local unit_col = theme.with_alpha(theme.rule, 155)
 			local inner_col = theme.with_alpha(theme.rule_faint, 115)
 			local prev_ux, prev_uy = scene.world_to_pixels(CIRCLE_COS[1], CIRCLE_SIN[1], 0.0)
@@ -1304,9 +1284,8 @@ return {
 				local ca = CIRCLE_COS[s]
 				local sa = CIRCLE_SIN[s]
 				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
-				local cx1, cy1, cx2, cy2 = clip_segment(prev_ux, prev_uy, ux, uy, scene_rect.x, scene_rect.y, scene_rect.w, scene_rect.h)
-				if cx1 ~= nil then
-					canvas.line(cx1, cy1 :: number, cx2 :: number, cy2 :: number, unit_col, 1.0)
+				if unit_inside then
+					canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
 				end
 				prev_ux, prev_uy = ux, uy
 
@@ -1318,8 +1297,7 @@ return {
 			canvas.line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
 
 			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
-			if top_x + 6 >= scene_rect.x and top_x + 6 + 40 <= scene_rect.x + scene_rect.w
-				and top_y + 6 >= scene_rect.y and top_y + 6 + 14 <= scene_rect.y + scene_rect.h then
+			if unit_inside then
 				canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
 			end
 
