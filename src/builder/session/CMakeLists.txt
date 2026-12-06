@@ -25,6 +25,7 @@ add_library(caliper_builder_session STATIC
     session_instrument_files.cpp
     context_bundle.cpp
     control_edit.cpp
+    event.cpp
     event_ring.cpp
     intervene_commands.cpp
     line_diff.cpp
@@ -33,12 +34,15 @@ add_library(caliper_builder_session STATIC
     panel_data_viewer.cpp
     program_commands.cpp
     piece_commands.cpp
+    piece_library.cpp
     piece_usage.cpp
     ui_lint.cpp
     resource_commands.cpp
     program_edit.cpp
     resolve.cpp
+    resolve_served.cpp
     run_commands.cpp
+    run_control.cpp
     runner_commands.cpp
     session.cpp
     session_state.cpp
