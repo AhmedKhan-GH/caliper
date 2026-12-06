@@ -6,6 +6,12 @@ local SPACE_ITEMS: { string } = { "Probabilities", "Logits" }
 local FILTER_ITEMS: { string } = { "All", "Errors" }
 local CLASS_SEG_ITEMS: { string } = { "All", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
 
+-- Display scale of the Logits space, carried over from the first version of this piece. The centered logits are
+-- divided by it, so that the Logits picture has a size near the Probabilities picture. It bounds nothing. Measured on
+-- the stock demo (seed 1, 400 steps, probe every 2 steps) over the 512 probe digits: the longest centered logit vector
+-- is 20.20 at step 390 (19.15 at step 400), and the largest single component is 15.46. After the division the longest
+-- vector is 1.44. With the start basis the longest projected distance is 0.79 at step 206. The view radius grows
+-- from the data, so every point stays in view.
 local LOGIT_SCALE = 14.0
 local MAX_DIGITS = 512
 
