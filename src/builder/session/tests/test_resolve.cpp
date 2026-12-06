@@ -548,6 +548,15 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
 
     // The piece can request an evaluation while the only result is in the cursor's future.
     live->values["live:eval.probs"] = live->values["live:b"];
+    // An evaluation reply stamped after a held cursor does not hold the panel: it answers the present model.
+    const auto replied = resolve_panel(bp, "with_eval", *opened.store, {}, &sources, &current);
+    REQUIRE(replied.error.ok());
+    REQUIRE(replied.sources.size() == 2);
+    REQUIRE(replied.sources[1].on_demand);
+    REQUIRE(replied.sources[1].step == 30);
+    const auto replied_gate = caliper::source_gate(replied.sources, 20);
+    CHECK(replied_gate.complete());
+    CHECK(replied_gate.step == 20);
     const ChainContext held{nullptr, &history, 20, false};
     const auto before_eval = resolve_panel(bp, "with_eval", *opened.store, {}, &sources, &held);
     REQUIRE(before_eval.error.ok());

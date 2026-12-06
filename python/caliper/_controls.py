@@ -260,6 +260,36 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         with self.lock:
             self._update_busy()
 
+    def hold(self, seconds: float, done=None) -> None:
+        """Hold the checkpoint for ``seconds`` while it serves requests (``caliper.watch(pace=)``).
+
+        Model evaluations, actions, parameter values and interventions are served as they arrive, as
+        in a pause. A pause that arrives ends the hold and holds the run until it resumes. ``done``,
+        a callable, ends the hold early when it returns true.
+        """
+        end = time.monotonic() + seconds
+        pause = False
+        while True:
+            self._service()
+            if done is not None and done():
+                break
+            with self.lock:
+                if self.state == RUN_PAUSING:
+                    pause = True
+                    break
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                if (not self.queue and not self._npending
+                        and not (self.interpretation_service is not None
+                                 and self.interpretation_service.pending)
+                        and not (self.eval_service is not None and self.eval_service.pending)):
+                    self.cond.wait(min(left, WAIT_POLL_S))
+        if pause:
+            self._wait()
+        with self.lock:
+            self._update_busy()
+
     def _update_busy(self) -> None:
         self.busy = (self.state in (RUN_NONE, RUN_PAUSING, RUN_STEPPING)
                      or self._npending > 0 or bool(self.queue) or self._report_due

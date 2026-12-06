@@ -760,7 +760,11 @@ TEST_CASE("surface_match: the derive half pools a tensor as the surface operator
                 REQUIRE(caliper_producer_set_params(rt, prog.id, set, 2, &e) == CALIPER_PRODUCER_OK);
                 caliper_producer_frame frame{100, 0.0, 3};
                 caliper_producer_pass pass{};
-                REQUIRE_MESSAGE(caliper_producer_run(rt, &prog.id, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK,
+                // The test checks values, not speed. A timeout of 0 selects the product's default pass bound,
+                // max(100 ms, 10 times the time limit), and a sanitizer build with parallel load exceeds that
+                // bound (the 1.17 million assertions of this case ran under TSan). 10000 ms is only a hang guard.
+                constexpr double kHangGuardMs = 10000.0;
+                REQUIRE_MESSAGE(caliper_producer_run(rt, &prog.id, 1, &frame, kHangGuardMs, &pass, &e) == CALIPER_PRODUCER_OK,
                                 (e.message ? e.message : ""));
                 CHECK(pass.ran == 1);
                 ++runs;
