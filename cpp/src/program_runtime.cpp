@@ -1576,7 +1576,7 @@ void ProgramManager::run_at_step(int64_t step) {
                 caliper_producer_frame frame{};
                 frame.step = step;
                 frame.time_s = std::chrono::duration<double>(now - p.installed_at).count();
-                frame.every = p.every_min;
+                frame.every = std::max(p.every_min, p.slow_every);   // its own rate after slow passes
 
                 caliper_producer_pass pass{};
                 caliper_producer_error pe{};
