@@ -569,7 +569,7 @@ class ManagedRun:
                 step = ctl.n
                 with ctl.lock:
                     ctl.state = RUN_FINISHED
-                    ctl._finish_announced = False   # rule G2: running until its data is out
+                    ctl._held_announced = False     # rule G2: running until its data is out
                 try:
                     self.kept.keep(step, lambda: self._state(self._model, self._optimizer, step),
                                    force=True)

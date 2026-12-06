@@ -205,7 +205,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self._iv_revision = 0
         self._alone_since = None
         self._linger_next = 0.0
-        self._finish_announced = False   # rule G2: the finished state is announced after its data
+        self._held_announced = False     # rule G2: a held state (paused, finished) is announced after its data
 
     @contextmanager
     def _outside_lock(self):
@@ -428,21 +428,23 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 return
             self.state = held_state
             self.steps_left = 0
-            if finished_run is not None:
-                self._finish_announced = False   # each finish announces itself after its data
+            self._held_announced = False         # each held state announces itself after its data
         from . import _programs
 
         programs = _programs.PausedPrograms(self.n, preserve_published=finished_run is not None)
         if finished_run is not None:
             self._finish_data(programs)
+        elif _programs.ACTIVE:
+            # Rule G2 at a pause: the programs of the held step run before the paused state is
+            # announced, so that a reader that sees the paused state reads the held step's output.
+            programs.service(self)
         for hook in list(self.wait_hooks):
             try:
                 hook()
             except Exception:
                 _log.debug("a wait hook failed", exc_info=True)
-        if finished_run is not None:
-            with self.lock:
-                self._finish_announced = True
+        with self.lock:
+            self._held_announced = True
         self._publish(after_data=True)
         absent_since = None
         try:
@@ -792,8 +794,10 @@ class Controls(_SelectionMixin, _InterventionsMixin):
     # -- messages ------------------------------------------------------------------
     def _run_obj(self) -> dict:
         state = self.state
-        if state == RUN_FINISHED and not self._finish_announced:
+        if state == RUN_FINISHED and not self._held_announced:
             state = RUN_RUNNING          # rule G2: until the data of the last step is out
+        elif state == RUN_PAUSED and not self._held_announced:
+            state = RUN_PAUSING          # rule G2: until the held step's program output is out
         r = {"state": state}
         s = self.n if self.state != RUN_NONE else None
         if isinstance(s, numbers.Integral) and not isinstance(s, bool) and s >= 0:

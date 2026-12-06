@@ -148,6 +148,76 @@ def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monk
     assert not thread.is_alive()
 
 
+def _held_state_announcements(run, monkeypatch, start):
+    """Run ``start()`` (which leaves the run pausing) and the wait of the pause on a thread, with a
+    program that did not run at the held step; returns the number of outputs published before,
+    the outputs published when the paused state was first announced, and the program's runs."""
+    import threading
+    import time
+    from caliper import _controls
+
+    net, opt, _, shown = run
+    P.install("t", DECL, AFFINE, sha256="ab")
+    _train(net, opt, 1)
+    ran = P.status()[0]["runs"]
+    ctl = caliper._CTL
+    ctl.n = 5                                     # the held step, at which the program did not run
+    announced = []
+    monkeypatch.setattr(ctl, "_publish", lambda after_data=False: announced.append(
+        (ctl._run_obj()["state"], len(shown))))
+    monkeypatch.setattr(ctl, "can_run_paused", lambda: True)
+    monkeypatch.setattr(ctl, "wait_paused_fence", lambda fence: True)
+    published = len(shown)
+    thread = threading.Thread(target=start)
+    try:
+        thread.start()
+        deadline = time.monotonic() + 10           # hang guard
+        while not any(s == _controls.RUN_PAUSED for s, _ in announced) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        first = next(n for s, n in announced if s == _controls.RUN_PAUSED)
+        return published, first, P.status()[0]["runs"] - ran
+    finally:
+        with ctl.lock:
+            ctl.state = _controls.RUN_RUNNING
+            ctl.cond.notify_all()
+        thread.join(10)                           # hang guard
+        assert not thread.is_alive()
+
+
+def test_a_pause_announces_its_state_after_the_held_steps_programs(run, monkeypatch):
+    """A paused run announces its state only after the programs of the held step ran, so a reader
+    that sees the paused state reads the held step's output, as a debugger reports stopped only
+    when the state of the stop is complete (rule G2 at a pause)."""
+    from caliper import _controls
+
+    ctl = caliper._CTL
+
+    def pause():
+        with ctl.lock:
+            ctl.state = _controls.RUN_PAUSING
+        ctl._wait()
+
+    published, first, runs = _held_state_announcements(run, monkeypatch, pause)
+    assert first == published + 1 and runs >= 1     # the held step's output came first
+
+
+def test_a_single_step_announces_its_pause_after_the_held_steps_programs(run, monkeypatch):
+    """One step in the stepping state, then paused: the same order holds, because the step's
+    checkpoint pauses through the same wait."""
+    from caliper import _controls
+
+    ctl = caliper._CTL
+
+    def single_step():
+        with ctl.lock:
+            ctl.state = _controls.RUN_STEPPING
+            ctl.steps_left = 1
+        ctl.checkpoint()
+
+    published, first, runs = _held_state_announcements(run, monkeypatch, single_step)
+    assert first == published + 1 and runs >= 1
+
+
 def test_a_tensor_program_supports_more_than_four_axes(run):
     net, opt, _, shown = run
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
