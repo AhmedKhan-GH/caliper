@@ -1080,6 +1080,8 @@ void StepHistory::tick(double seconds) {
     c.step = (std::int64_t)next;
 }
 
+std::unique_ptr<StepHistorySource> StepHistory::copy() const { return clone(); }
+
 std::unique_ptr<StepHistory> StepHistory::clone() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     auto copy = std::make_unique<StepHistory>(impl_->budget_bytes);
