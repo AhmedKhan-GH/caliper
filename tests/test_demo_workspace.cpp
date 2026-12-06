@@ -607,8 +607,8 @@ TEST_CASE("demo update: a move that fails leaves the instrument whole in place a
     fs::create_directories(staging);
     fs::permissions(staging, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
     REQUIRE(f.publish(f.second));
-    // The update removes the empty staging folder when it ends, so the folder may be gone already.
-    if (fs::exists(staging)) fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
+    // The update removes its empty staging folder when it ends, also after a move that failed.
+    CHECK_FALSE(fs::exists(staging));
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     REQUIRE(f.notes.size() == 1);
     CHECK(f.notes[0].first == "demo delete failed");
