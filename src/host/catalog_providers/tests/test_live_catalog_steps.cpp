@@ -7,10 +7,15 @@
 #include "live/live_source.h"
 
 #include <caliper/live_views.h>
+#include <caliper_builder/loaders/store.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/source_gate.h>
 
+#include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -356,4 +361,189 @@ TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens
     history.select_run("capture");
     CHECK(history.latest_views().empty());
     CHECK_FALSE(history.resource_at("words/maps", 1));
+}
+
+namespace {
+
+// An instrument that binds the scores reply twice: without history, as the
+// hallmark pieces do, and with a stated history of 64 steps.
+const char* kEvalInstrument = R"(caliper_blueprint = 4
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+
+[[source]]
+id = "eval_reply"
+catalog = "live:eval.reply"
+
+[[source]]
+id = "eval_recorded"
+catalog = "live:eval.reply"
+history = 64
+
+[[panel]]
+id = "scores"
+primitive = "ui"
+bind = { accuracy = "accuracy", eval_reply = "eval_reply", eval_recorded = "eval_recorded" }
+)";
+
+// One run on the live link: its accuracy at each step and, after the piece
+// asks, its newest scores reply (the tag, the model step and two scores).
+struct EvalRun {
+    LiveCatalog& catalog;
+    std::string session;
+    LivePublicationState state;
+    std::uint64_t accuracy_updates = 0, reply_updates = 0;
+    std::vector<float> accuracy{0};
+    std::vector<float> reply;
+    std::int64_t step = 0, reply_step = 0;
+
+    void publish() {
+        std::vector<LiveCatalog::ViewFrame> views{frame("accuracy", accuracy_updates, accuracy, step)};
+        if (!reply.empty()) views.push_back(frame("eval.reply", reply_updates, reply, reply_step));
+        catalog.apply(true, session, views, state);
+    }
+    void train(std::int64_t to) {
+        step = to;
+        accuracy = {float(to)};
+        ++accuracy_updates;
+        publish();
+    }
+    void answer(float tag) {
+        reply = {tag, float(step), -0.1f, -2.3f};
+        reply_step = step;
+        ++reply_updates;
+        publish();
+    }
+};
+
+struct EvalPanel {
+    const blueprint::Blueprint& blueprint;
+    LoaderStore& store;
+    DataSources& sources;
+    const StepHistory& history;
+    PanelData read() const {
+        const CursorState c = history.cursor();
+        const ChainContext chain{nullptr, &history, c.step, c.live};
+        return resolve_panel(blueprint, "scores", store, {}, &sources, &chain);
+    }
+    // The tag of the reply that `slot` shows, or nothing when it shows none.
+    std::optional<float> tag(const std::string& slot) const {
+        const PanelData d = read();
+        REQUIRE(d.error.ok());
+        CHECK(caliper::source_gate(d.sources, history.cursor().step).complete());
+        for (const SlotData& s : d.slots)
+            if (s.slot == slot) return float(s.tensor.element(0));
+        return std::nullopt;
+    }
+};
+
+CursorState held_at(std::int64_t step) {
+    CursorState c;
+    c.live = false;
+    c.step = step;
+    return c;
+}
+
+}  // namespace
+
+// An evaluation answers the present model (docs/development/ui-pieces.md,
+// Scores Reply). Thus a source of it that states no history reads the newest
+// reply of the open run at any cursor, during training, on pause and after
+// the run finished, and a source that states history reads the reply kept at
+// the cursor (docs/builder/time-cursor.md).
+TEST_CASE("an evaluation source without history reads the newest reply of its run at a held cursor") {
+    const char* data = std::getenv("CALIPER_DATA_DIR");
+    const std::filesystem::path root =
+        std::filesystem::path(data ? data : std::filesystem::temp_directory_path().string()) / "eval-held-store";
+    std::filesystem::remove_all(root);
+    StoreOpen opened = LoaderStore::open(root.string());
+    REQUIRE(opened.error.ok());
+    const auto parsed = blueprint::parse_toml(kEvalInstrument);
+    REQUIRE(parsed.ok());
+    const blueprint::Blueprint& bp = parsed.blueprint;
+
+    StepHistory history;
+    bool held_run = false;
+    LiveCatalog::Options options;
+    options.history = &history;
+    options.run_held = [&] { return held_run; };
+    auto catalog = std::make_shared<LiveCatalog>(options);
+    DataSources sources;
+    sources.set(CatalogKind::live, catalog);
+    history.select_run("run-a");
+    history.configure(bp, "robustness");
+    const EvalPanel panel{bp, *opened.store, sources, history};
+    EvalRun run{*catalog, "run-a"};
+
+    // Training: one reply at step 20, then the person holds the cursor there.
+    run.train(10);
+    run.train(20);
+    run.answer(1);
+    run.train(30);
+    REQUIRE(history.set_cursor(held_at(20)).step == 20);
+    // The run goes on, and the piece asks again while the cursor is held.
+    run.train(40);
+    run.train(48);
+    run.answer(2);
+    CHECK(panel.tag("eval_reply") == 2.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    CHECK(panel.tag("accuracy") == 20.0f);
+
+    // The cursor moves while a request is in flight; the reply comes after.
+    REQUIRE(history.set_cursor(held_at(30)).step == 30);
+    run.train(50);
+    run.answer(3);
+    CHECK(panel.tag("eval_reply") == 3.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    CHECK(panel.tag("accuracy") == 30.0f);
+
+    // On pause the run answers at once, at the step it holds.
+    held_run = true;
+    run.answer(4);
+    CHECK(panel.tag("eval_reply") == 4.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+
+    // After the run finished, its views keep their last copies.
+    held_run = false;
+    run.train(60);
+    held_run = true;
+    run.answer(5);
+    run.state.ended = true;
+    catalog->apply(true, run.session, {}, run.state);
+    CHECK_FALSE(history.cursor().live);
+    CHECK(history.cursor().step == 30);
+    CHECK(panel.tag("eval_reply") == 5.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+
+    // Another instrument opens and this one opens again: the source without
+    // history still reads the newest reply, and the stated history comes back.
+    const auto other = blueprint::parse_toml("caliper_blueprint = 4\n[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\n");
+    REQUIRE(other.ok());
+    history.configure(other.blueprint, "grand_tour");
+    history.configure(bp, "robustness");
+    REQUIRE(history.set_cursor(held_at(30)).step == 30);
+    CHECK(panel.tag("eval_reply") == 5.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+
+    // Another run: no reply of run-a is served, at a held cursor either.
+    history.select_run("run-b");
+    EvalRun next{*catalog, "run-b"};
+    next.train(5);
+    next.train(6);
+    REQUIRE(history.set_cursor(held_at(5)).step == 5);
+    CHECK_FALSE(panel.tag("eval_reply").has_value());
+    CHECK_FALSE(panel.tag("eval_recorded").has_value());
+    next.answer(7);
+    CHECK(panel.tag("eval_reply") == 7.0f);
+
+    // Back to run-a, which the app restores from its kept views: its own
+    // newest reply, not the one of run-b.
+    history.select_run("run-a");
+    catalog->restore();
+    CHECK(history.cursor().step == 30);
+    CHECK(panel.tag("eval_reply") == 5.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    std::filesystem::remove_all(root);
 }

@@ -738,7 +738,9 @@ private:
     // the Cursor): after the chain's last window, its stack of kept steps
     // through the steps after it; while the cursor is held, the newest kept
     // value at or before the cursor of the nearest source that keeps steps,
-    // through the steps after its history point; else the newest value.
+    // through the steps after its history point; else the newest value. An
+    // on-demand evaluation that keeps no steps reads its newest reply at any
+    // cursor.
     Error value_of(const Chain& chain, ChainValue* out, std::uint64_t* generation) {
         const std::string bound = chain.path.back()->id;
         const auto cached = values_.find(bound);
@@ -753,6 +755,9 @@ private:
             if (steps[i].op() == blueprint::TransformOp::window) window = i;
         ChainValue v;
         std::uint64_t g = 0;
+        // An on-demand evaluation that keeps no steps answers the present
+        // model, thus every cursor reads its newest reply.
+        const bool newest_reply = reads_newest_evaluation(blueprint_, *chain.path.back());
         if (window) {
             const ChainStep& w = steps[*window];
             blueprint::Transform literal;
@@ -773,7 +778,7 @@ private:
                 v.snapshot_step = static_cast<std::int64_t>(v.steps.element(v.steps.numel() - 1));
             if (Error err = run_steps(steps, *window + 1, v)) return err;
             g = served_generation(chain);
-        } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor) {
+        } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor && !newest_reply) {
             const blueprint::Source* keeper = nullptr;
             for (auto it = chain.path.rbegin(); it != chain.path.rend() && !keeper; ++it)
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
@@ -794,7 +799,7 @@ private:
         } else {
             if (Error err = live_value(chain, steps, &v, &g)) return err;
         }
-        if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
+        if (!chain_.cursor_live && !newest_reply && v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
             return Error(caliper_codes::kResolveUnavailable,
                          "No publication at or before the cursor for " + chain.catalog + ".", bound);
         values_[bound] = {v, g};

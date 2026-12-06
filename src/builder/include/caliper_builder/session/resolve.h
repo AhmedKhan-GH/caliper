@@ -271,8 +271,15 @@ blueprint::Panel panel_with_values(const blueprint::Panel& panel, const ChainCon
 // (design/instrument-interface.md, Step History): its `history`, else 64
 // (kDefaultLiveDepth) for a source whose root is a live tensor and that has
 // no `from`, else 0. A chain that holds a window keeps none, and nor does a
-// live root whose first step is an operator. Defined in history.cpp.
+// live root whose first step is an operator or an on-demand evaluation
+// (live:eval.*) that states no `history`. Defined in history.cpp.
 std::int64_t history_depth(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// Whether `source` reads the newest reply of an on-demand evaluation at any
+// cursor: its root is a live:eval.* view, and no source of its chain keeps
+// steps or holds a window, so the reply has no time axis for a reader
+// (docs/builder/time-cursor.md). Defined in history.cpp.
+bool reads_newest_evaluation(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
 // The history point of `source`: how many steps of its chain, counted from
 // the root's first step down to the source's last, the kept value has

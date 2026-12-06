@@ -557,11 +557,14 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     const auto replied_gate = caliper::source_gate(replied.sources, 20);
     CHECK(replied_gate.complete());
     CHECK(replied_gate.step == 20);
+    // At the held cursor the panel reads that reply, the newest one, because the source states no history.
     const ChainContext held{nullptr, &history, 20, false};
     const auto before_eval = resolve_panel(bp, "with_eval", *opened.store, {}, &sources, &held);
     REQUIRE(before_eval.error.ok());
-    REQUIRE(before_eval.slots.size() == 1);
-    CHECK(before_eval.slots.front().slot == "a");
+    REQUIRE(before_eval.slots.size() == 2);
+    CHECK(before_eval.slots[0].slot == "a");
+    CHECK(before_eval.slots[1].slot == "probs");
+    CHECK(values_of(before_eval.slots[1].tensor) == std::vector<double>{30, 31});
     CHECK(caliper::source_gate(before_eval.sources).complete());
 
     // A pending live source keeps complete() false without marking unavailable.
@@ -644,6 +647,10 @@ catalog = "live:accuracy"
 [[source]]
 id = "eval_reply"
 catalog = "live:eval.reply"
+
+[[source]]
+id = "eval_recorded"
+catalog = "live:eval.reply"
 history = 64
 
 [[source]]
@@ -653,7 +660,7 @@ catalog = "live:eval.probs"
 [[panel]]
 id = "scores"
 primitive = "ui"
-bind = { accuracy = "accuracy", eval_reply = "eval_reply", eval_probs = "eval_probs" }
+bind = { accuracy = "accuracy", eval_reply = "eval_reply", eval_recorded = "eval_recorded", eval_probs = "eval_probs" }
 )";
 
 const SlotData* slot_named(const PanelData& d, const std::string& name) {
@@ -665,9 +672,11 @@ const SlotData* slot_named(const PanelData& d, const std::string& name) {
 }  // namespace
 
 // An evaluation answers the present model, so a panel reads the newest reply
-// of an evaluation source at a held cursor: a piece that asks while the
-// cursor is held must see its answer (docs/development/ui-pieces.md, Scores
-// Reply).
+// of an evaluation source that states no history at a held cursor: a piece
+// that asks while the cursor is held must see its answer
+// (docs/development/ui-pieces.md, Scores Reply). A source that states
+// `history` keeps the replies by step and reads the one at the cursor
+// (docs/builder/time-cursor.md).
 TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped after the cursor") {
     StoreOpen opened = LoaderStore::open(fresh_dir("resolve-eval-held"));
     REQUIRE(opened.error.ok());
@@ -706,7 +715,7 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     const SlotData* accuracy = slot_named(d, "accuracy");
     REQUIRE(accuracy);
     CHECK(values_of(accuracy->tensor) == std::vector<double>{20, 21});
-    // Every evaluation source gives its newest reply.
+    // Every evaluation source without history gives its newest reply.
     const SlotData* reply = slot_named(d, "eval_reply");
     REQUIRE(reply);
     CHECK(values_of(reply->tensor).front() == 2);
@@ -714,6 +723,15 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     const SlotData* probs = slot_named(d, "eval_probs");
     REQUIRE(probs);
     CHECK(values_of(probs->tensor) == std::vector<double>{0.75, 1.75});
+    // The same view with a stated history gives the reply kept at the cursor.
+    const SlotData* recorded = slot_named(d, "eval_recorded");
+    REQUIRE(recorded);
+    CHECK(values_of(recorded->tensor).front() == 1);
+    CHECK(recorded->step == 20);
+    // Only the source that states history keeps steps.
+    std::vector<std::string> kept;
+    for (const KeptSource& k : history.kept()) kept.push_back(k.id);
+    CHECK(kept == std::vector<std::string>{"accuracy", "eval_recorded"});
 
     // A cursor held before every kept reply also reads the newest one.
     hold.step = 10;
@@ -724,6 +742,9 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     reply = slot_named(e, "eval_reply");
     REQUIRE(reply);
     CHECK(values_of(reply->tensor).front() == 2);
+    // The recorded source has no reply at or before step 10 to show.
+    CHECK_FALSE(slot_named(e, "eval_recorded"));
+    CHECK(caliper::source_gate(e.sources, early.cursor_step).complete());
 }
 
 // A window whose steps read a state stops with resolve.out_of_range for a

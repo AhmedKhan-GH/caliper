@@ -19,6 +19,7 @@
 #include <caliper_builder/loaders/tensor_ops.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/source_gate.h>
 
 #include "machine_budget.h"
 
@@ -185,7 +186,21 @@ std::int64_t history_depth(const blueprint::Blueprint& s, const blueprint::Sourc
     // The first step of a live root that is an operator runs in the script and
     // gives geometry, whose steps this work does not keep.
     if (!source.transforms.empty() && !is_shipped(source.transforms.front().op)) return 0;
+    // An on-demand evaluation answers the present model, thus its root keeps
+    // steps only when it states `history`.
+    if (caliper::is_on_demand_catalog(*path.front()->catalog)) return 0;
     return kDefaultLiveDepth;
+}
+
+bool reads_newest_evaluation(const blueprint::Blueprint& s, const blueprint::Source& source) {
+    const std::vector<const blueprint::Source*> path = chain_path(s, source);
+    if (path.empty() || !path.front()->catalog || !caliper::is_on_demand_catalog(*path.front()->catalog)) return false;
+    for (const blueprint::Source* p : path) {
+        if (history_depth(s, *p) > 0) return false;
+        for (const blueprint::Transform& t : p->transforms)
+            if (t.op == blueprint::TransformOp::window) return false;
+    }
+    return true;
 }
 
 std::size_t history_point(const blueprint::Blueprint& s, const blueprint::Source& source) {
