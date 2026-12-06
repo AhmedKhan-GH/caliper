@@ -7364,7 +7364,7 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         };
         // No stored reply: the line where the map would be, no request, no waiting text.
         CHECK(frame().commands.empty());
-        CHECK(shows(kReadOnly));
+        CHECK(shows("Read-only view:")); // the note wraps to the width of the map
         CHECK_FALSE(shows("Waiting for evidence"));
         CHECK_FALSE(shows("Draw a digit"));
         // A stored reply shows as it is, without the pad counting any input, and never as Updating.
