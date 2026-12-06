@@ -919,6 +919,7 @@ std::string blueprint_root_source_id(const blueprint::Blueprint& s, const std::s
 
 PanelState panel_state_for_error(const std::string& code, const std::string& detail) {
     const std::string d = detail.empty() ? code : detail;
+    if (code == caliper_codes::kResolveBusy) return {PanelStateKind::waiting, "Waiting for the loader", {}};
     if (code == caliper_codes::kResolveUnavailable) return {PanelStateKind::offline, "Source offline", d};
     if (code == caliper_codes::kResolveTooLarge) return {PanelStateKind::too_large, "Data too large", d};
     if (code == caliper_codes::kResolveQueryFailed || code == caliper_codes::kResolveTimeout)

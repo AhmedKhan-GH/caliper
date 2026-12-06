@@ -1421,14 +1421,33 @@ end }
     out = draw();
     CHECK_FALSE(out.loading);
     CHECK(out.shown_step == 2);
-    // The held cursor cannot reuse the complete frame from step 2 or draw its future inputs.
+    // A backward cursor keeps the complete step 2 frame while step 1 arrives.
     input.cursor.live = false;
     input.cursor.step = 1;
     out = draw();
     CHECK(out.loading);
-    CHECK_FALSE(out.kept_last_good_frame);
-    CHECK_FALSE(out.shown_step.has_value());
-    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+    CHECK(out.kept_last_good_frame);
+    CHECK(out.shown_step == 2);
+    // The kept frame says that it shows step 2 from this first held frame.
+    CHECK(out.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    // The step 1 data arrives: the panel shows step 1 and the plate goes.
+    const auto step_two = input.bound_sources;
+    input.bound_sources = {{"left", "left", caliper::SourceState::ready, 1},
+                           {"right", "right", caliper::SourceState::ready, 1}};
+    out = draw();
+    CHECK(out.shown_step == 1);
+    CHECK_FALSE(out.held_mark);
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    // Back at step 2, the plate is absent in the frame that shows the cursor's step.
+    input.bound_sources = step_two;
+    input.cursor.step = 2;
+    out = draw();
+    CHECK(out.shown_step == 2);
+    CHECK_FALSE(out.held_mark);
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
     input.cursor.live = true;
     input.bound_sources[1].state = caliper::SourceState::unavailable;
     out = draw();
@@ -1449,6 +1468,7 @@ return { draw = function(_ctx: UiContext): ()
     canvas.finish()
     local probs = sources.tensor("eval_probs")
     ui.text(if probs then "Evaluated" else "Pending Eval")
+    state.set("shown_reply", if probs then probs.values[1] else -1)
     if probs == nil then
         cmd.run("run.eval", { input = { 1.0, 0.0 } })
     end
@@ -1473,6 +1493,62 @@ end }
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
     REQUIRE(out.commands.size() == 1);
     CHECK(out.commands.front().name == "run.eval");
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(640, 480));
+        ImGui::Begin("On-Demand Gate");
+        auto frame = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return frame;
+    };
+    auto shown_reply = [](const caliper_ui::UiPanelDrawOutput& frame) {
+        for (const auto& write : frame.state_writes)
+            if (write.id == "shown_reply") return write.value.get<double>();
+        return -2.0;
+    };
+    // What the host gives the evaluation slot. The run stands at step 30, and a reply carries the step
+    // of the model that answered it, so every reply here is stamped 30.
+    auto serve = [&](bool reply) {
+        if (reply) {
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, 30, true}};
+            input.tensors["eval_probs"] = {{1}, "f64", {30.0}};
+        } else {
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::unavailable, {}, true}};
+            input.tensors.erase("eval_probs");
+        }
+    };
+    // While the cursor follows the run, the nil-gated piece asks once, and the reply replaces the nil.
+    input.cursor.live = true;
+    input.cursor.step = 30;
+    serve(false);
+    const auto asked = draw();
+    CHECK(shown_reply(asked) == -1.0);
+    REQUIRE(asked.commands.size() == 1);
+    CHECK(asked.commands.front().name == "run.eval");
+    serve(true);
+    const auto answered = draw();
+    CHECK(shown_reply(answered) == 30.0);
+    CHECK(answered.commands.empty());
+    // At a held cursor before step 30 the host gives the slot no reply, because the resolver reads the
+    // evaluation source's step history at the cursor; test_resolve.cpp checks that rule ("the loading
+    // gate accepts mixed cadences ...": the reply at step 30 gives no slot at a held cursor of 20).
+    // This test checks the piece side: with no reply in its slot at a held cursor, the piece reads nil
+    // and asks again in each frame, and no earlier reply shows.
+    for (const std::int64_t step : {10, 1}) {
+        CAPTURE(step);
+        input.cursor.live = false;
+        input.cursor.step = step;
+        for (int frame = 0; frame < 2; ++frame) {
+            CAPTURE(frame);
+            serve(false);
+            const auto held = draw();
+            CHECK(shown_reply(held) == -1.0);
+            REQUIRE(held.commands.size() == 1);
+            CHECK(held.commands.front().name == "run.eval");
+        }
+    }
 }
 
 TEST_CASE("ui_piece: dynamic missing source cannot expose candidate pixels") {
