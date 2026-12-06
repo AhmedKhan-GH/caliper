@@ -400,8 +400,10 @@ export class BlueprintPage {
       document.title = `${t} · ${PRODUCTS.web.title}`;
     }
     this.setStatus('connected');
+    this.uiPieces.setRunState(this.runProgress?.state ?? '');
     this.draw();   // the layout of this blueprint, whose leaves the round fetches
     await Promise.all(this.layout.panels.map((lp) => this.fetchPanel(lp.id, false)));
+    this.uiPieces.syncStates();
     this.redraw();
   }
 
