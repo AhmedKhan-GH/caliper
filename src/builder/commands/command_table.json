@@ -2693,6 +2693,33 @@
                 ],
                 "type": "object"
               },
+              "frame_host_bytes": {
+                "additionalProperties": false,
+                "description": "Native bytes that one frame allocated (draw lists, textures, staged scene data, widget records, state values) against the frame host memory guard.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
               "memory_bytes": {
                 "additionalProperties": false,
                 "description": "Peak Luau VM heap bytes against the per-VM memory guard.",
@@ -3177,6 +3204,33 @@
                     "commands": {
                       "additionalProperties": false,
                       "description": "Highest per-frame outbound cmd.run count against the command count guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "frame_host_bytes": {
+                      "additionalProperties": false,
+                      "description": "Native bytes that one frame allocated (draw lists, textures, staged scene data, widget records, state values) against the frame host memory guard.",
                       "properties": {
                         "limit": {
                           "description": "Configured runaway guard ceiling.",
