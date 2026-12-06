@@ -93,3 +93,23 @@ def test_worst_of_ten_accuracy_equals_the_share_of_digits_whose_worst_draw_is_ri
     right = 1.0 - wrong[torch.arange(16), worst]
     assert worst_accuracy == pytest.approx(right.mean().item())
     assert random_accuracy == pytest.approx((1.0 - wrong[:, 0]).mean().item())
+
+
+def test_grid_accuracy_counts_a_digit_only_when_every_grid_point_is_right():
+    import torch
+    from caliper.examples import mnist
+
+    class Constant(torch.nn.Module):
+        def __init__(self, label):
+            super().__init__()
+            self.label = label
+
+        def forward(self, x):
+            out = torch.full((x.size(0), 10), -10.0)
+            out[:, self.label] = 0.0
+            return out
+
+    x = torch.randn(4, 1, 28, 28)
+    y = torch.tensor([3, 3, 3, 5])
+    # A model that always says 3 is right at every grid point of the three digits labeled 3, and wrong on the fourth.
+    assert mnist.grid_accuracy(Constant(3), x, y) == 0.75

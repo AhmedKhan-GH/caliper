@@ -215,6 +215,28 @@ def robustness(
     return natural.float().mean().item(), random_accuracy, worst_accuracy, table.contiguous()
 
 
+def grid_accuracy(model: nn.Module, probe_x: torch.Tensor, probe_y: torch.Tensor) -> float:
+    """Grid accuracy over the probe digits (Engstrom and others, Section 3): a digit counts as correct only if it
+    is correct at every one of the 775 grid points, 5 values for each translation of at most 3 pixels and 31
+    rotations of at most 30 degrees, equally spaced. The transform is the ``affine`` expansion of the scores reply."""
+    from caliper._eval_expand import expand
+    shifts = [-ROBUST_SHIFT_MAX + 1.5 * k for k in range(5)]
+    angles = [-ROBUST_ANGLE_MAX + 2.0 * k for k in range(31)]
+    spec = {"dx": shifts, "dy": shifts, "angles": angles, "fill": (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]}
+    was_training = model.training
+    model.eval()
+    right = 0
+    try:
+        with torch.no_grad():
+            for d in range(probe_x.size(0)):
+                grid = expand(probe_x[d:d + 1], ("affine", spec))[1:]
+                right += int((model(grid).argmax(dim=1) == probe_y[d]).all())
+    finally:
+        if was_training:
+            model.train()
+    return right / probe_x.size(0)
+
+
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -341,6 +363,10 @@ def train(
     finally:
         h_conv1.remove()
         h_fc1.remove()
+
+    # Grid accuracy over all 775 grid points of all probe digits, once at the end of the run, so that the chart
+    # shows its mark at the last step. The library evaluates no offered callable while a run is paused.
+    caliper.series(grid_accuracy(model, probe_x, probe_y), "robust.grid")
 
     if device.type == "mps":
         torch.mps.synchronize()
