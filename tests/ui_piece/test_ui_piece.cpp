@@ -7434,6 +7434,7 @@ return {
     CHECK(out.error_card);
     CHECK(out.imgui_errors == 0);
     CHECK(out.stacks_restored);
+}
 
 TEST_CASE("ui_piece: ctx.run_state follows the run through each state and is nil without a run") {
     const std::string source = R"luau(
