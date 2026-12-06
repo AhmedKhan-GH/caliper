@@ -122,7 +122,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
         {"grand_tour", "class_projection", .50, .41, .66, .56},
         {"draw", "conv_layers", .12, .32, .40, .48},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
-        {"spatial_invariance", "landscape", .55, .30, .60, .36},
+        {"spatial_robustness", "landscape", .55, .30, .60, .36},
     };
     for (const auto& spec : specs) {
         CAPTURE(spec.name);
@@ -153,7 +153,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
             if (std::string(spec.name) == "grand_tour") {
                 gestures[0]["fy"] = size.first == 960 ? .499 : .437;
                 gestures.push_back({{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}});
-            } else if (std::string(spec.name) != "spatial_invariance") {
+            } else if (std::string(spec.name) != "spatial_robustness") {
                 gestures[0]["expect_linked_change"] = true;
             }
             if (std::string(spec.panel) == "probe_stage") {
@@ -184,7 +184,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                     CHECK(contains_str(frame["changed_panels"], "pool_inspector"));
             }
         }
-        const bool probe = std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "spatial_invariance";
+        const bool probe = std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "spatial_robustness";
         const std::string png = render_blueprint_png(c, s, ws, bp->blueprint, 960, 600, probe ? 160 : 4,
             probe ? std::function<void(const caliper_ui::UiCommandCall&)>([&](const auto& call) { evaluate_gallery_batch(*live, call); })
                   : std::function<void(const caliper_ui::UiCommandCall&)>{});

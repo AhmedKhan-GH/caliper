@@ -215,7 +215,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         ("grand_tour", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .50, "fy": .437, "fx2": .66, "fy2": .56, "frames": 4}),
         ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
-        ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
+        ("spatial_robustness", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
     ]
     results = {}
     accuracy_flush_trace = []
@@ -473,12 +473,12 @@ def main(args) -> dict:
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("grand_tour", "draw", "digit_occlusion", "spatial_invariance"):
+        for instrument in ("grand_tour", "draw", "digit_occlusion", "spatial_robustness"):
             s.call("instrument_open", {"id": instrument})
             if instrument == "draw":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
                 s.until("early Draw evaluation", lambda: draw_complete(s), 45)
-            if instrument in ("digit_occlusion", "spatial_invariance"):
+            if instrument in ("digit_occlusion", "spatial_robustness"):
                 expected = 23 * 23 if instrument == "digit_occlusion" else 512 * 9
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
                         ["states"][0]["value"] == expected, 180)

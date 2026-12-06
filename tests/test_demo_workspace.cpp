@@ -236,7 +236,7 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->default_instrument == "grand_tour");
     REQUIRE(it->part_names.size() == 4u);
     CHECK(it->part_names.front() == "Grand Tour");
-    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_invariance"});
+    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_robustness"});
     CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Robustness"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
@@ -298,7 +298,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
 
-    for (const std::string name : {"digit_occlusion", "spatial_invariance"}) {
+    for (const std::string name : {"digit_occlusion", "spatial_robustness"}) {
         require_regular_non_symlink(ws / "instruments" / name / (name + ".caliper.toml"));
         require_regular_non_symlink(ws / "instruments" / name / (name + ".blueprint.toml"));
     }
@@ -451,6 +451,39 @@ TEST_CASE("demo update: an unchanged instrument that left the bundle is deleted,
     CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
     for (const auto& entry : fs::directory_iterator(f.ws / "instruments"))
         CHECK(entry.path().filename() != "morph");
+}
+
+// Spatial Invariance became Spatial Robustness: the instrument ID and its folder follow the display name.
+static void write_rename_bundles(RetireFixture& f) {
+    write_text_file(f.first / "instruments/spatial_invariance/spatial_invariance.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.spatial-invariance\"\nname = \"Spatial Invariance\"\n");
+    write_text_file(f.first / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "caliper_blueprint = 4\n# invariance\n");
+    write_text_file(f.second / "instruments/spatial_robustness/spatial_robustness.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.spatial-robustness\"\nname = \"Spatial Robustness\"\n");
+    write_text_file(f.second / "instruments/spatial_robustness/spatial_robustness.blueprint.toml", "caliper_blueprint = 4\n# robustness\n");
+}
+
+TEST_CASE("demo update: the unchanged Spatial Invariance folder is deleted and Spatial Robustness is published") {
+    RetireFixture f("rename_unchanged");
+    write_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/spatial_invariance"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/spatial_invariance"));
+    CHECK(fs::exists(f.ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("spatial_invariance") == 1);
+}
+
+TEST_CASE("demo update: an edited Spatial Invariance folder stays as the person's instrument and Spatial Robustness is published") {
+    RetireFixture f("rename_edited");
+    write_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "caliper_blueprint = 4\n# my invariance\n");
+    const auto before = folder_bytes(f.ws / "instruments/spatial_invariance");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/spatial_invariance") == before);
+    CHECK(fs::exists(f.ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("spatial_invariance") == 0);
 }
 
 TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {

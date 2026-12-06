@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spatial Robustness instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5831,8 +5831,8 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         },
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
          mnist_dir / "instruments/digit_occlusion/digit_occlusion.blueprint.toml", "digit_occlusion.blueprint.toml", 2u},
-        {"spatial_invariance", mnist_dir / "instruments/spatial_invariance/spatial_invariance.caliper.toml",
-         mnist_dir / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "spatial_invariance.blueprint.toml", 3u},
+        {"spatial_robustness", mnist_dir / "instruments/spatial_robustness/spatial_robustness.caliper.toml",
+         mnist_dir / "instruments/spatial_robustness/spatial_robustness.blueprint.toml", "spatial_robustness.blueprint.toml", 3u},
     };
 
     std::set<std::string> verified_pieces;

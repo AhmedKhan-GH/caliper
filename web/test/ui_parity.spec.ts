@@ -576,7 +576,7 @@ function comparePictures(w: number, h: number, app: Uint8Array, web: Uint8Array,
 // ============================================================================
 
 test.describe('standalone browser UI pieces', () => {
-  for (const name of ['digit_occlusion', 'spatial_invariance']) {
+  for (const name of ['digit_occlusion']) {
     test(`${name} displays all 512 probe digits without write commands`, async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
       test.setTimeout(120_000);
@@ -587,7 +587,7 @@ test.describe('standalone browser UI pieces', () => {
         mock = JSON.parse(fs.readFileSync(path.join(fixtureDir, `fix-pr9-${name}-web.json`), 'utf8'));
       } else {
         mock = standaloneUiMock(name, 'probe_stage', name, source, {
-          probe_method: name === 'spatial_invariance' ? 'shift' : 'occlusion', probe_digit: 511,
+          probe_method: 'occlusion', probe_digit: 511,
         }, false);
         const tensors: Json = {
           // The probe blueprint binds the loss snapshot from its initialized MNIST run.

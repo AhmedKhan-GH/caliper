@@ -33,7 +33,7 @@ from grand_tour_instrument import (  # noqa: E402
     stop_proc,
 )
 
-TABS = ("digit_occlusion", "draw", "spatial_invariance", "grand_tour")
+TABS = ("digit_occlusion", "draw", "spatial_robustness", "grand_tour")
 # The first five live passes recorded publications up to 6.10 seconds after a switch.
 # Ten seconds is an observation window estimate and carries no readiness requirement.
 OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}
@@ -368,7 +368,7 @@ def demo_id(session):
 
 def scan_progress(session, tab, state, start_ns):
     # The MNIST probe piece scans a 23-by-23 cover or nine shifts of 512 digits.
-    total = {"digit_occlusion": 23 * 23, "spatial_invariance": 512 * 9}.get(tab)
+    total = {"digit_occlusion": 23 * 23, "spatial_robustness": 512 * 9}.get(tab)
     if total is None or state == "ended":
         return {}
     deadline = time.monotonic() + (15 if state == "paused" else 0)

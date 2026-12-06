@@ -42,7 +42,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
         ("grand_tour", "class_projection", .50, .437, .66, .56),
         ("draw", "conv_layers", .12, .32, .40, .48),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
-        ("spatial_invariance", "probe_stage", .24, .42, .28, .46),
+        ("spatial_robustness", "probe_stage", .24, .42, .28, .46),
     ]
     try:
         for name, panel, x, y, x2, y2 in specs:
@@ -103,7 +103,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 # Other controls share the latest-wins evaluation queue on this paused run.
                 for _ in range(5):
                     s.call("run_eval", {"shape": [1, 1, 28, 28], "values": [0.0] * 784})
-                expected = 512 * 9 if name == "spatial_invariance" else 23 * 23
+                expected = 512 * 9 if name == "spatial_robustness" else 23 * 23
                 def scan_complete():
                     return s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == expected
                 s.until("complete probe scan", scan_complete, 120)
