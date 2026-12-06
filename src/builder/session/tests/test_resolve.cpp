@@ -594,6 +594,66 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     CHECK(current.cursor_live);
 }
 
+// A keyed scores request replies in eval.reply.<key>; every place that knows an evaluation source by its
+// name (caliper::is_on_demand_catalog) treats that view as it treats eval.reply.
+TEST_CASE("a keyed evaluation reply is on demand and in range at a held cursor, as eval.reply is") {
+    class LiveReplies final : public CatalogDataSource {
+    public:
+        std::map<std::string, ServedData> values;
+        std::uint64_t generation(const std::string& id) override { return values.count(id) ? 1 : 0; }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            const auto it = values.find(id);
+            if (it != values.end()) return it->second;
+            ServedData missing;
+            missing.error = Error("resolve.unavailable", "missing " + id);
+            return missing;
+        }
+    };
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-keyed-reply"));
+    REQUIRE(opened.error.ok());
+    for (const char* catalog : {"live:eval.reply", "live:eval.reply.scan", "live:eval.reply.a.b-c_1"}) {
+        INFO(catalog);
+        CHECK(caliper::is_on_demand_catalog(catalog));
+        blueprint::Blueprint bp;
+        blueprint::Source reply;
+        reply.id = "reply";
+        reply.catalog = catalog;
+        bp.sources.push_back(reply);
+        blueprint::Panel panel;
+        panel.id = "scores";
+        panel.primitive = blueprint::Primitive::ui;
+        panel.bind["reply"].bindings = {"reply"};
+        bp.panels.push_back(panel);
+        auto live = std::make_shared<LiveReplies>();
+        DataSources sources;
+        sources.set(CatalogKind::live, live);
+        StepHistory history;
+        history.configure(bp);
+        const ChainContext held{nullptr, &history, 20, false};
+
+        // Before the first reply the panel does not wait for it.
+        const auto empty = resolve_panel(bp, "scores", *opened.store, {}, &sources, &held);
+        REQUIRE(empty.error.ok());
+        REQUIRE(empty.sources.size() == 1);
+        CHECK(empty.sources[0].on_demand);
+        CHECK(caliper::source_gate(empty.sources, 20).complete());
+
+        // A reply stamped after the held cursor answers the present model and is in range (host rule H1).
+        ServedData value;
+        value.tensor = row(7.0f, 12);
+        value.step = 30;
+        value.generation = 1;
+        live->values[catalog] = value;
+        const ChainContext current{nullptr, &history, 30, true};
+        const auto replied = resolve_panel(bp, "scores", *opened.store, {}, &sources, &current);
+        REQUIRE(replied.error.ok());
+        REQUIRE(replied.sources.size() == 1);
+        CHECK(replied.sources[0].on_demand);
+        CHECK(replied.sources[0].step == 30);
+        CHECK(caliper::source_gate(replied.sources, 20).complete());
+    }
+}
+
 // A window whose steps read a state stops with resolve.out_of_range for a
 // value outside 1 to 65,536, and never erases past the stacked steps.
 TEST_CASE("a window whose steps read a state refuses a value outside the range of steps") {

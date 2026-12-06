@@ -564,6 +564,47 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
     session->set_run_control(nullptr);
 }
 
+TEST_CASE("interpretation: run.eval sends the key of a scores request and refuses a key that names no view") {
+    auto session = open_session(fresh_dir("run_eval_key") + "/workspace");
+    FakeRun run = training();
+    session->set_run_control(&run);
+    const json values = {0.0, 0.5, 0.5, 1.0};
+    auto scores = [&](json key) {
+        json args = {{"shape", {1, 1, 2, 2}}, {"values", values}, {"reply", "scores"}, {"tag", 3}};
+        if (!key.is_null()) args["key"] = std::move(key);
+        return args;
+    };
+    // eval.reply.<key> fills the 63 bytes of a view name with a key of 52 bytes.
+    const std::string longest(52, 'k');
+    for (const std::string key : {std::string("scan"), std::string("_Az09.-_"), longest}) {
+        const CommandResult r = invoke(*session, "run.eval", scores(key), CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, key << ": " << r.error.code << ": " << r.error.message);
+        CHECK(run.interpretations.back()["key"] == key);
+        CHECK(run.interpretations.back()["reply"] == "scores");
+        CHECK(run.interpretations.back()["tag"] == 3);
+    }
+    // A request without a key sends none, as before keys; an empty key is an argument left out, as for every
+    // optional argument whose schema refuses an empty string.
+    for (const json& none : {json(), json("")}) {
+        REQUIRE(invoke(*session, "run.eval", scores(none), CommandOrigin::mcp).ok);
+        CHECK_FALSE(run.interpretations.back().contains("key"));
+    }
+    REQUIRE(run.interpretations.size() == 5);
+
+    auto refusal = [&](const json& args) {
+        const CommandResult r = invoke(*session, "run.eval", args, CommandOrigin::mcp);
+        return r.ok ? std::string("sent") : r.error.code + " at " + r.error.where;
+    };
+    const std::string refused = "command.invalid_args at args.key";
+    CHECK(refusal({{"values", values}, {"key", "scan"}}) == refused);
+    CHECK(refusal({{"values", values}, {"reply", "full"}, {"key", "scan"}}) == refused);
+    CHECK(refusal(scores(longest + "k")) == refused);
+    for (const char* key : {".scan", "-scan", "a b", "a/b", "\xc3\xa9"}) CHECK(refusal(scores(key)) == refused);
+    CHECK(refusal(scores(1)) == refused);
+    CHECK(run.interpretations.size() == 5);
+    session->set_run_control(nullptr);
+}
+
 TEST_CASE("interpretation: source slots use the caller panel and reject ambiguity") {
     auto opened = Session::open(fresh_dir("eval_panel_slots") + "/workspace");
     REQUIRE(opened.error.ok());

@@ -1659,3 +1659,176 @@ def test_scores_reply_refuses_more_rows_than_its_view_keeps(eval_env):
         assert full["input_shape"] == [4097, 1]
     finally:
         handle.remove()
+
+
+# ---------------------------------------------------------------------------
+# 6. Requests by key: each key is one requester with its own waiting request and reply view
+# ---------------------------------------------------------------------------
+def _keyed(x, key, tag, **options):
+    return _scores_request(x, reply="scores", tag=tag, key=key, **options)
+
+
+def test_two_waiting_keys_are_served_at_one_checkpoint_with_one_step(eval_env):
+    torch.manual_seed(13)
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        scan, land = torch.rand(2, 4), torch.rand(3, 4)
+        replies = {}
+        svc.submit(_keyed(scan, "scan", 1), lambda *a: replies.setdefault("scan", []).append(a))
+        svc.submit(_keyed(land, "landscape", 2), lambda *a: replies.setdefault("landscape", []).append(a))
+        assert svc.step(12) == 2
+        # Both keys are served at this checkpoint, in the order in which they began to wait.
+        assert [tuple(b.shape) for b in model.batches] == [(2, 4), (3, 4)]
+        (scan_reply,), (land_reply,) = replies["scan"], replies["landscape"]
+        assert scan_reply[0] == land_reply[0] == "ok"
+        assert scan_reply[1]["step"] == land_reply[1]["step"] == 12
+        assert scan_reply[1]["sources"] == ["eval.reply.scan"] and scan_reply[1]["tag"] == 1
+        assert land_reply[1]["sources"] == ["eval.reply.landscape"] and land_reply[1]["tag"] == 2
+        a, b = _publish._TENSORS["eval.reply.scan"], _publish._TENSORS["eval.reply.landscape"]
+        assert a.shape == (2, 5) and b.shape == (3, 5)
+        assert torch.all(a[:, :2] == torch.tensor([1.0, 12.0])) and torch.all(b[:, :2] == torch.tensor([2.0, 12.0]))
+        with torch.no_grad():
+            np.testing.assert_allclose(a[:, 2:].numpy(), torch.log_softmax(model.head(scan), 1).numpy(), rtol=0, atol=1e-6)
+            np.testing.assert_allclose(b[:, 2:].numpy(), torch.log_softmax(model.head(land), 1).numpy(), rtol=0, atol=1e-6)
+        assert "eval.reply" not in _publish._TENSORS
+        assert svc.pending is False and svc.step(13) == 0
+    finally:
+        handle.remove()
+
+
+def test_newer_request_replaces_the_waiting_request_of_its_own_key_only(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        first, other, newer = torch.full((1, 4), 1.0), torch.full((2, 4), 2.0), torch.full((3, 4), 3.0)
+        replies = []
+        svc.submit(_keyed(first, "a", 1), lambda *r: replies.append(("a1",) + r))
+        svc.submit(_keyed(other, "b", 2), lambda *r: replies.append(("b1",) + r))
+        svc.submit(_keyed(newer, "a", 3), lambda *r: replies.append(("a2",) + r))
+        assert svc.step(5) == 2
+        # Key a keeps its place, the first to wait, and evaluates its newest input; key b is untouched.
+        assert [b[0, 0].item() for b in model.batches] == [3.0, 2.0]
+        tags = {name: (status, result["tag"], result["sources"]) for name, status, result, _ in replies}
+        assert tags == {"a1": ("ok", 3, ["eval.reply.a"]), "a2": ("ok", 3, ["eval.reply.a"]),
+                        "b1": ("ok", 2, ["eval.reply.b"])}
+        assert torch.all(_publish._TENSORS["eval.reply.a"][:, 0] == 3)
+        assert torch.all(_publish._TENSORS["eval.reply.b"][:, 0] == 2)
+    finally:
+        handle.remove()
+
+
+def test_unkeyed_and_keyed_requests_do_not_replace_each_other(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        draw, scan = torch.full((1, 4), 1.0), torch.full((2, 4), 2.0)
+        replies = []
+        # Draw's full form waits beside a keyed scores request: each is served with its own reply.
+        svc.submit(_eval_request(draw), lambda *r: replies.append(("draw",) + r))
+        svc.submit(_keyed(scan, "scan", 4), lambda *r: replies.append(("scan",) + r))
+        assert svc.step(6) == 2
+        results = {name: result for name, status, result, _ in replies if status == "ok"}
+        assert set(results) == {"draw", "scan"}
+        assert "eval.input" in results["draw"]["sources"] and "eval.reply.scan" not in results["draw"]["sources"]
+        assert results["scan"]["sources"] == ["eval.reply.scan"] and results["scan"]["input_shape"] == [2, 4]
+        assert torch.equal(_publish._TENSORS["eval.input"], draw)
+        assert "eval.reply" not in _publish._TENSORS
+
+        # Without a key, a scores request is the same requester as the full form, as before keys.
+        replies.clear()
+        svc.submit(_eval_request(draw), lambda *r: replies.append(("draw",) + r))
+        svc.submit(_scores_request(scan, reply="scores", tag=5), lambda *r: replies.append(("scores",) + r))
+        assert svc.step(7) == 1
+        assert [(name, result["sources"], result["tag"]) for name, _, result, _ in replies] == [
+            ("draw", ["eval.reply"], 5), ("scores", ["eval.reply"], 5)]
+    finally:
+        handle.remove()
+
+
+def test_waiting_keys_share_the_waiter_bound(eval_env):
+    model = nn.Sequential(nn.Linear(4, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        x = torch.ones(1, 4)
+        replies = []
+        # The waiters of all keys together keep the bound: a new key and a waiting key are both refused.
+        for i in range(WE.EVAL_WAITERS_MAX):
+            svc.submit(_keyed(x, f"k{i % 2}", i), lambda *r: replies.append(r))
+        for request in (_keyed(x, "late", 0), _keyed(x, "k0", 0), _eval_request(x)):
+            with pytest.raises(WE.Refused) as refused:
+                svc.submit(request, lambda *r: replies.append(r))
+            assert refused.value.code == "interpret.busy"
+        assert svc.step(3) == 2
+        assert len(replies) == WE.EVAL_WAITERS_MAX and all(r[0] == "ok" for r in replies)
+        newest = {"eval.reply.k0": WE.EVAL_WAITERS_MAX - 2, "eval.reply.k1": WE.EVAL_WAITERS_MAX - 1}
+        assert all(r[1]["tag"] == newest[r[1]["sources"][0]] for r in replies)
+    finally:
+        handle.remove()
+
+
+def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env):
+    torch.manual_seed(5)
+    model = MnistNet()
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    server = caliper._server
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            loss = F.nll_loss(model(torch.randn(4, 1, 28, 28)), torch.randint(0, 10, (4,)))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    scan = _keyed(torch.rand(1, 1, 28, 28), "scan", 530, expand={"occlude": {"size": 6, "stride": 1, "fill": fill}})
+    grid = {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
+            "angles": [-30 + 2 * i for i in range(31)], "fill": fill}
+    land = _keyed(torch.rand(1, 1, 28, 28), "landscape", 776, expand={"affine": grid})
+    names = {"eval.reply.scan": (530, 41), "eval.reply.landscape": (776, 42)}
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as v:
+            thread.start()
+            await v.state(lambda m: m.run["state"] == "running")
+            assert (await v.control("pause")).status == "ok"
+            paused = (await v.state(lambda m: m.run["state"] == "paused")).run["step"]
+            await v.send(w.Control(41, "interpret", interpretation=scan))
+            await v.send(w.Control(42, "interpret", interpretation=land))
+            replies = {}
+            while len(replies) < 2:
+                reply = await v.expect(w.ControlReply, lambda m: m.request_id in (41, 42) and m.status != "queued")
+                replies[reply.request_id] = reply
+            for name, (tag, rid) in names.items():
+                assert replies[rid].status == "ok", replies[rid].error
+                assert replies[rid].result["tag"] == tag and replies[rid].result["step"] == paused
+                assert replies[rid].result["sources"] == [name]
+            views = await v.expect(w.Views, lambda m: set(names) <= {e["name"] for e in m.views})
+            assert "eval.reply" not in {e["name"] for e in views.views}
+            # Both replies came before these subscriptions: each view keeps its own last reply.
+            for sub, name in enumerate(names, start=1):
+                await v.send(w.Subscribe(sub, name, 301, max_rate=1000.0))
+                assert (await v.expect(w.ViewReply, lambda m, s=sub: m.sub == s)).error is None
+            for sub, (name, (tag, _)) in enumerate(names.items(), start=1):
+                snap = (await v.expect(w.Snapshot, lambda m, s=sub: m.sub == s)).data.array()
+                assert snap.shape == (tag, 12)
+                assert np.all(snap[:, 0] == tag) and np.all(snap[:, 1] == paused)
+            assert (await v.control("resume")).status == "ok"
+
+    try:
+        run(go())
+    finally:
+        stop.set()
+        eval_env._release()
+        if thread.is_alive():
+            thread.join(10)
+        handle.remove()
