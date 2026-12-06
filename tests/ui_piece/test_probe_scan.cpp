@@ -81,6 +81,7 @@ struct Probe {
         REQUIRE_MESSAGE(vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_probe_scores/2/ui.luau")),
                         vm.diagnostic().message);
         input.panel_id = "probe_stage";
+        input.run_state = "running";  // every test starts in a running run, so that a change of the state is a real change
         input.width = 960.0f;
         input.height = 600.0f;
         input.dt = 1.0f / 60.0f;
@@ -337,16 +338,50 @@ TEST_CASE("probe scan: Rescan starts a new scan and the shown scan stays") {
     CHECK(p.backend.shows("Top-1 Change: 25.0%"));
 }
 
-TEST_CASE("probe scan: a request without a reply is sent again with the same tag and a longer delay") {
+TEST_CASE("probe scan: no request is sent again because of time alone") {
     Probe p;
     p.frame();
-    const int tag = p.sent[0].args.at("tag").get<int>();
-    p.input.dt = 1.5f;
+    const auto count = p.sent.size();
+    REQUIRE(count >= 1);
+    p.input.dt = 5.0f;
+    for (int k = 0; k < 12; ++k) p.frame();
+    CHECK(p.sent.size() == count);
+}
+
+TEST_CASE("probe scan: when the run ends the request and the scan in flight are dropped, the shown scan stays, and a returning run starts a scan") {
+    Probe p;
+    p.complete_first_scan(10, 11);
     p.frame();
-    REQUIRE(p.sent.size() == 2);
-    CHECK(p.sent[1].args.at("tag").get<int>() == tag);
+    REQUIRE(p.backend.shows("Top-1 Change: 25.0%"));
+    p.model_step(12);  // a newer step starts the next scan
     p.frame();
-    CHECK(p.sent.size() == 2);  // the delay is now longer than 1.5 s
+    const auto request = p.sent.back();
+    const auto before = p.sent.size();
+    p.input.run_state = std::nullopt;
+    for (int k = 0; k < 4; ++k) {
+        p.frame();
+        CHECK_MESSAGE(p.sent.size() == before, "frame " << k << " sent a request while no run was attached");
+        CHECK(p.backend.shows("Top-1 Change: 25.0%"));
+        CHECK(p.backend.shows("scanned at steps 10 to 11"));
+    }
+    p.input.tensors["eval_reply"] = p.reply(request, 12);
+    p.frame();
+    CHECK(p.sent.size() == before);
+    CHECK(p.backend.shows("scanned at steps 10 to 11"));
+    p.input.run_state = "running";
+    p.frame();
+    CHECK(p.sent.size() > before);
+}
+
+TEST_CASE("probe scan: a new run before its first step drops the shown scan and its measures and starts again") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    p.frame();
+    REQUIRE(p.backend.shows("Top-1 Change: 25.0%"));
+    p.input.run_state = "none";
+    p.frame();
+    CHECK_MESSAGE(!p.backend.shows("Top-1 Change"), p.backend.all_texts());
+    CHECK_MESSAGE(p.backend.shows("Scanning 0 of 512 digits"), p.backend.all_texts());
 }
 
 TEST_CASE("probe scan: a panel that cannot evaluate sends nothing and shows no loading text") {

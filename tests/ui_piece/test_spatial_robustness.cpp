@@ -113,6 +113,7 @@ struct Harness {
     Harness() {
         REQUIRE_MESSAGE(vm.load(read_piece()), vm.diagnostic().message);
         input.panel_id = "spatial_robustness";
+        input.run_state = "running";  // every test starts in a running run, so that a change of the state is a real change
         input.width = 900.0f;
         input.height = 600.0f;
         input.dt = 1.0f / 60.0f;
@@ -396,15 +397,54 @@ TEST_CASE("landscape: a late reply for the old digit changes nothing") {
     CHECK_FALSE(h.backend.shows("Digit 0"));
 }
 
-TEST_CASE("landscape: a request that no reply answers is sent again after the hang guard") {
+TEST_CASE("landscape: no request is sent again because of time alone") {
     Harness h;
     h.frame();
-    h.input.dt = 4.0f;
-    h.frame();
-    h.frame();
+    h.input.dt = 5.0f;
+    for (int k = 0; k < 12; ++k) h.frame();
     CHECK(h.sent.size() == 1);
+}
+
+TEST_CASE("landscape: when the run ends the job in flight is dropped and the shown frame stays, and a returning run sends one request") {
+    Harness h;
+    h.complete({7, 8});
+    REQUIRE(h.backend.shows("steps 7 to 8"));
+    h.input.cursor.latest = 9;  // a newer step starts a job of its own
     h.frame();
-    CHECK(h.sent.size() == 2);
+    const auto request = h.sent.back();
+    const auto before = h.sent.size();
+    h.input.run_state = std::nullopt;  // the script ended or detached
+    for (int k = 0; k < 4; ++k) {
+        h.frame();
+        CHECK_MESSAGE(h.sent.size() == before, "frame " << k << " sent a request while no run was attached");
+        CHECK(h.backend.shows("steps 7 to 8"));
+        CHECK(h.backend.shows("wrong 55 of 775 grid points"));
+    }
+    // A reply with the tag of the dropped job is ignored.
+    h.input.tensors["eval_reply"] = h.reply(request, 9);
+    h.frame();
+    CHECK(h.sent.size() == before);
+    CHECK(h.backend.shows("steps 7 to 8"));
+    CHECK_FALSE(h.backend.shows("steps 9"));
+    // The run is back: one new request.
+    h.input.run_state = "running";
+    h.frame();
+    CHECK(h.sent.size() == before + 1);
+}
+
+TEST_CASE("landscape: a new run before its first step drops the job and the shown frame in the same frame, then sends one request") {
+    Harness h;
+    h.complete({7, 8});
+    REQUIRE(h.backend.shows("wrong 55 of 775 grid points"));
+    const auto before = h.sent.size();
+    h.input.run_state = "none";
+    h.frame();
+    CHECK_MESSAGE(!h.backend.shows("wrong"), h.backend.all_texts());
+    CHECK(h.backend.shows("Digit 0  label 3"));
+    h.frame();
+    CHECK(h.sent.size() == before + 1);
+    for (int k = 0; k < 4; ++k) h.frame();
+    CHECK(h.sent.size() == before + 1);
 }
 
 TEST_CASE("landscape: a panel that cannot evaluate sends nothing, shows no loading or waiting text, and draws the digit") {
