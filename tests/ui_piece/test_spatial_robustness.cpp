@@ -355,6 +355,18 @@ TEST_CASE("landscape: a request that no reply answers is sent again after the ha
     CHECK(h.sent.size() == 2);
 }
 
+TEST_CASE("landscape: a panel that cannot evaluate sends nothing, shows no loading or waiting text, and draws the digit") {
+    Harness h;
+    h.input.can_evaluate = false;
+    h.frame();
+    h.frame();
+    CHECK(h.sent.empty());
+    CHECK_FALSE(h.backend.shows("View Loading"));
+    CHECK_FALSE(h.backend.shows("Waiting for scores"));
+    CHECK(h.backend.digit_images == 1);
+    CHECK(h.backend.shows("Digit 0  label 3"));
+}
+
 TEST_CASE("landscape: a read-only view sends nothing") {
     Harness h;
     h.input.viewer_only = true;

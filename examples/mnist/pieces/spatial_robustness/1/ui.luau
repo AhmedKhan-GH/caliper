@@ -486,11 +486,11 @@ return {
 					job = nil
 				else
 					running.chunk += 1
-					if not ctx.viewer_only then
+					if ctx.can_evaluate then
 						send_chunk(running)
 					end
 				end
-			elseif not ctx.viewer_only then
+			elseif ctx.can_evaluate then
 				running.age += ctx.dt
 				if running.age >= running.delay then
 					send_chunk(running)
@@ -502,7 +502,9 @@ return {
 		-- no frame, or the model has a newer step than the shown frame. The step is a trigger only.
 		local label = label_of(sel)
 		local current_frame: Frame? = frame_shown
-		if job == nil and not ctx.viewer_only and image_digit == sel and label ~= nil then
+		-- A panel that cannot evaluate (a read-only view, or a host that cannot answer) sends nothing and shows no
+		-- loading state, because that wait would never end.
+		if job == nil and ctx.can_evaluate and image_digit == sel and label ~= nil then
 			if current_frame == nil or cur.latest ~= last_latest_sent then
 				local fresh = new_job(sel, label)
 				job = fresh
@@ -512,12 +514,14 @@ return {
 		end
 
 		local frame = frame_shown
-		if frame == nil and not ever_shown then
+		if frame == nil and not ever_shown and ctx.can_evaluate then
 			draw_loading()
 			return
 		end
 		if frame == nil and (image_digit ~= sel or label == nil) then
-			ui.text_muted("Waiting for scores")
+			if ctx.can_evaluate then
+				ui.text_muted("Waiting for scores")
+			end
 			return
 		end
 

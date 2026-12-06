@@ -327,6 +327,17 @@ TEST_CASE("probe scan: a request without a reply is sent again with the same tag
     CHECK(p.sent.size() == 2);  // the delay is now longer than 1.5 s
 }
 
+TEST_CASE("probe scan: a panel that cannot evaluate sends nothing and shows no loading text") {
+    Probe p;
+    p.input.can_evaluate = false;
+    p.frame();
+    p.frame();
+    CHECK(p.sent.empty());
+    CHECK(p.backend.progress_bars == 0);
+    CHECK_FALSE(p.backend.shows("Loading"));
+    CHECK(p.backend.shows("Awaiting all nine shifts per digit."));
+}
+
 TEST_CASE("probe scan: a read-only view sends nothing (the old piece also passes this)") {
     Probe p;
     p.input.viewer_only = true;

@@ -251,7 +251,7 @@ return {
 		if count ~= last_digits then
 			last_digits, scan, shown, pending, rescan_wanted = count, nil, nil, nil, false
 		end
-		scan_update(ctx.dt, count, model_step, ctx.viewer_only)
+		scan_update(ctx.dt, count, model_step, not ctx.can_evaluate)
 		-- The size of the probe set and the digits of the shown scan, for checks that the whole scan completed.
 		local held_scan = shown
 		state.set("sr_scan_total", count)
