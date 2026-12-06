@@ -39,6 +39,7 @@ add_library(caliper_builder_session STATIC
     resource_commands.cpp
     program_edit.cpp
     resolve.cpp
+    resolve_served.cpp
     run_commands.cpp
     runner_commands.cpp
     session.cpp
