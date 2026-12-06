@@ -77,7 +77,7 @@ One Undo restores all its previous pins. Save the instrument to keep its new pin
 
 When a demo workspace has no list of bundled files, Caliper replaces the files at all bundled paths and writes the list.
 If a later update includes a piece version you created, Caliper keeps your version and its files.
-Activity lists the path that the update skipped.
+The Event Log lists the path that the update skipped.
 
 **Remove** deletes one workspace version. If a saved instrument pins that version, the refusal names the instrument.
 The `instruments` field in `piece.list` lists the saved instrument IDs for each workspace version.

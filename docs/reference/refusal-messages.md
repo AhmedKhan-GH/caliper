@@ -103,7 +103,7 @@ These messages describe the instrument host on macOS. The app remains responsive
 | `The previous instrument process is still closing.` | A launch names an instrument whose old host has not exited. | Wait for cleanup, or use Stop in the Inspector before you launch again. |
 
 !!! note
-    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, a reaped instrument process offers `⌘R Restart`. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Activity pane logs `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
+    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, a reaped instrument process offers `⌘R Restart`. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Event Log shows `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
 
 ## Blueprint-Based Instruments
 

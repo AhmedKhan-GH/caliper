@@ -16,9 +16,9 @@ The session costs nothing at start-up. The app opens a workspace that `--workspa
 [session] workspace /home/me/work/ws (--workspace) opened in 6 ms
 ```
 
-A workspace that cannot be opened, such as a path that names a file, leaves the app running without the builder. Standard error and the Activity pane say why, in a `workspace not opened` line.
+A workspace that cannot be opened, such as a path that names a file, leaves the app running without the builder. Standard error and the Event Log say why, in a `workspace not opened` line.
 
-Each command that changes the workspace adds a line to the Activity pane. The event column shows the command's origin (`ui command`, `agent command`, `mcp command` or `api command`), and the object is the command's name. When the command failed or was denied, the detail is its error code. The command also adds a `[session] command <name> (<origin>)` line to standard error. When the app closes, the session answers the commands still waiting with `command.shutdown` and waits for a running loader to finish. Then it closes the journal and the workspace's database before the process exits.
+Each command that changes the workspace adds a line to the Event Log. The event column shows the command's origin (`ui command`, `agent command`, `mcp command` or `api command`), and the object is the command's name. When the command failed or was denied, the detail is its error code. The command also adds a `[session] command <name> (<origin>)` line to standard error. When the app closes, the session answers the commands still waiting with `command.shutdown` and waits for a running loader to finish. Then it closes the journal and the workspace's database before the process exits.
 
 ## Saved Instruments
 

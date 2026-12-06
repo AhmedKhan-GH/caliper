@@ -26,7 +26,9 @@
 //                                stream link field
 //   jobs tray     above the status bar while a job runs or a failure is kept
 //                 (drawn by the host through Context::after_bars)
-//   status bar    backend · GPU · memory · instrument count
+//   status bar    the newest event, which opens the Event Log (When, Event,
+//                 Object, Detail; JetBrains status bar and Event Log), then
+//                 backend · GPU · memory · instrument count at the bar's right
 //
 // Teal (col::caliper_teal*) marks structure and state on this screen: the
 // selection bars and the selected row's ground, headings, OPEN and progress.
@@ -285,6 +287,9 @@ private:
     void open_folder_dialog(FolderFor what, const std::string& start);
     void draw_folder_dialog(FolderFor what);
     void draw_status_bar(const Context& ctx);
+    // The status bar's newest event, cut to `room`, and the Event Log window
+    // it opens and closes (landing_screen.cpp, Event Log).
+    void draw_event_log(float room);
     // Filters the loader by command_ and sorts by the table's sort spec.
     void rebuild_rows(const Context& ctx);
     void rebuild_demo_rows(const Context& ctx);
@@ -372,6 +377,8 @@ private:
     float project_buttons_w_ = 0.0f; // Projects' three buttons, measured last frame
     float new_dashboard_w_ = 0.0f;   // F3 New Dashboard at the Dashboards heading, measured last frame
     float content_rect_[4] = {0, 0, 0, 0};   // the area right of the rail, for the folder dialog
+    bool event_log_open_ = false;    // the Event Log window shows
+    float status_facts_w_ = 0.0f;    // the status bar's facts, measured last frame
 };
 
 // Status-bar items every page shares (VS Code status bar): the backend,

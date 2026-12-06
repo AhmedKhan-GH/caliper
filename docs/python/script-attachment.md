@@ -115,7 +115,7 @@ In Caliper App, `esc Home` keeps the session attached while you inspect blueprin
 
 | Symptom | Cause | Remedy |
 |---|---|---|
-| `attach failed` in Activity | Another viewer holds the session, the session closed, or Metal is inactive | Detach the active viewer or select another session |
+| `attach failed` in the Event Log | Another viewer holds the session, the session closed, or Metal is inactive | Detach the active viewer or select another session |
 | `caliper-viewer` exits with status 2 | No session matches the token | Check the token and `CALIPER_DATA_DIR` in the session list |
 | Session missing from list | Script and viewer use different `CALIPER_DATA_DIR` values | Start the viewer with the same data directory |
 | `Attach` button disabled | Row state is `viewed by <pid>`, `closing`, or `protocol vN` | Check state meanings in [Caliper Viewer](viewer.md#session-list) |

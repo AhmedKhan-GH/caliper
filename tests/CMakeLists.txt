@@ -1131,6 +1131,7 @@ add_executable(caliper_demo_workspace_tests
     test_main.cpp
     test_demo_workspace.cpp
     test_recent_projects.cpp
+    test_event_log.cpp
     ${CMAKE_SOURCE_DIR}/src/host/pages/landing_screen.cpp
     ${CMAKE_SOURCE_DIR}/src/host/pages/recent_projects.cpp
     ${CMAKE_SOURCE_DIR}/src/host/pages/app_icon.cpp
