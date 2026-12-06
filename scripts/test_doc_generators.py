@@ -600,8 +600,8 @@ class ExamplesDocsGeneratorTest(unittest.TestCase):
         self.assertIn("## Example Catalog", index_md)
         self.assertIn("[Installation](../introduction/installation.md)", index_md)
         self.assertIn("[MNIST Example](../instruments/mnist-example.md)", index_md)
-        self.assertNotIn("### Class Separation of MNIST", index_md)
-        self.assertIn("Class Separation of MNIST", index_md)
+        self.assertNotIn("### Class Separation", index_md)
+        self.assertIn("Class Separation, which projects", index_md)
         self.assertLess(
             index_md.index("[MNIST](mnist.md)"),
             index_md.index("[Circuit Trace](circuit-trace.md)"),
