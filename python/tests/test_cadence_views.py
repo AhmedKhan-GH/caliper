@@ -449,6 +449,16 @@ def test_two_sources_on_two_phases_share_the_passes(loop, monkeypatch):
     assert len(kept_a) == len(kept_b) == 50                     # of 150 updates each
 
 
+def test_two_sources_on_one_interval_in_two_phases_share_the_passes(loop, monkeypatch):
+    # The reviewer's case: N = 2, X at the steps 1 mod 3 and Y at 0 mod 3. Only the source whose
+    # last kept update is the oldest moves a pass off d, so the passes cannot lock onto Y: each
+    # source keeps every second update (50 of 100 each), with the passes 2 steps apart.
+    s = _paced(loop, monkeypatch, 12e-3, {"X": lambda k: k % 3 == 1, "Y": lambda k: k % 3 == 0})
+    late = [k for k in s.ring.steps if 200 <= k < 500]
+    assert P._CAD.n == 2 and _gaps(late) == {2}
+    assert len([k for k in late if k % 3 == 1]) == len([k for k in late if k % 3 == 0]) == 50
+
+
 def test_a_source_that_stops_updating_stops_counting_at_its_first_miss(loop, monkeypatch):
     # N = 2 and a source at every fifth step up to step 300, then none. Before, each update is kept
     # and the passes stay 2 or 3 steps apart; the pass placed for step 305 sees no update and drops
@@ -487,11 +497,9 @@ def test_an_irregular_source_never_holds_back_the_passes(loop, monkeypatch):
 def test_an_interpretability_run_under_a_pace_places_no_pass(monkeypatch):
     # The window rule applies where the step decides "paced" (a training run under a pace): in an
     # interpretability run under a pace the due pass runs at once, as its N_MIN does.
-    monkeypatch.setattr(P._CAD, "pace", 0.5)
-    monkeypatch.setattr(P._CAD, "n", 2)
-    monkeypatch.setattr(P._CAD, "last_pass", 10)
-    monkeypatch.setattr(P._CAD, "window", None)
-    monkeypatch.setattr(P._CAD, "updates", {"probe": [9, 2]})      # predicted at 13 in 12 to 13
+    for name, value in (("pace", 0.5), ("n", 2), ("last_pass", 10), ("window", None), ("placing", None),
+                        ("kept", {}), ("updates", {"probe": [9, 2]})):        # predicted at 13 in 12 to 13
+        monkeypatch.setattr(P._CAD, name, value)                          # restored after the test
     monkeypatch.setitem(P._STATE, "interp", False)
     assert not P._CAD.place(12) and P._CAD.place(13)
     monkeypatch.setattr(P._CAD, "window", None)

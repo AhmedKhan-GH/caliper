@@ -71,9 +71,10 @@ class _Cadence:
     Under a library pace with N above 1, a pass has no fixed phase. When a pass is due at step
     ``d``, N steps after the last pass, the cadence looks at the steps ``d`` to ``d + N - 1``
     (:meth:`place`). Among the offered sources that the script updates on a schedule
-    (``caliper.update``) and that are predicted to update there, the one whose last kept update is
-    the oldest, a source never kept first, places the pass on its predicted step, as round-robin
-    scheduling serves the least recently served. Without one the pass is at ``d``. Thus a pass
+    (``caliper.update``), the one whose last kept update is the oldest, a source never kept first,
+    places the pass on its predicted step when that step is in the window, as round-robin
+    scheduling serves the least recently served. Else the pass is at ``d``, and no other source
+    moves it, so that no source can keep the passes from the oldest one. Thus a pass
     waits at most N - 1 steps, the passes are never closer than N steps, and their rate stays
     between one in N and one in 2N - 1 steps. A source counts only while its schedule holds: its
     interval comes from its last two updates (:meth:`note_update`), and a pass that was placed for
@@ -216,18 +217,18 @@ class _Cadence:
         return False
 
     def _target(self, d: int, n: int):
-        """The step in ``d`` to ``d + n - 1`` of the counting source whose last kept update is the
-        oldest, with the counting sources predicted there, or None."""
+        """The predicted step of the counting source whose last kept update is the oldest (at a tie,
+        the one predicted first), with the counting sources predicted there, when that step is in
+        ``d`` to ``d + n - 1``; else None, and the pass is at ``d``. No other source moves it."""
         best = None
         for name, (last, every) in list(self.updates.items()):
             if every <= 0 or last >= d:
                 continue                             # no interval, or not a prediction
             step = last + -(-(d - last) // every) * every
-            if step <= d + n - 1:
-                key = (self.kept.get(name, -math.inf), step)
-                if best is None or key < best[0]:
-                    best = (key, step)
-        if best is None:
+            key = (self.kept.get(name, -math.inf), step)
+            if best is None or key < best[0]:
+                best = (key, step)
+        if best is None or best[1] > d + n - 1:
             return None
         step = best[1]
         return step, [name for name, (last, every) in self.updates.items()
