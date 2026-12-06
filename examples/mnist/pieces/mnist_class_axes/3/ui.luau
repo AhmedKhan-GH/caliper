@@ -1194,11 +1194,14 @@ return {
 		-- origin seen so far in this projection space. It only grows, so the scale never jumps during a tour,
 		-- and Reset Axes starts it again. Before any data it is the radius of the start handles.
 		local extent = math.max(view_extent[space_idx], R_EQ)
+		-- The margin is 16 pixels, enough for the handle (radius up to 13 pixels) at the largest distance.
+		local half_px = view_h * 0.5
+		local half_world = extent * half_px / math.max(half_px - 16.0, 1.0)
 		if scene.begin("class_axes_scene", avail_w, view_h, {
 			camera = "pan_zoom",
 			interactive = true,
 			lock_view = true,
-			half_height = extent * 1.06,
+			half_height = half_world,
 			center_x = 0.0,
 			center_y = 0.0,
 		}) then
