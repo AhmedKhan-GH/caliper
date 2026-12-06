@@ -35,6 +35,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,7 @@ public:
 
     // caliper_builder::ModelRunner (runner_commands.h).
     std::vector<caliper_builder::RunEntry> list() override;
+    std::optional<std::vector<caliper_builder::RunEntry>> try_list() override;
     caliper_builder::Error start(const caliper_builder::RunStartRequest& request, caliper_builder::RunEntry* out) override;
     caliper_builder::Error fork(const caliper_builder::RunForkRequest& request, caliper_builder::RunEntry* out) override;
     caliper_builder::Error stop(const std::string& run, double kill_after_s, caliper_builder::RunEntry* out) override;
@@ -109,6 +112,7 @@ public:
     std::vector<std::int64_t> running_pids();
 
 private:
+    std::vector<caliper_builder::RunEntry> list_locked(std::unique_lock<std::mutex>& lock);
     void loop();
     std::shared_ptr<RunnerState> state_;
 };

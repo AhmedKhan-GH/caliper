@@ -951,11 +951,21 @@ std::string ModelRunner::frame(bool attached, const std::string& attached_link, 
 }
 
 std::vector<cb::RunEntry> ModelRunner::list() {
+    std::unique_lock<std::mutex> lock(state_->m);
+    return list_locked(lock);
+}
+
+std::optional<std::vector<cb::RunEntry>> ModelRunner::try_list() {
+    std::unique_lock<std::mutex> lock(state_->m, std::try_to_lock);
+    if (!lock.owns_lock()) return std::nullopt;
+    return list_locked(lock);
+}
+
+std::vector<cb::RunEntry> ModelRunner::list_locked(std::unique_lock<std::mutex>& lock) {
     std::vector<cb::RunEntry> out;
     cb::RunControl* app = nullptr;
     bool user = false;
     {
-        std::lock_guard<std::mutex> lock(state_->m);
         bool managed_attached = false;
         for (const std::string& id : state_->order) {
             out.push_back(state_->entry_of(*state_->runs.at(id)));
@@ -964,6 +974,7 @@ std::vector<cb::RunEntry> ModelRunner::list() {
         app = state_->app_control;
         user = state_->attached && !managed_attached;
     }
+    lock.unlock();
     if (user && app) {
         const cb::RunState st = app->state();
         if (st.attached) {
