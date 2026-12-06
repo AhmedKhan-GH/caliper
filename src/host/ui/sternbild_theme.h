@@ -40,9 +40,9 @@ namespace col {
 // faint        role text-faint: placeholders, disabled, booktabs top and bottom rules
 // bronze       role accent: selection, keys, the star
 // focus        role focus: the keyboard focus ring and underline
-// caliper_aqua_light, caliper_aqua, caliper_aqua_dark, caliper_aqua_rule (light at 20 percent),
-// caliper_aqua_faint (aqua at 12 percent): Caliper's own aqua, from the rim of the Minerals icon
-// and site/site.css, for structure and state; the token package has no aqua role yet.
+// caliper_teal_light, caliper_teal, caliper_teal_dark, caliper_teal_rule (light at 20 percent),
+// caliper_teal_faint (teal at 12 percent): Caliper's own teal, from the rim of the Minerals icon
+// and site/site.css, for structure and state; the token package has no teal role yet.
 #include "sternbild_theme_colors.inc"
 }  // namespace col
 

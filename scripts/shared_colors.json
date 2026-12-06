@@ -600,11 +600,11 @@
       {"name": "bar_text", "rgba": [255, 255, 255, 255]},
       {"name": "bar_secondary", "rgba": [190, 190, 190, 255]},
       {"name": "bar_faint", "rgba": [128, 128, 128, 255]},
-      {"name": "caliper_aqua_light", "rgba": [86, 198, 189, 255]},
-      {"name": "caliper_aqua", "rgba": [44, 159, 151, 255]},
-      {"name": "caliper_aqua_dark", "rgba": [2, 123, 116, 255]},
-      {"name": "caliper_aqua_rule", "rgba": [86, 198, 189, 51]},
-      {"name": "caliper_aqua_faint", "rgba": [44, 159, 151, 31]}
+      {"name": "caliper_teal_light", "rgba": [86, 198, 189, 255]},
+      {"name": "caliper_teal", "rgba": [44, 159, 151, 255]},
+      {"name": "caliper_teal_dark", "rgba": [2, 123, 116, 255]},
+      {"name": "caliper_teal_rule", "rgba": [86, 198, 189, 51]},
+      {"name": "caliper_teal_faint", "rgba": [44, 159, 151, 31]}
     ]
   },
   "categorical_palette": [

@@ -45,9 +45,9 @@ constexpr ImU32 look_accent        = IM_COL32(110, 170, 255, 255);
 constexpr ImU32 bar_text           = IM_COL32(255, 255, 255, 255);
 constexpr ImU32 bar_secondary      = IM_COL32(190, 190, 190, 255);
 constexpr ImU32 bar_faint          = IM_COL32(128, 128, 128, 255);
-constexpr ImU32 caliper_aqua_light = IM_COL32(86, 198, 189, 255);
-constexpr ImU32 caliper_aqua       = IM_COL32(44, 159, 151, 255);
-constexpr ImU32 caliper_aqua_dark  = IM_COL32(2, 123, 116, 255);
-constexpr ImU32 caliper_aqua_rule  = IM_COL32(86, 198, 189, 51);
-constexpr ImU32 caliper_aqua_faint = IM_COL32(44, 159, 151, 31);
+constexpr ImU32 caliper_teal_light = IM_COL32(86, 198, 189, 255);
+constexpr ImU32 caliper_teal       = IM_COL32(44, 159, 151, 255);
+constexpr ImU32 caliper_teal_dark  = IM_COL32(2, 123, 116, 255);
+constexpr ImU32 caliper_teal_rule  = IM_COL32(86, 198, 189, 51);
+constexpr ImU32 caliper_teal_faint = IM_COL32(44, 159, 151, 31);
 // END colours without a token
