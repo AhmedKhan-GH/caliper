@@ -135,6 +135,7 @@ body { background: transparent; }
 .gpu-logo.gpu-none { background: none; -webkit-mask: none; mask: none; }
 .gpu-name { font: 400 17px/1.2 var(--text); }
 .gpu-note { font: 400 14px/1.4 var(--text); color: var(--secondary); }
+.gpu-tile.is-dev { border-style: dashed; border-color: rgba(86, 198, 189, 0.45); }
 .gpu-tile.is-soon { border-color: #665137; border-style: dashed; color: #807c73; background: rgba(24, 23, 21, .5); }
 .gpu-tile.is-soon .gpu-note { color: #807c73; }
 

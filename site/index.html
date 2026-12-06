@@ -439,7 +439,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   <section class="features gpu" id="gpu-support" aria-labelledby="gpu-support-title">
     <div class="inner">
       <h2 class="start-title" id="gpu-support-title">GPU Support</h2>
-      <p class="sec-lead">Caliper runs on the GPU. These platforms work today, and the rest are on the roadmap.</p>
+      <p class="sec-lead">Caliper runs on the GPU. These platforms work today, these are in development, and the rest are on the roadmap.</p>
       <div class="gpu-groups">
         <div>
           <h3 class="gpu-group">Supported</h3>
@@ -449,13 +449,18 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           </ul>
         </div>
         <div>
+          <h3 class="gpu-group">In Development</h3>
+          <ul class="gpu-list gpu-row">
+            <li class="gpu-tile is-dev"><span class="gpu-logo" role="img" aria-label="NVIDIA DGX Spark" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA DGX Spark</span><span class="gpu-note">Linux on Arm · CUDA · unified memory</span></li>
+            <li class="gpu-tile is-dev"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX on Linux" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX on Linux</span><span class="gpu-note">CUDA</span></li>
+            <li class="gpu-tile is-dev"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX on Windows" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX on Windows</span><span class="gpu-note">CUDA</span></li>
+          </ul>
+        </div>
+        <div>
           <h3 class="gpu-group">Roadmap</h3>
           <div class="gpu-vendors">
             <p class="gpu-vendor">NVIDIA</p>
             <ul class="gpu-list gpu-row">
-            <li class="gpu-tile is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA DGX Spark" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA DGX Spark</span><span class="gpu-note">Linux on Arm · CUDA · unified memory</span></li>
-            <li class="gpu-tile is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX on Linux" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX on Linux</span><span class="gpu-note">CUDA</span></li>
-            <li class="gpu-tile is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX on Windows" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX on Windows</span><span class="gpu-note">CUDA</span></li>
             <li class="gpu-tile is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX Spark" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX Spark</span><span class="gpu-note">Windows on Arm · CUDA · unified memory</span></li>
             <li class="gpu-tile is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA Clusters" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA Clusters</span><span class="gpu-note">Linux · HGX and NVL72</span></li>
             </ul>
