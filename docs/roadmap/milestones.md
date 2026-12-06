@@ -115,7 +115,7 @@ When Caliper App opens from Finder or the Dock, it loads the login-shell `PATH` 
 
 M12 delivered read-only model evaluation on custom inputs and a 2-D vector surface across Caliper App and Caliper Web. The `run.eval` command runs the watched model on inputs up to `16,384` finite numbers with zero review cards ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)). Each completed call publishes `live:eval.*` outputs and per-layer activations, and single-slot replacement keeps rapid drags responsive. The 2-D vector surface on the GPU (`caliper_ui::VectorSurface`) renders up to `65,536` primitives per frame over `ImDrawList` ([UI Pieces](../development/ui-pieces.md#implot-charts-and-2-d-vector-surface)). Scripts in `ui.luau` draw filled paths, Bezier curves, styled strokes, nested affine transforms, and hit-tested shapes on Metal, Vulkan, and WebGPU.
 
-Fresh agents created the **Draw** and **Morph** parts in `examples/mnist/` from user questions alone ([MNIST](../examples/mnist.md#draw-and-morph)). **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`) lets a person sketch a `28x28` digit and watch `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations update live. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) blends two probe digits across linear, aligned, or sharp modes and marks the exact `alpha` value of the class flip. Both parts live in `examples/mnist/instruments/` with six versioned pieces under `examples/mnist/pieces/` and verify M12 end to end.
+Fresh agents created the **Draw** part in `examples/mnist/` from user questions alone ([MNIST](../examples/mnist.md#draw)). **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`) lets a person sketch a `28x28` digit and watch `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations update live. It lives in `examples/mnist/instruments/` with four versioned pieces under `examples/mnist/pieces/` and verifies M12 end to end. A second part, Morph, also verified M12 and later left the demo with its pieces.
 
 ## Later Milestones
 
@@ -181,7 +181,7 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 | Feature | Demo | Part | Milestone | Status |
 |---|---|---|---|---|
 | Live linked views | MNIST | Grand Tour | M11 | Done |
-| Free-form drawing and model input | MNIST | Draw and Morph | M12 | Done |
+| Free-form drawing and model input | MNIST | Draw | M12 | Done |
 | Caliper C++ | MNIST | The same run from C++ | M13 | Done |
 | Demo Manager | Stable Diffusion | Demo Manager | M16 | Done |
 | The U-Net in 3D | Stable Diffusion | U-Net | M16 | Done |
