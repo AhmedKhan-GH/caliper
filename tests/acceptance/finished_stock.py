@@ -188,6 +188,11 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
     if not check.get("ok") or check.get("empty_sources"):
         history = s.call("cursor_get", {})
         raise Fail(f"{name} replay failed: {json.dumps(check)[:1000]}; history={json.dumps(history)[:2000]}")
+    if name == "class_separation":
+        # A drag that misses the handle moves nothing, and blueprint_check still reports ok: assert the move.
+        moved = (check.get("replay") or [{}])[0].get("changed_panels", [])
+        if panel not in moved:
+            raise Fail(f"{name} drag did not move the class handle: changed panels {moved}")
     for item in check.get("panels", []):
         if item.get("loading") or item.get("partial_frame") or item.get("missing_sources"):
             raise Fail(f"{name} replay has an incomplete panel: {json.dumps(item)}")
@@ -212,7 +217,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         raise Fail(f"finished producer {pid} exited") from error
 
     specs = [
-        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .50, "fy": .437, "fx2": .66, "fy2": .56, "frames": 4}),
+        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
         ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),

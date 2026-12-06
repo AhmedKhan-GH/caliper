@@ -39,7 +39,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     s.until("initial pause", lambda: s.runs()[run]["state"] == "paused")
     results = {}
     specs = [
-        ("class_separation", "class_projection", .50, .437, .66, .56),
+        ("class_separation", "class_projection", .784, .472, .66, .56),   # the handle of class 2 at 1440x900
         ("draw", "conv_layers", .12, .32, .40, .48),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
         ("spatial_invariance", "probe_stage", .24, .42, .28, .46),
@@ -123,11 +123,16 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             for width, height in [(960, 600), (1440, 900)]:
                 replay = [dict(gesture) for gesture in gestures]
                 if name == "class_separation":
-                    replay[0]["fy"] = .499 if width == 960 else .437
+                    replay[0]["fx"], replay[0]["fy"] = (.707, .539) if width == 960 else (.784, .472)
                 elif panel == "probe_stage" and width == 960:
                     replay[0].update(fy=.48, fy2=.54)
                 check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})
                 checks.append(check["ok"])
+                if name == "class_separation":
+                    # A drag that misses the handle moves nothing, and blueprint_check still reports ok: assert the move.
+                    moved = (check.get("replay") or [{}])[0].get("changed_panels", [])
+                    if panel not in moved:
+                        raise Fail(f"{name} drag did not move the class handle at {width}x{height}: changed panels {moved}")
                 suffix = "" if width == 1440 else "-960x600"
                 (s.capture_dir / f"fix-pr9-{name}{suffix}-check.json").write_text(json.dumps(check, indent=2))
             if name == "class_separation":
