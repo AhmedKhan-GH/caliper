@@ -51,6 +51,10 @@ public:
     // A tab's marks as its strip shows them, "Original", "unsaved" or both
     // joined by " · ", "" for none (the hidden input driver's `tab marks`).
     std::string marks(const std::string& id) const;
+    // Whether the strip has a tab of that workspace id, and the tabs' ids in
+    // their order, joined by commas (the driver's `tabs`).
+    bool has(const std::string& id) const;
+    std::string ids() const;
 
     // The tab's Original tooltip: what an original is and what it takes to
     // change it.

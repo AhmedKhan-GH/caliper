@@ -1,15 +1,18 @@
 // The start screen's recent projects (src/host/pages/recent_projects.h) and the
 // Projects section that lists them (src/host/pages/landing_screen.h): the list
-// file, New Project's folder, and the rows, menu, form and folder dialog as a
-// person uses them, headless with no GPU.
+// file, New Project's folder, the workspace at launch, and the rows, search,
+// menu, form, folder chooser and empty state as a person uses them, headless
+// with no GPU.
 #include <doctest/doctest.h>
 
 #include "headless_landing_ui.h"
 #include "pages/landing_screen.h"
 #include "pages/recent_projects.h"
+#include "ui/sternbild_theme.h"
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -124,6 +127,45 @@ TEST_CASE("recent projects: a missing folder stays on the list, and a file that 
     CHECK(why.find("broken.json") != std::string::npos);
 }
 
+TEST_CASE("launch: the newer of the newest project and the last demo reopens, a missing project leaves the start screen") {
+    TempDir t("launch");
+    fs::create_directories(t.str("alpha"));
+    const std::string demos = t.str("demos"), fallback = t.str("default");
+    using caliper_host::LastDemo;
+    using caliper_host::launch_choice;
+    const std::vector<RecentProject> recent = {{t.str("alpha"), 2000}, {t.str("beta"), 1000}};
+
+    // A workspace that the command line names opens as it is, with the start screen.
+    auto c = launch_choice(true, t.str("named"), fallback, recent, LastDemo{"mnist", 9000}, demos);
+    CHECK(c.workspace == t.str("named"));
+    CHECK_FALSE(c.reopen);
+    CHECK(c.missing.empty());
+
+    // Nothing to reopen: the start screen over the default workspace.
+    c = launch_choice(false, {}, fallback, {}, LastDemo{}, demos);
+    CHECK(c.workspace == fallback);
+    CHECK_FALSE(c.reopen);
+
+    // The newest project, newer than the last demo, reopens.
+    c = launch_choice(false, {}, fallback, recent, LastDemo{"mnist", 1500}, demos);
+    CHECK(c.workspace == t.str("alpha"));
+    CHECK(c.reopen);
+    CHECK(c.demo.empty());
+
+    // The last demo, newer than the newest project, reopens in its own workspace.
+    c = launch_choice(false, {}, fallback, recent, LastDemo{"mnist", 2500}, demos);
+    CHECK(c.reopen);
+    CHECK(c.demo == "mnist");
+    CHECK(fs::path(c.workspace) == fs::path(demos) / "mnist" / "workspace");
+
+    // A newest project whose folder is gone leaves the start screen, with it.
+    const std::vector<RecentProject> gone = {{t.str("gone"), 3000}, {t.str("alpha"), 2000}};
+    c = launch_choice(false, {}, fallback, gone, LastDemo{"mnist", 1000}, demos);
+    CHECK_FALSE(c.reopen);
+    CHECK(c.workspace == fallback);
+    CHECK(c.missing == t.str("gone"));
+}
+
 TEST_CASE("new project: Create makes <location>/<name> and refuses what would touch an existing folder") {
     TempDir t("create");
     std::string folder, why;
@@ -173,6 +215,33 @@ struct ProjectsFixture {
     bool rect(const std::string& name, float r[4]) const { return landing.item_rect(name, r); }
 };
 
+// The platform's folder chooser as a test sees it: it keeps each request and
+// its answer, and shows nothing.
+struct FakeChooser {
+    std::vector<caliper_host::FolderRequest> requests;
+    std::function<void(const std::string&)> answer;
+    caliper_host::FolderChooser chooser() {
+        return [this](const caliper_host::FolderRequest& r, std::function<void(const std::string&)> done) {
+            requests.push_back(r);
+            answer = std::move(done);
+        };
+    }
+};
+
+// ⌘K, which focuses the command line (ImGui swaps Cmd and Ctrl at the event
+// level on macOS).
+void command_key(HeadlessLandingUi& ui, const std::function<void()>& draw) {
+    ImGuiIO& io = ImGui::GetIO();
+    const ImGuiKey cmd = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
+    io.AddKeyEvent(cmd, true);
+    io.AddKeyEvent(ImGuiKey_K, true);
+    ui.frame(draw);
+    io.AddKeyEvent(ImGuiKey_K, false);
+    io.AddKeyEvent(cmd, false);
+    ui.frame(draw);
+    ui.frame(draw);
+}
+
 }  // namespace
 
 TEST_CASE("landing screen: Projects lists the recent projects with OPEN and NOT FOUND, and a missing one does not open") {
@@ -189,19 +258,55 @@ TEST_CASE("landing screen: Projects lists the recent projects with OPEN and NOT 
     ui.double_click_center(r, draw);
     CHECK(f.landing.selected_project() == f.t.str("gone"));
     CHECK(f.opened.empty());
+    // The open project shows its workspace again; the app decides how.
     REQUIRE(f.rect("recent:alpha", r));
-    ui.double_click_center(r, draw);   // already open
-    CHECK(f.opened.empty());
+    ui.double_click_center(r, draw);
+    CHECK(f.opened == std::vector<std::string>{f.t.str("alpha")});
     REQUIRE(f.rect("recent:beta", r));
     ui.double_click_center(r, draw);
-    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+    CHECK(f.opened == std::vector<std::string>{f.t.str("alpha"), f.t.str("beta")});
+}
 
-    // Search Projects filters the rows as the person types.
-    REQUIRE(f.rect("search", r));
-    ui.click_center(r, draw);
+TEST_CASE("landing screen: the command line searches the projects as the person types, and Enter opens the match") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    command_key(ui, draw);
     ui.type("bet", draw);
     ui.frame(draw);
     CHECK(f.landing.recent_rows() == "beta");
+    CHECK(f.landing.command_text() == "bet");
+    ui.type("x", draw);
+    ui.frame(draw);
+    CHECK(f.landing.recent_rows().empty());   // "No projects match" says so in the list
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiKey_Backspace, true);
+    ui.frame(draw);
+    io.AddKeyEvent(ImGuiKey_Backspace, false);
+    ui.frame(draw);
+    CHECK(f.landing.recent_rows() == "beta");
+    io.AddKeyEvent(ImGuiKey_Enter, true);
+    ui.frame(draw);
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    ui.frame(draw);
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+    // The search ends with the opening, so Home shows the whole list.
+    ui.frame(draw);
+    CHECK(f.landing.command_text().empty());
+    CHECK(f.landing.recent_rows() == "alpha:OPEN,beta,gone:NOT FOUND");
+}
+
+TEST_CASE("landing screen: a missing project chosen at launch shows selected in Projects") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    f.landing.show_section(LandingScreen::Section::demos);
+    f.landing.select_project(f.t.str("gone"));
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    CHECK(f.landing.section() == LandingScreen::Section::projects);
+    CHECK(f.landing.selected_project() == f.t.str("gone"));
+    CHECK(f.landing.recent_rows() == "alpha:OPEN,beta,gone:NOT FOUND");
 }
 
 TEST_CASE("landing screen: Remove from Recent Projects in a row's menu asks the app to remove that project only") {
@@ -220,7 +325,7 @@ TEST_CASE("landing screen: Remove from Recent Projects in a row's menu asks the 
     CHECK(fs::is_directory(f.t.str("beta")));
 }
 
-TEST_CASE("landing screen: with no recent projects Projects says so and offers Open Project") {
+TEST_CASE("landing screen: with no recent projects Projects is one sentence and New Project") {
     HeadlessLandingUi ui;
     ProjectsFixture f;
     f.recent.clear();
@@ -230,7 +335,15 @@ TEST_CASE("landing screen: with no recent projects Projects says so and offers O
     for (int i = 0; i < 3; ++i) ui.frame(draw);
     CHECK(f.landing.recent_rows().empty());
     float r[4] = {};
-    CHECK(f.rect("empty:open-project", r));
+    CHECK(f.rect("empty:sentence", r));
+    // One action: New Project; no other button and no list.
+    CHECK_FALSE(f.rect("button:new-project", r));
+    CHECK_FALSE(f.rect("button:open-project", r));
+    CHECK_FALSE(f.rect("button:attach-session", r));
+    REQUIRE(f.rect("empty:new-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    CHECK(f.rect("new-project", r));   // its form
 }
 
 TEST_CASE("landing screen: New Project's Create passes the name and the location, and a refusal keeps the form") {
@@ -266,7 +379,71 @@ TEST_CASE("landing screen: New Project's Create passes the name and the location
     CHECK_FALSE(f.rect("new-project", r));
 }
 
-TEST_CASE("landing screen: Open Project opens the folder dialog, and its folder goes to the app") {
+TEST_CASE("landing screen: Open Project asks the platform's folder chooser, and its folder goes to the app") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    FakeChooser chooser;
+    f.ctx.choose_folder = chooser.chooser();
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    REQUIRE(f.rect("button:open-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    REQUIRE(chooser.requests.size() == 1);
+    CHECK(chooser.requests[0].prompt == "Open");
+    CHECK_FALSE(f.rect("folder-dialog", r));   // never the in-app dialog with a chooser
+    // A second Open Project while the chooser is up asks nothing more.
+    REQUIRE(f.rect("button:open-project", r));
+    ui.click_center(r, draw);
+    CHECK(chooser.requests.size() == 1);
+    // Cancel opens nothing.
+    chooser.answer("");
+    ui.frame(draw);
+    ui.frame(draw);
+    CHECK(f.opened.empty());
+    // The next request's folder opens.
+    REQUIRE(f.rect("button:open-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    REQUIRE(chooser.requests.size() == 2);
+    chooser.answer(f.t.str("beta"));
+    ui.frame(draw);
+    ui.frame(draw);
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+}
+
+TEST_CASE("landing screen: New Project's Browse asks the folder chooser for the location, with New Folder") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    FakeChooser chooser;
+    f.ctx.choose_folder = chooser.chooser();
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    REQUIRE(f.rect("button:new-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    REQUIRE(f.rect("new-project:browse", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    REQUIRE(chooser.requests.size() == 1);
+    CHECK(chooser.requests[0].prompt == "Choose");
+    CHECK(chooser.requests[0].can_create);
+    // The driver's answer, as a hidden app's: the held request takes it.
+    REQUIRE(f.landing.choose_folder(f.t.path.string()));
+    ui.frame(draw);
+    REQUIRE(f.rect("new-project:name", r));
+    ui.click_center(r, draw);
+    ui.type("Gamma", draw);
+    REQUIRE(f.rect("new-project:create", r));
+    ui.click_center(r, draw);
+    REQUIRE(f.created.size() == 1);
+    CHECK(f.created[0] == std::make_pair(std::string("Gamma"), f.t.path.string()));
+    CHECK(f.opened.empty());   // the location is not a project to open
+}
+
+TEST_CASE("landing screen: without a native chooser Open Project opens the in-app folder dialog, and its folder goes to the app") {
     HeadlessLandingUi ui;
     ProjectsFixture f;
     auto draw = [&] { f.draw(); };
@@ -307,4 +484,28 @@ TEST_CASE("landing screen: the rail's sections show Demos, Instruments and Sessi
     io.AddKeyEvent(cmd, false);
     ui.frame(draw);
     CHECK(f.landing.section() == LandingScreen::Section::projects);
+}
+
+TEST_CASE("landing screen: the start screen draws with Caliper's teal accent roles and leaves the house roles to the other pages") {
+    // AccentScope sets the roles that the shared controls read, and nests.
+    CHECK(sternbild::accent().focus == sternbild::kHouseAccent.focus);
+    {
+        const sternbild::AccentScope teal(sternbild::kCaliperAccent);
+        CHECK(sternbild::accent().focus == sternbild::col::caliper_teal);
+        CHECK(sternbild::accent().key == sternbild::col::caliper_teal_light);
+        {
+            const sternbild::AccentScope house(sternbild::kHouseAccent);
+            CHECK(sternbild::accent().key == sternbild::col::bronze);
+        }
+        CHECK(sternbild::accent().key == sternbild::col::caliper_teal_light);
+    }
+    CHECK(sternbild::accent().key == sternbild::col::bronze);
+
+    // The start screen's frame ends with the house roles in force again.
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 2; ++i) ui.frame(draw);
+    CHECK(sternbild::accent().focus == sternbild::kHouseAccent.focus);
+    CHECK(sternbild::accent().mark == sternbild::kHouseAccent.mark);
 }

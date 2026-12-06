@@ -97,7 +97,10 @@ void InstrumentActions::act(Action action, const std::string& id, SavePrompt& pr
 }
 
 const LandingScreen::SavedRows* InstrumentActions::saved_rows(AppSession& app) {
-    if (!refresh(app) || !scan_error_.empty()) return nullptr;
+    // While a new list loads, the last one stands, so a tab's marks do not
+    // blink at every command.
+    refresh(app);
+    if (!journal_ || !scan_error_.empty()) return nullptr;
     return &rows_;
 }
 

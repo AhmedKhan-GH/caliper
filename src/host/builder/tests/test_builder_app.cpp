@@ -321,12 +321,14 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
     }
 }
 
-// New dashboard takes the landing's command line as its title, so the line is
-// empty when the person comes back Home: with F3, and with "new <title>" and
-// Enter. The line used to keep the title while it had the keyboard, since the
-// line's own text won over the cleared buffer, and the instruments came back
-// filtered by it.
-TEST_CASE("builder app: New dashboard leaves the landing's command line empty" * doctest::test_suite("app")) {
+// The command line that found a project is empty when the person comes back
+// Home: a search that opens a project ends with it (JetBrains' Welcome screen
+// comes back with an empty search), also while the line has the keyboard, whose
+// own text would win over the cleared buffer. New Instrument (F3) is the
+// workspace's, and asks "Save changes to <name>?" before it replaces an
+// unsaved instrument.
+TEST_CASE("builder app: opening a project from the command line leaves it empty, and F3 New Instrument makes an "
+          "instrument in the workspace" * doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
         std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
@@ -338,10 +340,11 @@ TEST_CASE("builder app: New dashboard leaves the landing's command line empty" *
     for (const auto& d : {root + "/data", root + "/apps"}) std::filesystem::create_directories(d);
     const std::string script =
         "wait 60; page landing; "
-        "key cmd+k; type Run 42; key f3; page blueprint; wait 10; key escape; page landing; wait 10; command-line none; "
-        // Run 42 was never saved, so the second New dashboard asks first.
-        "key cmd+k; type new Run 43; key enter; save dont-save; page blueprint; wait 10; key escape; page landing; wait 10; "
+        "key cmd+k; type ws; key enter; page blueprint; key f3; wait 10; key escape; page landing; wait 10; "
         "command-line none; "
+        // The first instrument was never saved, so the second New Instrument asks first.
+        "key cmd+k; type ws; key enter; page blueprint; key f3; save dont-save; page blueprint; wait 10; key escape; "
+        "page landing; wait 10; command-line none; "
         "quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
@@ -363,12 +366,13 @@ TEST_CASE("builder app: New dashboard leaves the landing's command line empty" *
     }
     CHECK(run.status.success());
     CHECK(run.err.find("[ui] done") != std::string::npos);
-    // Both dashboards were made from the person's origin, with their titles.
+    // Both instruments were made from the person's origin, untitled: New
+    // Instrument takes no title (the start screen's command line no longer gives one).
     std::vector<std::string> titles;
     for (const auto& e : caliper_builder::read_journal(root + "/ws/journal/commands.jsonl").events)
         if (e.name == "blueprint.new" && e.ok && e.origin == caliper_builder::CommandOrigin::ui)
             titles.push_back(e.args.value("title", std::string()));
-    CHECK(titles == std::vector<std::string>{"Run 42", "Run 43"});
+    CHECK(titles == std::vector<std::string>{"Untitled", "Untitled"});
 }
 
 // Metrics in Sources, grouped by run, in the app's own data folder: twelve
@@ -398,7 +402,7 @@ TEST_CASE("builder app: a panel from a metric of a run opened in Sources" * doct
         store.close();
     }
     const std::string run = std::to_string(newest), metric = "metric:" + run + "/loss";
-    const std::string script = "wait 60; page landing; key f3; page blueprint; pane source " + metric +
+    const std::string script = "wait 60; page landing; key enter; page blueprint; key f3; pane source " + metric +
                                "; wait 10; leave; wait 5; shot metric-runs-collapsed-" + window +
                                "; click run:" + run + "; click source:" + metric +
                                " 0.6 0.5; click primitive:series; pane focus series; wait 20; leave; wait 10; "
@@ -723,10 +727,11 @@ TEST_CASE("builder app: the browser's opener gets only the standard descriptors"
     for (const char* std_fd : {"0", "1", "2"}) CHECK(std::find(fds.begin(), fds.end(), std_fd) != fds.end());
 }
 
-// Home from a dashboard just made and saved: the landing selects that
-// dashboard, not the first instrument, and Projects lists it, the
-// workspace's own dashboard, while Instruments keeps the installed instruments.
-TEST_CASE("builder app: Home from a new dashboard selects it and lists it under Projects" * doctest::test_suite("app")) {
+// Home from an instrument just made and saved: the start screen shows the
+// project marked OPEN, and F6 Instrument returns to the instrument, the
+// project's tab, while the start screen lists projects only.
+TEST_CASE("builder app: Home from a new instrument shows its project open, and F6 Instrument returns to it" *
+          doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
         std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
@@ -740,13 +745,14 @@ TEST_CASE("builder app: Home from a new dashboard selects it and lists it under 
     write_parquet(data + "/run42_metrics.parquet",
                   "SELECT range AS step, 0.1 + 2.0 * exp(-range / 50.0) AS loss FROM range(100)");
     const std::string script =
-        "wait 60; page landing; landing projects none; "
-        "key cmd+k; type Training run; key f3; page blueprint; "
+        "wait 60; page landing; landing recent ws:OPEN; "
+        "key enter; page blueprint; tabs none; key f3; page blueprint; "
+        "click prop:blueprint.title; key cmd+a; type Training run; key enter; "
         "drop " + data + "/run42_metrics.parquet; pane source table:run42_metrics; "
         "click source:table:run42_metrics 0.6 0.5; click primitive:series; pane focus series; "
         "key cmd+s; wait 20; key escape; wait 5; key escape; page landing; wait 20; "
-        "landing selected local.training-run; landing projects local.training-run; "
-        "leave; wait 5; shot home; quit";
+        "landing recent ws:OPEN; leave; wait 5; shot home; "
+        "key f6; page blueprint; tabs training-run; tab training-run; quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
     o.env = {{caliper_env::kDataDir, root + "/data"},
@@ -767,9 +773,11 @@ TEST_CASE("builder app: Home from a new dashboard selects it and lists it under 
         return;
     }
     CHECK(run.status.success());
-    CHECK(run.err.find("[ui] the landing's selection is local.training-run") != std::string::npos);
-    CHECK(run.err.find("[ui] Projects lists local.training-run") != std::string::npos);
+    CHECK(run.err.find("[ui] Projects lists recent ws:OPEN") != std::string::npos);
+    CHECK(run.err.find("[ui] the project tabs are training-run") != std::string::npos);
+    CHECK(run.err.find("[ui] selected project tab training-run") != std::string::npos);
     CHECK(run.err.find("[ui] done") != std::string::npos);
+    CHECK(std::filesystem::is_regular_file(root + "/ws/instruments/training-run/training-run.blueprint.toml"));
     CHECK(std::filesystem::is_regular_file(shots + "/home.png"));
 }
 
@@ -778,7 +786,7 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "recent-projects");
     if (root.empty()) return;
-    // Another project with one dashboard, for Open Project.
+    // Another project with one instrument, for Open Project.
     const std::string board = root + "/beta/instruments/board";
     std::filesystem::create_directories(board);
     std::ofstream(board + "/board.caliper.toml") << "[instrument]\nid = 'local.board'\nname = 'Board'\nversion = '1.0.0'\n"
@@ -786,9 +794,11 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
     std::ofstream(board + "/board.blueprint.toml") << "caliper_blueprint = 4\n[instrument]\ntitle = 'Board'\n";
     const auto run = run_app(exe, root,
         "wait 60; page landing; landing recent ws:OPEN; "
-        "key f2; landing choose " + root + "/beta; landing recent beta:OPEN,ws; landing projects local.board; "
+        "key f2; landing choose " + root + "/beta; page blueprint; tabs board; tab board; key escape; page landing; "
+        "landing recent beta:OPEN,ws; "
         "click button:new-project; click new-project:name; type gamma; click new-project:location; type " + root +
-        "; click new-project:create; landing recent gamma:OPEN,beta,ws; landing projects none; quit");
+        "; click new-project:create; page blueprint; tabs none; key escape; page landing; "
+        "landing recent gamma:OPEN,beta,ws; quit");
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());
     if (run.err.find("[renderer] metal") == std::string::npos) {
@@ -797,7 +807,8 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
     }
     CHECK(run.status.success());
     CHECK(run.err.find("[ui] Projects lists recent beta:OPEN,ws") != std::string::npos);
-    CHECK(run.err.find("[ui] Projects lists local.board") != std::string::npos);
+    CHECK(run.err.find("[ui] selected project tab board") != std::string::npos);
+    CHECK(run.err.find("[ui] the project tabs are none") != std::string::npos);
     CHECK(run.err.find("[ui] Projects lists recent gamma:OPEN,beta,ws") != std::string::npos);
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK(std::filesystem::is_directory(root + "/gamma"));
@@ -814,7 +825,10 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
     CHECK(beta < ws);
 }
 
-TEST_CASE("builder app: saved row actions preserve the original and save edited copies" * doctest::test_suite("app")) {
+// A project tab's menu holds the file actions that the start screen's
+// Inspector held (Open as Copy, Duplicate, Rename, Remove), with the same
+// dialogs and checks; a tab shows Original and unsaved as its marks.
+TEST_CASE("builder app: a project tab's file actions preserve the original and save edited copies" * doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "saved-row-actions");
     if (root.empty()) return;
@@ -842,41 +856,36 @@ TEST_CASE("builder app: saved row actions preserve the original and save edited 
     caliper_builder::acp::RunResult run;
     std::thread app([&] {
         run = run_app(exe, root,
-        "setup dismiss; landing status meter READY · Original; key cmd+k; type sample.alternate; landing selected sample.alternate; landing actions none; "
-        "key cmd+k; key cmd+a; type sample.meter; landing status meter READY · Original; "
-        "click instrument:meter; landing selected sample.meter; click instrument-actions; click action:open-copy; "
+        // The project opens in its workspace on its first tab, the bundled original. The
+        // alternate manifest is not a saved instrument: it has no tab and so no file actions.
+        "setup dismiss; page landing; key enter; page blueprint; tab meter; tabs meter; tab marks meter Original; "
+        "menu tab:meter; click tab-menu:open-copy; "
         "dialog Open as Copy; type Racing Copy; touch " + proposed + "; wait-file " + taken + "; "
-        "key enter; dialog Open as Copy; key escape; click instrument-actions; click action:open-copy; "
+        "key enter; dialog Open as Copy; key escape; menu tab:meter; click tab-menu:open-copy; "
         "dialog Open as Copy; type Meter; key enter; dialog Open as Copy; key escape; "
-        "click instrument-actions; click action:open-copy; dialog Open as Copy; key enter; page blueprint; "
+        "menu tab:meter; click tab-menu:open-copy; dialog Open as Copy; key enter; page blueprint; "
         "tab meter_copy; click tab:meter; tab meter; key cmd+2; tab meter_copy; "
         "key cmd+b; click prop:blueprint.description; type Tab edit; key enter; "
         "click tab:meter; save cancel; tab meter_copy; key cmd+1; save save; tab meter; key cmd+2; tab meter_copy; "
         // Don't Save submits the tab open between frames. Home arrives before the queue drains.
         "key cmd+b; click prop:blueprint.description; type Discard this; key enter; "
-        "click tab:meter; save dont-save; key escape; page landing; key cmd+k; key cmd+a; type meter_copy; "
-        "landing status meter_copy READY; click instrument:meter_copy; landing selected local.meter-copy; click instrument-actions; "
-        "click action:duplicate; dialog Duplicate; key enter; landing status meter_copy_copy READY; "
-        "key cmd+k; key cmd+a; type meter_copy_copy; click instrument:meter_copy_copy; landing selected local.meter-copy-copy; "
-        "click instrument-actions; click action:rename; dialog Rename; type spare; key enter; "
-        "key cmd+k; key cmd+a; type meter_copy; click instrument:meter_copy; landing selected local.meter-copy; "
-        "click instrument-actions; click action:duplicate; dialog Duplicate; key enter; landing status meter_copy_copy_2 READY; "
-        "key cmd+k; key cmd+a; type spare; landing status spare READY; click instrument:spare; landing selected local.meter-copy-copy; "
-        "click instrument-actions; click action:remove; dialog Remove; key enter; "
-        "key cmd+k; key cmd+a; type sample.meter; click instrument:meter; landing selected sample.meter; "
-        "click inspector:primary; page blueprint; key cmd+b; "
+        "click tab:meter; save dont-save; key escape; page landing; key enter; page blueprint; "
+        "tab marks meter_copy none; menu tab:meter_copy; "
+        "click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy none; "
+        "menu tab:meter_copy_copy; click tab-menu:rename; dialog Rename; type spare; key enter; tab marks spare none; "
+        "menu tab:meter_copy; click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy_2 none; "
+        "menu tab:spare; click tab-menu:remove; dialog Remove; key enter; "
+        "click tab:meter; tab meter; key cmd+b; "
         "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; "
-        "touch " + busy + "; wait-file " + held + "; key escape; landing status meter Loading; touch " + displayed + "; "
-        "landing status meter READY · Original · unsaved; key f6; page blueprint; key cmd+b; key cmd+z; "
-        "key escape; landing status meter READY · Original; key f6; page blueprint; key cmd+b; key cmd+shift+z; "
-        "key escape; landing status meter READY · Original · unsaved; key f6; page blueprint; "
-        "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; key escape; "
-        "key cmd+k; key cmd+a; type edited; landing status edited READY; "
-        "key cmd+k; key cmd+a; type sample.meter; landing status meter READY · Original; click instrument:meter; "
-        "landing selected sample.meter; click inspector:primary; "
-        "page blueprint; key cmd+b; click prop:blueprint.title; key cmd+a; type Before Leave; "
-        "key enter; key escape; landing status meter READY · Original · unsaved; key f3; "
-        "save save; dialog Save as Copy; type retained; key enter; page blueprint; key escape; landing status retained READY; quit");
+        // Home while the workspace's lock is held, then the marks once it is free.
+        "touch " + busy + "; wait-file " + held + "; key escape; page landing; touch " + displayed + "; "
+        "key f6; page blueprint; tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
+        "key escape; page landing; key f6; page blueprint; tab marks meter Original; key cmd+b; key cmd+shift+z; "
+        "key escape; page landing; key f6; page blueprint; tab marks meter Original · unsaved; "
+        "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; "
+        "tab marks meter Original; click tab:meter; tab meter; key cmd+b; click prop:blueprint.title; key cmd+a; "
+        "type Before Leave; key enter; tab marks meter Original · unsaved; click page:new-instrument; "
+        "save save; dialog Save as Copy; type retained; key enter; page blueprint; tab marks retained none; quit");
         ended = true;
     });
     auto wait_for_file = [&](const std::string& file) {

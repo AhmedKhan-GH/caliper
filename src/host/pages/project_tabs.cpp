@@ -130,6 +130,16 @@ std::string ProjectTabs::first_available() const {
     return {};
 }
 
+bool ProjectTabs::has(const std::string& id) const {
+    return std::any_of(tabs_.begin(), tabs_.end(), [&](const Tab& tab) { return tab.id == id; });
+}
+
+std::string ProjectTabs::ids() const {
+    std::string out;
+    for (const auto& tab : tabs_) out += (out.empty() ? "" : ",") + tab.id;
+    return out;
+}
+
 std::string ProjectTabs::marks(const std::string& id) const {
     const auto it = marks_.find(id);
     return it == marks_.end() ? std::string() : it->second;

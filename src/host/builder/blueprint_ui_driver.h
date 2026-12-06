@@ -107,9 +107,11 @@
 //                        live, instrument)
 //   tab <id>             wait for the selected project tab with this workspace ID
 //   tab marks <id> <marks>|none
-//                        wait until the project tab of that workspace ID shows
-//                        those marks ("Original", "unsaved", or both joined by
-//                        " · ", ProjectTabs::marks), or none
+//                        wait until there is a project tab of that workspace ID
+//                        and it shows those marks ("Original", "unsaved", or
+//                        both joined by " · ", ProjectTabs::marks), or none
+//   tabs <id>,...|none   wait until the project tabs are exactly those
+//                        workspace IDs, in their order, or none
 //   browser note <text>|none
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
@@ -711,13 +713,28 @@ public:
             std::getline(words >> std::ws, want);
             if (want == "none") want.clear();
 #if CALIPER_WITH_BUILDER
-            const std::string now = save_prompt_ ? save_prompt_->instruments.tabs.marks(id) : std::string();
+            const bool has = save_prompt_ && save_prompt_->instruments.tabs.has(id);
+            const std::string now = has ? save_prompt_->instruments.tabs.marks(id) : std::string();
 #else
+            const bool has = false;
             const std::string now;
 #endif
+            if (!has) return patience("there is no tab " + id);
             if (page_ != "blueprint" || now != want)
                 return patience("the tab " + id + " shows " + (now.empty() ? std::string("no marks") : now));
             next("the tab " + id + " shows " + (want.empty() ? std::string("no marks") : want));
+            return;
+        }
+        if (s.verb == "tabs") {
+#if CALIPER_WITH_BUILDER
+            const std::string now = save_prompt_ ? save_prompt_->instruments.tabs.ids() : std::string();
+#else
+            const std::string now;
+#endif
+            const std::string want = s.arg == "none" ? std::string() : s.arg;
+            if (page_ != "blueprint" || now != want)
+                return patience("the project tabs are " + (now.empty() ? std::string("none") : now));
+            next("the project tabs are " + s.arg);
             return;
         }
         if (s.verb == "tab") {
