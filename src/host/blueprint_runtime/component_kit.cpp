@@ -58,6 +58,8 @@ const std::map<ComponentKey, LibraryUiComponent>& builtin_ui_components() {
             comp.version = piece.version;
             comp.hash = piece.hash;
             comp.ui_source = it->second;
+            const double raw_ms = piece.ui->frame_ms.value_or(caliper_ui::limits::kFrameMsDefault);
+            comp.frame_ms = std::clamp(raw_ms, 0.5, caliper_ui::limits::kFrameMsMax);
             out.emplace(ComponentKey{comp.name, comp.version}, std::move(comp));
         }
         return out;

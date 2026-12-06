@@ -44,6 +44,7 @@ struct LibraryUiComponent {
     std::uint32_t version = kComponentKitVersion;
     std::string hash;
     std::string ui_source;
+    double frame_ms = caliper_ui::limits::kFrameMsDefault;
 };
 
 // Looks up and caches a built-in library UI component by name and version.
