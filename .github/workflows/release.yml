@@ -30,6 +30,9 @@ jobs:
         with:
           mode: restore
       - run: brew install ninja uv
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
@@ -171,5 +174,9 @@ jobs:
         run: sccache --show-stats
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
         with:
           mode: save

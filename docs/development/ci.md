@@ -27,7 +27,7 @@ Branch protection is off on `main`, so GitHub does not require checks. The perso
 
 ## Test Lanes
 
-Pull requests and pushes use the merge lane. The scheduled workflow calls the same native and browser workflows with `nightly: true`. Thus both lanes use the same platforms, build options, and dependencies. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class and the packaged install job.
+Pull requests and pushes use the merge lane. The nightly workflow, which starts only by hand (`workflow_dispatch`), calls the same native and browser workflows with `nightly: true`. Thus both lanes use the same platforms, build options, and dependencies. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class and the packaged install job.
 
 The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, and SDK checks. The packaged install check runs nightly. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
 
@@ -126,6 +126,8 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 **LibTorch.** `actions/cache` stores `~/.cache/caliper/libtorch` under a key with `LIBTORCH_VERSION` from `build.yml`. Both `LIBTORCH_VERSION` and `PYTORCH_VERSION` in `cmake/Dependencies.cmake` track the `libtorch` entry in `registry/versions.toml`, and `scripts/registry.py` checks both copies.
 
 **Dependency archives.** `.github/actions/source-cache` stores the folder in `CALIPER_SOURCE_CACHE_DIR` under a key with the hash of `cmake/Dependencies.cmake` and `cmake/SternbildTokens.cmake`. See Run Failures for what a cold cache does.
+
+**Submodules.** `.github/actions/submodule-cache` stores `.git/modules` under a key with the hash of the pinned submodule commits and sets `CALIPER_KEEP_SUBMODULE_GIT=1`. Then `init-submodules.sh` keeps that folder, checks out each pinned commit from it, and fetches only a commit that it lacks. The script ends with a line for each submodule that is not at its pinned commit.
 
 **Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
 

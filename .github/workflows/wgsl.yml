@@ -72,6 +72,9 @@ jobs:
         run: choco install ninja -y --no-progress
       - if: runner.os == 'macOS'
         run: brew install ninja
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
       - run: ./init-submodules.sh
       - name: Configure with the library
         run: >-
@@ -94,6 +97,10 @@ jobs:
           if-no-files-found: error
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
         with:
           mode: save
 

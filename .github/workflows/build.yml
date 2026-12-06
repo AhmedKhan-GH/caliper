@@ -79,6 +79,10 @@ jobs:
       - timeout-minutes: 45
         run: brew install ninja uv
       - timeout-minutes: 45
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
+      - timeout-minutes: 45
         run: ./init-submodules.sh
       - timeout-minutes: 45
         uses: actions/cache@v6
@@ -901,6 +905,11 @@ jobs:
         uses: ./.github/actions/source-cache
         with:
           mode: save
+      - timeout-minutes: 45
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save
 
   macos-package:
     if: ${{ inputs.nightly && github.event.pull_request.draft != true }}
@@ -912,6 +921,9 @@ jobs:
         with:
           mode: restore
       - run: brew install ninja uv
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
@@ -998,6 +1010,10 @@ jobs:
         uses: ./.github/actions/source-cache
         with:
           mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save
 
   windows:
     # Pushes to main and a manual nightly run only. The beta is Mac-only, so a pull request does not run it.
@@ -1019,6 +1035,9 @@ jobs:
           mode: restore
       - uses: ilammy/msvc-dev-cmd@v1
       - run: choco install ninja -y --no-progress
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
@@ -1088,5 +1107,9 @@ jobs:
         run: sccache --show-stats
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
         with:
           mode: save
