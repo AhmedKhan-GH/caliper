@@ -561,6 +561,7 @@ const std::pair<const char*, const char*> kFragments[] = {
 
     {"guard_usage", R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {
         "memory_bytes": {"$use": "guard_entry", "description": "Peak Luau VM heap bytes against the per-VM memory guard."},
+        "frame_host_bytes": {"$use": "guard_entry", "description": "Native bytes that one frame allocated (draw lists, textures, staged scene data, widget records, state values) against the frame host memory guard."},
         "source_bytes": {"$use": "guard_entry", "description": "Loaded ui.luau UTF-8 source bytes against the source size guard."},
         "scene_views": {"$use": "guard_entry", "description": "Highest per-frame embedded scene viewport count against the scene viewport guard."},
         "tensor_values": {"$use": "guard_entry", "description": "Highest tensor element count exposed through sources.tensor against the tensor value guard."},

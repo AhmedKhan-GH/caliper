@@ -3000,8 +3000,8 @@ return {
         CHECK(backend.images[2].rgba[2] == 0xff000000u);
     }
 
-    SUBCASE("ui.image refuses a shape whose element count does not fit the values or size_t") {
-        // 32,768 x 32,768 x 4 elements wrap to 0 in a 32-bit size_t; the checked product refuses it.
+    SUBCASE("ui.image refuses a shape whose texture would pass the frame host budget before it allocates") {
+        // 32,768 x 32,768 pixels reserve 4 GiB of texture, which also wraps a 32-bit size_t.
         const std::string src = R"luau(
 --!strict
 return {
@@ -3015,7 +3015,8 @@ return {
         RecordingBackend backend;
         const caliper_ui::UiFrameResult res = vm.frame(caliper_ui::UiFrameInput{}, backend);
         CHECK_FALSE(res.ok());
-        CHECK(res.error.code == caliper_codes::kProgramUiError);
+        CHECK(res.error.code == caliper_codes::kProgramUiOverMemory);
+        CHECK(res.error.message.find("native memory limit") != std::string::npos);
         CHECK(res.peak_memory_bytes < caliper_ui::limits::kMemoryBytesMax);
     }
 

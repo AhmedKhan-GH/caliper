@@ -676,16 +676,16 @@ caliper_ui::UiPanelDrawOutput draw_memory_frame(HeadlessImGui& ui, caliper_ui::U
 
 }  // namespace
 
-TEST_CASE("ui_piece: the memory guard counts the native data of a frame and keeps the last good frame") {
-    // The removed per-frame counts are replaced by one memory budget for each piece: the Luau heap and the
-    // native memory that a frame allocates (draw lists, textures, staged scene data, state values). Each
-    // heavy frame below stays inside the Luau heap but passes the budget with native data.
+TEST_CASE("ui_piece: the frame host memory guard counts the native data of a frame and keeps the last good frame") {
+    // The removed per-frame counts are replaced by a budget in bytes for the native memory that one frame
+    // allocates (draw lists, textures, staged scene data, state values). Each heavy frame below stays inside
+    // the Luau heap but passes a 16 MiB frame budget with native data.
     HeadlessImGui ui(/*renderer_has_textures=*/true);
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // As the Metal, Vulkan and WebGPU renderers.
     ImGuiErrorCounter errors;
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
     caliper_ui::UiFrameLimits lim;
-    lim.max_memory_bytes = 16u * 1024u * 1024u;
+    lim.max_frame_host_bytes = 16u * 1024u * 1024u;
     MemoryGuardSceneProvider scenes;
 
     std::string heavy;
@@ -747,6 +747,194 @@ return {
     CHECK(out2.kept_last_good_frame);
     CHECK_FALSE(out2.error_card);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+namespace {
+
+// Frame 1 draws a marker; frame 2 runs `heavy` and must be refused with program.ui_over_memory while the
+// panel keeps frame 1. Returns frame 2.
+caliper_ui::UiPanelDrawOutput run_heavy_second_frame(const std::string& heavy, const caliper_ui::UiFrameLimits& lim,
+                                                     caliper_ui::UiFrameInput base = {}) {
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // As the Metal, Vulkan and WebGPU renderers.
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        canvas.begin("ok", 180, 80)
+        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
+        canvas.finish()
+        if ctx.frame == 2 then)luau" + heavy + R"luau(
+        end
+    end,
+}
+)luau";
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_heavy", "sha256:heavy", src, lim);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+    caliper_ui::UiPanelDrawOutput out;
+    for (std::uint64_t frame = 1; frame <= 2; ++frame) {
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+        ImGui::Begin("Heavy Host");
+        caliper_ui::UiFrameInput in = base;
+        in.panel_id = "p_heavy";
+        in.frame = frame;
+        out = host.draw(ImVec2(10.0f, 20.0f), ImVec2(620.0f, 460.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+        if (frame == 1)
+            REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+    }
+    CHECK(out.error.code == caliper_codes::kProgramUiOverMemory);
+    CHECK(out.kept_last_good_frame);
+    CHECK_FALSE(out.error_card);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+    return out;
+}
+
+caliper_ui::UiFrameLimits small_frame_budget() {
+    caliper_ui::UiFrameLimits lim;
+    lim.max_frame_host_bytes = 16u * 1024u * 1024u;
+    return lim;
+}
+
+}  // namespace
+
+TEST_CASE("ui_piece: host calls that table.sort makes without a Luau interrupt are each checked") {
+    // table.sort calls the comparator from C, so no interrupt runs between the calls; require_frame
+    // checks before each host call. Without that check, this frame draws until the heap fails.
+    run_heavy_second_frame(R"luau(
+        local t: { number } = table.create(100000, 0)
+        for i = 1, 100000 do t[i] = (i * 7919) % 100000 end
+        if plot.begin("sorted", { width = 300, height = 200 }) then
+            table.sort(t, plot.hline :: any)
+            plot.finish()
+        end)luau", small_frame_budget());
+}
+
+TEST_CASE("ui_piece: widget records count the bytes of their labels") {
+    // Buttons out of view draw nothing, but each record keeps its 64 KiB label. The text of one call
+    // (64 KiB, about 6 MiB of quads) stays inside the 16 MiB budget; the records pass it.
+    run_heavy_second_frame(R"luau(
+        local label = string.rep("x", 65536)
+        ui.scroll("list", 300, 200, function()
+            for _i = 1, 400 do
+                local _pressed = ui.button(label)
+            end
+        end))luau", small_frame_budget());
+}
+
+TEST_CASE("ui_piece: a text call reserves the bytes of its quads before it draws") {
+    // 200,000 bytes of text reserve about 18 MiB of vertices and indices, more than the 16 MiB budget.
+    const auto out = run_heavy_second_frame(R"luau(
+        ui.text(string.rep("x", 200000)))luau", small_frame_budget());
+    REQUIRE(out.guard_usage.count("frame_host_bytes") == 1);
+    CHECK(out.guard_usage.at("frame_host_bytes").used <= out.guard_usage.at("frame_host_bytes").limit);
+}
+
+TEST_CASE("ui_piece: a source plot reserves its rows before it copies them") {
+    // 200,000 rows reserve one quad and two doubles each, about 21 MiB, more than the 16 MiB budget.
+    std::vector<float> data(200000 * 2, 0.5f);
+    caliper_ui::UiFrameInput base;
+    auto& raw = base.raw_sources["src"];
+    raw.source_id = "src";
+    raw.dtype = caliper_ui::UiRawDType::f32;
+    raw.shape = {200000, 2};
+    raw.data = reinterpret_cast<const std::uint8_t*>(data.data());
+    raw.byte_len = data.size() * sizeof(float);
+    const auto out = run_heavy_second_frame(R"luau(
+        if plot.begin("rows", { width = 300, height = 200 }) then
+            plot.scatter("pts", "src")
+            plot.finish()
+        end)luau", small_frame_budget(), base);
+    REQUIRE(out.guard_usage.count("frame_host_bytes") == 1);
+    CHECK(out.guard_usage.at("frame_host_bytes").used <= out.guard_usage.at("frame_host_bytes").limit);
+}
+
+TEST_CASE("ui_piece: the largest plots that main allows draw inside the frame host budget and are kept") {
+    // A source scatter at the full row clamp (1,048,576 rows) and a 1024 x 1024 array heatmap both drew on
+    // main. They must draw inside the 128 MiB frame budget, and a later failed frame must keep them.
+    HeadlessImGui ui;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // As the Metal, Vulkan and WebGPU renderers.
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    constexpr std::size_t kRows = caliper_ui::limits::kPlotPointsMax;
+    std::vector<float> data(kRows * 2);
+    for (std::size_t i = 0; i < kRows; ++i) {
+        data[2 * i] = static_cast<float>(i);
+        data[2 * i + 1] = static_cast<float>(i % 1000);
+    }
+    caliper_ui::UiFrameInput base;
+    auto& raw = base.raw_sources["src"];
+    raw.source_id = "src";
+    raw.dtype = caliper_ui::UiRawDType::f32;
+    raw.shape = {static_cast<std::int64_t>(kRows), 2};
+    raw.data = reinterpret_cast<const std::uint8_t*>(data.data());
+    raw.byte_len = data.size() * sizeof(float);
+
+    std::string body;
+    SUBCASE("source scatter at the full row clamp") {
+        body = R"luau(
+        if plot.begin("rows", { width = 600, height = 400 }) then
+            plot.scatter("pts", "src")
+            plot.finish()
+        end)luau";
+    }
+    SUBCASE("1024 x 1024 array heatmap") {
+        body = R"luau(
+        local cells: { number } = table.create(1048576, 0.5)
+        if plot.begin("cells", { width = 600, height = 400 }) then
+            plot.heatmap("map", cells, 1024, 1024)
+            plot.finish()
+        end)luau";
+    }
+    CAPTURE(body);
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        canvas.begin("ok", 180, 80)
+        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
+        canvas.finish()
+)luau" + body + R"luau(
+        if ctx.frame == 2 then
+            local _big = buffer.create(65 * 1024 * 1024)
+        end
+    end,
+}
+)luau";
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_largest", "sha256:largest", src);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+    for (std::uint64_t frame = 1; frame <= 2; ++frame) {
+        CAPTURE(frame);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(800.0f, 600.0f));
+        ImGui::Begin("Largest Host");
+        caliper_ui::UiFrameInput in = base;
+        in.panel_id = "p_largest";
+        in.frame = frame;
+        const auto out = host.draw(ImVec2(0.0f, 0.0f), ImVec2(780.0f, 580.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+        if (frame == 1) {
+            REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+            REQUIRE(out.guard_usage.count("frame_host_bytes") == 1);
+            MESSAGE("frame host bytes: " << out.guard_usage.at("frame_host_bytes").used << " of "
+                    << out.guard_usage.at("frame_host_bytes").limit);
+        } else {
+            CHECK(out.error.code == caliper_codes::kProgramUiOverMemory);
+            CHECK(out.kept_last_good_frame);
+            CHECK_FALSE(out.error_card);
+        }
+    }
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 }
 

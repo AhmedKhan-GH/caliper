@@ -42,8 +42,9 @@ public:
     void promote_pending();
     void discard_pending();
     bool uploads_ready() const;
-    // Bytes of the pixel data of the textures that the current frame uses.
-    std::size_t frame_bytes() const;
+    // Bytes of the pixel data of the textures that the current frame uses. Every place that marks a
+    // texture as used in the frame adds to it, and begin_frame resets it.
+    std::size_t frame_bytes() const { return frame_bytes_; }
     unsigned int source_texture_bank() const { return source_texture_bank_; }
     void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
@@ -64,8 +65,10 @@ private:
     std::vector<std::shared_ptr<const void>> used_source_textures_;
     std::vector<std::shared_ptr<const void>> pinned_source_textures_;
     std::vector<std::shared_ptr<const void>> pending_source_textures_;
+    void mark_used(Entry& e);
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
+    std::size_t frame_bytes_ = 0;
     std::shared_ptr<UiTextureRetirement> retirement_;
 };
 
@@ -93,7 +96,8 @@ public:
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
-    std::size_t frame_host_bytes() const override;
+    std::size_t frame_host_bytes(bool exact) const override;
+    std::size_t quad_bytes() const override;
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
     void set_scene_delegate_hook(const std::function<bool(float, float, float, float)>* hook) {
@@ -846,7 +850,13 @@ public:
     // The panel window that this backend draws into, and its draw data before the frame.
     ImGuiWindow* root_window_ = nullptr;
     std::size_t root_base_bytes_ = 0;
+    // Draw bytes of each window of the panel that a check saw as the current window. Only the current
+    // window grows between two checks (ImPlot opens no child window), and an exact walk at the end of
+    // the frame counts what a call added to a window that it closed itself.
+    mutable std::map<const ImGuiWindow*, std::size_t> seen_draw_bytes_;
+    mutable std::size_t draw_bytes_ = 0;
     std::size_t scene_staged_bytes_ = 0;
+    std::size_t widget_bytes_ = 0;
 
     struct TableScope {
         bool pushed_style = false;

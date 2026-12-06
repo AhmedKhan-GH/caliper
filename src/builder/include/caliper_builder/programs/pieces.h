@@ -98,7 +98,7 @@ inline constexpr const char* kPieceUiLintTextOverlap = caliper_codes::kPieceUiLi
 inline constexpr const char* kPieceUiLintHeapGrowth = caliper_codes::kPieceUiLintHeapGrowth;  // sustained post-GC heap growth across settle frames
 inline constexpr const char* kPieceUiLintSlowFrame = caliper_codes::kPieceUiLintSlowFrame;      // rendered UI panel or control frame exceeded its 16 ms quality budget
 inline constexpr const char* kProgramUiError = caliper_codes::kProgramUiError;                 // runtime Luau error or missing draw export
-inline constexpr const char* kProgramUiOverMemory = caliper_codes::kProgramUiOverMemory;       // Luau heap and native frame data exceeded the piece memory limit
+inline constexpr const char* kProgramUiOverMemory = caliper_codes::kProgramUiOverMemory;       // Luau heap or native frame data exceeded its memory limit
 inline constexpr const char* kProgramUiOverLimits = caliper_codes::kProgramUiOverLimits;       // UI piece frame exceeded a per-frame resource guard (source reads, commands, scene views, pick masks)
 
 // ---- bind groups of a composed module (design/programmable-graphics.md, Generated Header)

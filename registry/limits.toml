@@ -3314,13 +3314,33 @@ copies = [
 ]
 
 [limit.piece_ui_memory_bytes_max]
-summary = "Maximum memory in bytes of one UI piece: its Luau VM heap and the native memory that one frame allocates for it."
-source = "Without it, one frame of a piece can make the app allocate without bound. Dear ImGui sizes its draw buffers with int (ImVector in third_party/imgui/imgui.h), which overflows at 2^31 elements, and the wasm32 heap stops at 2,048 MiB (-sMAXIMUM_MEMORY in web/wasm/CMakeLists.txt), where a failed allocation is not checked. budgeted_alloc and UiVm::Impl::check_host_memory in src/host/ui_piece/ui_vm.cpp refuse the frame with program.ui_over_memory. The value covers the measured peak heap of the MNIST exemplar pieces (3.68 MiB over 2,000 frames) and of a 10,000-point stress piece (12.02 MiB)."
+summary = "Maximum Luau VM heap allocation in bytes enforced by budgeted_alloc for one UI piece."
+source = "A runaway allocation fails inside the piece with program.ui_over_memory (budgeted_alloc in src/host/ui_piece/ui_vm.cpp). Without the guard, it exhausts the app process or the 2,048 MiB wasm32 heap (-sMAXIMUM_MEMORY in web/wasm/CMakeLists.txt). The value covers the measured peak heap of the MNIST exemplar pieces (3.68 MiB over 2,000 frames) and of a 10,000-point stress piece (12.02 MiB)."
 status = "active"
 class = "input_safety"
 value = 67108864
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kMemoryBytesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_frame_host_bytes_max]
+summary = "Maximum native bytes that one frame of a UI piece allocates outside the Luau heap: draw lists of its panel, textures, staged scene data, widget records, state values, open paths and transforms."
+source = "Guards a real failure: without it, one frame can overflow the int sizes of the Dear ImGui draw buffers at 2^31 elements (ImVector in third_party/imgui/imgui.h) or exhaust the 2,048 MiB wasm32 heap, where a failed allocation is not checked (-sMAXIMUM_MEMORY in web/wasm/CMakeLists.txt). The value equals wire_resource_version_max_bytes, the cap on one resource version, because a panel draws the data of its sources; UiVm::Impl::check_host_memory and reserve_host_bytes in src/host/ui_piece/ui_vm.cpp refuse the frame with program.ui_over_memory. The value is carried over and is not derived from that failure yet."
+status = "active"
+class = "input_safety"
+value = 134217728
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameHostBytesMax = (?P<value>\d+);' },
+]
+
+[limit.piece_ui_gesture_lasso_vertices_max]
+summary = "Maximum freehand polygon vertices that one canvas.lasso host gesture keeps; further points are dropped."
+source = "Guards a real failure: the lasso polygon lives in native memory and its result copies two coordinates for each vertex under the resource element guard (src/host/ui_piece/ui_gestures.cpp). The value is carried over from an earlier calibration and is not derived from that failure yet."
+status = "active"
+class = "input_safety"
+value = 32768
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kGestureLassoVerticesMax = (?P<value>\d+);' },
 ]
 
 [limit.ui_source_texture_cache_entries]

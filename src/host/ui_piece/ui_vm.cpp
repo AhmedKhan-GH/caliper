@@ -4100,23 +4100,48 @@ void UiVm::Impl::ingest_backend_mark_pick(bool selectable) {
 void UiVm::Impl::require_frame(lua_State* state) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
+    if (host_memory_exceeded)
+        luaL_error(state, "UI piece frame exceeded its native memory limit");
+    // Count what the previous host call allocated. C library functions such as table.sort can call
+    // host functions with no Luau interrupt between them, thus the check runs here and not only there.
+    if (host_check_pending) {
+        host_check_pending = false;
+        check_host_memory(state);
+    }
+    // Dear ImGui reserves one quad for each byte of a text before it draws, so a text argument
+    // reserves its bytes before the call allocates them.
+    if (const std::size_t quad = active_backend->quad_bytes(); quad > 0) {
+        std::size_t text_bytes = 0;
+        for (int i = 1, top = lua_gettop(state); i <= top; ++i)
+            if (lua_type(state, i) == LUA_TSTRING)
+                text_bytes += lua_objlen(state, i);
+        if (text_bytes > 0)
+            reserve_host_bytes(state, text_bytes * quad);
+    }
     // Luau runs the interrupt before the next call or loop step, which then counts what this call allocated.
     host_check_pending = true;
 }
 
-std::size_t UiVm::Impl::frame_native_bytes() const {
+std::size_t UiVm::Impl::frame_native_bytes(bool exact) const {
     std::size_t bytes = state_bytes_used + recorded_path.size() * sizeof(RecordedPathCmd);
     if (active_backend)
-        bytes += active_backend->frame_host_bytes();
+        bytes += active_backend->frame_host_bytes(exact);
     return bytes;
 }
 
 void UiVm::Impl::check_host_memory(lua_State* state) {
-    if (memory.current_bytes + frame_native_bytes() <= limits.max_memory_bytes)
+    if (frame_native_bytes(false) <= limits.max_frame_host_bytes)
         return;
     host_memory_exceeded = true;
-    luaL_error(state, "UI piece frame exceeded memory limit (%zu bytes of Luau heap and native frame data)",
-               limits.max_memory_bytes);
+    luaL_error(state, "UI piece frame exceeded its native memory limit (%zu bytes)", limits.max_frame_host_bytes);
+}
+
+void UiVm::Impl::reserve_host_bytes(lua_State* state, std::size_t bytes) {
+    const std::size_t used = frame_native_bytes(false);
+    if (used <= limits.max_frame_host_bytes && bytes <= limits.max_frame_host_bytes - used)
+        return;
+    host_memory_exceeded = true;
+    luaL_error(state, "UI piece frame would exceed its native memory limit (%zu bytes)", limits.max_frame_host_bytes);
 }
 
 void UiVm::Impl::require_outside_explicit_canvas(lua_State* state) {
@@ -4199,6 +4224,9 @@ void UiVm::Impl::consume_widget(lua_State* state) {
 void UiVm::Impl::consume_plot_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
+    // One quad for each segment or cell, and the x and y copies of a source plot.
+    if (active_backend && count > 0)
+        reserve_host_bytes(state, count * (active_backend->quad_bytes() + 2 * sizeof(double)));
     plot_points_drawn += count;
 }
 
@@ -4217,6 +4245,11 @@ void UiVm::Impl::consume_heatmap_cells(lua_State* state, std::size_t count) {
 void UiVm::Impl::consume_image_pixels(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
+    // An RGBA8 texture for each pixel.
+    if (count > std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t))
+        reserve_host_bytes(state, std::numeric_limits<std::size_t>::max());
+    else if (count > 0)
+        reserve_host_bytes(state, count * sizeof(std::uint32_t));
     image_pixels_drawn += count;
 }
 
@@ -4236,6 +4269,9 @@ void UiVm::Impl::consume_scene_view(lua_State* state) {
 void UiVm::Impl::consume_scene_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
+    // Three float coordinates for each staged point or vertex.
+    if (count > 0)
+        reserve_host_bytes(state, count * 3 * sizeof(float));
     scene_points_drawn += count;
 }
 
@@ -4309,7 +4345,7 @@ void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
     if (self->limits_exceeded)
         luaL_error(state, "%s", self->limits_error_msg.c_str());
     if (self->host_memory_exceeded)
-        luaL_error(state, "UI piece frame exceeded memory limit");
+        luaL_error(state, "UI piece frame exceeded its native memory limit");
     if (self->host_check_pending) {
         self->host_check_pending = false;
         self->check_host_memory(state);
@@ -4606,6 +4642,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             dst.guard_usage[key] = UiGuardEntry{used, limit, ratio};
         };
         rec("memory_bytes", dst.peak_memory_bytes, impl_->limits.max_memory_bytes);
+        rec("frame_host_bytes", dst.frame_host_bytes, impl_->limits.max_frame_host_bytes);
         rec("source_bytes", impl_->loaded_source_bytes, impl_->limits.max_source_bytes);
         rec("scene_views", dst.scene_views_drawn, impl_->limits.max_scene_views);
         rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
@@ -4638,8 +4675,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
     check_mask_bytes();
-    out.frame_host_bytes = impl_->frame_native_bytes();
-    if (rc == LUA_OK && impl_->memory.current_bytes + out.frame_host_bytes > impl_->limits.max_memory_bytes)
+    out.frame_host_bytes = impl_->frame_native_bytes(/*exact=*/true);
+    if (rc == LUA_OK && out.frame_host_bytes > impl_->limits.max_frame_host_bytes)
         impl_->host_memory_exceeded = true;
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded || impl_->host_memory_exceeded) {
         if (impl_->scene_open) {

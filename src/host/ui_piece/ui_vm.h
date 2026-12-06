@@ -294,6 +294,7 @@ struct UiCommandCall {
 struct UiFrameLimits {
     std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
+    std::size_t max_frame_host_bytes = limits::kFrameHostBytesMax;
     double quality_frame_ms = limits::kQualityFrameMs;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
     std::size_t max_cmd_array_values = limits::kCmdArrayValuesMax;
@@ -807,8 +808,11 @@ public:
     virtual void plot_finish() = 0;
 
     // Native memory that this frame allocated for the piece outside the Luau heap: draw lists,
-    // textures, staged scene data, widget records and open paths. The piece memory guard counts it.
-    virtual std::size_t frame_host_bytes() const { return 0; }
+    // textures, staged scene data, widget records, open paths and transforms. The frame host memory
+    // guard counts it. `exact` walks all windows of the panel; otherwise a cache that each call keeps.
+    virtual std::size_t frame_host_bytes(bool /*exact*/) const { return 0; }
+    // Native bytes that drawing one glyph or one plot segment adds: one quad of vertices and indices.
+    virtual std::size_t quad_bytes() const { return 0; }
 
     // Phase 2 layout helpers.
     virtual void row_begin() {}

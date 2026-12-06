@@ -514,7 +514,7 @@ A drag starts when a press on the selected button matches `canvas.hit() == id` o
 
 `canvas.brush(id, opts?)` and `canvas.lasso(id, opts?)` select marks on the same frame across `canvas`, `plot`, and `scene` scopes. Script-drawn marks register centers through `key` on `FillOpts`, `StrokeOpts`, `CanvasTextOpts`, `ImageOpts`, or `PlotSpec`. Series calls (`plot.scatter`, `plot.bars`, and `plot.line`) also accept `keys`, and scripts can register marks with `canvas.mark` or `opts.marks`. Both gestures filter by optional `key_space` and return `(enclosed_keys, state)` on the same frame. When the user presses `Escape`, the gesture cancels and restores the previous selection. An empty click clears the selection unless `clear_on_click` is `false`.
 
-`canvas.brush` draws a Sternbild selection box (`theme.accent` at `0.14` alpha and a `1 px` `theme.accent` border) unless `opts.draw` is `false`. Inside `plot.begin`, `RegionGestureState.plot_bounds` reports the brushed axis domain. `canvas.lasso` decimates points at `2.0 px` minimum spacing and keeps at most `65,536` vertices, half the resource element guard, because its result copies two coordinates for each vertex. It tests marks with even-odd point-in-polygon math. Unless `opts.draw` is `false`, `canvas.lasso` paints a closed Sternbild fill with a `theme.ground` halo and a `theme.accent` stroke. Inside `scene.begin`, both gestures also publish `UiRegionGesture` to `UiSceneProvider::stage_region_gesture` for GPU selection passes. Static lint (`ui_lint.cpp`) treats `canvas.drag`, `canvas.brush`, and `canvas.lasso` as first-class continuous gestures.
+`canvas.brush` draws a Sternbild selection box (`theme.accent` at `0.14` alpha and a `1 px` `theme.accent` border) unless `opts.draw` is `false`. Inside `plot.begin`, `RegionGestureState.plot_bounds` reports the brushed axis domain. `canvas.lasso` decimates points at `2.0 px` minimum spacing and keeps at most `32,768` vertices (`limits::kGestureLassoVerticesMax`); it drops further points. It tests marks with even-odd point-in-polygon math. Unless `opts.draw` is `false`, `canvas.lasso` paints a closed Sternbild fill with a `theme.ground` halo and a `theme.accent` stroke. Inside `scene.begin`, both gestures also publish `UiRegionGesture` to `UiSceneProvider::stage_region_gesture` for GPU selection passes. Static lint (`ui_lint.cpp`) treats `canvas.drag`, `canvas.brush`, and `canvas.lasso` as first-class continuous gestures.
 
 ### Linked Key Spaces
 
@@ -553,7 +553,7 @@ return {
 ```
 
 Key arrays count against the cumulative resource element guard. Each array also retains its `4,096`-entry bound.
-Highlight strokes count against the memory guard of the piece. A failed frame preserves shared picks and their versions while `UiPanelHost` replays the last good frame.
+Highlight strokes count against the frame host memory guard. A failed frame preserves shared picks and their versions while `UiPanelHost` replays the last good frame.
 Furniture modules share the same VM, source aliases, and key spaces as the caller.
 
 ### GPU Mask Access
@@ -891,7 +891,7 @@ Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explore
 
 ## Sandbox and Resource Limits
 
-Every UI piece runs inside an isolated Luau VM with strict capability removal and bounded memory. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken or memory-heavy script never aborts Caliper App or Caliper Web. No time or step limit interrupts a UI piece, thus a slow piece keeps drawing and shows the slow-frame mark. A piece that never returns needs a person to stop it. The removal of the time and step limits lands together with the Stop control of the roadmap item UI Pieces Off the UI Thread.
+Every UI piece runs inside an isolated Luau VM with strict capability removal, a bounded Luau heap, and a bounded native memory for each frame. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken script never aborts Caliper App or Caliper Web, and a frame that passes a memory guard fails inside its panel. Objects that Dear ImGui and ImPlot keep for script ids across frames, and an extra tooltip window in a hovered frame, are not counted. No time or step limit interrupts a UI piece, thus a slow piece keeps drawing and shows the slow-frame mark. A piece that never returns needs a person to stop it. The removal of the time and step limits lands together with the Stop control of the roadmap item UI Pieces Off the UI Thread.
 
 ### Capability Isolation
 
@@ -921,11 +921,11 @@ In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms`, 
 
 `blueprint.check` collects four post-GC heap samples, 20 frames apart. The first interval supplies warmup. Sustained growth above 2 KiB emits `piece.ui_lint_heap_growth`. This bounded check does not replace the longer soak test.
 
-The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` for one runtime guard. The keys are `memory_bytes`, `source_bytes`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `pick_mask_bytes`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`. The remaining keys are `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, and `source_scene_points`.
+The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` for one runtime guard. The keys are `memory_bytes`, `frame_host_bytes`, `source_bytes`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `pick_mask_bytes`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`. The remaining keys are `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, and `source_scene_points`.
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
 
-The memory guard counts the Luau heap and the native memory of each frame: the draw lists of the panel and its child windows, the textures that the frame uses, staged scene points and lines, widget records, state values, and open vector paths. `UiVm` checks the total before the next call or loop step after each host call and once after `draw(ctx)` returns, thus a frame overshoots by at most one call. The memory guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
+The frame host memory guard counts the native memory of each frame: the draw lists of the panel and its child windows, the textures that the frame uses, staged scene points and lines, widget records with their labels, state values, open vector paths, recorded paths, and the transform stack. `UiVm` checks the total at the start of each host call and at the Luau interrupt before the next call or loop step, thus also between host calls that a C library function such as `table.sort` makes. A call that can pass the budget in one step reserves its projected bytes before it allocates: the text arguments of every host call (one quad for each byte), plot points and heatmap cells (one quad and two copied coordinates each), scene points, and image textures. A final exact count runs after `draw(ctx)` returns. Thus only a call whose real cost exceeds its projection, such as scatter markers or labels inside option tables, can pass the budget, and only by the size of that one call. The per-VM heap guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
 
 Animation telemetry reports retained channels against the LRU capacity. Area and source-view refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
 
@@ -945,7 +945,7 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-The table below lists the UI guards, their limits, and the failure that each guard prevents. No guard limits the time of a frame or the number of steps, widgets, or draw primitives in it. The memory guard bounds the memory that a frame allocates. A guard marked "to be derived" protects against a real failure, but its value comes from an earlier calibration and is not derived from that failure yet.
+The table below lists the UI guards, their limits, and the failure that each guard prevents. No guard limits the time of a frame or the number of steps, widgets, or draw primitives in it. The frame host memory guard bounds the native memory that a frame allocates. A guard marked "to be derived" protects against a real failure, but its value comes from an earlier calibration and is not derived from that failure yet.
 
 | Guard | Limit | Enforcement and Basis |
 |---|---:|---|
@@ -953,13 +953,16 @@ The table below lists the UI guards, their limits, and the failure that each gua
 | `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
 | Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Never stops a frame |
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
-| Piece memory guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`) for the Luau heap, and a check of the native data of each frame. A runaway piece fails inside its panel, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
+| Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
+| Frame host memory guard (`kFrameHostBytesMax`) | `134,217,728 B` (`128 MiB`) | Native memory that one frame allocates: draw lists, textures, staged scene data, widget records, state values, paths and transforms. Equals the cap on one resource version. To be derived (`piece_ui_frame_host_bytes_max`) |
 | Static type-check timeout (`kTypeCheckMsMax`) | `500.0 ms` | Luau's own `Luau::FrontendOptions::moduleTimeLimitSec` at load (`piece_ui_typecheck_ms_max`) |
 | Scene viewport guard (`kSceneViewsMax`) | `32` viewports | Equals `UiSceneHost::kMaxCachedViewports` (`piece_ui_scene_views_max`) |
 | Tensor value guard (`kTensorValuesMax`) | `1,048,576` values | Bounds the native copy of a tensor source outside the Luau heap. To be derived (`piece_ui_tensor_values_max`) |
 | Table row guard (`kTableRowsMax`) | `262,144` rows | Bounds the native copy of table rows outside the Luau heap. To be derived (`piece_ui_table_rows_max`) |
 | Resource element guard (`kResourceElementsMax`) | `131,072` elements | Bounds native copies of resource elements and cursor steps. To be derived (`piece_ui_resource_elements_max`) |
-| Plot source rows (`kPlotPointsMax`) | `1,048,576` rows | Rows that one plot call copies from a bound source into native vectors. To be derived (`piece_ui_plot_points_max`) |
+| Plot source rows and state arrays (`kPlotPointsMax`) | `1,048,576` rows | Rows that one plot call copies from a bound source into native vectors, and the length of a `state.set` array. To be derived (`piece_ui_plot_points_max`) |
+| Retained marks (`kCanvasPrimitivesMax`) | `200,000` marks | Marks that one gesture scope keeps in a frame, and entries of a region `opts.marks` array. To be derived (`piece_ui_canvas_primitives_max`) |
+| Lasso vertices (`kGestureLassoVerticesMax`) | `32,768` vertices | Vertices that one lasso keeps; further points are dropped. To be derived (`piece_ui_gesture_lasso_vertices_max`) |
 | Commands per frame (`kCommandsPerFrameMax`) | `256` commands | One quarter of the `CommandQueue` capacity of `1,024` (`piece_ui_commands_per_frame_max`) |
 | Command flat array guard (`kCmdArrayValuesMax`) | `262,144` numbers | Bounds the native JSON expansion of `cmd.run` arguments. To be derived (`piece_ui_cmd_array_values_max`) |
 | Command binary buffer guard (`kCmdBufferBytesMax`) | `16,777,216 B` (`16 MiB`) | Matches `eval_input_elements_max` and the binary `Section` cap (`piece_ui_cmd_buffer_bytes_max`) |
@@ -1000,7 +1003,7 @@ Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
   piece.ui_check_timeout    Static type check exceeded moduleTimeLimitSec (0.5 s)
   piece.ui_lint_slow_frame  Panel or control frame exceeded its quality budget (16.0 ms or [ui].frame_ms) in blueprint.check
   program.ui_error          Runtime Luau error or missing draw export caught by UiCheckpoint
-  program.ui_over_memory    Luau heap and native frame data exceeded the 64 MiB memory guard
+  program.ui_over_memory    Luau heap passed the 64 MiB heap guard, or native frame data passed the 128 MiB frame guard
   program.ui_over_limits    Frame exceeded a per-frame resource guard (source reads, commands, command arrays and buffers, scene views, source textures and scenes, area depth, pick masks)
 ```
 

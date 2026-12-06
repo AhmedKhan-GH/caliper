@@ -172,23 +172,38 @@ ImFont* font_or_current(ImFont* font) {
     return font ? font : ImGui::GetFont();
 }
 
-// Draw data of a panel window and its active child windows (areas, scroll regions, tables).
-std::size_t window_tree_draw_bytes(const ImGuiWindow* window) {
+// Draw data of one window.
+std::size_t window_draw_bytes(const ImGuiWindow* window) {
     if (!window || !window->DrawList)
         return 0;
     const ImDrawList* dl = window->DrawList;
-    std::size_t bytes = static_cast<std::size_t>(dl->VtxBuffer.Size) * sizeof(ImDrawVert) +
-                        static_cast<std::size_t>(dl->IdxBuffer.Size) * sizeof(ImDrawIdx) +
-                        static_cast<std::size_t>(dl->CmdBuffer.Size) * sizeof(ImDrawCmd);
+    return static_cast<std::size_t>(dl->VtxBuffer.Size) * sizeof(ImDrawVert) +
+           static_cast<std::size_t>(dl->IdxBuffer.Size) * sizeof(ImDrawIdx) +
+           static_cast<std::size_t>(dl->CmdBuffer.Size) * sizeof(ImDrawCmd);
+}
+
+// Draw data of a panel window and its active child windows (areas, scroll regions, tables).
+std::size_t window_tree_draw_bytes(const ImGuiWindow* window) {
+    if (!window)
+        return 0;
+    std::size_t bytes = window_draw_bytes(window);
     for (const ImGuiWindow* child : window->DC.ChildWindows)
         if (child && child->Active)
             bytes += window_tree_draw_bytes(child);
     return bytes;
 }
 
+bool window_in_tree(const ImGuiWindow* window, const ImGuiWindow* root) {
+    for (const ImGuiWindow* w = window; w; w = w->ParentWindow)
+        if (w == root)
+            return true;
+    return false;
+}
+
 bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
     return a.max_source_bytes == b.max_source_bytes &&
            a.max_memory_bytes == b.max_memory_bytes &&
+           a.max_frame_host_bytes == b.max_frame_host_bytes &&
            a.quality_frame_ms == b.quality_frame_ms &&
            a.max_commands == b.max_commands &&
            a.max_cmd_array_values == b.max_cmd_array_values &&
@@ -261,6 +276,7 @@ UiImageTexturePool::~UiImageTexturePool() {
 
 void UiImageTexturePool::clear() {
     used_source_textures_.clear();
+    frame_bytes_ = 0;
     pinned_source_textures_.clear();
     discard_pending();
     auto retire = [&](ImTextureData* texture) {
@@ -303,6 +319,14 @@ void UiImageTexturePool::begin_frame() {
     used_source_textures_.clear();
     for (Entry& e : live_)
         e.used_this_frame = false;
+    frame_bytes_ = 0;
+}
+
+void UiImageTexturePool::mark_used(Entry& e) {
+    if (e.used_this_frame)
+        return;
+    e.used_this_frame = true;
+    frame_bytes_ += static_cast<std::size_t>(e.w) * static_cast<std::size_t>(e.h) * sizeof(std::uint32_t);
 }
 
 ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rgba_pixels) {
@@ -322,7 +346,7 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     for (Entry& e : live_) {
         if (!e.used_this_frame && e.w == w && e.h == h && e.tex != nullptr &&
             std::memcmp(e.tex->GetPixels(), rgba_pixels, byte_count) == 0) {
-            e.used_this_frame = true;
+            mark_used(e);
             e.idle_frames = 0;
             return e.tex;
         }
@@ -332,7 +356,7 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     //    attempts never mutate textures referenced by last_good_frame.
     for (Entry& e : live_) {
         if (!e.used_this_frame && !e.pinned_by_cache && !e.pinned_by_pending && e.w == w && e.h == h && e.tex != nullptr) {
-            e.used_this_frame = true;
+            mark_used(e);
             e.idle_frames = 0;
             e.source_key.clear();
             e.source_digest = 0;
@@ -358,21 +382,14 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     std::memcpy(t->GetPixels(), rgba_pixels, byte_count);
     t->UseColors = true;
     ImGui::RegisterUserTexture(t);
-    live_.push_back(Entry{t, w, h, true, false, false, 0});
+    live_.push_back(Entry{t, w, h, false, false, false, 0});
+    mark_used(live_.back());
     return t;
 }
 
 void UiImageTexturePool::retain_source_texture(std::shared_ptr<const void> lease) {
     if (lease)
         used_source_textures_.push_back(std::move(lease));
-}
-
-std::size_t UiImageTexturePool::frame_bytes() const {
-    std::size_t bytes = 0;
-    for (const auto& e : live_)
-        if (e.used_this_frame && e.w > 0 && e.h > 0)
-            bytes += static_cast<std::size_t>(e.w) * static_cast<std::size_t>(e.h) * sizeof(std::uint32_t);
-    return bytes;
 }
 
 bool UiImageTexturePool::uploads_ready() const {
@@ -469,7 +486,7 @@ ImTextureData* UiImageTexturePool::resolve(
     for (Entry& e : live_) {
         if (e.tex && e.source_key == widget_key && e.source_digest == digest) {
             e.idle_frames = 0;
-            e.used_this_frame = true;
+            mark_used(e);
             if (out_w) *out_w = e.w;
             if (out_h) *out_h = e.h;
             return e.tex;
@@ -511,18 +528,31 @@ ImGuiUiBackend::ImGuiUiBackend(
       scene_provider_(scene_provider),
       image_pool_(image_pool) {
     root_window_ = ImGui::GetCurrentContext() ? ImGui::GetCurrentWindow() : nullptr;
-    root_base_bytes_ = window_tree_draw_bytes(root_window_);
+    root_base_bytes_ = window_draw_bytes(root_window_);
 }
 
-std::size_t ImGuiUiBackend::frame_host_bytes() const {
-    const std::size_t draw = window_tree_draw_bytes(root_window_);
-    std::size_t bytes = draw > root_base_bytes_ ? draw - root_base_bytes_ : 0;
-    bytes += widgets_.size() * sizeof(UiWidgetRect);
+std::size_t ImGuiUiBackend::frame_host_bytes(bool exact) const {
+    if (exact) {
+        const std::size_t draw = window_tree_draw_bytes(root_window_);
+        draw_bytes_ = draw > root_base_bytes_ ? draw - root_base_bytes_ : 0;
+    } else if (ImGuiWindow* current = ImGui::GetCurrentContext() ? ImGui::GetCurrentWindow() : nullptr;
+               current && window_in_tree(current, root_window_)) {
+        const std::size_t base = current == root_window_ ? root_base_bytes_ : 0;
+        const std::size_t now = std::max(window_draw_bytes(current), base) - base;
+        auto [it, inserted] = seen_draw_bytes_.try_emplace(current, 0);
+        draw_bytes_ = draw_bytes_ - it->second + now;
+        it->second = now;
+    }
+    std::size_t bytes = draw_bytes_ + widget_bytes_ + scene_staged_bytes_;
     bytes += vector_surface_.path_point_count() * sizeof(ImVec2);
-    bytes += scene_staged_bytes_;
+    bytes += vector_surface_.transform_depth() * sizeof(Affine2D);
     if (image_pool_)
         bytes += image_pool_->frame_bytes();
     return bytes;
+}
+
+std::size_t ImGuiUiBackend::quad_bytes() const {
+    return 4 * sizeof(ImDrawVert) + 6 * sizeof(ImDrawIdx);
 }
 
 ImGuiUiBackend::~ImGuiUiBackend() {
@@ -562,6 +592,9 @@ void ImGuiUiBackend::record_rect_item(const char* kind, const std::string& label
         label,
         {rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y},
     });
+    // Each record keeps a full copy of its label, also for an item out of view that draws nothing.
+    const UiWidgetRect& w = widgets_.back();
+    widget_bytes_ += sizeof(UiWidgetRect) + w.kind.capacity() + w.label.capacity();
 }
 
 namespace {
@@ -2653,21 +2686,18 @@ UiPanelDrawOutput UiPanelHost::draw(
                 impl_->limits.max_memory_bytes - std::min<std::uint64_t>(heap, impl_->limits.max_memory_bytes));
         }
         res_out = impl_->vm.frame(*active_input, *backend_out);
-        {
-            // The Luau heap, the native memory of the frame (UiVm checks both during the frame), and the
-            // resident source textures and GPU masks share the piece memory guard.
-            std::uint64_t total_bytes = res_out.memory_bytes + res_out.frame_host_bytes;
-            if (impl_->scene_provider)
-                total_bytes += impl_->scene_provider->source_texture_memory(active_input->panel_id) +
-                               impl_->scene_provider->key_mask_memory();
+        if (impl_->scene_provider) {
+            const auto total_bytes = res_out.memory_bytes +
+                impl_->scene_provider->source_texture_memory(active_input->panel_id) +
+                impl_->scene_provider->key_mask_memory();
             auto& memory_usage = res_out.guard_usage["memory_bytes"];
             memory_usage.used = std::max<std::uint64_t>(memory_usage.used, total_bytes);
             memory_usage.limit = impl_->limits.max_memory_bytes;
             memory_usage.ratio = memory_usage.limit ? double(memory_usage.used) / double(memory_usage.limit) : 0.0;
             if (res_out.ok() && (total_bytes > impl_->limits.max_memory_bytes ||
-                (impl_->scene_provider && impl_->scene_provider->source_texture_guard_exceeded()))) {
+                impl_->scene_provider->source_texture_guard_exceeded())) {
                 res_out.error.code = caliper_codes::kProgramUiOverMemory;
-                res_out.error.message = "The Luau heap, native frame data, source textures and GPU masks exceed the UI memory guard.";
+                res_out.error.message = "Source textures and GPU masks exceed the cache or UI memory guard.";
             }
         }
         for (const auto& [key, value] : res_out.guard_usage) {

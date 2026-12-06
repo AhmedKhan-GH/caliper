@@ -4006,7 +4006,7 @@ copies = [
 ]
 
 [entries."program.ui_over_memory"]
-summary = "A sandboxed UI piece passes its memory limit: the Luau VM heap and the native memory of one frame (draw lists, textures, staged scene data, state values)."
+summary = "A sandboxed UI piece passes a memory limit: its Luau VM heap, or the native memory of one frame (draw lists, textures, staged scene data, state values)."
 source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [

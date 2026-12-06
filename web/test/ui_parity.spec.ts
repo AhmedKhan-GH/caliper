@@ -832,7 +832,7 @@ end }`;
     page.on('pageerror', (e) => pageErrors.push(e.message));
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
-    const cases: { id: string; codes: string[]; source: string }[] = [
+    const cases: { id: string; codes: string[]; source: string; message?: string }[] = [
       {
         id: 'err_type',
         codes: [PIECE_UI_TYPE_ERROR],
@@ -840,8 +840,10 @@ end }`;
       },
       {
         id: 'err_image_size',
-        // 32,768 x 32,768 x 4 elements wrap to 0 in the 32-bit size_t of wasm32; the checked product refuses it.
-        codes: [PROGRAM_UI_ERROR],
+        // 32,768 x 32,768 pixels reserve 4 GiB of texture before they allocate, which also wraps the 32-bit
+        // size_t of wasm32; the reservation refuses the call before any allocation.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        message: 'native memory limit',
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _i = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })\nend\nreturn { draw = draw }\n',
       },
       {
@@ -874,6 +876,7 @@ end }`;
       const stats = await waitUiStats(page, 'panel', { minFrames: 1, expectErrorCard: true, expectCodes: c.codes }, consoleLines);
       expect(stats.errorCard, `${c.id}: errorCard`).toBe(true);
       expect(c.codes, `${c.id}: error code`).toContain(stats.code);
+      if (c.message) expect(stats.message, `${c.id}: error message`).toContain(c.message);
 
       const shot = await captureComposite(page, { minFrames: stats.frames + 1, expectErrorCard: true, expectClicks: null }, consoleLines);
       const px = new Uint8Array(Buffer.from(shot.rgba, 'base64'));

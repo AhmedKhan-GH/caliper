@@ -1188,9 +1188,8 @@ UiRegionResult UiGestureStore::step_lasso(
                 } else {
                     const float dx = cx - entry.vertices.back().first;
                     const float dy = cy - entry.vertices.back().second;
-                    // The result copies two coordinates per vertex under the resource element guard.
                     if (dx * dx + dy * dy >= kLassoDecimateSq &&
-                        entry.vertices.size() < limits::kResourceElementsMax / 2) {
+                        entry.vertices.size() < limits::kGestureLassoVerticesMax) {
                         entry.vertices.emplace_back(cx, cy);
                         appended = true;
                     }
