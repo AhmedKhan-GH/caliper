@@ -97,6 +97,7 @@ private:
     std::optional<std::int64_t> step_;
     caliper_ui::UiCursorInfo cursor_;
     bool can_evaluate_ = true;
+    std::optional<std::string> run_state_;
     caliper_ui::UiPanelDrawOutput last_output_;
     std::uint64_t rendered_frames_ = 0;
     bool has_drawn_ = false;

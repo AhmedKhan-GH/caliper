@@ -866,6 +866,15 @@ def _step_install_idempotent(
     _assert(cli_link.exists() and os.access(cli_link, os.X_OK), f"missing CLI symlink: {cli_link}")
     _assert(venv_python.is_file() and os.access(venv_python, os.X_OK), f"missing private python: {venv_python}")
 
+    # uv does not compile bytecode by default and the app starts its agent with PYTHONDONTWRITEBYTECODE, so
+    # the install itself must leave the .pyc files. Nothing has imported the package yet at this point.
+    caliper_pkg = next((venv_python.parent.parent / "lib").glob("python3.*/site-packages/caliper"), None)
+    _assert(caliper_pkg is not None, f"missing installed caliper package under {venv_python.parent.parent}")
+    _assert(
+        any(caliper_pkg.glob("__pycache__/__init__.*.pyc")) and any(caliper_pkg.glob("agent/__pycache__/*.pyc")),
+        f"install.sh left no compiled bytecode in {caliper_pkg}",
+    )
+
     zprofile = home_dir / ".zprofile"
     _assert(zprofile.is_file(), f"missing profile file after install: {zprofile}")
     profile_text = zprofile.read_text(encoding="utf-8")

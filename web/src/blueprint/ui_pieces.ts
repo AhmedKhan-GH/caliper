@@ -41,6 +41,7 @@ export interface ModuleUiStats {
   commandsQueued?: number;
   errorCard: boolean;
   canEvaluate?: boolean;
+  runState?: string | null;
   stateValues: Record<string, unknown>;
   cursorState?: CursorInfo;
   pickValue?: UiPiecePick | null;
@@ -69,6 +70,7 @@ interface UiHandle {
     selections: Record<string, unknown>;
     step: number | null;
     can_evaluate?: boolean;
+    run_state?: string;
     cursor?: CursorInfo;
   }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
@@ -435,6 +437,7 @@ export class UiPieceViews {
       ? (effectiveCursor.live && effectiveCursor.has_history ? effectiveCursor.latest : effectiveCursor.step)
       : (payload.step ?? null);
 
+    const runStateWord = typeof payload.run_state === 'string' ? payload.run_state : undefined;
     const dataObj: Parameters<UiHandle['feedUiData']>[0] = {
       bound_sources: payload.bound_sources ?? [],
       series: payload.series ?? {},
@@ -446,6 +449,7 @@ export class UiPieceViews {
       step: effectiveStep,
       ...(this.runState ? { can_evaluate: !['exited', 'failed', 'disconnected'].includes(this.runState) &&
         (payload.programs ?? []).some(program => program.run_attached === true) } : {}),
+      ...(runStateWord ? { run_state: runStateWord } : {}),
       ...(effectiveCursor ? { cursor: effectiveCursor } : {}),
     };
     const dataJson = JSON.stringify(dataObj);
