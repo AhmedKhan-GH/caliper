@@ -5349,26 +5349,6 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextOverlapRatioMin = (?P<value>\d+\.\d+);' },
 ]
 
-[limit.blueprint_lint_panels_max]
-summary = "Maximum panels in a blueprint before blueprint UI lint flags a panel wall."
-source = "Cowan, The Magical Number 4 in Short-Term Memory, Behavioral and Brain Sciences 24(1):87-114, 2001, and docs/agents/instrument-design.md#one-question-and-one-decisive-visual."
-status = "active"
-class = "tuning"
-value = 4
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintPanelsMax = (?P<value>\d+);' },
-]
-
-[limit.blueprint_lint_stock_panels_max]
-summary = "Maximum non-UI stock chart or table panels in a blueprint without a scene or UI geometric view before blueprint UI lint warns."
-source = "Estimate of 2 non-UI stock chart or table panels in a blueprint without scene or UI geometry in src/builder/include/caliper_builder/blueprint/limits.h; docs/agents/instrument-design.md#dashboard-patterns-to-avoid."
-status = "active"
-class = "tuning"
-value = 2
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintStockPanelsMax = (?P<value>\d+);' },
-]
-
 # ===========================================================================
 # Caliper Py, Caliper AI, and Caliper JS Limits Slice
 # ===========================================================================
