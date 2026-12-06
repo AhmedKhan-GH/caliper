@@ -206,7 +206,7 @@ bind = { eval_reply = "eval_reply_scan", loss = "loss", images_0 = "images_0", i
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 4, hash = "sha256:dbe113ce0e55c8a49f9225bbc94bc457aca6ba2cbd305e551289cdb0a066a4b7" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 4, hash = "sha256:18525f73a8d83b55038f9ac787c29402bebada33d4b997ed5becd699705b9144" }
 
 [[panel]]
 id = "probe_scores"

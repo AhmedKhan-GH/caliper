@@ -310,7 +310,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     for (const auto& entry : fs::directory_iterator(pieces_dir)) {
         if (entry.is_directory()) ++piece_dirs;
     }
-    CHECK(piece_dirs == 9);
+    CHECK(piece_dirs == 10);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;

@@ -5900,7 +5900,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 9u);
+    CHECK(disk_pieces.size() == 10u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -6045,7 +6045,21 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
                 };
             }
         }
+        if (piece_name == "mnist_probe_scores") {
+            for (int page = 0; page < 8; ++page)
+                in.tensors["images_" + std::to_string(page)] =
+                    make_tensor({64, 784}, std::vector<double>(64 * 784, 0.3));
+            in.tensors["labels"] = make_tensor({512}, std::vector<double>(512, 3.0));
+            in.tensors["eval_reply"] = make_tensor({1, 12}, std::vector<double>(12, 0.0));
+            in.tensors["eval_reply"].generation = 1;
+        }
+        if (piece_name == "robustness_chart") {
+            for (const char* name : {"natural", "random", "worst"})
+                in.series[name] = caliper_ui::UiSeriesData{{2.0, 4.0, 6.0}, {0.98, 0.97, 0.99}};
+            in.series["grid"] = caliper_ui::UiSeriesData{{6.0}, {0.4}};
+        }
         if (piece_name == "spatial_robustness") {
+            in.tensors["draws"] = make_tensor({512, 50}, std::vector<double>(512u * 50u, 0.0));
             for (int page = 0; page < 8; ++page)
                 in.tensors["images_" + std::to_string(page)] =
                     make_tensor({64, 784}, std::vector<double>(64 * 784, 0.3));
@@ -6153,6 +6167,9 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             const caliper_ui::UiPanelDrawOutput answered_out = draw_host_frame(answered_input);
             CHECK_FALSE(answered_out.error_card);
             CHECK(answered_out.canvas_primitives_drawn > 0u);
+        } else if (piece_name == "robustness_chart") {
+            // The chart draws only a plot.
+            CHECK(pop_out.plot_points_drawn > 0u);
         } else {
             CHECK(pop_out.canvas_primitives_drawn > 0u);
         }
@@ -6201,7 +6218,7 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
 
     const fs::path repo_root = find_repo_root();
 
-    // All nine pieces of the MNIST workspace must compile without lint warnings.
+    // All ten pieces of the MNIST workspace must compile without lint warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -6212,6 +6229,7 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
         "mnist_transform_probe",
         "mnist_probe_scores",
         "spatial_robustness",
+        "robustness_chart",
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));

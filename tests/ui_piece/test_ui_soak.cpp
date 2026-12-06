@@ -253,7 +253,7 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.series["accuracy"] = make_series(40, 0.35, 0.96);
         in.series["loss"] = make_series(40, 1.80, 0.12);
     }
-    if (name == "digit_occlusion" || name == "spatial_invariance") {
+    if (name == "digit_occlusion") {
         for (int page = 0; page < 8; ++page)
             in.tensors["images_" + std::to_string(page)] = make_synthetic_tensor({64, 784}, 0.4, 0.5);
         in.tensors["labels"] = {{512}, "f32", std::vector<double>(512, 4)};
@@ -262,7 +262,7 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.tensors["loss"].generation = 100;
         in.tensors["eval_result"] = make_classification_tensor(
             make_synthetic_tensor({1, 1, 28, 28}, 0.45, 0.5), make_probs_tensor(1, 4), 100);
-        in.states["probe_method"] = name == "spatial_invariance" ? "shift" : "occlusion";
+        in.states["probe_method"] = "occlusion";
         // The scan reads the scores reply of the run, which exists before the first reply as an empty view.
         in.tensors["eval_reply"] = {{1, 12}, "f32", std::vector<double>(12, 0.0)};
     }
@@ -334,7 +334,6 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         "mnist_digit_inspector",
         "pool_and_channel_detail",
         "digit_occlusion",
-        "spatial_invariance",
         "mnist_probe_scores",
     };
 
@@ -350,7 +349,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
 
     for (const std::string& name : exemplars) {
         CAPTURE(name);
-        const bool probe = name == "digit_occlusion" || name == "spatial_invariance";
+        const bool probe = name == "digit_occlusion";
         const std::string piece = probe ? "mnist_transform_probe" : name;
         const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / (probe ? "4" : "1") / "ui.luau";
         const std::string src = read_file_text(path);
@@ -363,7 +362,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         caliper_ui::UiFrameInput in = make_exemplar_input(name);
 
         // Probe scans must finish before heap growth becomes a leak measurement.
-        const int expected = name == "spatial_invariance" ? 512 * 9 : 23 * 23;
+        const int expected = 23 * 23;
         int warmup_frames = 0;
         for (int f = 1; f <= kSoakFrames; ++f) {
             ui.new_frame();
