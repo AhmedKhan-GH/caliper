@@ -14,6 +14,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1438,4 +1441,172 @@ end }
     const auto result = run_imgui_panel_frame(gui, vm, states, 100, 20, true);
     CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
     CHECK(result.guard_usage.at("resource_elements").used == 4);
+}
+
+namespace {
+
+// A scene that counts what the piece stages, for the robust-behavior tests of the Grand Tour pieces.
+class CountingScene final : public caliper_ui::UiSceneProvider {
+public:
+    int points = 0;
+    int lines = 0;
+    double points_sum = 0.0;
+    BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2, const caliper_ui::UiSceneOpts&,
+                               const caliper_ui::UiCanvasInput& canvas_input, const caliper_ui::UiLookColors&) override {
+        BeginResult res;
+        res.ok = true;
+        res.input.canvas = canvas_input;
+        return res;
+    }
+    void stage_points(std::string_view, const caliper_ui::UiScenePoints& pts) override {
+        ++points;
+        points_sum = 0.0;
+        for (std::size_t i = 0; i < pts.count; ++i)
+            points_sum += static_cast<double>(pts.xs[i]) + 3.0 * static_cast<double>(pts.ys[i]);
+    }
+    void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override { ++lines; }
+    std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+        return {static_cast<float>(300.0 + 200.0 * x), static_cast<float>(200.0 - 200.0 * y)};
+    }
+    std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+        return {(static_cast<double>(px) - 300.0) / 200.0, (200.0 - static_cast<double>(py)) / 200.0, z};
+    }
+    caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+    void abort_viewport() override {}
+};
+
+// One piece of the Grand Tour instrument with its inputs, drawn frame by frame.
+struct GrandTourPiece {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    CountingScene scene;
+    std::vector<caliper_ui::UiWidgetRect> widgets;
+    int cursor_step = 10;
+    int data_step = 10;
+    int selected = 3;
+    int shift = 0;
+    bool with_trajectory = true;
+    bool with_image = true;
+    bool trail_on = true;
+
+    explicit GrandTourPiece(const std::string& relative) {
+        namespace fs = std::filesystem;
+        std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / relative, std::ios::binary);
+        REQUIRE_MESSAGE(in.good(), relative);
+        std::ostringstream text;
+        text << in.rdbuf();
+        REQUIRE(vm.load(text.str()));
+    }
+
+    static caliper_ui::UiTensorData tensor(std::vector<std::int64_t> shape, std::vector<double> values) {
+        caliper_ui::UiTensorData t;
+        t.shape = std::move(shape);
+        t.dtype = "f32";
+        t.values = std::move(values);
+        return t;
+    }
+
+    void frame() {
+        std::vector<double> labels(512), logits(5120, -2.0);
+        for (int i = 0; i < 512; ++i) {
+            labels[static_cast<std::size_t>(i)] = i % 10;
+            logits[static_cast<std::size_t>(i * 10 + (i + shift) % 10)] = 4.0;
+        }
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "grand_tour_piece";
+        input.width = 900.0f;
+        input.height = 600.0f;
+        input.step = data_step;
+        input.states["selected_digit"] = selected;
+        input.states["grand_tour"] = false;
+        input.states["projection_space"] = "probs";
+        input.tensors["labels"] = tensor({512}, labels);
+        input.tensors["logits"] = tensor({512, 10}, logits);
+        if (with_trajectory)
+            input.tensors["trajectory"] = tensor({12, 10}, std::vector<double>(120, 0.1));
+        if (with_image) {
+            input.tensors["image_top"] = tensor({392}, std::vector<double>(392, 0.5));
+            input.tensors["image_bot"] = tensor({392}, std::vector<double>(392, 0.5));
+        }
+        input.cursor.step = cursor_step;
+        input.cursor.first = 10;
+        input.cursor.latest = 12;
+        input.cursor.has_history = true;
+        input.cursor.steps = {10, 12};
+        gui.step_input(-50.0f, -50.0f, false);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
+        ImGui::Begin("##grand_tour_piece", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        caliper_ui::UiLookColors look;
+        widgets.clear();
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(900.0f, 600.0f), widgets, "grand_tour_piece", &scene);
+        scene.points = 0;
+        scene.lines = 0;
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        ImGui::End();
+        gui.end_frame();
+    }
+
+    bool has_widget(const std::string& kind, const std::string& label_part) const {
+        for (const auto& w : widgets)
+            if (w.kind == kind && w.label.find(label_part) != std::string::npos) return true;
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ui_gestures: the Grand Tour projection takes a frame only when the step of its data equals the cursor step") {
+    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    const double first = piece.scene.points_sum;
+    // The cursor is at step 12 and the bound data carries step 11, another frame: the cloud stays as it was.
+    piece.cursor_step = 12;
+    piece.data_step = 11;
+    piece.shift = 3;
+    piece.frame();
+    CHECK(piece.scene.points_sum == first);
+    // The frame of step 12 replaces it.
+    piece.data_step = 12;
+    piece.frame();
+    CHECK(piece.scene.points_sum != first);
+}
+
+TEST_CASE("ui_gestures: selecting another digit removes the trail of the old digit at once") {
+    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+    // Digit 4 is selected, and its trajectory is not there yet.
+    piece.selected = 4;
+    piece.with_trajectory = false;
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector drops the image of the old digit when another digit is selected") {
+    GrandTourPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+    piece.selected = 4;
+    piece.with_image = false;
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector keeps its confusion matrix of the shown step while a late frame waits") {
+    GrandTourPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 10"));
+    piece.cursor_step = 12;
+    piece.data_step = 11;
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 10"));
+    CHECK_FALSE(piece.has_widget("plot", "step 12"));
+    piece.data_step = 12;
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 12"));
 }
