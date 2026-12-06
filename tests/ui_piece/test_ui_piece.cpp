@@ -6343,9 +6343,13 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         "mnist_transform_probe",
         "mnist_probe_scores",
     };
+    // The Morph pieces replaced their first versions, so the current version of each piece is read.
+    auto current_version = [](std::string_view piece) -> const char* {
+        return piece == "morph_boundary_stage" ? "3" : piece == "morph_digit_selector" ? "2" : "1";
+    };
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));
-        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / "1" / "ui.luau");
+        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / current_version(name) / "ui.luau");
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
         REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
         CHECK_FALSE(res.bytecode.empty());

@@ -280,13 +280,13 @@ fn build_meta(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "digit_selector_ui"
 title = "Test Digit Selector"
-piece = { from = "workspace", hash = "sha256:0b0459f93f35d1dabee836d58d4acf553095677838f41a2a09fa2771aa053766", name = "morph_digit_selector", version = 1 }
+piece = { from = "workspace", hash = "sha256:3515db25ccab91817e817d56de3c29dfbb592f0770fdd99c5c7ed8220b6503b8", name = "morph_digit_selector", version = 2 }
 panel = "digit_selector"
 
 [[program]]
 id = "morph_stage_ui"
 title = "Morph & Decision Boundary"
-piece = { from = "workspace", hash = "sha256:0842b7370c9e3bf52d660de753a68e4de057157afbaba9b275150401bad98758", name = "morph_boundary_stage", version = 2 }
+piece = { from = "workspace", hash = "sha256:b38004b5786f72b0ed2dd832766bee2bc206866fe67555839dacafb68a2b7c86", name = "morph_boundary_stage", version = 3 }
 panel = "morph_stage"
 
 [layout]

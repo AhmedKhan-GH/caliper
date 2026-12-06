@@ -1,14 +1,6 @@
 --!strict
 local PLOT_MODES: { string } = { "Probabilities", "Logits & Margin", "fc1 Drift" }
 
-local FP_IDX: { number } = {
-    5 * 28 + 10, 5 * 28 + 15, 5 * 28 + 20,
-    9 * 28 + 8,  9 * 28 + 14, 9 * 28 + 20,
-    13 * 28 + 8, 13 * 28 + 13, 13 * 28 + 16, 13 * 28 + 21,
-    17 * 28 + 9, 17 * 28 + 14, 17 * 28 + 19,
-    21 * 28 + 10, 21 * 28 + 15, 21 * 28 + 20,
-}
-
 type MorphSample = {
     a: number,
     probs: { number },
@@ -28,6 +20,7 @@ type FlipPoint = {
     lo: number,
     hi: number,
 }
+
 
 -- Fixed probe atlas cached once (avoids decoding 62,720 floats every frame)
 local cached_bank: { number }? = nil
@@ -54,24 +47,57 @@ local td_cur: TensorData = { shape = { 28, 28 }, dtype = "f32", values = img_cur
 local td_flip: TensorData = { shape = { 28, 28 }, dtype = "f32", values = img_flip }
 
 local FILM_COUNT = 9
+
+-- One scan answers one input. A change of pair, mode or rescan count starts a new input, and every result of
+-- the old input is dropped in that frame.
+local FILM_COUNT = 9
 local film_alphas: { number } = {}
 local film_tds: { TensorData } = {}
 for i = 1, FILM_COUNT do
     film_alphas[i] = (i - 1) / (FILM_COUNT - 1)
     film_tds[i] = { shape = { 28, 28 }, dtype = "f32", values = table.create(784, 0.0) }
 end
-local filmstrip_dirty = false
+local filmstrip_next = FILM_COUNT + 1 -- next tile to rebuild, above FILM_COUNT when the strip is current
+local FILM_PER_FRAME = 3
+local film_pred: { number } = {}
+local film_pred_version = -1
 
--- Staggered 3-pass adaptive sweep (unique batch sizes: 16 -> 13 -> 12 -> 1)
--- Never mixes heavy decode/ingest with batch dispatch on the same frame.
-local sweep_stage = "idle" -- "idle" | "need_coarse" | "wait_coarse" | "need_fine1" | "wait_fine1" | "need_fine2" | "wait_fine2" | "done"
-local pending_batch = 0
-local pending_alphas: { number } = {}
-local next_sweep_alphas: { number } = {}
-local pending_fp: { number } = table.create(48, 0.0)
-local pending_wait_frames = 0
+-- Rows of the current input, normalized and rounded to float32 once, by alpha.
+local row_cache: { [string]: buffer } = {}
+local row_scratch: { number } = table.create(784, 0.0)
+local ROWS_PER_FRAME = 15 -- the largest number of new rows of one stage, as the old sweep computed in one frame
+
+-- The scan. Each request holds every alpha of the curve so far, so each reply is one curve at one model step.
+local COARSE_COUNT = 15
+local FINE_ONE_COUNT = 12
+local FINE_TWO_COUNT = 11
+local scan_stage = 1 -- stage of the next request: 1 coarse, 2 first refinement, 3 second refinement, 4 complete
+local scan_alphas: { number } = {}
+local scan_brackets: { { number } } = {}
+local curve_step = -1
+local curve_version = 0
+local curve_exact = false
+local adopt_generation = -1
+local adopt_result: TensorData? = nil
+
+type Request = {
+    kind: string,
+    stage: number,
+    alphas: { number },
+    rows: number,
+    sent: buffer,
+    live_alpha: number,
+    result_generation: number,
+    step: number,
+    waited: number,
+    matched: boolean,
+}
+type Job = { kind: string, stage: number, alphas: { number } }
+local live_due = false
+local request: Request? = nil
+local prep: Job? = nil
+
 local last_cur_alpha = -1.0
-local last_sent_live_alpha = -1.0
 local flip_img_alpha = -1.0
 
 local samples: { MorphSample } = {}
@@ -81,15 +107,32 @@ local min_conf_alpha = 0.5
 local fc1_a_vec: { number }? = nil
 local fc1_b_vec: { number }? = nil
 
+-- The last scored image: its probabilities, logits, alpha and model step. It stays until the next score replaces it.
 local live_probs: { number } = table.create(10, 0.0)
 local live_logits: { number } = table.create(10, 0.0)
-local requested_input = buffer.create(784 * 4)
-local requested_alpha = -1.0
 local scored_alpha = -1.0
+local scored_step = -1
+local top_c, top_p, second_c, second_p, logit_gap, entropy = 0, 0.0, 1, 0.0, 0.0, 0.0
 
 local playing = false
 local rail_start_alpha = 0.48
 local play_dir = 1.0
+
+-- Plot arrays of the shown curve, built once per curve, plot mode and flip choice.
+type PlotCache = {
+    key: string,
+    xs: { number },
+    class_ys: { { number }? },
+    from_c: number,
+    to_c: number,
+    y_from: { number },
+    y_to: { number },
+    y_margin: { number },
+    y_ca: { number },
+    y_cb: { number },
+    y_spd: { number },
+}
+local plot_cache: PlotCache? = nil
 
 local function class_color(c: number): number
     return theme.series_color(c + 1)
@@ -258,81 +301,137 @@ local function write_morphed(
     end
 end
 
--- eval.classification returns the f32 input and its probabilities in one row.
-local function remember_input(values: { number }, alpha: number): ()
-    for i = 1, 784 do buffer.writef32(requested_input, (i - 1) * 4, values[i]) end
-    requested_alpha = alpha
+
+local function alpha_key(alpha: number): string
+    return string.format("%.9f", alpha)
 end
 
-local function accept_scores(result: TensorData): ()
-    if result.truncated or #result.shape ~= 2 or result.shape[2] ~= 795 or #result.values < 795 then return end
-    for i = 1, 784 do
-        if result.values[1 + i] ~= buffer.readf32(requested_input, (i - 1) * 4) then return end
+local function coarse_alphas(): { number }
+    local out: { number } = {}
+    for k = 0, COARSE_COUNT - 1 do
+        out[k + 1] = k / (COARSE_COUNT - 1)
     end
-    for c = 1, 10 do
-        local p = result.values[785 + c]
-        if p ~= p or p < 0 or p > 1 then return end
+    return out
+end
+
+-- The normalized float32 row of one alpha of the current input, computed once.
+local function row_for(alpha: number): buffer
+    local key = alpha_key(alpha)
+    local cached = row_cache[key]
+    if cached then
+        return cached
     end
+    write_morphed(alpha, active_mode, row_scratch, 0, true)
+    local row = buffer.create(784 * 4)
+    for p = 1, 784 do
+        buffer.writef32(row, (p - 1) * 4, row_scratch[p])
+    end
+    row_cache[key] = row
+    return row
+end
+
+-- Computes at most ROWS_PER_FRAME missing rows, so that no frame carries a whole sweep.
+local function prepare_rows(alphas: { number }): boolean
+    local budget = ROWS_PER_FRAME
+    for i = 1, #alphas do
+        if not row_cache[alpha_key(alphas[i])] then
+            if budget == 0 then
+                return false
+            end
+            row_for(alphas[i])
+            budget -= 1
+        end
+    end
+    return true
+end
+
+-- The request holds the live image in row 0 and the alphas of the job after it, as float32 values.
+local function send_request(job: Job, live_alpha: number, result_generation: number, step: number): ()
+    local rows = #job.alphas + 1
+    local sent = buffer.create(rows * 784 * 4)
+    write_morphed(live_alpha, active_mode, row_scratch, 0, true)
+    for p = 1, 784 do
+        buffer.writef32(sent, (p - 1) * 4, row_scratch[p])
+    end
+    for k = 1, #job.alphas do
+        buffer.copy(sent, k * 784 * 4, row_cache[alpha_key(job.alphas[k])] :: buffer, 0, 784 * 4)
+    end
+    local values: { number } = table.create(rows * 784, 0.0)
+    for i = 1, rows * 784 do
+        values[i] = buffer.readf32(sent, (i - 1) * 4)
+    end
+    cmd.run("run.eval", { shape = { rows, 1, 28, 28 }, values = values })
+    request = {
+        kind = job.kind,
+        stage = job.stage,
+        alphas = job.alphas,
+        rows = rows,
+        sent = sent,
+        live_alpha = live_alpha,
+        result_generation = result_generation,
+        step = step,
+        waited = 0,
+        matched = false,
+    }
+end
+
+-- A reply belongs to a request only when every echoed input row equals the sent row bit for bit, and every
+-- row holds the same model step.
+local function reply_matches(result: TensorData, req: Request): boolean
+    local rows = req.rows
+    if result.truncated or #result.shape ~= 2 or result.shape[1] ~= rows or result.shape[2] ~= 795
+        or #result.values ~= rows * 795 then
+        return false
+    end
+    local v = result.values
+    local step = v[1]
+    if step ~= step or step < req.step then
+        return false
+    end
+    for r = 0, rows - 1 do
+        local base = r * 795
+        if v[base + 1] ~= step then
+            return false
+        end
+        local offset = r * 784 * 4
+        for i = 1, 784 do
+            if v[base + 1 + i] ~= buffer.readf32(req.sent, offset + (i - 1) * 4) then
+                return false
+            end
+        end
+        for c = 1, 10 do
+            local p = v[base + 785 + c]
+            if p ~= p or p < 0 or p > 1 then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function score_live(result: TensorData, alpha: number): ()
+    local top1, p1, top2, p2 = 0, -1.0, 1, -1.0
+    local ent = 0.0
     for c = 1, 10 do
         local p = result.values[785 + c]
         live_probs[c] = p
         -- For a softmax, log probability differences equal logit differences.
-        live_logits[c] = math.log(p)
-    end
-    scored_alpha = requested_alpha
-end
-
-local function submit_batch_eval(live_alpha: number, sweep_alphas: { number }, mode: string): ()
-    local n_sweep = #sweep_alphas
-    local total_b = 1 + n_sweep
-    local buf: { number } = table.create(total_b * 784, 0.0)
-    write_morphed(live_alpha, mode, buf, 0, true)
-    for k = 1, n_sweep do
-        write_morphed(sweep_alphas[k], mode, buf, k * 784, true)
-    end
-    local mid_off = math.floor(total_b / 2) * 784
-    local last_off = (total_b - 1) * 784
-    for i = 1, 16 do
-        local idx = FP_IDX[i]
-        pending_fp[i] = buf[idx]
-        pending_fp[16 + i] = buf[mid_off + idx]
-        pending_fp[32 + i] = buf[last_off + idx]
-    end
-    remember_input(buf, live_alpha)
-    pending_batch = total_b
-    pending_alphas = sweep_alphas
-    pending_wait_frames = 0
-    cmd.run("run.eval", { shape = { total_b, 1, 28, 28 }, values = buf })
-end
-
-local function submit_live_eval(live_alpha: number, mode: string): ()
-    local buf: { number } = table.create(784, 0.0)
-    write_morphed(live_alpha, mode, buf, 0, true)
-    remember_input(buf, live_alpha)
-    cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = requested_input })
-    pending_wait_frames = 0
-    last_sent_live_alpha = live_alpha
-end
-
-local function fp_matches(eval_result: { number }): boolean
-    if pending_batch < 1 or #eval_result ~= pending_batch * 795 then
-        return false
-    end
-    local mid_off = math.floor(pending_batch / 2) * 795
-    local last_off = (pending_batch - 1) * 795
-    for i = 1, 16 do
-        local idx = FP_IDX[i] + 1 -- Each snapshot row starts with the model step.
-        if math.abs(eval_result[idx] - pending_fp[i]) > 0.03 then
-            return false
+        live_logits[c] = math.log(math.max(p, 1e-38))
+        if p > 1e-12 then
+            ent -= p * math.log(p)
         end
-        if math.abs(eval_result[mid_off + idx] - pending_fp[16 + i]) > 0.03 then
-            return false
-        end
-        if math.abs(eval_result[last_off + idx] - pending_fp[32 + i]) > 0.03 then
-            return false
+        if p > p1 then
+            top2, p2 = top1, p1
+            top1, p1 = c - 1, p
+        elseif p > p2 then
+            top2, p2 = c - 1, p
         end
     end
-    return true
+    top_c, top_p, second_c, second_p = top1, p1, top2, p2
+    logit_gap = live_logits[top1 + 1] - live_logits[top2 + 1]
+    entropy = ent
+    scored_alpha = alpha
+    scored_step = result.values[1]
 end
 
 local function cosine_sim(u: { number }?, v: { number }?): number
@@ -477,48 +576,6 @@ local function build_refinement_alphas(n_points: number): { number }
     return out
 end
 
-local function ingest_batch_results(
-    ep_vals: { number },
-    eo_vals: { number },
-    ef_vals: { number }?,
-    total_b: number
-): ()
-    local has_fc1 = (ef_vals ~= nil and #ef_vals >= total_b * 128)
-    for k = 1, #pending_alphas do
-        local row_p = k * 10
-        local probs: { number } = table.create(10, 0.0)
-        local logits: { number } = table.create(10, 0.0)
-        local best_c = 0
-        local best_p = -1.0
-        for c = 0, 9 do
-            local pv = ep_vals[row_p + c + 1]
-            probs[c + 1] = pv
-            logits[c + 1] = eo_vals[row_p + c + 1]
-            if pv > best_p then
-                best_p = pv
-                best_c = c
-            end
-        end
-        local fc1_v: { number }? = nil
-        if has_fc1 and ef_vals then
-            local fbase = k * 128
-            local v: { number } = table.create(128, 0.0)
-            for j = 1, 128 do
-                v[j] = ef_vals[fbase + j]
-            end
-            fc1_v = v
-        end
-        samples[#samples + 1] = {
-            a = pending_alphas[k],
-            probs = probs,
-            logits = logits,
-            pred = best_c,
-            fc1_cos_a = 0.0,
-            fc1_cos_b = 0.0,
-            fc1_vec = fc1_v,
-        }
-    end
-end
 
 local function sample_pred_at(a: number): (number, number)
     if #samples == 0 then
@@ -537,36 +594,312 @@ local function sample_pred_at(a: number): (number, number)
     return s.pred, s.probs[s.pred + 1] or 0.0
 end
 
-local function compute_top2(probs: { number }, logits: { number }): (number, number, number, number, number, number)
-    local c1 = 0
-    local p1 = -1.0
-    local c2 = 1
-    local p2 = -1.0
-    local ent = 0.0
-    for c = 0, 9 do
-        local p = probs[c + 1] or 0.0
-        if p > 1e-12 then
-            ent -= p * math.log(p)
+-- Takes the rows of one reply as the new curve. The probabilities, the logits and the fc1 values of a row
+-- belong to the alpha of that row, and the model step is the step of the reply.
+local function take_curve(result: TensorData, req: Request, ep: TensorData, eo: TensorData, ef: TensorData?): ()
+    local has_fc1 = (ef ~= nil and #ef.values >= req.rows * 128)
+    local fresh: { MorphSample } = {}
+    for k = 1, req.rows - 1 do
+        local row_p = k * 10
+        local probs: { number } = table.create(10, 0.0)
+        local logits: { number } = table.create(10, 0.0)
+        local best_c = 0
+        local best_p = -1.0
+        for c = 0, 9 do
+            local pv = ep.values[row_p + c + 1]
+            probs[c + 1] = pv
+            logits[c + 1] = eo.values[row_p + c + 1]
+            if pv > best_p then
+                best_p = pv
+                best_c = c
+            end
         end
-        if p > p1 then
-            c2 = c1
-            p2 = p1
-            c1 = c
-            p1 = p
-        elseif p > p2 then
-            c2 = c
-            p2 = p
+        local fc1_v: { number }? = nil
+        if has_fc1 and ef then
+            local fbase = k * 128
+            local v: { number } = table.create(128, 0.0)
+            for j = 1, 128 do
+                v[j] = ef.values[fbase + j]
+            end
+            fc1_v = v
         end
+        fresh[#fresh + 1] = {
+            a = req.alphas[k],
+            probs = probs,
+            logits = logits,
+            pred = best_c,
+            fc1_cos_a = 0.0,
+            fc1_cos_b = 0.0,
+            fc1_vec = fc1_v,
+        }
     end
-    local l1 = logits[c1 + 1] or 0.0
-    local l2 = logits[c2 + 1] or 0.0
-    return c1, p1, c2, p2, l1 - l2, ent
+    samples = fresh
+    fc1_a_vec = nil
+    fc1_b_vec = nil
+    recompute_cosines_and_flips()
+    curve_step = result.values[1]
+    curve_version += 1
 end
 
-local function rebuild_filmstrip(mode: string): ()
+-- Each bracket that an earlier reply chose must still hold a change of the predicted class.
+local function brackets_hold(): boolean
+    for _, bracket in scan_brackets do
+        local changed = false
+        local previous = -1
+        for i = 1, #samples do
+            local s = samples[i]
+            if s.a >= bracket[1] - 1e-9 and s.a <= bracket[2] + 1e-9 then
+                if previous >= 0 and s.pred ~= previous then
+                    changed = true
+                end
+                previous = s.pred
+            end
+        end
+        if not changed then
+            return false
+        end
+    end
+    return true
+end
+
+local function flip_brackets(): { { number } }
+    local out: { { number } } = {}
+    for i = 1, #flips do
+        out[i] = { flips[i].lo, flips[i].hi }
+    end
+    return out
+end
+
+local function restart_scan(): ()
+    scan_stage = 1
+    scan_alphas = coarse_alphas()
+    scan_brackets = {}
+end
+
+local function show_flip_image(mode: string): ()
+    local target = if #flips > 0 then (flips[selected_flip_idx] or flips[1]).alpha else min_conf_alpha
+    write_morphed(target, mode, img_flip, 0, false)
+    flip_img_alpha = target
+end
+
+local function finish_scan(): ()
+    scan_stage = 4
+    live_due = true
+    scan_brackets = {}
+    show_flip_image(active_mode)
+end
+
+-- The next stage after a reply. The place to refine comes from the reply before.
+local function advance_scan(stage: number): ()
+    if stage >= 2 and not brackets_hold() then
+        restart_scan()
+        return
+    end
+    if stage == 1 then
+        if #flips > 0 then
+            scan_brackets = flip_brackets()
+            for _, a in build_refinement_alphas(FINE_ONE_COUNT) do
+                scan_alphas[#scan_alphas + 1] = a
+            end
+            scan_stage = 2
+        else
+            finish_scan()
+        end
+    elseif stage == 2 then
+        scan_brackets = flip_brackets()
+        for _, a in build_refinement_alphas(FINE_TWO_COUNT) do
+            scan_alphas[#scan_alphas + 1] = a
+        end
+        scan_stage = 3
+    else
+        finish_scan()
+    end
+end
+
+-- Returns false while a companion view of the reply has not arrived.
+local function accept_reply(result: TensorData, req: Request): boolean
+    if req.rows == 1 then
+        score_live(result, req.live_alpha)
+        return true
+    end
+    local ep = sources.tensor("eval_probs")
+    local eo = sources.tensor("eval_output")
+    if not ep or not eo or #ep.values ~= req.rows * 10 or #eo.values ~= req.rows * 10 then
+        return false
+    end
+    local ef = sources.tensor("eval_fc1")
+    score_live(result, req.live_alpha)
+    take_curve(result, req, ep, eo, ef)
+    publish_flip_states()
+    advance_scan(req.stage)
+    curve_exact = (scan_stage == 4)
+    return true
+end
+
+-- A stored reply of this input: one row at the live alpha, or a coarse sweep. It is read, never requested.
+local function adopt_stored(result: TensorData): boolean
+    local rows = result.shape[1]
+    if result.truncated or #result.shape ~= 2 or result.shape[2] ~= 795 or rows == nil or rows < 1
+        or #result.values ~= rows * 795 then
+        return true
+    end
+    local coarse = coarse_alphas()
+    if rows >= COARSE_COUNT + 1 and not prepare_rows(coarse) then
+        return false
+    end
+    local v = result.values
+    local step = v[1]
+    local function row_equals(r: number, row: buffer): boolean
+        if v[r * 795 + 1] ~= step then
+            return false
+        end
+        for i = 1, 784 do
+            if v[r * 795 + 1 + i] ~= buffer.readf32(row, (i - 1) * 4) then
+                return false
+            end
+        end
+        return true
+    end
+    local live_row = buffer.create(784 * 4)
+    write_morphed(last_cur_alpha, active_mode, row_scratch, 0, true)
+    for p = 1, 784 do
+        buffer.writef32(live_row, (p - 1) * 4, row_scratch[p])
+    end
+    local live_ok = row_equals(0, live_row)
+    local curve_ok = rows >= COARSE_COUNT + 1
+    if curve_ok then
+        for k = 1, COARSE_COUNT do
+            if not row_equals(k, row_cache[alpha_key(coarse[k])] :: buffer) then
+                curve_ok = false
+                break
+            end
+        end
+    end
+    if live_ok then
+        score_live(result, last_cur_alpha)
+    end
+    if curve_ok then
+        local ep = sources.tensor("eval_probs")
+        local eo = sources.tensor("eval_output")
+        if ep and eo and #ep.values == rows * 10 and #eo.values == rows * 10 then
+            local ef = sources.tensor("eval_fc1")
+            local req_like: Request = {
+                kind = "stored", stage = 1, alphas = coarse, rows = COARSE_COUNT + 1, sent = live_row, live_alpha = last_cur_alpha,
+                result_generation = 0, step = step, waited = 0, matched = true,
+            }
+            take_curve(result, req_like, ep, eo, ef)
+            publish_flip_states()
+            show_flip_image(active_mode)
+        end
+    end
+    return true
+end
+
+local function build_film_pred(): ()
     for i = 1, FILM_COUNT do
+        local cls = sample_pred_at(film_alphas[i])
+        film_pred[i] = cls
+    end
+    film_pred_version = curve_version
+end
+
+local function rebuild_filmstrip_step(mode: string): ()
+    local last = math.min(filmstrip_next + FILM_PER_FRAME - 1, FILM_COUNT)
+    for i = filmstrip_next, last do
         write_morphed(film_alphas[i], mode, film_tds[i].values, 0, false)
     end
+    filmstrip_next = last + 1
+end
+
+-- The arrays of the trajectory plot are built once per curve, plot mode and flip choice, not per frame.
+local function plot_cache_for(plot_mode: number, active_flip: FlipPoint?, ta: number, tb: number): PlotCache
+    local from_c = if active_flip then active_flip.from_c else ta
+    local to_c = if active_flip then active_flip.to_c else tb
+    local key = string.format("%d:%d:%d:%d:%d", curve_version, plot_mode, from_c, to_c, selected_flip_idx)
+    local cached = plot_cache
+    if cached and cached.key == key then
+        return cached
+    end
+    local n = #samples
+    local built: PlotCache = {
+        key = key,
+        xs = table.create(n, 0.0),
+        class_ys = {},
+        from_c = from_c,
+        to_c = to_c,
+        y_from = {},
+        y_to = {},
+        y_margin = {},
+        y_ca = {},
+        y_cb = {},
+        y_spd = {},
+    }
+    for i = 1, n do
+        built.xs[i] = samples[i].a
+    end
+    if plot_mode == 1 then
+        local active_cls: { boolean } = table.create(10, false)
+        active_cls[ta + 1] = true
+        active_cls[tb + 1] = true
+        for fi = 1, #flips do
+            active_cls[flips[fi].from_c + 1] = true
+            active_cls[flips[fi].to_c + 1] = true
+        end
+        for i = 1, n do
+            for c = 0, 9 do
+                if (samples[i].probs[c + 1] or 0.0) >= 0.03 then
+                    active_cls[c + 1] = true
+                end
+            end
+        end
+        for c = 0, 9 do
+            if active_cls[c + 1] then
+                local ys: { number } = table.create(n, 0.0)
+                for i = 1, n do
+                    ys[i] = samples[i].probs[c + 1] or 0.0
+                end
+                built.class_ys[c + 1] = ys
+            end
+        end
+    elseif plot_mode == 2 then
+        for i = 1, n do
+            local lf = samples[i].logits[from_c + 1] or 0.0
+            local lt = samples[i].logits[to_c + 1] or 0.0
+            built.y_from[i] = math.clamp(lf, -20.0, 2.0)
+            built.y_to[i] = math.clamp(lt, -20.0, 2.0)
+            built.y_margin[i] = math.clamp(lf - lt, -13.5, 13.5)
+        end
+    else
+        local max_spd = 1e-6
+        for i = 1, n do
+            built.y_ca[i] = samples[i].fc1_cos_a
+            built.y_cb[i] = samples[i].fc1_cos_b
+            built.y_spd[i] = 0.0
+            if i > 1 then
+                local v0 = samples[i - 1].fc1_vec
+                local v1 = samples[i].fc1_vec
+                local da = samples[i].a - samples[i - 1].a
+                if v0 and v1 and da > 1e-5 then
+                    local sq = 0.0
+                    for j = 1, 128 do
+                        local d = v1[j] - v0[j]
+                        sq += d * d
+                    end
+                    local spd = math.sqrt(sq) / da
+                    built.y_spd[i] = spd
+                    if spd > max_spd then
+                        max_spd = spd
+                    end
+                end
+            end
+        end
+        built.y_spd[1] = built.y_spd[2] or 0.0
+        for i = 1, n do
+            built.y_spd[i] = built.y_spd[i] / max_spd
+        end
+    end
+    plot_cache = built
+    return built
 end
 
 return {
@@ -581,8 +914,8 @@ return {
             end
         end
 
+        -- The host shows its loading surface until the bank is there.
         if not cached_bank then
-            ui.text_muted("Waiting for MNIST probe digit bank...")
             return
         end
 
@@ -596,6 +929,10 @@ return {
         local cur_alpha = state_typed.number("morph_alpha", 0.48, 0.0, 1.0)
         local plot_mode = state_typed.int("plot_mode", 1, 1, 3)
         local zoom_flip = state_typed.bool("zoom_flip", false)
+        local live_cursor = cursor.get()
+        -- A read-only view and a held cursor ask for nothing. They show the stored replies.
+        local evaluable = ctx.can_evaluate
+        local can_send = evaluable and live_cursor.live
 
         if playing then
             local target = if play_dir > 0 then 1 else 0
@@ -612,6 +949,7 @@ return {
             or (rescan ~= active_rescan)
 
         if pair_changed then
+            -- A new input: every result of the old input goes in this frame.
             active_slot_a = slot_a
             active_slot_b = slot_b
             active_mode = mode
@@ -624,7 +962,7 @@ return {
             end
             write_morphed(cur_alpha, mode, img_cur, 0, false)
             last_cur_alpha = cur_alpha
-            filmstrip_dirty = true
+            filmstrip_next = 1
 
             samples = {}
             flips = {}
@@ -632,114 +970,93 @@ return {
             fc1_a_vec = nil
             fc1_b_vec = nil
             flip_img_alpha = -1.0
-            last_sent_live_alpha = -1.0
             scored_alpha = -1.0
+            scored_step = -1
+            curve_step = -1
+            curve_version += 1
+            curve_exact = false
+            row_cache = {}
+            request = nil
+            prep = nil
+            adopt_generation = -1
+            adopt_result = nil
+            restart_scan()
             state.set("flip_alpha", -1.0)
             state.set("flip_count", 0)
-
-            -- Stage coarse sweep for next frame so heavy work never stacks on one frame.
-            local coarse_a: { number } = {}
-            for k = 0, 14 do
-                coarse_a[k + 1] = k / 14.0
-            end
-            next_sweep_alphas = coarse_a
-            sweep_stage = "need_coarse"
+            state.set("flip_from", -1)
+            state.set("flip_to", -1)
+            state.set("flip_prob", 0.0)
+            state.set("flip_slope", 0.0)
         else
             if cur_alpha ~= last_cur_alpha then
                 write_morphed(cur_alpha, mode, img_cur, 0, false)
                 last_cur_alpha = cur_alpha
             end
 
-            -- Advance staggered sweep state machine (at most one heavy operation per frame)
-            if sweep_stage == "need_coarse" then
-                sweep_stage = "wait_coarse"
-                submit_batch_eval(cur_alpha, next_sweep_alphas, mode)
-            elseif sweep_stage == "need_fine1" then
-                sweep_stage = "wait_fine1"
-                submit_batch_eval(cur_alpha, next_sweep_alphas, mode)
-            elseif sweep_stage == "need_fine2" then
-                sweep_stage = "wait_fine2"
-                submit_batch_eval(cur_alpha, next_sweep_alphas, mode)
-            elseif filmstrip_dirty then
-                rebuild_filmstrip(mode)
-                filmstrip_dirty = false
-            elseif sweep_stage == "wait_coarse" then
-                pending_wait_frames += 1
-                local ep = sources.tensor("eval_probs")
-                local eo = sources.tensor("eval_output")
-                local ei = sources.tensor("eval_result")
-                if ep and eo and ei and #ep.values == 160 and #eo.values == 160 and fp_matches(ei.values) then
-                    local ef = sources.tensor("eval_fc1")
-                    accept_scores(ei)
-                    ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 16)
-                    recompute_cosines_and_flips()
-                    publish_flip_states()
-                    if #flips > 0 then
-                        next_sweep_alphas = build_refinement_alphas(12)
-                        sweep_stage = "need_fine1"
-                    else
-                        write_morphed(min_conf_alpha, mode, img_flip, 0, false)
-                        flip_img_alpha = min_conf_alpha
-                        sweep_stage = "done"
-                        submit_live_eval(cur_alpha, mode)
+            local waiting = request
+            if waiting then
+                -- One request is in flight. Its reply is the one that echoes its input exactly.
+                waiting.waited += 1
+                local result = sources.tensor("eval_result")
+                local generation = if result then (result.generation or 0) else 0
+                if result and (generation == 0 or generation > waiting.result_generation) then
+                    if not waiting.matched then
+                        if reply_matches(result, waiting) then
+                            waiting.matched = true
+                        else
+                            waiting.result_generation = generation
+                        end
                     end
-                elseif pending_wait_frames > 90 then
-                    submit_batch_eval(cur_alpha, pending_alphas, mode)
-                end
-            elseif sweep_stage == "wait_fine1" then
-                pending_wait_frames += 1
-                local ep = sources.tensor("eval_probs")
-                local eo = sources.tensor("eval_output")
-                local ei = sources.tensor("eval_result")
-                if ep and eo and ei and #ep.values == 130 and #eo.values == 130 and fp_matches(ei.values) then
-                    local ef = sources.tensor("eval_fc1")
-                    accept_scores(ei)
-                    ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 13)
-                    recompute_cosines_and_flips()
-                    publish_flip_states()
-                    if #flips > 0 then
-                        next_sweep_alphas = build_refinement_alphas(11)
-                        sweep_stage = "need_fine2"
-                    else
-                        write_morphed(min_conf_alpha, mode, img_flip, 0, false)
-                        flip_img_alpha = min_conf_alpha
-                        sweep_stage = "done"
-                        submit_live_eval(cur_alpha, mode)
+                    if waiting.matched and accept_reply(result, waiting) then
+                        request = nil
                     end
-                elseif pending_wait_frames > 90 then
-                    submit_batch_eval(cur_alpha, pending_alphas, mode)
                 end
-            elseif sweep_stage == "wait_fine2" then
-                pending_wait_frames += 1
-                local ep = sources.tensor("eval_probs")
-                local eo = sources.tensor("eval_output")
-                local ei = sources.tensor("eval_result")
-                if ep and eo and ei and #ep.values == 120 and #eo.values == 120 and fp_matches(ei.values) then
-                    local ef = sources.tensor("eval_fc1")
-                    accept_scores(ei)
-                    ingest_batch_results(ep.values, eo.values, if ef then ef.values else nil, 12)
-                    recompute_cosines_and_flips()
-                    publish_flip_states()
-                    local target_fa = if #flips > 0 then (flips[selected_flip_idx] or flips[1]).alpha else min_conf_alpha
-                    write_morphed(target_fa, mode, img_flip, 0, false)
-                    flip_img_alpha = target_fa
-                    sweep_stage = "done"
-                    submit_live_eval(cur_alpha, mode)
-                elseif pending_wait_frames > 90 then
-                    submit_batch_eval(cur_alpha, pending_alphas, mode)
+                -- A request that no reply answered in 90 frames is sent again.
+                if request and waiting.waited > 90 then
+                    request = nil
                 end
-            elseif sweep_stage == "done" then
-                if cur_alpha ~= last_sent_live_alpha then
-                    submit_live_eval(cur_alpha, mode)
+            end
+
+            if request == nil and can_send then
+                -- The newest input goes out in the frame in which the reply before it is shown.
+                local job = prep
+                if not job then
+                    local live_stale = scored_alpha < 0 or scored_alpha ~= cur_alpha or live_due
+                    if scan_stage <= 3 and not (live_stale and scan_stage > 1) then
+                        job = { kind = "scan", stage = scan_stage, alphas = table.clone(scan_alphas) }
+                    elseif live_stale then
+                        job = { kind = "live", stage = 0, alphas = {} }
+                    elseif live_cursor.latest > curve_step then
+                        -- A newer model step: the next scan starts when no request is in flight.
+                        restart_scan()
+                        job = { kind = "scan", stage = 1, alphas = table.clone(scan_alphas) }
+                    end
+                    prep = job
                 end
-                if scored_alpha ~= cur_alpha then
+                if job and prepare_rows(job.alphas) then
                     local result = sources.tensor("eval_result")
-                    if result and result.shape[1] == 1 then accept_scores(result) end
-                    pending_wait_frames += 1
-                    if scored_alpha ~= cur_alpha and pending_wait_frames > 90 then
-                        submit_live_eval(cur_alpha, mode)
+                    send_request(job, cur_alpha, if result then (result.generation or 0) else 0, live_cursor.latest)
+                    prep = nil
+                    if job.kind == "live" or job.stage == 1 then
+                        live_due = false
                     end
                 end
+            elseif request == nil then
+                -- Stored replies of this input, when the sources hold one.
+                local result = sources.tensor("eval_result")
+                local generation = if result then (result.generation or 0) else 0
+                if result and generation ~= adopt_generation then
+                    adopt_result = result
+                    adopt_generation = generation
+                end
+                local stored = adopt_result
+                if stored and adopt_stored(stored) then
+                    adopt_result = nil
+                end
+            end
+
+            if filmstrip_next <= FILM_COUNT then
+                rebuild_filmstrip_step(mode)
             end
         end
 
@@ -747,6 +1064,9 @@ return {
         if active_flip and math.abs(active_flip.alpha - flip_img_alpha) > 1e-5 then
             write_morphed(active_flip.alpha, mode, img_flip, 0, false)
             flip_img_alpha = active_flip.alpha
+        end
+        if film_pred_version ~= curve_version then
+            build_film_pred()
         end
 
         local ta, _pa, _ca, idx_a = read_meta(meta_vals, slot_a)
@@ -795,10 +1115,10 @@ return {
             playing = not playing
         end
         ui.same_line()
-        local status_txt = if sweep_stage == "done"
-            then string.format("  Exact (%d evals)", #samples)
-            elseif sweep_stage == "wait_fine2" or sweep_stage == "need_fine2" then "  Refining 2/2..."
-            elseif sweep_stage == "wait_fine1" or sweep_stage == "need_fine1" then "  Refining 1/2..."
+        local status_txt = if not evaluable then "  Read-only view: model evaluation is unavailable."
+            elseif curve_exact then string.format("  Exact (%d evals) at step %d", #samples, curve_step)
+            elseif scan_stage == 3 then "  Refining 2/2..."
+            elseif scan_stage == 2 then "  Refining 1/2..."
             else "  Scanning..."
         ui.text_muted(status_txt)
 
@@ -830,8 +1150,8 @@ return {
         local x_diff = x_flip + box_s + gap_x
         local x_b = x_diff + box_s + gap_x
 
-        local pred_c, pred_p, sec_c, sec_p, logit_margin, ent = compute_top2(live_probs, live_logits)
-        local pred_col = if scored_alpha == cur_alpha then class_color(pred_c) else theme.secondary
+        local pred_c, pred_p, sec_c, sec_p, logit_margin, ent = top_c, top_p, second_c, second_p, logit_gap, entropy
+        local pred_col = class_color(pred_c)
 
         -- Card 1: Start A
         canvas.text(x_a + box_s * 0.5, 5.0, string.format("A  digit %d (#%d)", ta, idx_a), class_color(ta), {
@@ -864,7 +1184,7 @@ return {
 
         -- Live Prediction Metrics Block beside x(alpha)
         local my = live_y + 1.0
-        if scored_alpha == cur_alpha then
+        if scored_alpha >= 0 then
             canvas.text(x_met, my, string.format("Pred %d", pred_c), pred_col, {
                 mono = true, size = 18, align_x = 0.0, align_y = 0.0,
             })
@@ -883,16 +1203,17 @@ return {
             canvas.text(x_met, my + 68.0, string.format("Entropy  %.2f nats", ent), theme.faint, {
                 mono = true, size = 11, align_x = 0.0, align_y = 0.0,
             })
-            if active_flip and math.abs(cur_alpha - active_flip.alpha) <= 0.005 then
+            if scored_alpha ~= cur_alpha or (curve_step >= 0 and scored_step ~= curve_step) then
+                -- The block names the alpha and the model step that it belongs to.
+                canvas.text(x_met, my + 83.0, string.format("alpha %.4f  step %d", scored_alpha, scored_step), theme.faint, {
+                    mono = true, size = 10, align_x = 0.0, align_y = 0.0,
+                })
+            elseif active_flip and math.abs(cur_alpha - active_flip.alpha) <= 0.005 then
                 canvas.rect_filled(x_met, my + 83.0, 92.0, 15.0, theme.accent)
                 canvas.text(x_met + 46.0, my + 90.5, "AT FLIP", theme.ground, {
                     mono = true, size = 10, align_x = 0.5, align_y = 0.5,
                 })
             end
-        else
-            canvas.text(x_met, my + 12.0, "Evaluating...", theme.secondary, {
-                mono = true, size = 12, align_x = 0.0, align_y = 0.0,
-            })
         end
 
         -- Card 3: Exact Flip Chimera x(alpha*)
@@ -913,6 +1234,7 @@ return {
         local flip_sub = if active_flip
             then string.format("a* = %.4f", active_flip.alpha)
             elseif flip_img_alpha >= 0.0 then string.format("a = %.3f", flip_img_alpha)
+            elseif not evaluable then "--"
             else "scanning"
         canvas.text(x_flip + box_s * 0.5, top_y + box_s + 3.0, flip_sub, theme.accent, {
             mono = true, size = 10, align_x = 0.5, align_y = 0.0,
@@ -1016,7 +1338,7 @@ return {
             local tx = strip_x0 + (i - 1) * (tile_s + strip_gap)
             local ty = 4.0
             local hit_id = "film_" .. tostring(i)
-            local fp_cls, _fp_prob = sample_pred_at(fa)
+            local fp_cls = film_pred[i] or -1
             local fcol = if fp_cls >= 0 then class_color(fp_cls) else theme.rule
             local is_near = math.abs(cur_alpha - fa) <= 0.045
             local is_hov = (f_inp.hit == hit_id)
@@ -1133,36 +1455,14 @@ return {
             legend = true,
         }) then
             if #samples >= 2 then
-                local xs: { number } = table.create(#samples, 0.0)
-                for i = 1, #samples do
-                    xs[i] = samples[i].a
-                end
+                local pc = plot_cache_for(plot_mode, active_flip, ta, tb)
+                local xs = pc.xs
 
                 if plot_mode == 1 then
                     plot.hline("50%", { 0.5 }, { color = theme.rule, line_weight = 1.0 })
-
-                    local active_cls: { boolean } = table.create(10, false)
-                    active_cls[ta + 1] = true
-                    active_cls[tb + 1] = true
-                    for fi = 1, #flips do
-                        active_cls[flips[fi].from_c + 1] = true
-                        active_cls[flips[fi].to_c + 1] = true
-                    end
-                    for i = 1, #samples do
-                        local s = samples[i]
-                        for c = 0, 9 do
-                            if (s.probs[c + 1] or 0.0) >= 0.03 then
-                                active_cls[c + 1] = true
-                            end
-                        end
-                    end
-
                     for c = 0, 9 do
-                        if active_cls[c + 1] then
-                            local ys: { number } = table.create(#samples, 0.0)
-                            for i = 1, #samples do
-                                ys[i] = samples[i].probs[c + 1] or 0.0
-                            end
+                        local ys = pc.class_ys[c + 1]
+                        if ys then
                             local is_end = (c == ta or c == tb)
                             plot.line(string.format("digit %d", c), xs, ys, {
                                 color = class_color(c),
@@ -1172,65 +1472,23 @@ return {
                     end
                 elseif plot_mode == 2 then
                     plot.hline("margin = 0", { 0.0 }, { color = theme.rule, line_weight = 1.2 })
-                    local c_from = if active_flip then active_flip.from_c else ta
-                    local c_to = if active_flip then active_flip.to_c else tb
-
-                    local y_from: { number } = table.create(#samples, 0.0)
-                    local y_to: { number } = table.create(#samples, 0.0)
-                    local y_margin: { number } = table.create(#samples, 0.0)
-                    for i = 1, #samples do
-                        local lf = samples[i].logits[c_from + 1] or 0.0
-                        local lt = samples[i].logits[c_to + 1] or 0.0
-                        y_from[i] = math.clamp(lf, -20.0, 2.0)
-                        y_to[i] = math.clamp(lt, -20.0, 2.0)
-                        y_margin[i] = math.clamp(lf - lt, -13.5, 13.5)
-                    end
-                    plot.line(string.format("log p(%d)", c_from), xs, y_from, {
-                        color = class_color(c_from), line_weight = 1.8,
+                    plot.line(string.format("log p(%d)", pc.from_c), xs, pc.y_from, {
+                        color = class_color(pc.from_c), line_weight = 1.8,
                     })
-                    plot.line(string.format("log p(%d)", c_to), xs, y_to, {
-                        color = class_color(c_to), line_weight = 1.8,
+                    plot.line(string.format("log p(%d)", pc.to_c), xs, pc.y_to, {
+                        color = class_color(pc.to_c), line_weight = 1.8,
                     })
-                    plot.line(string.format("margin %d - %d", c_from, c_to), xs, y_margin, {
+                    plot.line(string.format("margin %d - %d", pc.from_c, pc.to_c), xs, pc.y_margin, {
                         color = theme.accent, line_weight = 2.6,
                     })
                 else
-                    local y_ca: { number } = table.create(#samples, 0.0)
-                    local y_cb: { number } = table.create(#samples, 0.0)
-                    local y_spd: { number } = table.create(#samples, 0.0)
-                    local max_spd = 1e-6
-                    for i = 1, #samples do
-                        y_ca[i] = samples[i].fc1_cos_a
-                        y_cb[i] = samples[i].fc1_cos_b
-                        if i > 1 then
-                            local v0 = samples[i - 1].fc1_vec
-                            local v1 = samples[i].fc1_vec
-                            local da = samples[i].a - samples[i - 1].a
-                            if v0 and v1 and da > 1e-5 then
-                                local sq = 0.0
-                                for j = 1, 128 do
-                                    local d = v1[j] - v0[j]
-                                    sq += d * d
-                                end
-                                local spd = math.sqrt(sq) / da
-                                y_spd[i] = spd
-                                if spd > max_spd then
-                                    max_spd = spd
-                                end
-                            end
-                        end
-                    end
-                    y_spd[1] = y_spd[2] or 0.0
-                    for i = 1, #samples do
-                        y_spd[i] = y_spd[i] / max_spd
-                    end
-                    plot.line(string.format("cos(fc1, A:%d)", ta), xs, y_ca, {
+                    plot.line(string.format("cos(fc1, A:%d)", ta), xs, pc.y_ca, {
                         color = class_color(ta), line_weight = 2.4,
                     })
-                    plot.line(string.format("cos(fc1, B:%d)", tb), xs, y_cb, {
+                    plot.line(string.format("cos(fc1, B:%d)", tb), xs, pc.y_cb, {
                         color = class_color(tb), line_weight = 2.4,
                     })
-                    plot.line("norm ||d(fc1)/da||", xs, y_spd, {
+                    plot.line("norm ||d(fc1)/da||", xs, pc.y_spd, {
                         color = theme.secondary, line_weight = 1.6,
                     })
                 end
@@ -1264,9 +1522,9 @@ return {
                     end
                 end
 
-                if scored_alpha == cur_alpha and cur_alpha >= lim.x_min and cur_alpha <= lim.x_max then
+                if scored_alpha >= 0 and scored_alpha >= lim.x_min and scored_alpha <= lim.x_max then
                     if plot_mode == 1 then
-                        local lx, ly = plot.plot_to_pixels(cur_alpha, pred_p)
+                        local lx, ly = plot.plot_to_pixels(scored_alpha, pred_p)
                         canvas.circle_filled(lx, ly, 4.5, pred_col)
                         canvas.circle(lx, ly, 6.0, theme.text, 1.5)
                     elseif plot_mode == 2 then
@@ -1274,7 +1532,7 @@ return {
                         local c_to = if active_flip then active_flip.to_c else tb
                         if live_probs[c_from + 1] > 0 and live_probs[c_to + 1] > 0 then
                             local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
-                            local lx, ly = plot.plot_to_pixels(cur_alpha, cur_m)
+                            local lx, ly = plot.plot_to_pixels(scored_alpha, cur_m)
                             canvas.circle_filled(lx, ly, 4.5, theme.accent)
                             canvas.circle(lx, ly, 6.0, theme.text, 1.5)
                         end
@@ -1297,15 +1555,13 @@ return {
             plot.finish()
         end
 
-        if scored_alpha == cur_alpha then
-            canvas.begin("prob_bars", cw, bars_h)
-            class_bars.draw(0, 0, cw, bars_h, live_probs, {
-                index_base = 0, true_class = if cur_alpha == 0 then ta elseif cur_alpha == 1 then tb else nil,
-                pred_class = pred_c, title = "Live Probabilities", orientation = "vertical",
-            })
-            canvas.finish()
-        else
-            ui.progress_bar(0, "Waiting for live probabilities")
-        end
+        -- The bars belong to the last scored image. Before the first score, the blend on show names the label.
+        local label_alpha = if scored_alpha >= 0 then scored_alpha else cur_alpha
+        canvas.begin("prob_bars", cw, bars_h)
+        class_bars.draw(0, 0, cw, bars_h, live_probs, {
+            index_base = 0, true_class = if label_alpha == 0 then ta elseif label_alpha == 1 then tb else nil,
+            pred_class = if scored_alpha >= 0 then pred_c else nil, title = "Live Probabilities", orientation = "vertical",
+        })
+        canvas.finish()
     end,
 }

@@ -182,8 +182,12 @@ return {
             end
         end
 
+        -- A read-only view cannot evaluate a new pair, so the controls that change the input are disabled.
+        local editable = ctx.can_evaluate
+
         -- Section 1: Quick Pairs & Morph Mode
         ui.text_muted("Presets")
+        ui.disabled(not editable, function()
         local btn_w = math.max(math.floor((avail_w - 16.0) / 3.0), 52)
         for i = 1, 6 do
             local p = PRESETS[i]
@@ -220,6 +224,7 @@ return {
         if mode_changed and MODE_VALUES[next_mode_idx] then
             state.set("morph_mode", MODE_VALUES[next_mode_idx])
         end
+        end)
 
         ui.separator()
 
@@ -236,18 +241,18 @@ return {
         ui.same_line()
         ui.text_mono(string.format("digit %d  #%d  pred %d (%.1f%%)", ta, ia, pa, ca * 100.0))
 
-        local next_ca, ca_changed = ui.combo("##cls_a", cls_a + 1, CLASS_LABELS)
-        if ca_changed then
-            state.set("digit_a", (next_ca - 1) * 8 + ex_a)
-        end
+        ui.disabled(not editable, function()
+            local next_ca, ca_changed = ui.combo("##cls_a", cls_a + 1, CLASS_LABELS)
+            if ca_changed then
+                state.set("digit_a", (next_ca - 1) * 8 + ex_a)
+            end
+        end)
 
         if #tiles_a == 8 then
             local picked_a, _hov_a = draw_digit_grid("grid_a", "a_", cls_a, ex_a, tiles_a, meta_vals, avail_w, max_cell)
-            if picked_a ~= nil then
+            if picked_a ~= nil and editable then
                 state.set("digit_a", cls_a * 8 + picked_a)
             end
-        else
-            ui.text_muted("Waiting for probe bank...")
         end
 
         ui.separator()
@@ -265,18 +270,18 @@ return {
         ui.same_line()
         ui.text_mono(string.format("digit %d  #%d  pred %d (%.1f%%)", tb, ib, pb, cb * 100.0))
 
-        local next_cb, cb_changed = ui.combo("##cls_b", cls_b + 1, CLASS_LABELS)
-        if cb_changed then
-            state.set("digit_b", (next_cb - 1) * 8 + ex_b)
-        end
+        ui.disabled(not editable, function()
+            local next_cb, cb_changed = ui.combo("##cls_b", cls_b + 1, CLASS_LABELS)
+            if cb_changed then
+                state.set("digit_b", (next_cb - 1) * 8 + ex_b)
+            end
+        end)
 
         if #tiles_b == 8 then
             local picked_b, _hov_b = draw_digit_grid("grid_b", "b_", cls_b, ex_b, tiles_b, meta_vals, avail_w, max_cell)
-            if picked_b ~= nil then
+            if picked_b ~= nil and editable then
                 state.set("digit_b", cls_b * 8 + picked_b)
             end
-        else
-            ui.text_muted("Waiting for probe bank...")
         end
 
         ui.separator()

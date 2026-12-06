@@ -969,7 +969,10 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(name);
-        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / "1"), false, nullptr);
+        // The Morph pieces replaced their first versions, so the current version of each piece is checked.
+        const std::string piece_name = name;
+        const char* version = piece_name == "morph_boundary_stage" ? "3" : piece_name == "morph_digit_selector" ? "2" : "1";
+        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / version), false, nullptr);
         CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
         CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
     }

@@ -382,7 +382,7 @@ TEST_CASE("MNIST probes recover discarded evaluations with a paused model") {
 TEST_CASE("Morph bars use only the matching endpoint label") {
     HeadlessImGui ui;
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
     std::string source = read_file_text(path);
     const auto call = source.find("class_bars.draw(0, 0, cw, bars_h,");
     REQUIRE(call != std::string::npos);
@@ -417,7 +417,7 @@ TEST_CASE("Morph sweep completes when the input view retains one image") {
     HeadlessImGui ui;
     caliper_ui::UiPanelHost host;
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
     host.set_piece("morph", "morph", read_file_text(path));
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     auto in = make_exemplar_input("morph_boundary_stage");
@@ -449,7 +449,7 @@ TEST_CASE("Morph rail cancellation restores alpha before the press") {
     HeadlessImGui ui;
     ImGui::GetIO().ConfigInputTrickleEventQueue = false;
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
     std::string source = read_file_text(path);
     const auto point = source.find("local lp = canvas.local_pointer()");
     REQUIRE(point != std::string::npos);
@@ -487,6 +487,290 @@ TEST_CASE("Morph rail cancellation restores alpha before the press") {
     CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.48));
 }
 
+namespace {
+
+// The v3 Morph stage with test probes: it counts the bar draws, names the bar classes, and publishes the alpha of the
+// last scored image, the model step of the shown curve and the number of samples of the shown curve.
+std::string probed_morph_source() {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
+    std::string source = read_file_text(path);
+    auto replace_once = [&](const std::string& from, const std::string& to) {
+        const auto at = source.find(from);
+        REQUIRE_MESSAGE(at != std::string::npos, from);
+        source.replace(at, from.size(), to);
+    };
+    replace_once("class_bars.draw(0, 0, cw, bars_h,", "observe_bars(0, 0, cw, bars_h,");
+    replace_once("    scored_step = result.values[1]\n",
+                 "    scored_step = result.values[1]\n    state.set(\"test_scored_alpha\", alpha)\n");
+    replace_once("    curve_step = result.values[1]\n    curve_version += 1\n",
+                 "    curve_step = result.values[1]\n    curve_version += 1\n"
+                 "    state.set(\"test_samples\", #samples)\n    state.set(\"test_curve_step\", curve_step)\n");
+    source.insert(source.find("\n") + 1, R"(
+local bars_count = 0
+local function observe_bars(x: number, y: number, w: number, h: number, values: any, opts: any): ()
+    bars_count += 1
+    state.set("bars_drawn", bars_count)
+    state.set("bars_pred", opts.pred_class or -1)
+    class_bars.draw(x, y, w, h, values, opts)
+end
+)");
+    return source;
+}
+
+struct MorphRun {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameInput in = make_exemplar_input("morph_boundary_stage");
+    caliper_ui::UiPanelDrawOutput out;
+    std::vector<caliper_ui::UiCommandCall> sent;
+
+    MorphRun() {
+        host.set_piece("morph", "morph", probed_morph_source());
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    }
+
+    // One frame. The state writes of the panel reach the next frame, as the host does.
+    const caliper_ui::UiPanelDrawOutput& frame() {
+        ui.new_frame();
+        ImGui::SetNextWindowSize(ImVec2(800, 640));
+        ImGui::Begin("Morph Probe");
+        in.frame++;
+        out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        for (const auto& write : out.state_writes) in.states[write.id] = write.value;
+        sent = out.commands;
+        return out;
+    }
+
+    static std::vector<double> sent_values(const caliper_ui::UiCommandCall& command) {
+        std::vector<double> values;
+        if (const auto found = command.buffers.find("values"); found != command.buffers.end()) {
+            const auto& bytes = *found->second;
+            values.resize(bytes.size() / sizeof(float));
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                float value;
+                std::memcpy(&value, bytes.data() + i * sizeof(float), sizeof(float));
+                values[i] = value;
+            }
+        } else {
+            for (const auto& value : command.args["values"]) values.push_back(value.get<double>());
+        }
+        return values;
+    }
+
+    // The reply of one request. `flip_at` rows from it are class 9 and the rest class 4, or no flip when it is negative.
+    void reply(const std::vector<double>& input, std::int64_t step, int flip_at) {
+        const std::size_t batch = input.size() / 784u;
+        caliper_ui::UiTensorData ev_in;
+        ev_in.shape = {static_cast<std::int64_t>(batch), 1, 28, 28};
+        ev_in.dtype = "f32";
+        ev_in.values = input;
+        caliper_ui::UiTensorData probs;
+        probs.shape = {static_cast<std::int64_t>(batch), 10};
+        probs.dtype = "f32";
+        probs.values.assign(batch * 10u, 0.02);
+        caliper_ui::UiTensorData logits = probs;
+        for (std::size_t b = 0; b < batch; ++b) {
+            const std::size_t cls = (flip_at >= 0 && static_cast<int>(b) >= flip_at) ? 9u : 4u;
+            probs.values[b * 10u + cls] = 0.82;
+            logits.values[b * 10u + cls] = 4.0;
+        }
+        auto paired = make_classification_tensor(ev_in, probs, step);
+        paired.generation = in.tensors["eval_result"].generation + 1;
+        in.tensors["eval_result"] = std::move(paired);
+        in.tensors["eval_input"] = std::move(ev_in);
+        in.tensors["eval_probs"] = std::move(probs);
+        in.tensors["eval_output"] = std::move(logits);
+        in.tensors["eval_fc1"] = make_synthetic_tensor({static_cast<std::int64_t>(batch), 128}, 1.0, 0.3);
+    }
+
+    std::size_t sent_rows() const {
+        return sent.empty() ? 0u : sent_values(sent[0]).size() / 784u;
+    }
+
+    // Draws and answers every request until the scan is complete and the live image is scored.
+    void settle(std::int64_t step) {
+        for (int i = 0; i < 80; ++i) {
+            frame();
+            if (!sent.empty()) {
+                reply(sent_values(sent[0]), step, static_cast<int>(sent_rows() / 2));
+                continue;
+            }
+            if (i > 6 && in.states.value("test_scored_alpha", -1.0) >= 0 && in.states.value("test_samples", 0) >= 20) {
+                frame();
+                if (sent.empty()) return;
+                reply(sent_values(sent[0]), step, static_cast<int>(sent_rows() / 2));
+            }
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Morph scan asks for the whole curve each time and draws only the newest reply") {
+    MorphRun run;
+    std::vector<std::size_t> rows;
+    for (int i = 0; i < 60 && rows.size() < 3; ++i) {
+        run.frame();
+        if (run.sent.empty()) continue;
+        rows.push_back(run.sent_rows());
+        // Each reply is a curve at its own model step.
+        const std::int64_t step = 100 + static_cast<std::int64_t>(rows.size());
+        run.reply(MorphRun::sent_values(run.sent[0]), step, static_cast<int>(rows.back() / 2));
+        run.frame();
+        CHECK(run.in.states.value("test_curve_step", -1) == step);
+        CHECK(run.in.states.value("test_samples", 0) == static_cast<int>(rows.back()) - 1);
+    }
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0] == 16);
+    CHECK(rows[1] == 28);
+    CHECK(rows[2] == 39);
+}
+
+TEST_CASE("Morph restarts the scan when the flip leaves its bracket and keeps the shown curve") {
+    MorphRun run;
+    run.frame();
+    run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    run.reply(MorphRun::sent_values(run.sent[0]), 101, 8);
+    run.frame();
+    run.frame();
+    REQUIRE(run.sent_rows() == 28);
+    // The second reply has no change of class anywhere, so the bracket of the first reply holds no flip.
+    run.reply(MorphRun::sent_values(run.sent[0]), 102, -1);
+    run.frame();
+    CHECK(run.in.states.value("test_curve_step", -1) == 102);
+    CHECK(run.in.states.value("test_samples", 0) == 27);
+    for (int i = 0; i < 3 && run.sent.empty(); ++i) run.frame();
+    CHECK(run.sent_rows() == 16);
+    CHECK(run.in.states.value("test_curve_step", -1) == 102);
+}
+
+TEST_CASE("Morph keeps the last scored block and bars while a new alpha waits, and sends the newest alpha at once") {
+    MorphRun run;
+    run.settle(100);
+    const double scored = run.in.states.value("test_scored_alpha", -1.0);
+    REQUIRE(scored == doctest::Approx(0.48));
+    run.in.states["morph_alpha"] = 0.30;
+    const int bars_before = run.in.states.value("bars_drawn", 0);
+    run.frame();
+    REQUIRE(run.sent.size() == 1);
+    CHECK(run.sent_rows() == 1);
+    const auto first_request = MorphRun::sent_values(run.sent[0]);
+    run.in.states["morph_alpha"] = 0.31;
+    for (int i = 0; i < 5; ++i) {
+        run.frame();
+        CHECK(run.sent.empty());
+        CHECK(run.in.states.value("bars_drawn", 0) > bars_before + i);
+        CHECK(run.in.states.value("bars_pred", -1) >= 0);
+        CHECK(run.in.states.value("test_scored_alpha", -1.0) == doctest::Approx(0.48));
+    }
+    // The reply of the first request is shown at once, and the newest alpha goes out in the same frame.
+    run.reply(first_request, 100, -1);
+    run.frame();
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == doctest::Approx(0.30));
+    REQUIRE(run.sent.size() == 1);
+    const auto second_request = MorphRun::sent_values(run.sent[0]);
+    CHECK(second_request != first_request);
+    // A reply that echoes the older request does not answer the newer one.
+    run.reply(first_request, 100, -1);
+    run.frame();
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == doctest::Approx(0.30));
+    run.reply(second_request, 100, -1);
+    run.frame();
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == doctest::Approx(0.31));
+}
+
+TEST_CASE("Morph refuses a reply whose echoed input differs by less than the old tolerance") {
+    MorphRun run;
+    run.settle(100);
+    run.in.states["morph_alpha"] = 0.50;
+    run.frame();
+    REQUIRE(run.sent.size() == 1);
+    auto echoed = MorphRun::sent_values(run.sent[0]);
+    // One pixel differs by 0.001, well inside the tolerance of 0.03 of the old fingerprint.
+    echoed[100] += 0.001;
+    run.reply(echoed, 100, -1);
+    for (int i = 0; i < 3; ++i) run.frame();
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == doctest::Approx(0.48));
+}
+
+TEST_CASE("Morph drops every result of the old input in the frame of a new pair") {
+    MorphRun run;
+    run.settle(100);
+    REQUIRE(run.in.states.value("bars_pred", -1) >= 0);
+    REQUIRE(run.in.states.value("flip_count", 0) > 0);
+    run.in.states["digit_b"] = 33;
+    const auto& out = run.frame();
+    bool cleared_alpha = false;
+    bool cleared_count = false;
+    for (const auto& write : out.state_writes) {
+        if (write.id == "flip_alpha" && write.value.get<double>() == -1.0) cleared_alpha = true;
+        if (write.id == "flip_count" && write.value.get<int>() == 0) cleared_count = true;
+    }
+    CHECK(cleared_alpha);
+    CHECK(cleared_count);
+    CHECK(run.in.states.value("bars_pred", 99) == -1);
+    // The new input starts its own scan from the coarse sweep.
+    REQUIRE(run.sent.size() == 1);
+    CHECK(run.sent_rows() == 16);
+}
+
+TEST_CASE("Morph idle frames recompute nothing and send nothing") {
+    MorphRun run;
+    run.settle(100);
+    for (int i = 0; i < 4; ++i) run.frame();
+    std::vector<std::uint64_t> steps;
+    for (int i = 0; i < 40; ++i) {
+        const auto& out = run.frame();
+        CHECK(out.commands.empty());
+        steps.push_back(out.steps_used);
+    }
+    for (std::size_t i = 1; i < steps.size(); ++i) CHECK(steps[i] == steps[0]);
+    // A change of alpha costs more than an idle frame, which shows that the count sees the work.
+    run.in.states["morph_alpha"] = 0.30;
+    CHECK(run.frame().steps_used > steps[0]);
+}
+
+TEST_CASE("Morph sends nothing in a read-only view and shows a stored reply of its input") {
+    MorphRun run;
+    run.in.can_evaluate = false;
+    for (int i = 0; i < 60; ++i) {
+        run.frame();
+        CHECK(run.sent.empty());
+    }
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == -1.0);
+    // A recorded reply of one row at the same alpha: the piece shows it without asking for it.
+    const auto& bank = run.in.tensors.at("bank").values;
+    std::vector<double> row(784);
+    for (int py = 0; py < 28; ++py) {
+        for (int px = 0; px < 28; ++px) {
+            const double a = bank[static_cast<std::size_t>((4 * 28 + py) * 224 + px)];
+            const double b = bank[static_cast<std::size_t>((9 * 28 + py) * 224 + px)];
+            const double v = (a * (1.0 - 0.48) + b * 0.48 - 0.1307) * (1.0 / 0.3081);
+            row[static_cast<std::size_t>(py * 28 + px)] = static_cast<double>(static_cast<float>(v));
+        }
+    }
+    run.reply(row, 100, -1);
+    for (int i = 0; i < 5; ++i) {
+        run.frame();
+        CHECK(run.sent.empty());
+    }
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == doctest::Approx(0.48));
+}
+
+TEST_CASE("Morph sends nothing while the cursor is held") {
+    MorphRun run;
+    run.in.cursor.live = false;
+    for (int i = 0; i < 30; ++i) {
+        run.frame();
+        CHECK(run.sent.empty());
+    }
+}
+
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
     const std::vector<std::string> exemplars = {
@@ -517,7 +801,8 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         CAPTURE(name);
         const bool probe = name == "digit_occlusion" || name == "spatial_invariance";
         const std::string piece = probe ? "mnist_transform_probe" : name;
-        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / "1" / "ui.luau";
+        const char* version = piece == "morph_boundary_stage" ? "3" : piece == "morph_digit_selector" ? "2" : "1";
+        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 
         caliper_ui::UiPanelHost host;
