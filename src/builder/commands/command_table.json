@@ -14556,10 +14556,8 @@
             "type": "object"
           },
           "key": {
-            "description": "With reply scores, the requester of the request, such as one panel: its reply is the view eval.reply.<key>, and a newer request replaces only the waiting request of the same key. A view name of at most 52 bytes, so that eval.reply.<key> fits the 63-byte view name limit; without a key the reply is eval.reply.",
+            "description": "With reply scores, the requester of the request, such as one panel, never one request: its reply is the view eval.reply.<key>, and a newer request replaces only the waiting request of the same key. A view name, [A-Za-z0-9_][A-Za-z0-9_.-]*, of 1 to 52 bytes, so that eval.reply.<key> fits the 63-byte view name limit; an empty key is refused. Without a key the reply is eval.reply.",
             "maxLength": 52,
-            "minLength": 1,
-            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
             "type": "string"
           },
           "reply": {
