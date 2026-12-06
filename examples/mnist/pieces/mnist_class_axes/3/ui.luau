@@ -191,11 +191,11 @@ end
 
 -- Grand Tour motion of Li, Zhao and Scheidegger, Distill 2020 (distillpub/post--grand-tour).
 local STEP_SIZE = 0.02 -- GrandTour.js:5
-local HOVER_RATE = 0.2 -- TeaserOverlay.js:444-450, the step size on a hovered handle
-local TRANSITION_SECONDS = 0.5 -- TeaserRenderer.js:6, 30 frames at 60 Hz
+local HOVER_RATE = 0.2 -- TeaserOverlay.js:445-450, the step size on a hovered handle
+local TRANSITION_SECONDS = 0.5 -- TeaserRenderer.js:6, framesPerTransition = 30, at 60 Hz
 local TOUR_LABEL = "Grand Tour Rotation"
 
--- GrandTour.js:10-16, one angle factor for each of the 10 x 10 entries: (random + 0.5) * pi. The reference draws
+-- GrandTour.js:11-13, one angle factor for each of the 10 x 10 entries: (random + 0.5) * pi. The reference draws
 -- them at random. This piece draws them from a fixed linear congruential sequence, so that a capture, a test and a
 -- replay show the same motion. The seed is a decision of this piece, not a value of the reference.
 local thetas: { number } = table.create(100, 0.0)
@@ -220,7 +220,7 @@ local function rotate_columns(m: { { number } }, i: number, j: number, theta: nu
 	end
 end
 
--- GrandTour.js:49-63, getMatrix: one rotation for each ordered pair i ~= j, in row order.
+-- GrandTour.js:34-67, getMatrix: one rotation for each ordered pair i ~= j, in row order.
 local function tour_step(m: { { number } }, dt: number, step_size: number): ()
 	local k = 0
 	for i = 1, 10 do
