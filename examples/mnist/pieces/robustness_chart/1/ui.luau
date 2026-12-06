@@ -3,10 +3,11 @@
 -- Spatial Robustness over training: natural, random and worst-of-10 accuracy over the 512 probe digits, from the
 -- demo script, which evaluates them at the probe steps and no other step. Random and worst-of-10 follow
 -- Engstrom, Tran, Tsipras, Schmidt and Madry (ICML 2019), Sections 3 and 4: the random transform is one uniform
--- draw of the attack space for each digit, and worst-of-10 keeps the one of ten draws with the highest loss.
--- The grid accuracy (a digit is right only when it is right at all 775 grid points) is one value, which the script
--- computes once at the end of the run, and the chart shows it as one mark. The step scrub moves the cursor on this
--- chart, and the values at that step go to the measures.
+-- draw of the attack space for each digit, and worst-of-10 keeps one of ten draws by the rule of perturb_grid in the
+-- reference code (a wrong draw first, then the highest loss). The script logs all three at step 0 for the untrained
+-- model. The grid accuracy (a digit is right only when it is right at all 775 grid points) is one value, which the
+-- script computes once at the end of the run, and the chart shows it as one mark. The step scrub moves the cursor on
+-- this chart, and the values at that step go to the measures.
 
 local NAMES: { string } = { "Natural", "Random", "Worst Of 10", "Grid" }
 local SOURCES: { string } = { "natural", "random", "worst", "grid" }
@@ -38,10 +39,6 @@ return {
 			if series ~= nil then
 				points += #series.x
 			end
-		end
-		if points == 0 then
-			ui.text_muted("Waiting for the accuracy series")
-			return
 		end
 
 		-- Computed when the cursor step or the number of points changes, not in every frame.

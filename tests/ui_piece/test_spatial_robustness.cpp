@@ -234,13 +234,22 @@ TEST_CASE("landscape: the requests carry the key, the half-pixel shifts and the 
     CHECK(h.sent.size() >= 2);
 }
 
-TEST_CASE("landscape: before the first complete reply the panel draws only the loading text") {
+TEST_CASE("landscape: before the first complete reply the panel draws the digit, its ring and the progress of its job") {
     Harness h;
     h.frame();
+    // From the first frame: the digit with its header, and the progress bar at zero with its counts.
+    CHECK(h.backend.digit_images == 1);
+    CHECK_MESSAGE(h.backend.shows("Digit 0  label 3"), h.backend.all_texts());
+    REQUIRE(h.backend.bars.size() == 1);
+    CHECK(h.backend.bars[0] == doctest::Approx(0.0f));
+    CHECK(h.backend.shows("Scanning 0 of 13 up-down shifts"));
+    const std::size_t first_rows = Harness::up_down_count(h.sent.back());
     h.answer_last(7);  // one request of two
-    CHECK(h.backend.shows("View Loading"));
+    CHECK(h.backend.digit_images == 1);
+    REQUIRE(h.backend.bars.size() == 1);
+    CHECK(h.backend.bars[0] == doctest::Approx(static_cast<float>(first_rows) / 13.0f));
     CHECK_FALSE(h.backend.shows("wrong"));
-    CHECK(h.backend.digit_images == 0);
+    CHECK_FALSE(h.backend.shows("View Loading"));
 }
 
 TEST_CASE("landscape: a complete job gives the wrong count of the 775 grid points of the paper and its steps") {
@@ -266,7 +275,8 @@ TEST_CASE("landscape: a reply with a tag that no request carries is ignored") {
     h.input.tensors["eval_reply"] = h.reply(h.sent.back(), 7, 1);
     h.frame();
     CHECK(h.sent.size() == 1);
-    CHECK(h.backend.shows("View Loading"));
+    CHECK(h.backend.shows("Scanning 0 of 13 up-down shifts"));
+    CHECK_FALSE(h.backend.shows("wrong"));
 }
 
 TEST_CASE("landscape: a reply that is no newer than the data at the send is ignored") {
@@ -378,8 +388,10 @@ TEST_CASE("landscape: a late reply for the old digit changes nothing") {
     h.frame();
     h.input.tensors["eval_reply"] = h.reply(old_request, 7);
     h.frame();
-    // No frame was ever complete, so the first view is still loading, and the late reply of digit 0 changed nothing.
-    CHECK_MESSAGE(h.backend.shows("View Loading"), h.backend.all_texts());
+    // No frame was ever complete, so the job of digit 9 is still at its start, and the late reply of digit 0
+    // changed nothing.
+    CHECK_MESSAGE(h.backend.shows("Scanning 0 of 13 up-down shifts"), h.backend.all_texts());
+    CHECK(h.backend.shows("Digit 9"));
     CHECK_FALSE(h.backend.shows("wrong"));
     CHECK_FALSE(h.backend.shows("Digit 0"));
 }

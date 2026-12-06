@@ -251,11 +251,18 @@ local function take_stored_scan(count: number): ()
 	shown = { step_lo = v[2], step_hi = v[2], digits = n, top1 = top1, consistency = consistency }
 end
 
+-- A value that does not exist yet shows as a dash, as a table cell without a value does.
 local function accuracy_line(label: string, value: number): string
 	if value < 0 then
-		return label .. ": waiting"
+		return label .. ": —"
 	end
 	return string.format("%s: %.1f%%", label, value * 100)
+end
+
+-- The standard progress bar with the real fraction and one line with the counts.
+local function progress(done: number, total: number, unit: string): ()
+	ui.progress_bar(if total > 0 then done / total else 0.0)
+	ui.text_muted(string.format("Scanning %d of %d %s", done, total, unit))
 end
 
 return {
@@ -298,20 +305,36 @@ return {
 		state.set("sr_scan_step_hi", if held_scan then held_scan.step_hi else -1)
 
 		local digit = state_typed.int("probe_digit", 0)
-		local label = state_typed.int("sr_true", 0, 0, 9)
-		local wrong = state_typed.int("sr_wrong", -1)
+		-- The true class comes from the labels, and the scores, the wrong count and the worst point only when the
+		-- landscape published them for this digit, so that no value of another digit shows after a change.
+		local label_value = labels.values[digit + 1]
+		local label = if label_value ~= nil and label_value == label_value then math.floor(label_value + 0.5) else 0
+		local scored = state_typed.int("sr_digit", -1) == digit
+		local wrong = if scored then state_typed.int("sr_wrong", -1) else -1
 		local _, panel_h = ui.avail_size()
 		-- A small panel keeps the three areas inside it: the head and the tail take what they need, and the
-		-- probabilities take what is left, which may be nothing.
+		-- probabilities take what is left, which may be nothing. The tail holds 14 rows: two for this digit, five
+		-- for the accuracy, three for the shift scan, two notes, the citation and Rescan.
 		local head_h = math.min(1, (theme.row_height * 3 + theme.space_2) / panel_h)
-		local tail_h = math.min(1 - head_h, (theme.row_height * 12 + theme.space_2 * 2) / panel_h)
+		local tail_h = math.min(1 - head_h, (theme.row_height * 14 + theme.space_2 * 2) / panel_h)
 		local gap = theme.space_2 / panel_h
 		ui.area("transform", 0, 0, 1, head_h, function()
 			ui.text(string.format("Probe %d  /  True Class %d", digit, label))
 			ui.text(string.format("dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_dx", 0.0), state_typed.number("sr_dy", 0.0), state_typed.int("sr_angle", 0)))
-			ui.text_muted(string.format("Predicted %d  loss %.2f", state_typed.int("sr_pred", 0), state_typed.number("sr_loss", 0.0)))
+			if scored then
+				ui.text_muted(string.format("Predicted %d  loss %.2f", state_typed.int("sr_pred", 0), state_typed.number("sr_loss", 0.0)))
+			else
+				ui.text_muted("Predicted —  loss —")
+			end
 		end)
 		ui.area("probabilities", 0, head_h, 1, math.max(0, 1 - head_h - tail_h - gap), function()
+			if not scored then
+				-- The scores of this digit come with its landscape: the same progress as the landscape panel.
+				if ctx.can_evaluate then
+					progress(state_typed.int("sr_land_done", 0), state_typed.int("sr_land_total", 0), "up-down shifts")
+				end
+				return
+			end
 			local p: { number } = {}
 			for c = 0, 9 do
 				local value = state_typed.number("sr_score_" .. c, -1)
@@ -329,7 +352,8 @@ return {
 				ui.text(string.format("Wrong grid points: %d of 775", wrong))
 				ui.text_muted(string.format("Worst point: dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_worst_dx", 0.0), state_typed.number("sr_worst_dy", 0.0), state_typed.int("sr_worst_angle", 0)))
 			else
-				ui.text_muted("Waiting for the landscape")
+				ui.text("Wrong grid points: —")
+				ui.text_muted("Worst point: —")
 			end
 			local step = state_typed.int("sr_acc_step", -1)
 			ui.text(if step >= 0 then string.format("512 digits at step %d", step) else "512 digits")
@@ -340,18 +364,23 @@ return {
 			if grid >= 0 then
 				ui.text(string.format("Grid: %.1f%%  (%d of %d digits wrong at some point)", grid * 100, math.floor((1 - grid) * last_digits + 0.5), last_digits))
 			else
-				ui.text_muted("Grid accuracy: computed at the end of the run.")
+				ui.text(accuracy_line("Grid", -1))
 			end
-			ui.text_muted("The script evaluates these at the probe steps only.")
 			local held = shown
+			local building = scan
 			if held then
 				ui.text(string.format("Top-1 Change: %.1f%%", held.top1 * 100))
 				ui.text(string.format("Consistency: %.1f%%", held.consistency * 100))
 				local label_text = if held.step_lo == held.step_hi then string.format("Shifts scanned at step %d.", held.step_hi) else string.format("Shifts scanned at steps %d to %d.", held.step_lo, held.step_hi)
 				ui.text_muted(label_text)
+			elseif not ctx.can_evaluate then
+				ui.text_muted("Read-only view: model evaluation is unavailable.")
 			else
-				ui.text_muted(if ctx.can_evaluate then "Awaiting all nine shifts per digit." else "Read-only view: model evaluation is unavailable.")
+				-- The first scan of the one-pixel shifts: its real progress in whole digits.
+				progress(if building then math.floor(building.done / 9) else 0, count, "digits")
 			end
+			ui.text_muted("Change: center to one pixel down.")
+			ui.text_muted("Consistency: all 81 shift pairs.")
 			ui.text_muted("Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)")
 			if ui.small_button("Rescan") then
 				rescan_wanted = true

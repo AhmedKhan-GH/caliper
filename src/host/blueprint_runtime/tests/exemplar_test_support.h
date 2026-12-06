@@ -347,6 +347,8 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
                 draws[base + 4] = k >= 7 ? 1.0f : 0.0f;
             }
         live->set_tensor("live:robust.draws", make_f32_tensor({512, 50}, draws));
+        // The blueprint reads the draws through its copy program, as the probe logits.
+        live->set_tensor("live:program.robust_draws", make_f32_tensor({512, 50}, draws));
     }
 
     // Draw conv1 filters [32, 1, 3, 3].

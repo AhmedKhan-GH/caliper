@@ -72,7 +72,8 @@ struct Probe {
         input.width = 960.0f;
         input.height = 600.0f;
         input.dt = 1.0f / 60.0f;
-        input.states = {{"probe_digit", 0}};
+        // The landscape panel has published the scores of digit 0, as it does once its job is complete.
+        input.states = {{"probe_digit", 0}, {"sr_digit", 0}};
         for (int page = 0; page < 8; ++page)
             input.tensors["images_" + std::to_string(page)] = tensor({64, 784}, std::vector<double>(64 * 784, 0.25));
         input.tensors["labels"] = tensor({kDigits}, std::vector<double>(kDigits, 3.0));
@@ -367,4 +368,33 @@ TEST_CASE("probe scan: a read-only view sends nothing (the old piece also passes
     p.input.viewer_only = true;
     p.frame();
     CHECK(p.sent.empty());
+}
+
+TEST_CASE("probe scan: after a change of digit no score, true class or wrong count of the old digit shows") {
+    Probe p;
+    p.complete_first_scan(7, 8);
+    auto labels = p.input.tensors["labels"];
+    labels.values[9] = 7.0;
+    p.input.tensors["labels"] = labels;
+    // The landscape published digit 0: its scores, its prediction and its wrong count.
+    p.input.states["sr_wrong"] = 55;
+    p.input.states["sr_pred"] = 4;
+    p.input.states["sr_loss"] = 0.3;
+    for (int c = 0; c < 10; ++c) p.input.states["sr_score_" + std::to_string(c)] = 0.1;
+    p.input.states["sr_land_done"] = 13;
+    p.input.states["sr_land_total"] = 13;
+    p.frame();
+    CHECK(p.backend.shows("Wrong grid points: 55 of 775"));
+    CHECK(p.backend.shows("Predicted 4"));
+    CHECK(p.backend.progress_bars == 0);
+    // Another digit, which the landscape has not published yet: what is known of it shows, and nothing of digit 0.
+    p.input.states["probe_digit"] = 9;
+    p.input.states["sr_land_done"] = 0;
+    p.frame();
+    CHECK(p.backend.shows("Probe 9  /  True Class 7"));
+    CHECK_FALSE(p.backend.shows("55 of 775"));
+    CHECK_FALSE(p.backend.shows("Predicted 4"));
+    CHECK(p.backend.shows("Wrong grid points: \u2014"));
+    CHECK(p.backend.shows("Scanning 0 of 13 up-down shifts"));
+    CHECK(p.backend.progress_bars == 1);
 }

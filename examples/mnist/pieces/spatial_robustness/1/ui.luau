@@ -28,8 +28,8 @@ local REPLY_ROWS_MAX = 4096
 -- The columns of the grid of the paper among the 13 shifts: -3, -1.5, 0, +1.5, +3 pixels.
 local PAPER_SHIFTS: { number } = { 0, 3, 6, 9, 12 }
 local PAPER_GRID_POINTS = 5 * 5 * ANGLE_COUNT -- 775
--- The one-pixel shifts of the old probe are the columns -1, 0 and +1 pixels, the indices 4, 6 and 8.
-local ONE_PIXEL_FIRST, ONE_PIXEL_LAST = 4, 8
+-- The one-pixel shifts of the old probe are the shifts -1, 0 and +1 pixels, the indices 4, 6 and 8 of the 13 shifts.
+local ONE_PIXEL: { number } = { 4, 6, 8 }
 local ANGLE_ZERO = 15 -- the index of 0 degrees
 local TAG_MAX = 16777215
 -- Last hang guard only. A request that no reply answers (a dropped command) would hold the single request in
@@ -90,7 +90,6 @@ type Frame = {
 -- Module state.
 local job: Job? = nil
 local frame_shown: Frame? = nil
-local ever_shown = false
 local next_tag = math.random(1, TAG_MAX)
 local last_latest_sent = -1
 
@@ -329,6 +328,25 @@ local function receive_chunk(current: Job): ()
 	current.waiting = false
 end
 
+-- The transform that the attack keeps, by the update rule of perturb_grid in spatial_attack.py of Engstrom and
+-- others, over transforms 0 to count - 1 in their order: a transform replaces the kept one when it is wrong and every
+-- transform before it was right, or when its loss is above every loss so far and it is as right as all transforms so
+-- far. A wrong transform thus wins over a right one. The result is -1 when none replaced the start, which is the
+-- natural digit (the reference starts from a zero transform and a zero loss). The demo script keeps its worst-of-10
+-- draw with the same rule (kept_transform in caliper/examples/mnist.py).
+local function kept_index(count: number, loss_of: (number) -> number, wrong_of: (number) -> boolean): number
+	local kept, max_loss, all_right = -1, 0.0, true
+	for i = 0, count - 1 do
+		local loss, right = loss_of(i), not wrong_of(i)
+		if (loss > max_loss and right == all_right) or (not right and all_right) then
+			kept = i
+		end
+		max_loss = math.max(max_loss, loss)
+		all_right = all_right and right
+	end
+	return kept
+end
+
 -- Computed once when the last reply of a job is taken: the loss scale, the wrong grid points of the paper, the
 -- worst grid point of the paper, and the worst loss for each up-down shift. The draw reads these values.
 local function finish_job(current: Job): Frame
@@ -343,23 +361,27 @@ local function finish_job(current: Job): Frame
 			end
 		end
 	end
+	-- The 775 grid points in the order of the reference grid (product of the left-right shifts, the up-down shifts
+	-- and the angles), so that the worst point is the one that its grid attack keeps.
+	local grid: { number } = table.create(PAPER_GRID_POINTS, 0)
 	local wrong_total = 0
-	local worst = cell(PAPER_SHIFTS[1], PAPER_SHIFTS[1], 0)
-	local worst_loss = -1.0
 	for _, dxi in PAPER_SHIFTS do
 		for _, dyi in PAPER_SHIFTS do
 			for ai = 0, ANGLE_COUNT - 1 do
 				local index = cell(dxi, dyi, ai)
+				table.insert(grid, index)
 				if current.pred[index] ~= current.label then
 					wrong_total += 1
-				end
-				if current.loss[index] > worst_loss then
-					worst_loss = current.loss[index]
-					worst = index
 				end
 			end
 		end
 	end
+	local kept = kept_index(#grid, function(k: number): number
+		return current.loss[grid[k + 1]]
+	end, function(k: number): boolean
+		return current.pred[grid[k + 1]] ~= current.label
+	end)
+	local worst = if kept >= 0 then grid[kept + 1] else cell(PAPER_SHIFTS[3], PAPER_SHIFTS[3], ANGLE_ZERO)
 	return {
 		digit = current.digit,
 		label = current.label,
@@ -439,62 +461,70 @@ local function step_label(frame: Frame): string
 end
 
 -- The ten draws of the script for the digit at the step: read when the digit or the step changes, not every frame.
+-- The kept draw of one digit in a draws tensor, 1 based, or 0 when the natural digit stays kept.
+local function kept_draw(values: { number }, digit: number): number
+	local base = digit * DRAWS_WIDTH
+	return kept_index(DRAW_COUNT, function(k: number): number
+		return values[base + k * DRAW_COLS + 4]
+	end, function(k: number): boolean
+		return values[base + k * DRAW_COLS + 5] > 0.5
+	end) + 1
+end
+
+local function draws_fit(t: TensorData?): boolean
+	return t ~= nil and #t.shape == 2 and t.shape[2] == DRAWS_WIDTH and #t.values == t.shape[1] * DRAWS_WIDTH
+end
+
+-- The ten draws of the script for the digit at the step: read when the digit, the step or the draws change, not
+-- every frame.
 local function load_draws(sel: number, step: number): ()
-	local key = string.format("%d:%d", sel, step)
+	local t = sources.tensor("draws")
+	local key = string.format("%d:%d:%d", sel, step, if t ~= nil then t.generation or 0 else -1)
 	if key == draws_key then
 		return
 	end
 	draws_key = key
 	draws_shown = {}
 	draws_worst = 0
-	local t = sources.tensor("draws")
-	if t == nil or #t.shape ~= 2 or t.shape[2] ~= DRAWS_WIDTH or #t.values < (sel + 1) * DRAWS_WIDTH then
+	if t == nil or not draws_fit(t) or #t.values < (sel + 1) * DRAWS_WIDTH then
 		return
 	end
-	local worst_loss = -1.0
 	for k = 0, DRAW_COUNT - 1 do
 		local base = sel * DRAWS_WIDTH + k * DRAW_COLS
-		local draw: Draw = { dx = t.values[base + 1], dy = t.values[base + 2], angle = t.values[base + 3], loss = t.values[base + 4], wrong = t.values[base + 5] > 0.5 }
-		table.insert(draws_shown, draw)
-		if draw.loss > worst_loss then
-			worst_loss = draw.loss
-			draws_worst = k + 1
+		local values = t.values
+		if values[base + 1] == values[base + 1] then
+			table.insert(draws_shown, { dx = values[base + 1], dy = values[base + 2], angle = values[base + 3], loss = values[base + 4], wrong = values[base + 5] > 0.5 })
 		end
+	end
+	if #draws_shown == DRAW_COUNT then
+		draws_worst = kept_draw(t.values, sel)
 	end
 end
 
--- The next digit after this one whose worst of ten draws is wrong, or nil when there is none.
+-- The next digit after this one whose worst-of-10 draw is wrong, or nil when there is none. The kept draw is wrong
+-- exactly when one of the ten draws is wrong, because the reference rule keeps a wrong draw first.
 local function next_fragile(sel: number): number?
 	local t = sources.tensor("draws")
-	if t == nil or #t.shape ~= 2 or t.shape[2] ~= DRAWS_WIDTH then
+	if t == nil or not draws_fit(t) then
 		return nil
 	end
 	local digits = t.shape[1]
 	for offset = 1, digits - 1 do
 		local digit = (sel + offset) % digits
-		local worst_loss, wrong = -1.0, false
-		for k = 0, DRAW_COUNT - 1 do
-			local base = digit * DRAWS_WIDTH + k * DRAW_COLS
-			if t.values[base + 4] > worst_loss then
-				worst_loss = t.values[base + 4]
-				wrong = t.values[base + 5] > 0.5
-			end
-		end
-		if wrong then
+		local kept = kept_draw(t.values, digit)
+		if kept > 0 and t.values[digit * DRAWS_WIDTH + (kept - 1) * DRAW_COLS + 5] > 0.5 then
 			return digit
 		end
 	end
 	return nil
 end
 
-local function draw_loading(): ()
-	ui.text_muted("View Loading")
-end
-
 return {
 	draw = function(ctx: UiContext): ()
 		local sel = state_typed.int("probe_digit", 0, 0, MAX_DIGITS - 1)
 		local cur = cursor.get()
+		-- The panel height before the controls, so that a widget drawn over the canvas finds the canvas origin.
+		local _, panel_h = ui.avail_size()
 
 		load_image(sel)
 		load_draws(sel, ctx.step or cur.step)
@@ -515,7 +545,6 @@ return {
 			if not running.waiting then
 				if running.chunk >= #CHUNKS then
 					frame_shown = finish_job(running)
-					ever_shown = true
 					job = nil
 				else
 					running.chunk += 1
@@ -551,21 +580,12 @@ return {
 			local stored = take_stored(sel, label)
 			if stored ~= nil then
 				frame_shown = stored
-				ever_shown = true
 			end
 		end
 
+		-- From the first frame the digit, its ring and the controls draw, because they belong to the input; until
+		-- the first complete frame of this digit the landscape area shows the progress of its job.
 		local frame = frame_shown
-		if frame == nil and not ever_shown and ctx.can_evaluate then
-			draw_loading()
-			return
-		end
-		if frame == nil and (image_digit ~= sel or label == nil) then
-			if ctx.can_evaluate then
-				ui.text_muted("Waiting for scores")
-			end
-			return
-		end
 
 		local state_dx = shift_index(state_typed.number("sr_dx", 0.0, -3.0, 3.0))
 		local state_dy = shift_index(state_typed.number("sr_dy", 0.0, -3.0, 3.0))
@@ -626,8 +646,9 @@ return {
 		local strip_h = th + 6
 		local strip_y = ah - strip_h
 		local scale_y = strip_y - gap - th
+		local legend_y = scale_y - th -- the digits of the top class legend
 		local map_y = top + th * 2 + 4
-		local map_h = math.max(60, scale_y - gap - map_y)
+		local map_h = math.max(60, legend_y - gap - map_y)
 		local cell_h = map_h / ANGLE_COUNT
 
 		local inp = canvas.begin("spatial_robustness", aw, ah)
@@ -691,7 +712,8 @@ return {
 
 		-- The digit as the cursor transform moves it, drawn with the rule of the request.
 		local source_image = if frame ~= nil then frame.image else image_values
-		local key = string.format("%d:%g:%g:%g", sel, dx, dy, angle)
+		local image_known = frame ~= nil or image_digit == sel
+		local key = string.format("%d:%s:%g:%g:%g", sel, if image_known then "known" else "none", dx, dy, angle)
 		if key ~= shown_key then
 			transform_image(source_image, dx, dy, angle, shown_values)
 			shown_key = key
@@ -704,7 +726,7 @@ return {
 			canvas.text(0, 0, string.format("Digit %d  label %d  wrong %d of %d grid points  %s", frame.digit, frame.label, frame.wrong_total, PAPER_GRID_POINTS, step_label(frame)), theme.text, true)
 			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d  loss %.2f  predicted %d%s", dx, dy, angle, frame.loss[here], frame.pred[here], if wrong_here then " (wrong)" else ""), theme.secondary, true)
 		else
-			canvas.text(0, 0, string.format("Digit %d  label %d", sel, label or 0), theme.text, true)
+			canvas.text(0, 0, if label ~= nil then string.format("Digit %d  label %d", sel, label) else string.format("Digit %d", sel), theme.text, true)
 			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d", dx, dy, angle), theme.secondary, true)
 		end
 
@@ -726,7 +748,9 @@ return {
 			canvas.line(img_cx - (ring_r - 4) * sn, img_cy - (ring_r - 4) * cs, img_cx - (ring_r + 4) * sn, img_cy - (ring_r + 4) * cs, ring_color, 1.5)
 		end
 		canvas.rect_filled(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, theme.ground)
-		canvas.image(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, shown_tensor, { colormap = "greys", min = 0.0, max = 1.0 })
+		if image_known then
+			canvas.image(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, shown_tensor, { colormap = "greys", min = 0.0, max = 1.0 })
+		end
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
 
@@ -772,8 +796,13 @@ return {
 					end
 				end
 			end
-			-- The one-pixel shifts of the old probe: a box around the columns -1 to +1 pixel at 0 degrees.
-			canvas.rect(map_x + ONE_PIXEL_FIRST * cell_w, map_y + (ANGLE_COUNT - 1 - ANGLE_ZERO) * cell_h, (ONE_PIXEL_LAST - ONE_PIXEL_FIRST + 1) * cell_w, cell_h, theme.text, 2.0)
+			-- The one-pixel shifts of the old probe are exactly three cells of the landscape: dx -1, 0 and +1 at 0
+			-- degrees, on the slices dy -1, 0 and +1. They are boxed only there.
+			if table.find(ONE_PIXEL, dy_index) ~= nil then
+				for _, dxi in ONE_PIXEL do
+					canvas.rect(map_x + dxi * cell_w, map_y + (ANGLE_COUNT - 1 - ANGLE_ZERO) * cell_h, cell_w, cell_h, theme.text, 2.0)
+				end
+			end
 			-- The worst grid point of the paper, as a cross when it lies on this slice.
 			local worst_dx, worst_dy, worst_a = parts(frame.worst)
 			if worst_dy == dy_index then
@@ -791,7 +820,7 @@ return {
 				local swatch = math.max(8, (map_w - 8) / CLASSES)
 				for c = 0, CLASSES - 1 do
 					canvas.rect_filled(map_x + c * swatch, scale_y + 2, swatch - 2, th - 4, theme.series_color(c + 1))
-					canvas.text(map_x + c * swatch + swatch / 2 - 4, scale_y - th, tostring(c), theme.text, true)
+					canvas.text(map_x + c * swatch + swatch / 2 - 4, legend_y, tostring(c), theme.text, true)
 				end
 			else
 				local steps = 32
@@ -823,7 +852,8 @@ return {
 				canvas.circle(cx, cy, math.max(3, cell_w * 0.3), if draw.wrong then theme.warning else theme.text, if k == draws_worst then 2.5 else 1.2)
 			end
 
-			-- The values that the measures panel shows for the transform on screen.
+			-- The values that the measures panel shows for the transform on screen, with the digit they belong to.
+			state.set("sr_digit", frame.digit)
 			for c = 0, CLASSES - 1 do
 				state.set("sr_score_" .. c, frame.probs[(here - 1) * CLASSES + c + 1])
 			end
@@ -837,19 +867,27 @@ return {
 			state.set("sr_worst_angle", ANGLES[wa + 1])
 			state.set("sr_step_lo", frame.step_lo)
 			state.set("sr_step_hi", frame.step_hi)
+		else
+			-- No result of this digit yet: the measures panel shows none of the old digit's values.
+			state.set("sr_digit", -1)
+			state.set("sr_wrong", -1)
 		end
-		canvas.finish()
-		-- While the scores of a new input are pending, the grid area shows the standard progress bar with the real
-		-- fraction (the up-down shifts of the volume that have their scores) and one line with the counts. The bar
-		-- never moves back within one job, because a job only moves on to its next request. The header, the digit
-		-- and the linked marker above belong to the new input and stay.
+		-- The up-down shifts of this digit's volume that have their scores, for the progress here and in the
+		-- measures panel. A job only moves on to its next request, thus the count never moves back within one job.
 		local pending: Job? = job
-		if frame == nil and pending ~= nil and pending.digit == sel then
-			local done = CHUNKS[pending.chunk].first
-			ui.set_cursor_pos(map_x, map_y)
+		local done = if frame ~= nil then SHIFT_COUNT elseif pending ~= nil and pending.digit == sel then CHUNKS[pending.chunk].first else 0
+		state.set("sr_land_done", done)
+		state.set("sr_land_total", SHIFT_COUNT)
+		canvas.finish()
+		-- Until the first complete frame of this digit, the landscape area shows the standard progress bar with the
+		-- real fraction and one line with the counts. The canvas starts below the controls, thus its origin is the
+		-- height that the controls took.
+		if frame == nil and ctx.can_evaluate then
+			local origin_y = panel_h - ah
+			ui.set_cursor_pos(map_x, origin_y + map_y)
 			ui.set_next_width(map_w)
 			ui.progress_bar(done / SHIFT_COUNT)
-			ui.set_cursor_pos(map_x, map_y + th + gap)
+			ui.set_cursor_pos(map_x, origin_y + map_y + th + gap)
 			ui.text_muted(string.format("Scanning %d of %d up-down shifts", done, SHIFT_COUNT))
 		end
 	end,

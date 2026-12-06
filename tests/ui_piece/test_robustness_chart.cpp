@@ -125,7 +125,7 @@ TEST_CASE("robustness chart: it draws one line for each series that has points")
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.35));
 }
 
-TEST_CASE("robustness chart: before any series has a point it says so and draws no plot") {
+TEST_CASE("robustness chart: before any series has a point it draws no line") {
     Chart c;
     c.input.series.clear();
     c.frame();

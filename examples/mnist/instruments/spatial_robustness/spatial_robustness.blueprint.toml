@@ -12,15 +12,23 @@ catalog = "live:eval.reply.scan"
 id = "eval_reply_landscape"
 catalog = "live:eval.reply.landscape"
 
+# The script publishes the draws as a tensor for programs, thus a copy program makes them a view.
 [[source]]
 id = "robust_draws"
-catalog = "live:robust.draws"
+catalog = "live:program.robust_draws"
 history = 1024
 
+# Each accuracy series keeps its value at each kept step, and a window of those steps is the line of the chart.
 [[source]]
 id = "robust_grid"
 catalog = "live:robust.grid"
 history = 1024
+
+[[source]]
+id = "robust_grid_steps"
+from = "robust_grid"
+  [[source.transform]]
+  op = "window"
 
 [[source]]
 id = "robust_natural"
@@ -28,14 +36,32 @@ catalog = "live:robust.natural"
 history = 1024
 
 [[source]]
+id = "robust_natural_steps"
+from = "robust_natural"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
 id = "robust_random"
 catalog = "live:robust.random"
 history = 1024
 
 [[source]]
+id = "robust_random_steps"
+from = "robust_random"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
 id = "robust_worst"
 catalog = "live:robust.worst10"
 history = 1024
+
+[[source]]
+id = "robust_worst_steps"
+from = "robust_worst"
+  [[source.transform]]
+  op = "window"
 
 [[source]]
 id = "labels"
@@ -279,6 +305,24 @@ type = "number"
 default = 0.0
 
 [[state]]
+id = "sr_digit"
+title = "Scored Digit"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_land_done"
+title = "Landscape Shifts Done"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_land_total"
+title = "Landscape Shifts"
+type = "integer"
+default = 13
+
+[[state]]
 id = "sr_step_lo"
 title = "Landscape First Step"
 type = "integer"
@@ -300,7 +344,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:c05f7b5aa62eb7091e8065537c0e9a49bd2c7fe90787bb48ed922ddf7f9d20b3" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:a862c6f11b05305f0b7a57ce6e50980fd67ff9ccdace06bd10e5908c870b799c" }
 
 [[panel]]
 id = "probe_scores"
@@ -311,19 +355,19 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:6d48232e9ee755c234db84cffebb7f421d78c7cec5645aee939339b10cd14ddc" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:ccf2e32d4458642980dc1b9c45f1d8b990938a9319cc4b449cf815ba5aebbad7" }
 
 [[panel]]
 id = "robustness_chart"
 primitive = "ui"
 title = "Accuracy Over Training"
-bind = { natural = "robust_natural", random = "robust_random", worst = "robust_worst", grid = "robust_grid" }
+bind = { natural = "robust_natural_steps", random = "robust_random_steps", worst = "robust_worst_steps", grid = "robust_grid_steps" }
 
 [[program]]
 id = "robustness_chart_ui"
 title = "Accuracy Over Training UI"
 panel = "robustness_chart"
-piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:44d288daf62cea291ddc78a7203973990b123211510bc7e9c4e589c7f9d63e38" }
+piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:772782cd638bbce680f12f5e9d4f23bae1f41dce1d1aa53bd1827238b14d62c9" }
 
 [[control]]
 id = "step_transport"
@@ -502,6 +546,27 @@ fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i < 50176u) {
         out[i] = src[i + 351232u];
+    }
+}
+"""
+
+[[program]]
+id = "robust_draws"
+title = "Robustness Draws Bridge"
+entry = "copy_draws"
+inputs = [{ source = "live:robust.draws", var = "src" }]
+output = { kind = "tensor", shape = [512, 50] }
+limits = { every = 1, memory_mb = 16, time_ms = 4.0 }
+workgroups = [400, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn copy_draws(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 25600u) {
+        out[i] = src[i];
     }
 }
 """
