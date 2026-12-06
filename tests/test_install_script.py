@@ -172,6 +172,7 @@ def _create_mock_uv(path: Path) -> None:
         '    [ "${2:-}" = "install" ] || exit 2\n'
         "    shift 2\n"
         '    py_bin=""\n'
+        '    compiled=""\n'
         '    while [ "$#" -gt 0 ]; do\n'
         '      case "$1" in\n'
         "        --python)\n"
@@ -186,6 +187,10 @@ def _create_mock_uv(path: Path) -> None:
         "        --reinstall-package|--find-links)\n"
         "          shift 2\n"
         "          ;;\n"
+        "        --compile-bytecode)\n"
+        '          compiled=1\n'
+        "          shift\n"
+        "          ;;\n"
         "        --require-hashes|--no-deps)\n"
         "          shift\n"
         "          ;;\n"
@@ -196,6 +201,7 @@ def _create_mock_uv(path: Path) -> None:
         "      esac\n"
         "    done\n"
         '    [ -n "$py_bin" ] || exit 6\n'
+        '    [ -n "$compiled" ] || exit 7\n'
         "    ;;\n"
         "  *)\n"
         '    printf "mock uv unexpected subcommand: %s\\n" "$*" >&2\n'

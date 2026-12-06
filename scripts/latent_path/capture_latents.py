@@ -1,9 +1,9 @@
 import os, json, sys, numpy as np, torch
-os.environ.setdefault("HF_HOME", "/Users/ahmed/.worktrees/caliper/scratch/site-latent-path/hf")
+# Usage: capture_latents.py cpu|mps RUN_FOLDER (set HF_HOME to choose where the model files go)
 from diffusers import StableDiffusionPipeline
 from PIL import Image
 gen_dev = sys.argv[1]  # cpu or mps
-out = "/Users/ahmed/.worktrees/caliper/scratch/site-latent-path/run" + ("" if gen_dev == "cpu" else "-" + gen_dev)
+out = sys.argv[2] + ("" if gen_dev == "cpu" else "-" + gen_dev)
 os.makedirs(out, exist_ok=True)
 pipe = StableDiffusionPipeline.from_pretrained("stable-diffusion-v1-5/stable-diffusion-v1-5",
     revision="451f4fe16113bff5a5d2269ed5ad43b0592e9a14", variant="fp16", torch_dtype=torch.float16,

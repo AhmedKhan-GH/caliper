@@ -25,7 +25,7 @@
 // thread may call.
 #include "draw/draw_runtime.h"
 
-#include <caliper_builder/session/events.h>
+#include <caliper_builder/session/event.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>

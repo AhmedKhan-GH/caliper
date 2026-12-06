@@ -251,6 +251,10 @@ std::string run_state_text(const Controls& c) {
 }
 
 // ---- RunControls ------------------------------------------------------------------------------
+// The interpretation requests, run.eval included, whose replies RunControls retains; the most run.eval
+// keys in flight at one time (limit live_interpretations_max).
+constexpr std::size_t kMaxInterpretations = 64;
+
 void RunControls::reset() {
     const uint32_t epoch = text_epoch_ + 1;
     *this = RunControls();
@@ -258,8 +262,7 @@ void RunControls::reset() {
 }
 
 void RunControls::clear_eval_state() {
-    in_flight_eval_id_ = 0;
-    pending_eval_.reset();
+    eval_lanes_.clear();
     eval_aliases_.clear();
     eval_alias_order_.clear();
 }
@@ -284,11 +287,11 @@ void RunControls::record_eval_alias(uint32_t alias_id, uint32_t target_id) {
     }
 }
 
-void RunControls::fail_pending_eval(const std::string& code, const std::string& message) {
-    if (!pending_eval_) return;
-    const uint32_t id = pending_eval_->alias_id;
-    pending_eval_.reset();
-    if (interpretations_.size() >= 64) {
+void RunControls::fail_pending_eval(EvalLane& lane, const std::string& code, const std::string& message) {
+    if (!lane.pending) return;
+    const uint32_t id = lane.pending->alias_id;
+    lane.pending.reset();
+    if (interpretations_.size() >= kMaxInterpretations) {
         const auto evict = find_evictable_interpretation(interpretations_);
         if (evict == interpretations_.end()) return;
         interpretations_.erase(evict);
@@ -302,27 +305,55 @@ void RunControls::fail_pending_eval(const std::string& code, const std::string& 
     interpretations_[id] = {"run.eval", failed};
 }
 
-void RunControls::dispatch_pending_eval() {
-    if (in_flight_eval_id_ != 0 || !pending_eval_) return;
+// Every request in flight ended (the connection closed, or the producer refused a message without an ID):
+// the waiting request of each key fails with it.
+void RunControls::end_eval_lanes(const std::string& code, const std::string& message) {
+    // The request in flight of each key already holds the error, and the waiting request of the key resolves
+    // to it. Thus no failure takes a retained request of its own, which would evict the failure of another key.
+    for (auto& [key, lane] : eval_lanes_) {
+        if (lane.pending && lane.in_flight != 0) {
+            record_eval_alias(lane.pending->alias_id, lane.in_flight);
+            lane.pending.reset();
+        } else {
+            fail_pending_eval(lane, code, message);
+        }
+    }
+    eval_lanes_.clear();
+}
+
+// Sends the waiting request of `key` once its request in flight has its reply. A key with nothing left in
+// flight loses its lane.
+void RunControls::dispatch_pending_eval(const std::string& key) {
+    const auto found = eval_lanes_.find(key);
+    if (found == eval_lanes_.end() || found->second.in_flight != 0) return;
+    EvalLane& lane = found->second;
+    auto end_lane = [&](const std::string& code, const std::string& message) {
+        fail_pending_eval(lane, code, message);
+        eval_lanes_.erase(found);
+    };
+    if (!lane.pending) {
+        eval_lanes_.erase(found);
+        return;
+    }
     if (!src_ || !src_->producer_alive()) {
-        fail_pending_eval(CALIPER_NET_ERR_NOT_ATTACHED, "The run connection closed.");
+        end_lane(CALIPER_NET_ERR_NOT_ATTACHED, "The run connection closed.");
         return;
     }
     if (!src_->supports_interpretation()) {
-        fail_pending_eval(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
+        end_lane(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
         return;
     }
-    PendingEval next = std::move(*pending_eval_);
-    pending_eval_.reset();
+    PendingEval next = std::move(*lane.pending);
+    lane.pending.reset();
     Json interpretation = Json::object();
     interpretation.set("version", 1);
     interpretation.set("method", "run.eval");
     interpretation.set("params", next.params);
-    if (interpretations_.size() >= 64) {
+    if (interpretations_.size() >= kMaxInterpretations) {
         const auto evict = find_evictable_interpretation(interpretations_);
         if (evict == interpretations_.end()) {
-            pending_eval_ = std::move(next);
-            fail_pending_eval(caliper_codes::kInterpretBusy, "Too many requests await completion.");
+            lane.pending = std::move(next);
+            end_lane(caliper_codes::kInterpretBusy, "Too many requests await completion.");
             return;
         }
         interpretations_.erase(evict);
@@ -337,16 +368,15 @@ void RunControls::dispatch_pending_eval() {
         const char* end = ImTextFindValidUtf8CodepointEnd(
             reason.data(), reason.data() + reason.size(),
             reason.data() + std::min<std::size_t>(reason.size(), CALIPER_NET_TEXT_MAX));
-        pending_eval_ = std::move(next);
-        fail_pending_eval(caliper_codes::kInterpretRefused,
-                          reason.substr(0, static_cast<std::size_t>(end - reason.data())));
+        lane.pending = std::move(next);
+        end_lane(caliper_codes::kInterpretRefused, reason.substr(0, static_cast<std::size_t>(end - reason.data())));
         return;
     }
     ControlReply queued;
     queued.request_id = wire_id;
     queued.status = CALIPER_NET_STATUS_QUEUED;
     interpretations_[wire_id] = {"run.eval", queued};
-    in_flight_eval_id_ = wire_id;
+    lane.in_flight = wire_id;
     record_eval_alias(next.alias_id, wire_id);
 }
 
@@ -383,8 +413,7 @@ void RunControls::sync_interpretation_session(Source* src) {
             reply.error_code = CALIPER_NET_ERR_NOT_ATTACHED;
             reply.error_message = "The run connection closed.";
         }
-        in_flight_eval_id_ = 0;
-        fail_pending_eval(CALIPER_NET_ERR_NOT_ATTACHED, "The run connection closed.");
+        end_eval_lanes(CALIPER_NET_ERR_NOT_ATTACHED, "The run connection closed.");
     }
 }
 
@@ -643,19 +672,29 @@ caliper_net::Json RunControls::interpret(
         }
         std::string reason;
         if (!caliper_net::wire::validate(outbound, &reason)) return error(caliper_codes::kCommandInvalidArgs, reason);
+        // The key of a run.eval (its view name grammar is checked above); "" for a request without a key.
+        const Json* key = method == "run.eval" ? params.find("key") : nullptr;
+        const std::string eval_key = key && key->is_string() ? key->as_string() : std::string();
         if (!src_->supports_interpretation())
             return error(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
-        if (method == "run.eval" && in_flight_eval_id_ != 0) {
-            const uint32_t alias_id = alloc_eval_alias_id();
-            if (pending_eval_) record_eval_alias(pending_eval_->alias_id, alias_id);
-            pending_eval_ = PendingEval{params, section_shape, section_bytes, alias_id};
-            Json out = Json::object();
-            out.set("request_id", alias_id);
-            out.set("pending", true);
-            out.set("result", Json());
-            return out;
+        // Each key of run.eval is one requester with one request on the wire. A newer request of a key in
+        // flight replaces the waiting request of that key only. Each request in flight holds one of the
+        // kMaxInterpretations retained requests, which the other interpretation methods share, so at most that
+        // many keys are in flight, and a new key past them gets interpret.busy.
+        if (method == "run.eval") {
+            const auto lane = eval_lanes_.find(eval_key);
+            if (lane != eval_lanes_.end() && lane->second.in_flight != 0) {
+                const uint32_t alias_id = alloc_eval_alias_id();
+                if (lane->second.pending) record_eval_alias(lane->second.pending->alias_id, alias_id);
+                lane->second.pending = PendingEval{params, section_shape, section_bytes, alias_id};
+                Json out = Json::object();
+                out.set("request_id", alias_id);
+                out.set("pending", true);
+                out.set("result", Json());
+                return out;
+            }
         }
-        if (interpretations_.size() >= 64) {
+        if (interpretations_.size() >= kMaxInterpretations) {
             const auto it = find_evictable_interpretation(interpretations_);
             if (it == interpretations_.end())
                 return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
@@ -674,12 +713,13 @@ caliper_net::Json RunControls::interpret(
         ControlReply pending;
         pending.request_id = request; pending.status = "queued";
         interpretations_[request] = {method, pending};
-        if (method == "run.eval") in_flight_eval_id_ = request;
+        if (method == "run.eval") eval_lanes_[eval_key].in_flight = request;
     }
     if (method == "run.eval") {
         const auto alias = eval_aliases_.find(request);
         if (alias != eval_aliases_.end()) request = alias->second;
-        if (pending_eval_ && request == pending_eval_->alias_id) {
+        for (const auto& [key, lane] : eval_lanes_) {
+            if (!lane.pending || request != lane.pending->alias_id) continue;
             Json out = Json::object();
             out.set("request_id", request);
             out.set("pending", true);
@@ -705,8 +745,7 @@ void RunControls::on_reply(const ControlReply& r) {
             entry.second.request_id = id;
             entry.second.op = CALIPER_NET_OP_INTERPRET;
         }
-        in_flight_eval_id_ = 0;
-        fail_pending_eval(r.error_code, r.error_message);
+        end_eval_lanes(r.error_code, r.error_message);
         return;
     }
     if (r.request_id == 0) return;
@@ -715,9 +754,14 @@ void RunControls::on_reply(const ControlReply& r) {
         if (it != interpretations_.end()) {
             if (it->second.second.status == CALIPER_NET_STATUS_QUEUED) {
                 it->second.second = r;
-                if (r.request_id == in_flight_eval_id_ && r.status != CALIPER_NET_STATUS_QUEUED) {
-                    in_flight_eval_id_ = 0;
-                    dispatch_pending_eval();
+                if (r.status != CALIPER_NET_STATUS_QUEUED) {
+                    for (auto& [key, lane] : eval_lanes_) {
+                        if (lane.in_flight != r.request_id) continue;
+                        lane.in_flight = 0;
+                        const std::string done = key;   // the dispatch may remove the lane
+                        dispatch_pending_eval(done);
+                        break;
+                    }
                 }
             }
             return;

@@ -45,7 +45,6 @@
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/query.h>
-#include <caliper_builder/loaders/store.h>
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/session/chain_hooks.h>
 #include <caliper_builder/blueprint/blueprint.h>
@@ -65,6 +64,8 @@
 #include <vector>
 
 namespace caliper_builder {
+
+class LoaderStore;   // loaders/store.h; resolve_panel() reads it, the rest of this header does not
 
 struct ResolveLimits {
     std::uint64_t max_rows = 100000;                       // rows read from one tabular source

@@ -8,6 +8,8 @@ without one. Each request asks for `reply: "scores"` with an occlusion batch of 
 an affine batch of 776 rows. The reply must be the view `eval.reply` of shape `[rows, 12]`, with the tag in
 column 0 and the step of the reply metadata in column 1, and two live replies must answer different steps.
 No scores request may change the activation `eval.conv1.act` that a full evaluation published.
+While the run trains, two requesters with the keys `scan` and `landscape` ask together in each round; each must
+receive its own reply, with its own tag, in its own view `eval.reply.<key>`.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ OCCLUDE = {"occlude": {"size": 6, "stride": 1, "fill": EMPTY}}                 #
 AFFINE = {"affine": {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
                      "angles": [-30 + 2 * i for i in range(31)], "fill": EMPTY}}  # 1 + 5 * 5 * 31 rows
 ROWS = {"occlude": 530, "affine": 776}
+KEYS = {"scan": "occlude", "landscape": "affine"}   # two requesters of one instrument, by key
 
 
 def digit(transposed: bool = False) -> list[float]:
@@ -102,27 +105,41 @@ def conv1_values(s: Session):
     return shape, sample["slice"]["values"]
 
 
-def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> dict:
+def scores_args(kind: str, tag: int, key: str = "") -> dict:
+    args = {"shape": [1, 1, 28, 28], "values": digit(), "reply": "scores", "tag": tag,
+            "expand": OCCLUDE if kind == "occlude" else AFFINE}
+    if key:
+        args["key"] = key
+    return args
+
+
+def check_metadata(what: str, kind: str, tag: int, view: str, result: dict) -> int:
+    """The step of a scores reply whose metadata names its tag, its view and its rows."""
     rows = ROWS[kind]
-    result = evaluate(s, {"shape": [1, 1, 28, 28], "values": digit(), "reply": "scores", "tag": tag,
-                          "expand": OCCLUDE if kind == "occlude" else AFFINE})
-    if (result.get("tag") != tag or result.get("sources") != ["eval.reply"]
+    if (result.get("tag") != tag or result.get("sources") != [view]
             or result.get("input_shape") != [rows, 1, 28, 28] or result.get("output_shape") != [rows, 10]):
-        raise Fail(f"{state} {kind} reply metadata: {result}")
+        raise Fail(f"{what} reply metadata: {result}")
     step = result["step"]
     if not isinstance(step, int) or step < 1:
-        raise Fail(f"{state} {kind} reply has no model step: {result}")
+        raise Fail(f"{what} reply has no model step: {result}")
+    return step
+
+
+def published_box(s: Session, what: str, view: str, rows: int, tag: int, step: int, result: dict, keep=None):
+    """The first and last 64 rows of the reply view once the app holds the snapshot of `tag` and `step`, after
+    a check that columns 2 to 11 are log-probabilities. `keep` runs before each read."""
     observed = {}
 
     def published():
-        conv1_values(s)                  # keeps the app's copy of eval.conv1.act current
-        entry = s.call("catalog_describe", {"id": "live:eval.reply"}, allow_error=True)
+        if keep is not None:
+            keep()
+        entry = s.call("catalog_describe", {"id": f"live:{view}"}, allow_error=True)
         if entry.get("isError") or entry["entry"].get("shape") != [rows, 12]:
             observed["entry"] = entry
             return None
         boxes = []
         for start in (0, rows - 64):
-            sample = s.call("catalog_sample", {"id": "live:eval.reply", "start": [start, 0], "count": [64, 12]})
+            sample = s.call("catalog_sample", {"id": f"live:{view}", "start": [start, 0], "count": [64, 12]})
             boxes.append(np.asarray(sample["slice"]["values"], dtype=np.float64).reshape(64, 12))
         box = np.concatenate(boxes)
         observed["head"] = box[:2].tolist()
@@ -131,12 +148,21 @@ def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> di
         return box
 
     try:
-        box = soon(f"{state} {kind} eval.reply snapshot of tag {tag}", published, 90)
+        box = soon(f"{what} {view} snapshot of tag {tag}", published, 90)
     except Fail as error:
         raise Fail(f"{error}; result={result}; observed={json.dumps(observed)[:1200]}") from error
     total = np.log(np.exp(box[:, 2:]).sum(axis=1))
     if not np.allclose(total, 0.0, atol=1e-4):
-        raise Fail(f"{state} {kind} columns 2 to 11 are not log-probabilities: {total[:4]}")
+        raise Fail(f"{what} columns 2 to 11 are not log-probabilities: {total[:4]}")
+    return box
+
+
+def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> dict:
+    rows = ROWS[kind]
+    result = evaluate(s, scores_args(kind, tag))
+    step = check_metadata(f"{state} {kind}", kind, tag, "eval.reply", result)
+    # conv1_values keeps the app's copy of eval.conv1.act current.
+    published_box(s, f"{state} {kind}", "eval.reply", rows, tag, step, result, keep=lambda: conv1_values(s))
     # Every publication of a request reaches the app before its reply, and the reply came before this
     # snapshot; the reads above kept the copy current, so one read here shows any new activation.
     after = conv1_values(s)
@@ -145,6 +171,37 @@ def check_reply(s: Session, state: str, kind: str, tag: int, conv1_before) -> di
                    f"{json.dumps(conv1_before)[:200]} -> {json.dumps(after)[:200]}")
     return {"state": state, "kind": kind, "tag": tag, "step": step, "rows": rows,
             "prediction": result["prediction"]}
+
+
+def check_keys(s: Session, rid: str, rounds: int = 3) -> list[dict]:
+    """Two requesters of one instrument, the keys scan and landscape, each send a request in every round while the
+    run trains, and only then wait. Each request must get its own reply: its own tag in its own view
+    eval.reply.<key>, at a step no earlier than the step before the round, so that no reply is lost to the other key."""
+    out = []
+    for round_ in range(rounds):
+        before = s.run_step(rid)
+        sent = {}
+        for i, (key, kind) in enumerate(KEYS.items()):
+            tag = 100 + 10 * round_ + i
+            sent[key] = (kind, tag, s.call("run_eval", scores_args(kind, tag, key)))
+        steps = {}
+        for key, (kind, tag, reply) in sent.items():
+            what = f"keyed round {round_} {key}"
+
+            def done(reply=reply):
+                if reply.get("pending"):
+                    reply = s.call("run_eval", {"request_id": reply["request_id"]})
+                return reply.get("result")
+
+            result = soon(f"{what} reply", done, 90)
+            view = f"eval.reply.{key}"
+            step = check_metadata(what, kind, tag, view, result)
+            if step < before:
+                raise Fail(f"{what} reply answers step {step}, before the round began at step {before}")
+            published_box(s, what, view, ROWS[kind], tag, step, result)
+            steps[key] = step
+        out.append({"round": round_, "before": before, "steps": steps})
+    return out
 
 
 def main(args) -> dict:
@@ -204,6 +261,9 @@ def main(args) -> dict:
             raise Fail(f"stock run left the running state during the live replies: {s.runs()[rid]}")
         if replies[1]["step"] <= replies[0]["step"]:
             raise Fail(f"two live replies answer the same step: {replies}")
+        keyed = check_keys(s, rid)
+        if s.runs()[rid]["state"] != "running":
+            raise Fail(f"stock run left the running state during the keyed replies: {s.runs()[rid]}")
 
         # Paused: a full evaluation publishes eval.conv1.act, and scores requests leave it alone.
         s.call("run_pause", {"op": "pause", "run": rid})
@@ -229,7 +289,7 @@ def main(args) -> dict:
             if replies[-1]["step"] != finished.get("step"):
                 raise Fail(f"finished reply answers step {replies[-1]['step']}, not {finished.get('step')}")
         results = {"run": rid, "runtime_python": runtime_python, "paused_step": paused_step,
-                   "finished_step": finished.get("step"), "replies": replies}
+                   "finished_step": finished.get("step"), "replies": replies, "keyed": keyed}
         (work / "finished").touch()
         (captures / "results.json").write_text(json.dumps(results, indent=2))
         return results
