@@ -74,6 +74,7 @@ struct Event;
 class ValueStore;
 class StepHistory;
 class DrawStatusHost;
+class WorkspacePieces;
 }
 
 namespace caliper_host {
@@ -603,6 +604,11 @@ private:
 // app's workspace folder, read when the programs are reconciled. Without it a program pinned to a
 // workspace piece is refused with piece.missing. Frame thread.
 void set_program_workspace(std::function<std::string()> workspace);
+
+// The workspace pieces of the workspace folder `workspace`, which the runtime's pins of workspace
+// pieces resolve through. The app's definition, in blueprint_session_source.cpp, reads the folder
+// (caliper_builder::WorkspaceFolderPieces); a host without the folder links its own definition.
+std::unique_ptr<caliper_builder::WorkspacePieces> workspace_pieces(const std::string& workspace);
 
 // The host of the draw halves that the session's program.status reads. The app gives it to its
 // session with AppSession::set_draw_host(). It lives until the process ends. Any thread.

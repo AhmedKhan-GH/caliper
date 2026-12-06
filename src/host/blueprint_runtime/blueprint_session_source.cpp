@@ -1,8 +1,10 @@
 // blueprint_session_source.cpp: SessionPanelSource (blueprint_runtime.h), the panel source over a
-// builder session. It is the runtime's only use of Session, kept apart so that a build without the
-// session library (the browser module) can compile the runtime without it.
+// builder session, and the app's workspace pieces. They are the runtime's only uses of Session and
+// of the workspace folder, kept apart so that a build without the session library (the browser
+// module) can compile the runtime without them.
 #include "blueprint_runtime/blueprint_runtime.h"
 
+#include <caliper_builder/session/piece_commands.h>   // WorkspaceFolderPieces
 #include <caliper_builder/session/session.h>
 
 namespace caliper_host {
@@ -36,6 +38,10 @@ uint64_t SessionPanelSource::revision() const { return session_.catalog().revisi
 uint64_t SessionPanelSource::generation(const blueprint::Blueprint& s, std::string_view panel_id) {
     const caliper_builder::ChainContext chain = session_chain(session_);
     return caliper_builder::panel_generation(s, panel_id, session_.data_sources(), &chain);
+}
+
+std::unique_ptr<caliper_builder::WorkspacePieces> workspace_pieces(const std::string& workspace) {
+    return std::make_unique<caliper_builder::WorkspaceFolderPieces>(workspace);
 }
 
 }  // namespace caliper_host

@@ -18,6 +18,7 @@
 // here throws, and every function is safe from any thread.
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/piece_library.h>   // PieceLibrary, FoundPiece, WorkspacePieces
 #include <caliper_builder/blueprint/blueprint.h>
 #include <caliper_builder/blueprint/validate.h>
 
@@ -31,57 +32,25 @@
 
 namespace caliper_builder {
 
-// The pieces of the built-in library, read once from the embedded files of
-// programs::library_files(). A test builds one from its own files.
-class PieceLibrary {
+// The app's workspace pieces (piece_library.h): <workspace>/pieces/<name>/<version>/,
+// read as the top of this header describes. An empty workspace has none.
+class WorkspaceFolderPieces final : public WorkspacePieces {
 public:
-    explicit PieceLibrary(const std::vector<programs::LibraryFile>& files);
-    // The library that this build embeds.
-    static const PieceLibrary& builtin();
-    // Every piece, by name and then version.
-    const std::vector<blueprint::Piece>& pieces() const { return pieces_; }
-    // The piece of that name at `version`, or its newest version; null when none.
-    const blueprint::Piece* find(std::string_view name, std::optional<std::uint32_t> version) const;
-    // The embedded files, for caliper-mcp's resources: path below library/ and text.
-    const std::vector<programs::LibraryFile>& files() const { return files_; }
+    explicit WorkspaceFolderPieces(std::string workspace);
+    FoundPiece find(std::string_view name, std::optional<std::uint32_t> version) const override;
 
 private:
-    std::vector<programs::LibraryFile> files_;
-    std::vector<blueprint::Piece> pieces_;
+    std::string workspace_;
 };
 
-// A piece that a source holds.
-struct FoundPiece {
-    Error error;                                  // empty code: found
-    blueprint::Piece piece;                            // with its hash computed
-    blueprint::PieceFrom from = blueprint::PieceFrom::library;
-    std::string path;                             // "pieces/<name>/<version>" in the workspace,
-                                                  // "caliper://library/pieces/<name>/<version>/" in the
-                                                  // library, empty for an inline piece
-};
-
-// The piece `name` of `from` at `version`, or its newest version when
-// version is absent: piece.bad_name, piece.bad_path, piece.bad_manifest or
-// piece.not_found.
+// find_piece(), resolve_pin() and resolve_blueprint_pin() of piece_library.h over the
+// workspace folder `workspace` (WorkspaceFolderPieces).
 FoundPiece find_piece(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                       blueprint::PieceFrom from, std::string_view name, std::optional<std::uint32_t> version);
-
-// The piece that a pin names. piece.missing when its source lacks it,
-// piece.hash_mismatch when the pin has a hash and the piece's differs, and
-// for an inline piece also when the piece's own `hash` differs from its
-// text. A pin without a hash takes any hash of its name and version.
 FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                        const blueprint::PieceRef& pin);
-
-// The piece that a pin of an open blueprint names, for the hosts that run it. A
-// pin needs its hash: the editor writes it only into the pins of
-// program.create and program.patch, thus a pin without one in a blueprint file is
-// blueprint.missing_key at piece.hash, not piece.hash_mismatch. Otherwise as
-// resolve_pin().
 FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin);
-// The message of blueprint.missing_key for a pin without a hash.
-std::string pin_without_hash_message(const blueprint::PieceRef& pin);
 
 // Checks an instance against its piece and the catalog: each input bound
 // once with the form of its kind and, when the catalog knows the tensor, its

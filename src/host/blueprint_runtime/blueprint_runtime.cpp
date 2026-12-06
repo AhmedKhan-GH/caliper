@@ -34,7 +34,7 @@
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/blueprint/layout.h>   // effective_layout
-#include <caliper_builder/session/piece_commands.h>   // resolve_pin
+#include <caliper_builder/session/piece_library.h>   // resolve_blueprint_pin, WorkspacePieces
 #include <caliper_builder/session/history.h>
 
 #include <imgui_internal.h>
@@ -676,7 +676,7 @@ const blueprint::Program* find_ui_program(const blueprint::Blueprint& shown, con
         if (!p.piece || p.panel.value_or("") != panel_id) continue;
         if (!fallback) fallback = &p;
         const caliper_builder::FoundPiece f = caliper_builder::find_piece(
-            caliper_builder::PieceLibrary::builtin(), workspace, shown,
+            caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), shown,
             p.piece->from, p.piece->name, p.piece->version);
         if (!f.error && f.piece.ui.has_value())
             return &p;
@@ -703,7 +703,7 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
         return out;
     }
     const caliper_builder::FoundPiece f =
-        caliper_builder::resolve_blueprint_pin(caliper_builder::PieceLibrary::builtin(), workspace, shown, ref);
+        caliper_builder::resolve_blueprint_pin(caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), shown, ref);
     if (f.error) {
         out.refusal.code = f.error.code;
         out.refusal.message = f.error.message;
@@ -1792,7 +1792,7 @@ void init_program_host_resolver(ProgramHost* p) {
         }
         caliper_builder::FoundPiece f = caliper_builder::resolve_blueprint_pin(
             caliper_builder::PieceLibrary::builtin(),
-            p->workspace ? p->workspace() : std::string(), s, *program.piece);
+            *workspace_pieces(p->workspace ? p->workspace() : std::string()), s, *program.piece);
         if (f.error) {
             v.code = f.error.code;
             v.message = f.error.message;
@@ -3717,7 +3717,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     if (!p.piece || p.panel.value_or("") != lp.id) continue;
                     const blueprint::PieceRef& ref = *p.piece;
                     const caliper_builder::FoundPiece fp = caliper_builder::resolve_blueprint_pin(
-                        caliper_builder::PieceLibrary::builtin(), workspace, shown, ref);
+                        caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), shown, ref);
                     if (fp.error) continue;
                     if (e.view.data.primitive == blueprint::Primitive::ui && !fp.piece.draw) continue;
                     const std::string hash = pg::piece_hash(fp.piece);
@@ -4286,7 +4286,7 @@ struct OffscreenUiSession::Impl {
                 return v;
             }
             caliper_builder::FoundPiece f = caliper_builder::resolve_blueprint_pin(
-                caliper_builder::PieceLibrary::builtin(), workspace, s, *program.piece);
+                caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), s, *program.piece);
             if (f.error) {
                 v.code = f.error.code;
                 v.message = f.error.message;
