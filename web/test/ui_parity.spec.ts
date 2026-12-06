@@ -96,6 +96,8 @@ interface UiStats {
   plotPointsDrawn: number;
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
+  frameMs?: number;
+  slowFrame?: boolean;
   errorCard: boolean;
   partialFrame?: boolean;
   heldMark?: boolean;
@@ -871,6 +873,38 @@ end }`;
       }
       expect(errorPixels, `${c.id}: expected Sternbild statusError (#ff664d) pixels on error card`).toBeGreaterThan(200);
     }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('a Luau draw longer than 100 ms keeps drawing with the slow-frame mark and no error card', async ({ page }, info) => {
+    // Founder decision of 6 December 2026: no time or step limit interrupts a UI piece.
+    // 100,000,000 Luau safepoints per frame, far past the removed 16,000,000-step guard.
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(180_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const source = '--!strict\nlocal frames = 0\nlocal function draw(_ctx: UiContext): ()\n' +
+      '    local acc = 0\n    for _i = 1, 100000000 do\n        acc += 1\n    end\n' +
+      '    frames += 1\n    state.set("frames", frames)\n    ui.text("Slow " .. tostring(acc))\nend\n' +
+      'return { draw = draw }\n';
+    const mock = standaloneUiMock('slow_luau', 'panel', 'Slow Luau', source, { frames: 0 }, false);
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openBlueprint(page, 'slow_luau');
+
+    const stats = await waitUiStats(page, 'panel', { minFrames: 2, expectErrorCard: false }, consoleLines);
+    expect(stats.errorCard).toBe(false);
+    expect(stats.state).toBe('ready');
+    expect(Number(stats.frameMs)).toBeGreaterThan(100);
+    expect(stats.slowFrame).toBe(true);
+    expect(Number(stats.stateValues?.frames)).toBeGreaterThanOrEqual(2);
     expect(pageErrors).toEqual([]);
   });
 
