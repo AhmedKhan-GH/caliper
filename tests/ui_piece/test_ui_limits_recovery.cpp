@@ -894,7 +894,9 @@ TEST_CASE("ui_piece: the largest plots that main allows draw inside the frame ho
     }
     SUBCASE("1024 x 1024 array heatmap") {
         body = R"luau(
+        -- Varying values: ImPlot draws almost nothing for a heatmap whose values are all equal.
         local cells: { number } = table.create(1048576, 0.5)
+        for i = 1, 1048576 do cells[i] = (i % 97) / 97 end
         if plot.begin("cells", { width = 600, height = 400, x_min = 0, x_max = 1024, y_min = 0, y_max = 1024 }) then
             plot.heatmap("map", cells, 1024, 1024)
             plot.finish()
