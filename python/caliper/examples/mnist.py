@@ -309,7 +309,7 @@ def train(
         caliper.series(natural, "robust.natural")
         caliper.series(random_accuracy, "robust.random")
         caliper.series(worst_accuracy, "robust.worst10")
-        publish_tensor("robust.draws", draws)
+        publish_tensor("robust.draws", draws.to(probe_x.device))
 
     def publish_probe() -> None:
         nonlocal capturing
@@ -481,10 +481,11 @@ def main(argv: list[str] | None = None) -> int:
         torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
     )
     # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
-    # the script has not published. NaN marks that no draw exists yet; the instrument draws none for it.
+    # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
+    # the instrument draws none for it.
     publish_tensor(
         "robust.draws",
-        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS), float("nan"), dtype=torch.float32),
+        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS), float("nan"), dtype=torch.float32, device=device),
     )
 
     # --8<-- [start:setup]
