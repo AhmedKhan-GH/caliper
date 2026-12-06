@@ -269,6 +269,10 @@ local last_latest_step = 0
 local old_traj_signature = ""
 local traj_signature = ""
 local awaiting_traj = false
+-- The digit that the kept trail belongs to. A selection that returns to that digit shows the trail again at once,
+-- because no tensor that differs from it will arrive.
+local traj_digit = -1
+local traj_visible = false
 local cent_x: { number } = table.create(10, 0.0)
 local cent_y: { number } = table.create(10, 0.0)
 local cent_n: { number } = table.create(10, 0)
@@ -936,6 +940,8 @@ return {
 			traj_xs = {}
 			traj_ys = {}
 			awaiting_traj = false
+			traj_digit = -1
+			traj_visible = false
 			table.clear(step_summaries)
 			table.clear(observed_steps)
 			cached_caption_line1 = "Waiting for MNIST probe batch..."
@@ -1020,14 +1026,17 @@ return {
 		-- Another digit replaces the input: the trail of the old digit goes in this frame.
 		local sel_changed = sel_idx ~= last_traj_sel
 		if sel_changed then
-			old_traj_signature = traj_signature
-			awaiting_traj = true
-			cached_traj_steps = 0
-			traj_xs = {}
-			traj_ys = {}
+			if sel_idx == traj_digit then
+				awaiting_traj = false
+				traj_visible = true
+			else
+				old_traj_signature = traj_signature
+				awaiting_traj = true
+				traj_visible = false
+			end
 			traj_ver += 1
 		end
-		if show_trail and (frame_loaded or sel_changed or cached_traj_steps == 0) then
+		if show_trail and (frame_loaded or sel_changed or awaiting_traj or cached_traj_steps == 0) then
 			last_traj_sel = sel_idx
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
@@ -1036,6 +1045,8 @@ return {
 				if not awaiting_traj or signature ~= old_traj_signature then
 					awaiting_traj = false
 					traj_signature = signature
+					traj_digit = sel_idx
+					traj_visible = true
 					recompute_traj_cache(traj_t.values)
 				end
 			end
@@ -1255,7 +1266,7 @@ return {
 			end
 
 			-- 3. GPU trajectory strip (lines@1)
-			if show_trail and #traj_xs >= 2 then
+			if show_trail and traj_visible and #traj_xs >= 2 then
 				scene.lines("trajectory", {
 					xs = traj_xs,
 					ys = traj_ys,
@@ -1345,7 +1356,7 @@ return {
 
 			-- 8. Highlight selected digit, its trajectory start marker, and a non-overlapping pill tag
 			if cached_n > 0 and sel_idx >= 0 and sel_idx < cached_n then
-				if show_trail and #traj_xs >= 2 then
+				if show_trail and traj_visible and #traj_xs >= 2 then
 					local sx, sy = scene.world_to_pixels(traj_xs[1], traj_ys[1], 0.0)
 					canvas.circle_filled(sx, sy, 3.8, theme.with_alpha(theme.accent, 220))
 					canvas.circle(sx, sy, 5.8, theme.with_alpha(theme.text, 170), 1.0)

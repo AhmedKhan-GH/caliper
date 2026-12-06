@@ -49,6 +49,11 @@ local traj_signature = ""
 local old_traj_signature = ""
 local awaiting_img = false
 local awaiting_traj = false
+-- The digit that the kept image and the kept trail belong to. A selection that returns to that digit shows them again
+-- at once, because no tensor that differs from them will arrive.
+local img_digit = -1
+local traj_digit = -1
+local kept_traj_vals: { number } = {}
 
 local function tensor_signature(values: { number }): string
 	local sum = 0.0
@@ -123,6 +128,9 @@ return {
 			has_stitched_img = false
 			awaiting_img = false
 			awaiting_traj = false
+			img_digit = -1
+			traj_digit = -1
+			kept_traj_vals = {}
 			last_traj_sel = -1
 			cached_traj_vals = {}
 			cached_traj_steps = 0
@@ -162,13 +170,20 @@ return {
 		-- Another digit replaces the input: the image and trace of the old digit go in this frame.
 		if sel_idx ~= last_img_sel then
 			last_img_sel = sel_idx
-			has_stitched_img = false
+			-- The kept image stays in cached_img_vals, and shows again only for the digit that it belongs to.
+			has_stitched_img = sel_idx == img_digit
 			old_img_signature = img_signature
-			old_traj_signature = traj_signature
-			awaiting_img = true
-			awaiting_traj = true
-			cached_traj_vals = {}
-			cached_traj_steps = 0
+			awaiting_img = not has_stitched_img
+			if sel_idx == traj_digit then
+				cached_traj_vals = kept_traj_vals
+				cached_traj_steps = math.floor(#kept_traj_vals / 10)
+				awaiting_traj = false
+			else
+				old_traj_signature = traj_signature
+				awaiting_traj = true
+				cached_traj_vals = {}
+				cached_traj_steps = 0
+			end
 			traj_ver += 1
 			last_traj_sel = -1
 		end
@@ -188,6 +203,7 @@ return {
 						cached_img_vals[392 + k] = bot_v[k] or 0.0
 					end
 					has_stitched_img = true
+					img_digit = sel_idx
 				end
 			end
 		end
@@ -203,6 +219,8 @@ return {
 					awaiting_traj = false
 					traj_signature = signature
 					cached_traj_vals = traj_t.values
+					kept_traj_vals = traj_t.values
+					traj_digit = sel_idx
 					cached_traj_steps = math.floor(#traj_t.values / 10)
 					traj_ver += 1
 				end
@@ -505,7 +523,7 @@ return {
 					if #kept_steps >= w_steps then
 						local cur_idx = #kept_steps
 						for k = 1, #kept_steps do
-							if kept_steps[k] <= cur_info.step then
+							if kept_steps[k] <= last_logits_step then
 								cur_idx = k
 							end
 						end
