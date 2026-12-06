@@ -736,9 +736,9 @@ TEST_CASE("builder app: the browser's opener gets only the standard descriptors"
 }
 
 // Home from an instrument just made and saved: the start screen shows the
-// project marked OPEN, and F6 Instrument returns to the instrument, the
+// project marked open, and Enter on its row returns to the instrument, the
 // project's tab, while the start screen lists projects only.
-TEST_CASE("builder app: Home from a new instrument shows its project open, and F6 Instrument returns to it" *
+TEST_CASE("builder app: Home from a new instrument shows its project open, and opening the project returns to it" *
           doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
@@ -760,7 +760,7 @@ TEST_CASE("builder app: Home from a new instrument shows its project open, and F
         "click source:table:run42_metrics 0.6 0.5; click primitive:series; pane focus series; "
         "key cmd+s; dialog Save Instrument; key enter; wait 20; key escape; wait 5; key escape; page landing; wait 20; "
         "landing recent ws:OPEN; leave; wait 5; shot home; "
-        "key f6; page blueprint; tabs training-run; tab training-run; quit";
+        "key enter; page blueprint; tabs training-run; tab training-run; quit";
     caliper_builder::acp::SpawnOptions o;
     o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
     o.env = {{caliper_env::kDataDir, root + "/data"},
@@ -887,9 +887,9 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; "
         // Home while the workspace's lock is held, then the marks once it is free.
         "touch " + busy + "; wait-file " + held + "; key escape; page landing; touch " + displayed + "; "
-        "key f6; page blueprint; tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
-        "key escape; page landing; key f6; page blueprint; tab marks meter Original; key cmd+b; key cmd+shift+z; "
-        "key escape; page landing; key f6; page blueprint; tab marks meter Original · unsaved; "
+        "key enter; page blueprint; tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
+        "key escape; page landing; key enter; page blueprint; tab marks meter Original; key cmd+b; key cmd+shift+z; "
+        "key escape; page landing; key enter; page blueprint; tab marks meter Original · unsaved; "
         "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; "
         "tab marks meter Original; click tab:meter; tab meter; key cmd+b; click prop:blueprint.title; key cmd+a; "
         "type Before Leave; key enter; tab marks meter Original · unsaved; click page:new-instrument; "
@@ -1298,7 +1298,7 @@ TEST_CASE("builder app: an agent's new dashboard leaves the person's instrument 
         << R"({"name":"blueprint.new","origin":"agent","args":{"title":"Agent board"}})" << "\n";
     const auto run = run_app(exe, root,
                              "wait 30; page instrument; wait-file " + results + "; wait 30; page instrument; leave; wait 5; "
-                             "shot instrument; key escape; page landing; wait 10; key f6; page blueprint; wait 10; shot back; quit",
+                             "shot instrument; key escape; page landing; wait 10; key enter; page blueprint; wait 10; shot back; quit",
                              {{caliper_env::kAutolaunch, instrument},
                               {caliper_env::kCommandScript, root + "/agent.jsonl"},
                               {caliper_env::kCommandResults, results}});

@@ -7,9 +7,10 @@
 // Layout:
 //   command bar   the command line (searches the projects, filters the demos
 //                 and the instruments, Enter opens), the live-run area (the
-//                 attached live session with F5 Live page; the open
-//                 instrument with F6; jobs), and the line's actions as key
-//                 buttons: ⌘K Command, ↑ ↓, esc Clear, ⌘, Agent
+//                 attached live session with F5 Live page; jobs), and the
+//                 line's actions as key buttons: ⌘K Command, ↑ ↓, esc Clear,
+//                 ⌘, Agent. No instrument is current here, so no instrument
+//                 shows in the bars
 //   rail          the Caliper icon in full colour, CALIPER and the version, and
 //                 the four sections, ⌘1–⌘4 (JetBrains Welcome screen):
 //                   Projects     the recent projects (recent_projects.h), newest
@@ -134,12 +135,6 @@ public:
         // "attached", and Enter on it calls show_live too.
         const LiveSession* live = nullptr;
         std::function<void()> show_live;
-        // The builder session's open blueprint, by its title ("" for none): the
-        // command bar shows it with F6 Instrument, which calls show_blueprint, as
-        // F5 does for the live page, so that an instrument left with Home, or
-        // one an agent opened behind an instrument's page, has a way back.
-        std::string open_blueprint;
-        std::function<void()> show_blueprint;
         // A blueprint-based instrument's facts for the Inspector, from its blueprint
         // file. Null, or false, leaves the rows that need them out.
         std::function<bool(const caliper_host::InstrumentEntry&, BlueprintInstrumentFacts*)> blueprint_facts;
@@ -195,6 +190,9 @@ public:
     // `object` the thing it acted on; `detail` optional.
     void log(std::string event, std::string object = {},
              std::string detail = {});
+    // The same for the person's own navigation ("open <title>", "home
+    // <title>"): the Event Log lists it, and the status bar on Home skips it.
+    void log_navigation(std::string event, std::string object = {}, std::string detail = {});
 
     // The command line's text, as the line holds it (the hidden input
     // driver's `command-line` step reads it).
@@ -245,6 +243,10 @@ public:
     // Answers the folder request that waits, as the chooser's Open does (the
     // driver's `landing choose` step); false when no request waits.
     bool choose_folder(const std::string& folder);
+    // The entry that the status bar's left shows, as "event  object", "" for
+    // none, and the number of entries the Event Log lists.
+    const std::string& status_event() const { return status_event_; }
+    size_t log_size() const { return log_.size(); }
     // The newest log entry's detail text, or "" when the log is empty.
     std::string last_activity_detail() const { return log_.empty() ? std::string() : log_.back().detail; }
     // Plain-text requirement line shown in the demo inspector for the
@@ -256,11 +258,13 @@ public:
                                                     const std::vector<std::string>& missing_features);
 
 private:
+    enum class LogKind { event, navigation };
     struct LogLine {
         double time_sec = 0.0;   // wall clock at log(), seconds since the epoch
         std::string event;
         std::string object;
         std::string detail;
+        LogKind kind = LogKind::event;
     };
     // A recent project as Projects lists it this frame.
     struct RecentRow {
@@ -332,9 +336,6 @@ private:
     LiveSession live_;               // ... and is this, for the command bar
     std::function<void()> show_live_;
     bool pending_show_live_ = false; // F5 / Live page: the live page after the frame
-    std::string open_blueprint_;          // Context::open_blueprint, for the command bar
-    std::function<void()> show_blueprint_;
-    bool pending_show_blueprint_ = false; // F6 / Instrument: the blueprint page after the frame
     std::string command_;            // command-line text (searches projects, filters demos and instruments)
     unsigned int command_id_ = 0;    // the command line's ImGuiID, for its edit state
     bool focus_command_ = false;     // ⌘K / Ctrl+K: focus the command line
@@ -398,6 +399,7 @@ private:
     float project_buttons_w_ = 0.0f; // Projects' three buttons, measured last frame
     float content_rect_[4] = {0, 0, 0, 0};   // the area right of the rail, for the folder dialog
     bool event_log_open_ = false;    // the Event Log window shows
+    std::string status_event_;       // status_event(), set each frame
     float status_facts_w_ = 0.0f;    // the status bar's facts, measured last frame
 };
 

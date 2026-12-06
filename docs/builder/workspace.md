@@ -38,7 +38,7 @@ Caliper App opens the last workspace again when it starts. The last workspace is
 
 The tab of an instrument with recovered edits shows a dot. The workspace opens the working copy. A progress bar shows while a panel waits for data or its first frame. If a source is unavailable, its panel shows how to supply the data.
 
-In Build mode, use **Undo** and **Redo** to move through the recovered edits. For an instrument that was never saved, press F6 on the landing screen to open it.
+In Build mode, use **Undo** and **Redo** to move through the recovered edits. For an instrument that was never saved, open the project on the landing screen to show it.
 
 If you quit with **Don’t Save**, the instrument file keeps its saved contents. The session keeps your edits for the next time you open the workspace. After a crash, Caliper uses the last complete checkpoint. [Workspace Session Folder](../reference/folders-and-environment.md#workspace-session-folder)
 
@@ -60,7 +60,7 @@ Use `instrument.list` to see each saved instrument and its origin, read-only sta
 
 Every successful `instrument.open` shows the blueprint page. It makes no difference whether the command came from the command script, Caliper API, or an agent through Caliper MCP (`caliper-mcp`). An agent's `blueprint.new` or `blueprint.open` shows the page too, so you see the blueprint whose edits you review.
 
-One exception applies when a library instrument's page is showing. An agent never ends your running library instrument, so the blueprint opens in the session and the library instrument's page stays. Activity says `agent opened` with the blueprint's title and how to reach it. The status bar names the blueprint as `instrument <title> open`. Press esc to go Home, then F6 Instrument on the landing screen to show it.
+One exception applies when a library instrument's page is showing. An agent never ends your running library instrument, so the blueprint opens in the session and the library instrument's page stays. Activity says `agent opened` with the blueprint's title and how to reach it. The status bar names the blueprint as `instrument <title> open`. Press esc to go Home, then open the project on the landing screen to show it.
 
 In all other cases, the page of the instrument shown before goes, as with Home. The blueprint runtime draws the blueprint in the work area, from the data that the workspace's loaders made. The page bar holds Home and the blueprint's title, where the library instrument page has the instrument's name. The status bar shows the renderer and the device, the workspace's folder name, and the numbers of panels and sources. It adds `unsaved` when the open blueprint changed since it was saved. The jobs tray keeps its place above the status bar. The window's title becomes `Caliper - <title>`, and the Activity pane shows an `open` line.
 

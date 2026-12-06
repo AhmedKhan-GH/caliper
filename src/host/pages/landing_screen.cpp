@@ -799,10 +799,6 @@ void LandingScreen::draw(const Context& ctx) {
     show_live_ = ctx.show_live;
     // F5: the attached live session's page, from anywhere on the landing.
     if (has_live_ && ImGui::IsKeyPressed(ImGuiKey_F5, false) && !any_popup_open()) pending_show_live_ = true;
-    open_blueprint_ = ctx.show_blueprint ? ctx.open_blueprint : std::string();
-    show_blueprint_ = ctx.show_blueprint;
-    // F6: the open instrument's page, from anywhere on the landing.
-    if (!open_blueprint_.empty() && ImGui::IsKeyPressed(ImGuiKey_F6, false) && !any_popup_open()) pending_show_blueprint_ = true;
     draw_command_bar();
     draw_status_bar(ctx);
     // The jobs tray's progress bars are state: teal on this screen.
@@ -922,10 +918,6 @@ void LandingScreen::draw(const Context& ctx) {
         pending_show_live_ = false;
         if (has_live_ && show_live_) show_live_();
     }
-    if (pending_show_blueprint_) {
-        pending_show_blueprint_ = false;
-        if (!open_blueprint_.empty() && show_blueprint_) show_blueprint_();
-    }
     if (!pending_open_project_.empty()) {
         const std::string folder = std::move(pending_open_project_);
         pending_open_project_.clear();
@@ -949,10 +941,15 @@ void LandingScreen::draw(const Context& ctx) {
     }
 }
 
+void LandingScreen::log_navigation(std::string event, std::string object, std::string detail) {
+    log(std::move(event), std::move(object), std::move(detail));
+    log_.back().kind = LogKind::navigation;
+}
+
 void LandingScreen::log(std::string event, std::string object,
                         std::string detail) {
     log_.push_back({now_epoch(), std::move(event), std::move(object),
-                    std::move(detail)});
+                    std::move(detail), LogKind::event});
     if (log_.size() > kLogCap)
         log_.erase(log_.begin(),
                    log_.begin() + (std::ptrdiff_t)(log_.size() - kLogCap));
@@ -1086,18 +1083,6 @@ void LandingScreen::draw_command_bar() {
         }
         ImGui::SameLine(0.0f, metric::pad);
         if (sternbild::key_button("F5", "Live page")) pending_show_live_ = true;
-        ImGui::SameLine(0.0f, metric::gap);
-    }
-    // The builder session's open instrument: its title and F6 Instrument, the
-    // way back to its page.
-    if (!open_blueprint_.empty()) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-        ImGui::TextUnformatted(open_blueprint_.c_str());
-        ImGui::PopStyleColor();
-        ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F6", "Instrument")) pending_show_blueprint_ = true;
-        remember_rect("button:show-instrument");
         ImGui::SameLine(0.0f, metric::gap);
     }
     if (const int jobs = running_jobs(); jobs > 0) {
@@ -2609,10 +2594,17 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
 // table (When, Event, Object, Detail), newest first and with a relative When.
 // The log stays in memory, kLogCap lines. Drawn from the status bar only.
 void LandingScreen::draw_event_log(float room) {
-    const LogLine* newest = log_.empty() ? nullptr : &log_.back();
+    // The newest entry that is not the person's own navigation, which the
+    // log keeps but the start screen does not show: on Home no instrument is
+    // current (the JetBrains Welcome window shows no project or file).
+    const LogLine* newest = nullptr;
+    for (auto it = log_.rbegin(); it != log_.rend() && !newest; ++it)
+        if (it->kind == LogKind::event) newest = &*it;
+    status_event_.clear();
     if (newest) {
         std::string text = newest->event;
         if (!newest->object.empty()) text += "  " + newest->object;
+        status_event_ = text;
         ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const float h = ImGui::GetFrameHeight();

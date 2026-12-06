@@ -229,7 +229,6 @@ The command bar searches the projects in Projects, and it filters the demos and 
 | `F2` | Open a project folder. |
 | `F4` | Show the live sessions and streams. Press Enter to attach. |
 | `F5` | Open the live page of the attached session. |
-| `F6` | Open the instrument that is open in the builder. |
 
 On Windows and Linux, use `Ctrl` in place of `⌘`.
 

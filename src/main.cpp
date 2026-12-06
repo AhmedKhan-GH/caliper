@@ -718,10 +718,6 @@ public:
                     ctx.live = &live_row;
                     ctx.show_live = [this] { show_live_page(); };
                 }
-                // F6 Instrument: the session's open blueprint, the way back to its
-                // page, as F5 is to the live page.
-                ctx.open_blueprint = open_blueprint_title();
-                if (!ctx.open_blueprint.empty()) ctx.show_blueprint = [this] { open_blueprint_page(); };
                 ctx.blueprint_facts = [](const caliper_host::InstrumentEntry& e, BlueprintInstrumentFacts* f) {
                     return caliper_host::BlueprintPage::facts(e.blueprint_path, f);
                 };
@@ -1680,8 +1676,6 @@ private:
         pending_drops_.clear();
         drop_new_asked_ = false;
         drop_new_error_.clear();
-        open_blueprint_title_.clear();
-        open_blueprint_read_ = ~uint64_t(0);
         instruments_saved_ = 0;
         blueprint_entry_.clear();
         agent_blueprint_note_.clear();
@@ -1978,7 +1972,7 @@ private:
         agent_blueprint_note_.clear();
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log("home", left);
+        landing_.log_navigation("home", left);
     }
 
     // Home from the live page, after the frame that drew its views. The
@@ -1988,7 +1982,7 @@ private:
     void leave_live_page() {
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log("home", live_script_);
+        landing_.log_navigation("home", live_script_);
     }
 
     // F5 Live page on the landing (or Enter on the attached session's row of
@@ -2021,7 +2015,7 @@ private:
         demo_open_inflight_ = false;
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         blueprint_page_->enter(*session_);   // reads the open blueprint
-        if (page_ != AppPage::Blueprint) landing_.log("open", blueprint_page_->title(), "blueprint");
+        if (page_ != AppPage::Blueprint) landing_.log_navigation("open", blueprint_page_->title(), "blueprint");
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         // The workspace's blueprint-based instrument that the page shows is ACTIVE,
@@ -2038,7 +2032,7 @@ private:
         mark_blueprint_entry(-1);
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log("home", left);
+        landing_.log_navigation("home", left);
     }
 
     // The blueprint-based instrument the blueprint page shows is ACTIVE while it shows
@@ -2151,7 +2145,7 @@ private:
             landing_.log("launch failed", name, *why);
             return false;
         }
-        landing_.log("open", blueprint_page_->title(), "blueprint");
+        landing_.log_navigation("open", blueprint_page_->title(), "blueprint");
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         mark_blueprint_entry(idx);
@@ -2239,17 +2233,6 @@ private:
         }
     }
 
-    // The session's open blueprint's title, read again only when the journal
-    // moved and no long command holds the session; "" when none is open.
-    const std::string& open_blueprint_title() {
-        const uint64_t j = session_->journaled();
-        if (session_->session() && j != open_blueprint_read_ && !session_->worker_busy()) {
-            open_blueprint_title_ = caliper_host::BlueprintPage::open_title(*session_);
-            open_blueprint_read_ = j;
-        }
-        return open_blueprint_title_;
-    }
-
     // An agent's blueprint.new, blueprint.open or instrument.open while the person is on
     // a library instrument's page: the page stays, Activity and standard error
     // say that an instrument was opened and how to get to it, and the page's
@@ -2258,11 +2241,11 @@ private:
     void note_agent_blueprint() {
         const std::string title = caliper_host::BlueprintPage::open_title(*session_);
         agent_blueprint_note_ = title.empty() ? std::string("an instrument") : title;
-        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Instrument");
+        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then open the project");
         // The session worker writes its own lines to standard error, so this line goes through the shared
         // writer, with one write and one mutex for it.
         caliper_host::write_stderr_line("[blueprint] an agent opened " + agent_blueprint_note_ +
-                                        "; the instrument's page stays (esc Home, then F6 Instrument)");
+                                        "; the instrument's page stays (esc Home, then open the project)");
     }
 
     // The entry of the workspace's blueprint-based instrument `id` (its folder's
@@ -3239,10 +3222,6 @@ private:
     // The instrument an agent opened while a library instrument's page showed,
     // which that page's status bar names (note_agent_blueprint()); "" for none.
     std::string agent_blueprint_note_;
-    // The open blueprint's title for the landing's F6 Instrument, read again when
-    // the journal moved (open_blueprint_title()).
-    std::string open_blueprint_title_;
-    uint64_t open_blueprint_read_ = ~uint64_t(0);
 
     // The API's address as the status bar and Activity show it: 127.0.0.1:<port>.
     std::string api_address() const {
