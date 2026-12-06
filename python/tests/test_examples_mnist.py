@@ -1,3 +1,4 @@
+import pytest
 import subprocess
 import sys
 
@@ -76,3 +77,19 @@ def test_robustness_is_repeatable_for_a_seed_and_a_step_and_names_its_draws():
     assert draws[:, 0::5].abs().max() <= mnist.ROBUST_SHIFT_MAX
     assert draws[:, 2::5].abs().max() <= mnist.ROBUST_ANGLE_MAX
     assert 0.0 <= natural <= 1.0 and 0.0 <= random_accuracy <= 1.0 and 0.0 <= worst_accuracy <= 1.0
+
+
+def test_worst_of_ten_accuracy_equals_the_share_of_digits_whose_worst_draw_is_right():
+    import torch
+    from caliper.examples import mnist
+
+    torch.manual_seed(2)
+    model = mnist.Net()
+    x = torch.randn(16, 1, 28, 28)
+    y = torch.randint(0, 10, (16,))
+    natural, random_accuracy, worst_accuracy, draws = mnist.robustness(model, x, y, seed=3, step=1)
+    losses, wrong = draws[:, 3::5], draws[:, 4::5]
+    worst = losses.argmax(dim=1)
+    right = 1.0 - wrong[torch.arange(16), worst]
+    assert worst_accuracy == pytest.approx(right.mean().item())
+    assert random_accuracy == pytest.approx((1.0 - wrong[:, 0]).mean().item())
