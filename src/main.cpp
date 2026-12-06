@@ -17,6 +17,7 @@
 #include "host/instrument_loader.h"
 #include "host/instrument_process/launch.h"
 #include "host/demo_workspace.h"
+#include "host/builder/demo_files.h"
 #include "host/host_cli.h"
 #include "host/login_shell_env.h"
 #include "caliper_codes.gen.h"
@@ -1406,6 +1407,19 @@ private:
         caliper_surface::configure(*loader_, *renderer_, [this] {
             return agent_settings_open() || save_prompt_.is_open();
         }, [this](const std::string& id) { session_->request_instrument_stop(id); });
+#if CALIPER_WITH_BUILDER
+        // A folder that waits in staging after a stopped update is resolved in a job. The UI thread only looks.
+        if (!workspace_dir_.empty() && caliper_host::has_staged_removals(workspace_dir_, {}))
+            caliper_host::host_job_system().submit(
+                "demo removals",
+                [](void* user, const CaliperJobControl*) {
+                    std::unique_ptr<std::string> workspace(static_cast<std::string*>(user));
+                    caliper_host::resolve_demo_removals(*workspace, {}, [](const std::string& event, const std::string& detail) {
+                        std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                    });
+                },
+                new std::string(workspace_dir_));
+#endif
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
@@ -1702,7 +1716,7 @@ private:
             session_->ensure_open();
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
-        // An instrument that this update retired is gone from the workspace: the demo opens its default instrument.
+        // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
         const bool requested_present = instrument.empty() || std::filesystem::is_directory(target / "instruments" / instrument, ec);
         caliper_host::open_demo_document(save_prompt_, *active_demo_, requested_present ? instrument : std::string(),
             {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},

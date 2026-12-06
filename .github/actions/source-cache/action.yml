@@ -1,0 +1,63 @@
+name: Source Cache
+description: >-
+  Keeps the downloaded dependency archives of one job in one folder, restored at the start of the job and saved at
+  the end. cmake/Dependencies.cmake reads the folder from CALIPER_SOURCE_CACHE_DIR, so every configure of the job
+  unpacks the same archives and, after one run has saved the cache, downloads nothing.
+inputs:
+  mode:
+    description: restore at the start of the job, save at the end of the job.
+    required: true
+runs:
+  using: composite
+  steps:
+    # One cache per workflow and job. Jobs fetch different sets of archives, and a key is written once, so a key
+    # shared by several jobs would keep the archives of whichever job saved first.
+    - id: scope
+      shell: bash
+      run: |
+        scope=$(printf '%s-%s' "$GITHUB_WORKFLOW" "$GITHUB_JOB" | tr -c 'A-Za-z0-9_\n-' '-')
+        echo "scope=$scope" >> "$GITHUB_OUTPUT"
+    - if: ${{ inputs.mode == 'restore' }}
+      shell: bash
+      run: |
+        dir="${RUNNER_TEMP//\\//}/caliper-sources"
+        mkdir -p "$dir"
+        echo "CALIPER_SOURCE_CACHE_DIR=$dir" >> "$GITHUB_ENV"
+    # The primary key holds the run, so it never matches and the restore takes the newest cache of the job whose
+    # pins are the same, else the newest cache of the job. A changed pin thus downloads only what changed.
+    - if: ${{ inputs.mode == 'restore' }}
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/caliper-sources
+        key: sources-${{ steps.scope.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake', 'src/host/instrument_process/arrow.cmake') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          sources-${{ steps.scope.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake', 'src/host/instrument_process/arrow.cmake') }}-
+          sources-${{ steps.scope.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-
+    # The list of archives after the restore. The save runs only when the job added an archive, so a warm run
+    # that fetched nothing saves nothing, and a run that fetched more writes a new, larger cache.
+    - if: ${{ inputs.mode == 'restore' }}
+      shell: bash
+      run: ls -1 "$CALIPER_SOURCE_CACHE_DIR" | sort > "$RUNNER_TEMP/caliper-sources.before"
+    # An archive that a failed download left half written must not enter the cache. tar reads the whole archive, and
+    # a bad one is removed here, then CMake downloads it again next time.
+    - if: ${{ inputs.mode == 'save' && !cancelled() }}
+      id: check
+      shell: bash
+      run: |
+        dir="${RUNNER_TEMP//\\//}/caliper-sources"
+        for f in "$dir"/*; do
+          [ -f "$f" ] || continue
+          tar -tf "$f" > /dev/null 2>&1 || rm -f "$f"
+        done
+        ls -1 "$dir" 2>/dev/null | sort > "$RUNNER_TEMP/caliper-sources.after"
+        touch "$RUNNER_TEMP/caliper-sources.before"
+        if [ -s "$RUNNER_TEMP/caliper-sources.after" ] && ! cmp -s "$RUNNER_TEMP/caliper-sources.before" "$RUNNER_TEMP/caliper-sources.after"; then
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+        fi
+    - if: ${{ inputs.mode == 'save' && !cancelled() && steps.check.outputs.changed == 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}/caliper-sources
+        key: sources-${{ steps.scope.outputs.scope }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake', 'src/host/instrument_process/arrow.cmake') }}-${{ github.run_id }}-${{ github.run_attempt }}

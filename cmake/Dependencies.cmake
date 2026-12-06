@@ -19,24 +19,86 @@
 
 # Single-source-of-truth FetchContent pins.
 set(CALIPER_TOMLPLUSPLUS_TAG v3.4.0)
+set(CALIPER_TOMLPLUSPLUS_SHA256 8517f65938a4faae9ccf8ebb36631a38c1cadfb5efa85d9a72e15b9e97d25155)
 set(CALIPER_NLOHMANN_JSON_VERSION 3.11.3)
 set(CALIPER_NLOHMANN_JSON_SHA256 d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
 set(CALIPER_LUAU_VERSION 0.748)
 set(CALIPER_LUAU_SHA256 810b13d1480a7a2efa66fe356d7e551d2ba3548823a69a4df5a6597f2beb35e5)
 set(CALIPER_DOCTEST_TAG v2.4.11)
-set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization.git)
+set(CALIPER_DOCTEST_SHA256 632ed2c05a7f53fa961381497bf8069093f0d6628c5f26286161fbd32a560186)
+set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization)
 set(STERNBILD_TOKENS_TAG design-v2.1.0)
 set(STERNBILD_TOKENS_COMMIT 2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99)
+# SHA-256 of https://github.com/AhmedKhan-GH/organization/archive/<STERNBILD_TOKENS_COMMIT>.tar.gz
+set(STERNBILD_TOKENS_SHA256 d5eb534ce05b51178cee3ce6028e08f768832d2e85e551a27eafcf13eb5f9ae5)
+
+# Optional folder that keeps the downloaded source archives. Every dependency below is a
+# hashed archive, and with this folder set, FetchContent downloads an archive only when the
+# folder does not hold it yet, and every build folder that configures from the same folder
+# unpacks the same copy. CI restores the folder from the GitHub Actions cache. Without the
+# setting, each build folder downloads into its own _deps folder, as before.
+set(CALIPER_SOURCE_CACHE_DIR "$ENV{CALIPER_SOURCE_CACHE_DIR}" CACHE PATH
+    "Shared folder for downloaded dependency archives (default: none, each build folder downloads its own)")
+
+# FetchContent_Declare for a hashed archive. Without CALIPER_SOURCE_CACHE_DIR it is the plain call.
+# With the folder set, the archive goes into the folder once, as <name>-<digest start>-<file>, and
+# FetchContent unpacks it from there, so no build folder downloads it again. FetchContent does not
+# do this by itself: since CMake 3.30 (policy CMP0168) it downloads into the build folder, and it
+# ignores DOWNLOAD_DIR there. A file in the folder with another hash is removed and downloaded
+# again. The download retries three times on the error codes that ExternalProject retries.
+# Arguments: <name> URL <url> URL_HASH <ALGO=digest> [other FetchContent_Declare arguments].
+function(caliper_declare_archive name)
+    cmake_parse_arguments(PARSE_ARGV 1 _a "" "URL;URL_HASH" "")
+    set(_url "${_a_URL}")
+    if(CALIPER_SOURCE_CACHE_DIR AND _a_URL_HASH MATCHES "^([A-Za-z0-9]+)=([0-9a-fA-F]+)$")
+        set(_algo "${CMAKE_MATCH_1}")
+        string(TOLOWER "${CMAKE_MATCH_2}" _digest)
+        get_filename_component(_base "${_a_URL}" NAME)
+        string(SUBSTRING "${_digest}" 0 12 _short)
+        set(_dest "${CALIPER_SOURCE_CACHE_DIR}/${name}-${_short}-${_base}")
+        if(EXISTS "${_dest}")
+            file(${_algo} "${_dest}" _have)
+            if(NOT _have STREQUAL _digest)
+                file(REMOVE "${_dest}")
+            endif()
+        endif()
+        if(NOT EXISTS "${_dest}")
+            file(MAKE_DIRECTORY "${CALIPER_SOURCE_CACHE_DIR}")
+            set(_code 1)
+            foreach(_try RANGE 1 3)
+                file(DOWNLOAD "${_a_URL}" "${_dest}.part" EXPECTED_HASH ${_a_URL_HASH}
+                     STATUS _status TLS_VERIFY ON)
+                list(GET _status 0 _code)
+                if(_code EQUAL 0)
+                    break()
+                endif()
+                file(REMOVE "${_dest}.part")
+                if(_code IN_LIST "7;6;8;15;28;35" AND _try LESS 3)
+                    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 5)
+                else()
+                    break()
+                endif()
+            endforeach()
+            if(NOT _code EQUAL 0)
+                message(FATAL_ERROR "Download of ${name} failed: ${_a_URL}\n  ${_status}")
+            endif()
+            file(RENAME "${_dest}.part" "${_dest}")
+        endif()
+        set(_url "${_dest}")
+    endif()
+    include(FetchContent)
+    FetchContent_Declare(${name} URL "${_url}" URL_HASH ${_a_URL_HASH} ${_a_UNPARSED_ARGUMENTS})
+endfunction()
 
 function(caliper_fetch_tomlplusplus)
     if(TARGET tomlplusplus::tomlplusplus)
         return()
     endif()
     include(FetchContent)
-    FetchContent_Declare(tomlplusplus
-        GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
-        GIT_TAG ${CALIPER_TOMLPLUSPLUS_TAG}
-        GIT_SHALLOW TRUE)
+    caliper_declare_archive(tomlplusplus
+        URL https://github.com/marzer/tomlplusplus/archive/refs/tags/${CALIPER_TOMLPLUSPLUS_TAG}.tar.gz
+        URL_HASH SHA256=${CALIPER_TOMLPLUSPLUS_SHA256}
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(tomlplusplus)
 endfunction()
 
@@ -46,7 +108,7 @@ function(caliper_fetch_nlohmann_json)
     endif()
     include(FetchContent)
     set(JSON_BuildTests OFF CACHE INTERNAL "")
-    FetchContent_Declare(nlohmann_json
+    caliper_declare_archive(nlohmann_json
         URL https://github.com/nlohmann/json/releases/download/v${CALIPER_NLOHMANN_JSON_VERSION}/json.tar.xz
         URL_HASH SHA256=${CALIPER_NLOHMANN_JSON_SHA256})
     FetchContent_MakeAvailable(nlohmann_json)
@@ -57,10 +119,10 @@ function(caliper_fetch_doctest)
     if(NOT TARGET doctest::doctest)
         # doctest v2.4.11 declares cmake_minimum_required 2.8, which CMake >= 4.0 rejects.
         set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-        FetchContent_Declare(doctest
-            GIT_REPOSITORY https://github.com/doctest/doctest.git
-            GIT_TAG ${CALIPER_DOCTEST_TAG}
-            GIT_SHALLOW TRUE)
+        caliper_declare_archive(doctest
+            URL https://github.com/doctest/doctest/archive/refs/tags/${CALIPER_DOCTEST_TAG}.tar.gz
+            URL_HASH SHA256=${CALIPER_DOCTEST_SHA256}
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
         FetchContent_MakeAvailable(doctest)
     endif()
     FetchContent_GetProperties(doctest SOURCE_DIR _doctest_src BINARY_DIR _doctest_bin)
@@ -72,70 +134,18 @@ function(caliper_fetch_doctest)
     endif()
 endfunction()
 
-# When the download cannot happen, FetchContent stops in a sub-build with git's
-# retries and a call stack that do not name the design tokens. Thus, before a
-# download, the repository is asked for the tag, and a failure stops the
-# configure with a message that says what is missing and how to go on. The same
-# answer gives the tag's commit, and a commit other than the pinned one also
-# stops the configure. The check runs only when the build folder does not hold
-# the pinned commit yet.
-function(_caliper_sternbild_tokens_check_reachable)
-    if(FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS OR FETCHCONTENT_FULLY_DISCONNECTED)
-        return()
-    endif()
-    find_package(Git QUIET)
-    set(_what "The app's theme reads the Sternbild design tokens, release ${STERNBILD_TOKENS_TAG} (commit ${STERNBILD_TOKENS_COMMIT}) of ${STERNBILD_TOKENS_REPOSITORY}, pinned in cmake/Dependencies.cmake and cmake/SternbildTokens.cmake")
-    set(_way_out "or configure with -DFETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS=<path> set to a local checkout of that repository at commit ${STERNBILD_TOKENS_COMMIT}")
-    if(NOT GIT_FOUND)
-        message(FATAL_ERROR "${_what}. The first configure of a build folder downloads them with git, and git was not found. Install git and configure again, ${_way_out}.")
-    endif()
-    set(_base "${FETCHCONTENT_BASE_DIR}")
-    if(NOT _base)
-        set(_base "${CMAKE_BINARY_DIR}/_deps")
-    endif()
-    set(_src "${_base}/sternbild_tokens-src")
-    if(EXISTS "${_src}/.git")
-        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_src}" rev-parse -q --verify HEAD
-                        OUTPUT_VARIABLE _head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc_head ERROR_QUIET)
-        if(_rc_head EQUAL 0 AND _head STREQUAL STERNBILD_TOKENS_COMMIT)
-            return()   # the build folder holds the pinned commit: FetchContent needs no network
-        endif()
-    endif()
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env GIT_TERMINAL_PROMPT=0
-                "${GIT_EXECUTABLE}" ls-remote --exit-code --tags "${STERNBILD_TOKENS_REPOSITORY}"
-                "refs/tags/${STERNBILD_TOKENS_TAG}" "refs/tags/${STERNBILD_TOKENS_TAG}^{}"
-        RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err ERROR_STRIP_TRAILING_WHITESPACE
-        TIMEOUT 120)
-    if(_rc EQUAL 2)
-        message(FATAL_ERROR "${_what}. The repository has no tag ${STERNBILD_TOKENS_TAG}. Correct STERNBILD_TOKENS_TAG in cmake/Dependencies.cmake and cmake/SternbildTokens.cmake.")
-    elseif(NOT _rc EQUAL 0)
-        message(FATAL_ERROR "${_what}. The first configure of a build folder downloads them, and git could not reach the repository:\n  ${_err}\nConnect to the network and configure again, ${_way_out}.")
-    endif()
-    # The tag's commit: the peeled line of an annotated tag, else the tag's own line.
-    set(_remote "")
-    string(REGEX MATCH "([0-9a-f]+)[ \t]+refs/tags/${STERNBILD_TOKENS_TAG}\\^{}" _peeled "${_out}")
-    if(_peeled)
-        set(_remote "${CMAKE_MATCH_1}")
-    elseif(_out MATCHES "([0-9a-f]+)[ \t]+refs/tags/${STERNBILD_TOKENS_TAG}")
-        set(_remote "${CMAKE_MATCH_1}")
-    endif()
-    if(NOT _remote STREQUAL STERNBILD_TOKENS_COMMIT)
-        message(FATAL_ERROR "${_what}. The tag ${STERNBILD_TOKENS_TAG} on the repository points to commit ${_remote}, which is not the pinned commit ${STERNBILD_TOKENS_COMMIT}. A tag that moved can carry other code. Check the release, then set STERNBILD_TOKENS_TAG and STERNBILD_TOKENS_COMMIT together: a bump changes both lines.")
-    endif()
-endfunction()
-
 function(caliper_fetch_sternbild_tokens)
     if(TARGET sternbild::tokens)
         return()
     endif()
     include(FetchContent)
-    # By the commit, thus without GIT_SHALLOW, which CMake allows only for a branch or a tag.
-    FetchContent_Declare(sternbild_tokens
-        GIT_REPOSITORY ${STERNBILD_TOKENS_REPOSITORY}
-        GIT_TAG ${STERNBILD_TOKENS_COMMIT}
+    # The archive of the pinned commit, not a clone. GitHub guarantees that the files in the
+    # archive of a commit never change, and the hash catches a change of the compressed bytes.
+    caliper_declare_archive(sternbild_tokens
+        URL ${STERNBILD_TOKENS_REPOSITORY}/archive/${STERNBILD_TOKENS_COMMIT}.tar.gz
+        URL_HASH SHA256=${STERNBILD_TOKENS_SHA256}
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SOURCE_SUBDIR packages/sternbild-tokens-c)
-    _caliper_sternbild_tokens_check_reachable()
     FetchContent_MakeAvailable(sternbild_tokens)
 endfunction()
 
@@ -155,7 +165,7 @@ function(caliper_fetch_luau)
     if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
         set(_caliper_luau_exclude EXCLUDE_FROM_ALL)
     endif()
-    FetchContent_Declare(luau
+    caliper_declare_archive(luau
         URL https://github.com/luau-lang/luau/archive/refs/tags/${CALIPER_LUAU_VERSION}.tar.gz
         URL_HASH SHA256=${CALIPER_LUAU_SHA256}
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
@@ -468,8 +478,9 @@ if(WIN32)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
     set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(zlib
+    caliper_declare_archive(zlib
         URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+        URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(zlib)
     # zlib's CMake predates usage requirements: attach include dirs (zconf.h is
@@ -494,8 +505,9 @@ if(WIN32)
     set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
     set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
     set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
-    FetchContent_Declare(curl
+    caliper_declare_archive(curl
         URL https://github.com/curl/curl/releases/download/curl-8_11_1/curl-8.11.1.tar.gz
+        URL_HASH SHA256=a889ac9dbba3644271bd9d1302b5c22a088893719b72be3487bc3d401e5c4e80
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(curl)
 
@@ -509,12 +521,14 @@ if(WIN32)
     # header at build time. One consistent vulkan-sdk tag for all three.
     message(STATUS "  Configuring Vulkan headers + volk + glslang...")
     set(_VK_TAG "vulkan-sdk-1.3.290.0")
-    FetchContent_Declare(vulkan-headers
+    caliper_declare_archive(vulkan-headers
         URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/${_VK_TAG}.tar.gz
+        URL_HASH SHA256=5b186e1492d97c44102fe858fb9f222b55524a8b6da940a8795c9e326ae6d722
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_WIN32_KHR)   # win32 entry points
-    FetchContent_Declare(volk
+    caliper_declare_archive(volk
         URL https://github.com/zeux/volk/archive/refs/tags/${_VK_TAG}.tar.gz
+        URL_HASH SHA256=bb6a6d616c0f2bbd5d180da982a6d92a0948581cec937de69f17883980c6ca06
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     set(ENABLE_OPT OFF CACHE BOOL "" FORCE)              # no SPIRV-Tools dep
     set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
@@ -522,8 +536,9 @@ if(WIN32)
     set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)  # the compiler exe
     set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
     set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-    FetchContent_Declare(glslang
+    caliper_declare_archive(glslang
         URL https://github.com/KhronosGroup/glslang/archive/refs/tags/${_VK_TAG}.tar.gz
+        URL_HASH SHA256=77eddfa8d6d4015a7257efa991246524ab189c7dabb86980bfef93d9599ab1bd
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     # volk at this tag locates headers via VULKAN_HEADERS_INSTALL_DIR (a path
     # it appends /include to), not the Vulkan::Headers target — populate the

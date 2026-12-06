@@ -1,0 +1,39 @@
+name: Submodule Cache
+description: >-
+  Keeps the git data of the submodules (.git/modules) between runs. init-submodules.sh keeps that folder when
+  CALIPER_KEEP_SUBMODULE_GIT is 1, and then checks out each pinned commit from it instead of cloning.
+inputs:
+  mode:
+    description: restore before init-submodules.sh, save at the end of the job.
+    required: true
+runs:
+  using: composite
+  steps:
+    # The key is the hash of the pinned commits (the gitlinks), so a changed pin makes a new key and that run
+    # starts from the last cache and fetches only the new commits.
+    - id: pins
+      shell: bash
+      run: echo "hash=$(git ls-files -s | grep '^160000' | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+    - if: ${{ inputs.mode == 'restore' }}
+      shell: bash
+      run: echo "CALIPER_KEEP_SUBMODULE_GIT=1" >> "$GITHUB_ENV"
+    - if: ${{ inputs.mode == 'restore' }}
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: .git/modules
+        key: submodules-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.hash }}
+        restore-keys: submodules-${{ runner.os }}-${{ runner.arch }}-
+    # An exact hit leaves nothing to save: the key exists and is never rewritten.
+    - if: ${{ inputs.mode == 'restore' && steps.restore.outputs.cache-hit == 'true' }}
+      shell: bash
+      run: touch "$RUNNER_TEMP/submodule-cache-hit"
+    - id: hit
+      if: ${{ inputs.mode == 'save' }}
+      shell: bash
+      run: echo "hit=$([ -e "$RUNNER_TEMP/submodule-cache-hit" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - if: ${{ inputs.mode == 'save' && success() && steps.hit.outputs.hit != 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: .git/modules
+        key: submodules-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.hash }}

@@ -264,9 +264,10 @@ set(CALIPER_TOMLPLUSPLUS_TAG v3.4.0)
 set(CALIPER_NLOHMANN_JSON_VERSION 3.11.3)
 set(CALIPER_NLOHMANN_JSON_SHA256 d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
 set(CALIPER_DOCTEST_TAG v2.4.11)
-set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization.git)
+set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization)
 set(STERNBILD_TOKENS_TAG design-v2.1.0)
 set(STERNBILD_TOKENS_COMMIT {self.TOKENS_SHA})
+set(STERNBILD_TOKENS_SHA256 d5eb534ce05b51178cee3ce6028e08f768832d2e85e551a27eafcf13eb5f9ae5)
 
 FetchContent_Declare(tomlplusplus
     GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
@@ -278,9 +279,10 @@ FetchContent_Declare(doctest
     GIT_REPOSITORY https://github.com/doctest/doctest.git
     GIT_TAG ${{CALIPER_DOCTEST_TAG}})
 FetchContent_Declare(sternbild_tokens
-    GIT_REPOSITORY ${{STERNBILD_TOKENS_REPOSITORY}}
-    GIT_TAG ${{STERNBILD_TOKENS_COMMIT}}
-    SOURCE_SUBDIR packages/sternbild-tokens-c)
+    URL ${{STERNBILD_TOKENS_REPOSITORY}}/archive/${{STERNBILD_TOKENS_COMMIT}}.tar.gz
+    URL_HASH SHA256=${{STERNBILD_TOKENS_SHA256}}
+    SOURCE_SUBDIR packages/sternbild-tokens-c
+    ${{_cache}})
 set(_VK_TAG "vulkan-sdk-1.3.290.0")
 FetchContent_Declare(zlib
     URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz)
