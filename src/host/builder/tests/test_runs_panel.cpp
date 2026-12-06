@@ -358,7 +358,7 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     CHECK(runner.starts[0].params == values);
 
     // The fork's field holds the parent's parameters as the card writes them
-    // (by name), and a fork with them unchanged runs with the same values.
+    // (by name), and submitting it through run.fork refuses in the beta.
     runner.runs[0].state = "running";
     panel.frame(s.get(), &runner);
     panel.begin_fork("train-1");
@@ -366,12 +366,10 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     CHECK(panel.params() == field);
     REQUIRE_MESSAGE(panel.review(), panel.problem());
     tick(*s, panel, &runner);
-    CHECK(panel.card() == "Fork the run train-1 at its next checkpoint, with the parameters " + field +
-                              ". The fork runs train.py as Python code beside its parent.");
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].params == values);
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
+    CHECK(runner.forks.empty());
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
 }
 
 TEST_CASE("runs panel: the suggested id and the workspace's scripts") {
@@ -604,17 +602,13 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     panel.set_params("lr=0.01");
     REQUIRE(panel.review());
     tick(*s, panel, &runner);
-    CHECK(panel.card() == "Fork the run train-1 at its next checkpoint, with the parameters lr=0.01. The fork runs "
-                          "scripts/train.py as Python code beside its parent.");
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
     CHECK(runner.forks.empty());
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].parent == "train-1");
-    CHECK(runner.forks[0].params == json{{"lr", 0.01}});
-    CHECK(runner.forks[0].id == "train-2");
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    panel.cancel_fork();
     CHECK(panel.fork_of().empty());
-    CHECK(panel.last_run() == "train-2");
+    CHECK(panel.last_run() == "train-1");
 
     // Stop: at once, with the default limit.
     REQUIRE(panel.stop("train-1"));
@@ -656,9 +650,10 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     CHECK(runner.starts.size() == 2);
 
     const std::vector<std::string> shown = panel.visible_text();
-    for (const char* t : {"Runs", "Id", "State", "Script", "Parent", "Step", "Detail", "train-1", "train-2", "STARTING",
+    for (const char* t : {"Runs", "Id", "State", "Script", "Parent", "Step", "Detail", "train-1",
                           "RUNNING", "stopping", "Start", "Parameters"})
         CHECK_MESSAGE(std::find(shown.begin(), shown.end(), std::string(t)) != shown.end(), t);
+    CHECK(std::find(shown.begin(), shown.end(), std::string("train-2")) == shown.end());
     s->set_model_runner(nullptr);
 }
 
@@ -732,21 +727,16 @@ TEST_CASE("runs panel: a run and its fork over the model runner, from the start 
     panel.set_params("lr=0.01");
     REQUIRE(panel.review());
     tick(*s, panel, &runner);
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE_MESSAGE(panel.problem().empty(), panel.problem());
-    const std::string fork = panel.last_run();
-    CHECK(fork == "stand-in-run-2");
-    REQUIRE(state_is(fork, "running"));
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    panel.cancel_fork();
     panel.frame(s.get(), &runner);
-    REQUIRE(panel.runs().size() == 2);
-    CHECK(panel.runs()[1].parent == base);
+    REQUIRE(panel.runs().size() == 1);
+    CHECK(panel.runs()[0].id == base);
 
-    REQUIRE(panel.stop(fork));
-    tick(*s, panel, &runner);
     REQUIRE(panel.stop(base));
     tick(*s, panel, &runner);
-    CHECK(state_is(fork, "exited"));
     CHECK(state_is(base, "exited"));
     CHECK(runner.running_pids().empty());
 }

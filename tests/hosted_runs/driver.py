@@ -30,9 +30,9 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientInfo": {"name": "hosted-runs-check", "version": "1"}}
 # The decisions the person gives at the cards, through the app's test seam. Each line decides the oldest
 # waiting card of its command: two starts and their stops, one fork and the edits of the blueprint.
-APPROVALS = (["approve blueprint.new mcp", "approve source.add mcp", "approve source.add mcp",
+APPROVALS = (["approve blueprint.new mcp", "approve source.add mcp",
               "approve panel.create mcp"]
-             + ["approve run.start mcp"] * 2 + ["approve run.fork mcp"] + ["approve run.stop mcp"] * 3)
+             + ["approve run.start mcp"] * 2 + ["approve run.stop mcp"] * 2)
 
 
 class Fail(Exception):
@@ -292,15 +292,17 @@ class Check:
                 out.write_bytes(base64.b64decode(img["data"]))
                 self.result["capture"] = str(out)
             return
-        if name == "source_b":   # the run that the app does not show
-            runs = self.runs()
-            shown = next((i for i, r in runs.items() if r.get("attached")), None)
-            others = [i for i, r in runs.items() if r.get("managed") and i != shown]
-            if shown is None or len(others) != 1:
-                raise Fail(f"{name}: expected one attached run and one other, got {json.dumps(runs)[:400]}")
-            self.ctx["other"] = others[0]
-            self.result["attached"] = shown
         args = self.sub(dict(s.get("arguments", {})))
+        if "expect_error" in s:
+            r = self.mcp.call(s["tool"], args)
+            if not r.get("isError"):
+                raise Fail(f"{name}: expected error from {s['tool']}, got {json.dumps(r)[:600]}")
+            err = json.loads(r["content"][0]["text"]).get("error", {})
+            for k, v in s["expect_error"].items():
+                if err.get(k) != v:
+                    raise Fail(f"{name}: error {k} is {err.get(k)!r}, expected {v!r}")
+            self.result[name] = err
+            return
         body = self.mcp.body(s["tool"], args)
         if "expect_run" in s:
             run = body.get("run", {})
@@ -311,6 +313,8 @@ class Check:
                 self.ctx["child"] = run["id"]
         if "expect_runs" in s:
             runs = {r["id"]: r for r in body.get("runs", [])}
+            if s.get("expect_exact_runs") and set(runs) != set(self.sub(s["expect_runs"])):
+                raise Fail(f"{name}: run_list has {sorted(runs)}, expected {sorted(self.sub(s['expect_runs']))}")
             for rid, want in self.sub(s["expect_runs"]).items():
                 got = runs.get(rid)
                 if not got:
