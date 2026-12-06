@@ -225,7 +225,7 @@ Scripts can also override the active space per call through `space` and optional
 | `canvas` | `canvas.to_local(sx, sy) -> (number, number)` | Maps screen pixel coordinates through the inverse of the current transform |
 | `canvas` | `canvas.to_screen(lx, ly) -> (number, number)` | Maps local coordinates through the current transform into screen pixel coordinates |
 | `canvas` | `canvas.begin_path()` | Clears the active vector path builder |
-| `canvas` | `canvas.move_to(x, y, z?)` | Starts a new subpath at `(x, y, z?)` in the active space (at most 256 subpaths) |
+| `canvas` | `canvas.move_to(x, y, z?)` | Starts a new subpath at `(x, y, z?)` in the active space |
 | `canvas` | `canvas.line_to(x, y, z?)` | Appends a straight segment to `(x, y, z?)` in the active space |
 | `canvas` | `canvas.quad_to(cx, cy, x, y, cz?, z?)` | Appends an adaptively flattened quadratic Bezier curve with optional `"world"` depth values |
 | `canvas` | `canvas.cubic_to(c1x, c1y, c2x, c2y, x, y, c1z?, c2z?, z?)` | Appends an adaptively flattened cubic Bezier curve with optional `"world"` depth values |
@@ -891,7 +891,7 @@ Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explore
 
 ## Sandbox and Resource Limits
 
-Every UI piece runs inside an isolated Luau VM with strict capability removal, bounded memory, bounded steps, and a frame watchdog. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken, infinite-loop, or memory-heavy script never aborts or freezes Caliper App or Caliper Web.
+Every UI piece runs inside an isolated Luau VM with strict capability removal and bounded memory. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken or memory-heavy script never aborts Caliper App or Caliper Web. No time or step limit interrupts a UI piece, thus a slow piece keeps drawing and shows the slow-frame mark. A piece that never returns needs a person to stop it. The removal of the time and step limits lands together with the Stop control of M28 ([Milestones](../roadmap/milestones.md#later-milestones)).
 
 ### Capability Isolation
 
@@ -905,7 +905,7 @@ A Luau error inside a widget or layout callback stops `draw(ctx)` while Dear ImG
 
 Before `draw(ctx)` runs, `UiCheckpoint` records every active Dear ImGui and ImPlot stack depth and draw-list cursor. The runtime also tracks active scopes across `ui.row`, `ui.column`, `ui.group`, `ui.indent`, `ui.scroll`, `ui.area`, `ui.begin_table`, `ui.begin_tab_bar`, `ui.begin_tab_item`, `canvas.begin`, `canvas.reserve`, `plot.begin`, and `scene.begin`. On any runtime error or runaway guard breach, `UiCheckpoint`, `VectorSurface::unwind`, and `ImDrawList` cursor rollback discard partial draw output and restore all scopes.
 
-Runaway guards (`program.ui_over_memory`, `program.ui_over_steps`, `program.ui_over_time`, and `program.ui_over_limits`) use the same recovery sequence. `UiPanelHost` unwinds the failed attempt and displays the last good frame. It runs full Luau garbage collection, then retries `draw(ctx)` once on the next frame. If that retry trips a guard, `UiPanelHost` shows the Sternbild error card. Without a cached frame, `UiPanelHost` collects and retries once in the current frame before it shows an error card.
+Runaway guards (`program.ui_over_memory` and `program.ui_over_limits`) use the same recovery sequence. `UiPanelHost` unwinds the failed attempt and displays the last good frame. It runs full Luau garbage collection, then retries `draw(ctx)` once on the next frame. If that retry trips a guard, `UiPanelHost` shows the Sternbild error card. Without a cached frame, `UiPanelHost` collects and retries once in the current frame before it shows an error card.
 
 Source reads, command arrays, and vector operations use cumulative counts for each frame. A breach refuses the frame instead of a partial result. A Luau `pcall` cannot suppress a guard breach.
 
@@ -913,21 +913,21 @@ The error card uses a `plate` fill and a 1 px `status_error` border inside the p
 
 ### Frame Quality Rule and Slow-Frame Mark
 
-The `16.0 ms` frame budget (`kQualityFrameMs` and `[ui].frame_ms`) acts as a quality rule in `blueprint.check`, not a runtime abort. During live execution, the runtime watchdog enforces the `100.0 ms` runaway guard (`kRunawayFrameMs`). A panel between `16.0 ms` and `100.0 ms` draws normally and shows a Sternbild slow-frame mark in its top-right corner. The mark draws over panel content with a `plate` fill, a 1 px `warning` border, and `warning` monospace `"Slow N ms"`.
+The `16.0 ms` frame budget (`kQualityFrameMs`) is a quality rule, not a runtime abort. No frame time stops a piece. A panel whose frame takes more than `16.0 ms` draws normally and shows a Sternbild slow-frame mark in its top-right corner. The mark draws over panel content with a `plate` fill, a 1 px `warning` border, and `warning` monospace `"Slow N ms"`. The mark never acts on the piece. Browsers treat a long task in the same way: the Long Tasks API reports a task of 50 ms or more and does not stop it.
 
-In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` or declared `[ui].frame_ms`) emits `piece.ui_lint_slow_frame` in `lint`. It stays out of `runtime_errors` while below `100.0 ms`. Only a frame over `100.0 ms` emits `program.ui_over_time` in `runtime_errors`.
+In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms`, or a smaller declared `[ui].frame_ms`) emits `piece.ui_lint_slow_frame` in `lint`. A slow frame never appears in `runtime_errors`. The declared `[ui].frame_ms` sets only this lint and the value on the foreign piece review card.
 
 ### Guard Telemetry and Soak Verification
 
 `blueprint.check` collects four post-GC heap samples, 20 frames apart. The first interval supplies warmup. Sustained growth above 2 KiB emits `piece.ui_lint_heap_growth`. This bounded check does not replace the longer soak test.
 
-The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` across all 28 runtime guards. The core guard keys cover `memory_bytes`, `source_bytes`, `steps`, `widgets`, `canvas_primitives`, `vector_primitives`, `vector_path_points`, `vector_subpaths`, `vector_transform_depth`, and `plot_points`. The remaining keys cover `heatmap_cells`, `image_pixels`, `scene_points`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`.
+The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` for each panel and for the full blueprint. Each entry in `guard_usage` gives `used`, `limit`, and `ratio` for one runtime guard. The keys are `memory_bytes`, `source_bytes`, `scene_views`, `tensor_values`, `table_rows`, `resource_elements`, `pick_mask_bytes`, `commands`, `cmd_array_values`, and `cmd_buffer_bytes`. The remaining keys are `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, and `source_scene_points`.
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
 
 The memory guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
 
-The merged features add `anim_channels`, `area_depth`, `source_texture_side`, `source_texture_texels`, `source_scene_points`, `gesture_path_points`, `recorded_path_points`, and `gesture_lasso_vertices`. Animation telemetry reports retained channels against the LRU capacity. Area, source-view, and path refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
+Animation telemetry reports retained channels against the LRU capacity. Area and source-view refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
 
 The last good frame includes child windows from `ui.area`, scroll regions, and tables. The CPU fallback for source images shares the large-image texture pool. The pool pins textures until a replacement frame succeeds. GPU source textures use two cache banks to preserve the last good frame during a failed attempt.
 
@@ -945,59 +945,41 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-The table below lists measured UI guards, documented runtime ceilings, and limits that still need paired calibration. The benchmark suite runs `caliper_ui_bench` (`tests/ui_piece/bench_ui_guards.cpp`), `caliper_ui_gpu_bench` (`tests/ui_piece/bench_ui_gpu.cpp`), and the Emscripten `6.0.13` binary `caliper-ui-bench.cjs`. Each benchmark finds the count where one panel needs `100 ms` per frame.
+The table below lists the UI guards, their limits, and the failure that each guard prevents. No guard limits the time of a frame or the number of steps, widgets, or draw primitives in it. A guard marked "to be derived" protects against a real failure, but its value comes from an earlier calibration and is not derived from that failure yet.
 
-The original runs use Mac `arm64` Release and WebAssembly `wasm32`. Their load ranges were `3.59-4.82` and `3.28-3.51`, with `3.60` for Metal. The seven updated measurements use the quiet calibration below. A calibrated guard takes the lower measured count, or a tighter memory or GPU cache ceiling when one applies. The registry marks uncalibrated caps and visual quality thresholds as estimates.
-
-| Guard | Chosen Limit | Mac `100 ms` Benchmark | WASM `100 ms` Benchmark | Enforcement and Ceiling Source |
-|---|---:|---:|---:|---|
-| `ui.luau` source size (`kSourceBytesMax`) | `262,144 B` (`256 KiB`) | `372,736 B` (`97.75 ms`) | `352,256 B` (`98.62 ms`) | Refused at load and `piece.check` (`piece_ui_source_max`) |
-| `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | N/A | N/A | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
-| Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default) | N/A | N/A | `blueprint.check` lint `piece.ui_lint_slow_frame` and runtime slow-frame mark (`piece_limits::kFrameMsMax`) |
-| Runaway frame watchdog (`kRunawayFrameMs`) | `100.0 ms` | `100.0 ms` | `100.0 ms` | Monotonic clock check at interrupt safepoints (`piece_ui_runaway_frame_ms`) |
-| Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | `257,280 B` | `248,336 B` | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
-| Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | `> 128 MiB` (`16.25 ms` GC) | `> 128 MiB` (`11.53 ms` GC) | Custom `lua_Alloc` (`LUA_ERRMEM`), clamped to fit 4 panels inside the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
-| Safepoint step guard (`kStepsMax`) | `16,000,000` steps | `30,175,002` (`97.83 ms`) | `18,400,002` (`98.68 ms`) | `lua_callbacks::interrupt` when `gc < 0`, latched against `pcall` (`piece_ui_steps_max`) |
-| Static type-check timeout (`kTypeCheckMsMax`) | `500.0 ms` | `966,656 B` (`478.27 ms`) | `1,015,808 B` (`493.95 ms`) | `Luau::FrontendOptions::moduleTimeLimitSec = 0.5` (`piece_ui_typecheck_ms_max`) |
-| Widget guard (`kWidgetsMax`) | `262,144` widgets | `512,000` (`99.72 ms`) | `294,912` (`98.37 ms`) | Counter checked on every `ui.*` call (`piece_ui_widgets_max`) |
-| Canvas primitive guard (`kCanvasPrimitivesMax`) | `200,000` primitives | `290,816` (`96.79 ms`) | `221,184` (`99.74 ms`) | Counter checked on `canvas.*`, `plot.draw_*`, and `scene.draw_*` (`piece_ui_canvas_primitives_max`) |
-| Vector primitive guard (`kVectorPrimitivesMax`) | `200,000` primitives | `319,488` (`98.65 ms`) | `243,712` (`96.75 ms`) | Counter checked in `VectorSurface` (`piece_ui_vector_primitives_max`) |
-| Path point guard (`kVectorPathPointsMax`) | `524,288` points | `786,432` (`99.76 ms`) | `581,632` (`98.94 ms`) | Counter checked on flattened vertices (`piece_ui_vector_path_points_max`) |
-| Vector subpath guard (`kVectorSubpathsMax`) | `3,072` subpaths | `3,456` (`98.45 ms`) | `3,136` (`97.74 ms`) | Counter checked on contour starts (`piece_ui_vector_subpaths_max`) |
-| Transform depth guard (`kVectorTransformDepthMax`) | `16,384` levels | `303,104` (`97.09 ms`) | `194,560` (`93.45 ms`) | Clamped below `LUAI_MAXCALLS = 20,000` (`piece_ui_vector_transform_depth_max`) |
-| Plot point guard (`kPlotPointsMax`) | `1,048,576` points | `> 4,194,304` (`68.50 ms`) | `1,048,576` (`24.78 ms`) | Clamped by 32-bit WASM vertex buffer budget (`piece_ui_plot_points_max`) |
-| Heatmap cell guard (`kHeatmapCellsMax`) | `1,048,576` cells | `> 4,194,304` (`40.09 ms`, `256x256` `0.65 ms` CPU / `1.84 ms` Metal) | `1,048,576` (`17.53 ms`, `256x256` `1.30 ms`) | Counter checked across `plot.heatmap` (`piece_ui_heatmap_cells_max`) |
-| Image pixel guard (`kImagePixelsMax`) | `1,048,576` pixels | `> 8,388,608` (`43.52 ms`, `256x256` `0.39 ms` CPU / `1.23 ms` Metal) | `> 2,097,152` (`17.04 ms`, `256x256` `1.12 ms`) | Texture upload pool above `16,384` px (`piece_ui_image_pixels_max`) |
-| Scene vertex guard (`kScenePointsMax`) | `1,048,576` vertices | `2,097,152` (`68.17 ms`, `100k` `3.15 ms` CPU / `2.36 ms` Metal) | `1,048,576` (`47.00 ms`, `100k` `4.44 ms`) | Counter checked across `scene.points` and `scene.lines` (`piece_ui_scene_points_max`) |
-| Scene viewport guard (`kSceneViewsMax`) | `32` viewports | `32` Metal GPU (`0.91 ms`) | `> 2,048` CPU (`4.12 ms`) | Clamped to `UiSceneHost::kMaxCachedViewports = 32` (`piece_ui_scene_views_max`) |
-| Tensor value guard (`kTensorValuesMax`) | `1,048,576` values | `> 4,194,304` (`16.64 ms`) | `> 2,097,152` (`13.45 ms`) | Clamped to `64 MiB` VM heap (`piece_ui_tensor_values_max`) |
-| Table row guard (`kTableRowsMax`) | `262,144` rows | `802,816` (`98.92 ms`) | `581,632` (`99.67 ms`) | Clamped to `64 MiB` VM heap (`piece_ui_table_rows_max`) |
-| Resource element guard (`kResourceElementsMax`) | `131,072` elements | `413,696` (`97.16 ms`) | `260,096` (`92.24 ms`) | Clamped to `64 MiB` VM heap (`piece_ui_resource_elements_max`) |
-| Commands per frame (`kCommandsPerFrameMax`) | `256` commands | `720,896` (`98.40 ms`) | `454,656` (`96.42 ms`) | Clamped to one quarter of `CommandQueue` capacity `1,024` (`piece_ui_commands_per_frame_max`) |
-| Command flat array guard (`kCmdArrayValuesMax`) | `262,144` numbers | `> 4,194,304` (`51.93 ms`) | `> 2,097,152` (`45.18 ms`) | Clamped to `64 MiB` VM heap and JSON cost (`piece_ui_cmd_array_values_max`) |
-| Command binary buffer guard (`kCmdBufferBytesMax`) | `16,777,216 B` (`16 MiB`) | `3x512x512` (`0.285 ms`, `213 B` journal) | `16 MiB` (`4,194,304` `f32`) | Matches `eval_input_elements_max` and binary `Section` cap (`piece_ui_cmd_buffer_bytes_max`) |
-| Input text byte cap (`kInputTextBytesMax`) | `4,096 B` (`4 KiB`) | N/A | N/A | Checked in `ui.input_text` and string `state.set` (`piece_ui_input_text_bytes_max`) |
-| Table column cap (`kTableColumnsMax`) | `256` columns | N/A | N/A | Checked in `ui.begin_table` (`piece_ui_table_columns_max`) |
-| Choice item cap (`kChoiceItemsMax`) | `1,024` items | N/A | N/A | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` (`piece_ui_choice_items_max`) |
-| Batch triangle chunk (`kVectorBatchTrianglesMax`) | `16,384` triangles | N/A | N/A | Bounds chunks below 16-bit `ImDrawIdx` limit `65,535` (`piece_ui_vector_batch_triangles_max`) |
-| Luau C stack limit | `8,000` slots | N/A | N/A | Luau `0.748` (`LUAI_MAXCSTACK`) |
-| Luau call depth limit | `20,000` frames | N/A | N/A | Luau `0.748` (`LUAI_MAXCALLS`) |
-| C call and pattern depth | `200` frames | N/A | N/A | Luau `0.748` (`LUAI_MAXCCALLS`) |
-| String pattern capture count | `32` captures | N/A | N/A | Luau `0.748` (`LUA_MAXCAPTURES`) |
-| Bytecode registers, upvalues, locals | `255` / `200` / `200` | N/A | N/A | Luau `0.748` (`BytecodeBuilder.h`) |
-| Parser recursion limit | `1,000` levels | N/A | N/A | Luau `0.748` (`FInt::LuauRecursionLimit`) |
-| Type-solver constraint and recursion limits | `1,000` / `500` | N/A | N/A | Luau `0.748` (`ConstraintSolver.cpp`) |
-| Type normalizer fuel | `3,000` units | N/A | N/A | Luau `0.748` (`Normalize.cpp`) |
-| Host animation channel cap | `262,144` channels | `507,904` (`98.75 ms`) | `405,504` (`99.21 ms`) | LRU eviction at the lower measured count, rounded down to a power of two (`piece_ui_anim_channels_max`) |
-| Area depth cap | `32` levels | `32` (`0.04 ms`) | `32` (`0.19 ms`) | Both builds reach `kMaxLayoutDepth` before `100 ms` (`piece_ui_area_depth_max`) |
-| Source texture side cap | `8,192` texels | `8,192` (`0.02 ms`, CPU) | `8,192` (`0.03 ms`, CPU) | Estimate at the WebGPU dimension ceiling. GPU transfer and draw costs remain unmeasured (`piece_ui_source_texture_side_max`) |
-| Source texture texel cap | `16,777,216` texels | `16,777,216` (`25.11 ms`, CPU) | `16,777,216` (`29.90 ms`, CPU) | Estimate at the published texture ceiling. GPU transfer and draw costs remain unmeasured (`piece_ui_source_texture_texels_max`) |
-| Source scene batch vertex cap | `4,194,304` vertices | `4,194,304` (`0.01 ms`, VM) | `4,194,304` (`0.02 ms`, VM) | Estimate at the storage ceiling. Only VM validation and dispatch were measured (`piece_ui_source_scene_points_max`) |
-| Lasso polygon vertex cap | `32,768` vertices | `62,464` (`99.42 ms`) | `46,080` (`99.62 ms`) | Even-odd selection for `1,024` marks. Complete panel and GPU costs remain estimates (`piece_ui_gesture_lasso_vertices_max`) |
-
-The paired calibration uses the native arm64 benchmark and the wasm32 benchmark under Node. The `QUIET` gate excludes other heavy jobs. The one-minute load spans `6.16-6.96` on Mac and `5.10-6.16` for WebAssembly. Each source in `registry/limits.toml` records its own load range and workload. The area, texture, and source-scene tests reach their API or storage ceilings before `100 ms`. These counts identify ceilings, not measured `100 ms` crossings.
-
-Gesture-path decode and projection reach `6,422,528` points on Mac (`99.44 ms`) and `4,718,592` on WebAssembly (`99.03 ms`). The shared path guard stays at `524,288` because polygon fill and stroke reach the budget first. Source texture and source-scene caps remain estimates because the benchmark omits GPU costs. Source-scene measurements also omit host conversion. Lasso measurements cover the selection kernel for `1,024` marks, but complete panel frames and GPU selection remain unmeasured. Lasso cost also scales with mark count.
+| Guard | Limit | Enforcement and Basis |
+|---|---:|---|
+| `ui.luau` source size (`kSourceBytesMax`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check`. Bounds the read of an untrusted file. To be derived (`piece_ui_source_max`) |
+| `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
+| Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Never stops a frame |
+| Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
+| Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
+| Static type-check timeout (`kTypeCheckMsMax`) | `500.0 ms` | Luau's own `Luau::FrontendOptions::moduleTimeLimitSec` at load (`piece_ui_typecheck_ms_max`) |
+| Scene viewport guard (`kSceneViewsMax`) | `32` viewports | Equals `UiSceneHost::kMaxCachedViewports` (`piece_ui_scene_views_max`) |
+| Tensor value guard (`kTensorValuesMax`) | `1,048,576` values | Bounds the native copy of a tensor source outside the Luau heap. To be derived (`piece_ui_tensor_values_max`) |
+| Table row guard (`kTableRowsMax`) | `262,144` rows | Bounds the native copy of table rows outside the Luau heap. To be derived (`piece_ui_table_rows_max`) |
+| Resource element guard (`kResourceElementsMax`) | `131,072` elements | Bounds native copies of resource elements and cursor steps. To be derived (`piece_ui_resource_elements_max`) |
+| Plot source rows (`kPlotPointsMax`) | `1,048,576` rows | Rows that one plot call copies from a bound source into native vectors. To be derived (`piece_ui_plot_points_max`) |
+| Commands per frame (`kCommandsPerFrameMax`) | `256` commands | One quarter of the `CommandQueue` capacity of `1,024` (`piece_ui_commands_per_frame_max`) |
+| Command flat array guard (`kCmdArrayValuesMax`) | `262,144` numbers | Bounds the native JSON expansion of `cmd.run` arguments. To be derived (`piece_ui_cmd_array_values_max`) |
+| Command binary buffer guard (`kCmdBufferBytesMax`) | `16,777,216 B` (`16 MiB`) | Matches `eval_input_elements_max` and the binary `Section` cap (`piece_ui_cmd_buffer_bytes_max`) |
+| Input text byte cap (`kInputTextBytesMax`) | `4,096 B` (`4 KiB`) | Checked in `ui.input_text` and string `state.set` (`piece_ui_input_text_bytes_max`) |
+| Table column cap (`kTableColumnsMax`) | `256` columns | Checked in `ui.begin_table` (`piece_ui_table_columns_max`) |
+| Choice item cap (`kChoiceItemsMax`) | `1,024` items | Checked in `ui.combo`, `ui.segmented`, and `ui.tabs` (`piece_ui_choice_items_max`) |
+| Batch triangle chunk (`kVectorBatchTrianglesMax`) | `16,384` triangles | Bounds chunks below the 16-bit `ImDrawIdx` limit `65,535` (`piece_ui_vector_batch_triangles_max`) |
+| Luau C stack limit | `8,000` slots | Luau `0.748` (`LUAI_MAXCSTACK`) |
+| Luau call depth limit | `20,000` frames | Luau `0.748` (`LUAI_MAXCALLS`) |
+| C call and pattern depth | `200` frames | Luau `0.748` (`LUAI_MAXCCALLS`) |
+| String pattern capture count | `32` captures | Luau `0.748` (`LUA_MAXCAPTURES`) |
+| Bytecode registers, upvalues, locals | `255` / `200` / `200` | Luau `0.748` (`BytecodeBuilder.h`) |
+| Parser recursion limit | `1,000` levels | Luau `0.748` (`FInt::LuauRecursionLimit`) |
+| Type-solver constraint and recursion limits | `1,000` / `500` | Luau `0.748` (`ConstraintSolver.cpp`) |
+| Type normalizer fuel | `3,000` units | Luau `0.748` (`Normalize.cpp`) |
+| Host animation channel cap (`kAnimChannelsMax`) | `262,144` channels | LRU eviction. The table persists across frames in native memory. To be derived (`piece_ui_anim_channels_max`) |
+| Area depth cap (`kAreaDepthMax`) | `32` levels | Equals `kMaxLayoutDepth`. Each level is a nested `lua_call` below `LUAI_MAXCCALLS` (`piece_ui_area_depth_max`) |
+| Source texture side cap (`kSourceTextureSideMax`) | `8,192` texels | `Backend::create_texture` refuses a larger side on WebGPU (`piece_ui_source_texture_side_max`) |
+| Source texture texel cap (`kSourceTextureTexelsMax`) | `16,777,216` texels | One RGBA8 texture of this size fills the `64 MiB` source texture cache (`piece_ui_source_texture_texels_max`) |
+| Source scene batch vertex cap (`kSourceScenePointsMax`) | `4,194,304` vertices | Equals `Scene::kMaxItems` and the Caliper Net batch ceiling (`piece_ui_source_scene_points_max`) |
 
 Inside the `64 MiB` guard, `UiVm` paces incremental Luau GC and reclaims unreachable tables before large `sources.*` allocations and across frame boundaries. On a guard breach, `UiPanelHost` runs a full GC pass before retry.
 
@@ -1019,9 +1001,7 @@ Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
   piece.ui_lint_slow_frame  Panel or control frame exceeded its quality budget (16.0 ms or [ui].frame_ms) in blueprint.check
   program.ui_error          Runtime Luau error or missing draw export caught by UiCheckpoint
   program.ui_over_memory    VM allocation exceeded the 64 MiB heap guard (LUA_ERRMEM)
-  program.ui_over_steps     Frame exceeded the 16,000,000-step safepoint guard
-  program.ui_over_time      Frame exceeded the 100.0 ms runaway watchdog guard
-  program.ui_over_limits    Frame exceeded a measured per-frame resource guard (widgets, plot/heatmap/image/canvas/vector/scene/source/command/buffer)
+  program.ui_over_limits    Frame exceeded a per-frame resource guard (source reads, commands, command arrays and buffers, scene views, source textures and scenes, area depth, pick masks)
 ```
 
 ## Offscreen Gesture Replay and Gallery
