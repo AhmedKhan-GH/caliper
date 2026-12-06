@@ -26,7 +26,7 @@ When no control request waits, `caliper.step()` increments its step counter, che
 2. Apply pending intervention changes (install, update, or remove forward hooks).
 3. Service pending interpretability requests if an `InterpretationService` is bound.
 4. Drain queued actions one at a time in FIFO order on the training thread.
-5. Enter the pause wait if the run state is pausing, flushing current-step snapshots first.
+5. Enter the pause wait if the run state is pausing, after it flushes the snapshots of the current step and runs the GPU programs of the held step.
 6. Run due GPU derive programs after step control work completes.
 
 While paused inside `caliper.step()`, the checkpoint continues to apply new parameter changes, interventions, and actions as they arrive. Before the first `caliper.step()` call of a script, parameters take effect immediately, while pause, single-step, and actions wait until the first checkpoint executes.
@@ -50,7 +50,7 @@ stateDiagram-v2
     [*] --> no_checkpoint
     no_checkpoint --> running : first step()
     running --> pausing : Pause or pause()
-    pausing --> paused : checkpoint waits
+    pausing --> paused : held step's programs ran
     paused --> running : Resume or 10 s grace
     paused --> stepping : Step N
     stepping --> pausing : N reaches 0
@@ -62,7 +62,7 @@ stateDiagram-v2
 
 - **`no_checkpoint` (`RUN_NONE`):** Initial state before the first `caliper.step()`.
 - **`running` (`RUN_RUNNING`):** Normal execution where the producer publishes its current step number at most once per second while viewers connect.
-- **`pausing` (`RUN_PAUSING`):** A viewer or `caliper.pause()` requested a halt, and the next checkpoint flushes pending views and enters `paused`.
+- **`pausing` (`RUN_PAUSING`):** A viewer or `caliper.pause()` requested a halt. The next checkpoint runs the GPU programs of the held step, flushes pending views, and then enters `paused`. The run reads `pausing` until then.
 - **`paused` (`RUN_PAUSED`):** The training thread waits on a condition variable while it still serves parameters, actions, and interventions.
 - **`stepping` (`RUN_STEPPING`):** A viewer requested `N` single steps, and each checkpoint decrements `steps_left` and returns to `pausing` at zero.
 - **`finished` (`RUN_FINISHED`)** keeps the final managed model available until the person stops the run or closes the app.
