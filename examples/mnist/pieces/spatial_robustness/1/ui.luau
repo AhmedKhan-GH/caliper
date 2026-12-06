@@ -363,7 +363,7 @@ local function finish_job(current: Job): Frame
 	end
 	-- The 775 grid points in the order of the reference grid (product of the left-right shifts, the up-down shifts
 	-- and the angles), so that the worst point is the one that its grid attack keeps.
-	local grid: { number } = table.create(PAPER_GRID_POINTS)
+	local grid: { number } = {}
 	local wrong_total = 0
 	for _, dxi in PAPER_SHIFTS do
 		for _, dyi in PAPER_SHIFTS do
