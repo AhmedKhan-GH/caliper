@@ -696,16 +696,20 @@ private:
         bool cached_form = true;
         for (const ChainStep& s : steps) cached_form = cached_form && !is_operator(s.op());
         const std::string key = cached_form ? chain_key(chain, chain_) : std::string();
-        const std::uint64_t now = source->generation(chain.catalog);
-        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->snapshot_step)) {
-            *generation = now;
-            return {};
-        }
         ServedRequest request;
         request.max_rows = limits_.max_rows;
         request.max_cells = limits_.max_cells;
         request.max_bytes = limits_.max_tensor_bytes;
-        ServedData data = source->read(chain.catalog, request);
+        // A cache entry is used only when it was computed from the generation of the data that this
+        // read sees: inside a drawn frame, the frame's set of copies or the read the frame keeps.
+        std::optional<ServedData> read;
+        if (sources_->frame_keeps_reads(chain.catalog)) read = sources_->read(chain.catalog, request);
+        const std::uint64_t now = read ? (read->error ? 0 : read->generation) : sources_->generation(chain.catalog);
+        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->snapshot_step)) {
+            *generation = now;
+            return {};
+        }
+        ServedData data = read ? std::move(*read) : sources_->read(chain.catalog, request);
         if (data.error) {
             Error err = data.error;
             if (err.code == caliper_codes::kResolveWaiting && !waiting_is_declared_program(blueprint_, chain.catalog))
@@ -769,7 +773,7 @@ private:
                 if (err.code == caliper_codes::kResolveUnavailable && chain.kind == RootKind::served_tensor &&
                     chain_.history && sources_ && waiting_is_declared_program(blueprint_, chain.catalog)) {
                     if (std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind)) {
-                        const ServedData probe = source->read(chain.catalog, {});
+                        const ServedData probe = sources_->read(chain.catalog, {});
                         if (probe.error && probe.error.code == caliper_codes::kResolveWaiting)
                             return Error(caliper_codes::kResolveWaiting, err.message, err.where);
                     }
@@ -925,7 +929,7 @@ private:
             request.max_rows = std::max<std::uint64_t>(1, limits_.max_rows);
             request.max_cells = std::max<std::uint64_t>(1, limits_.max_cells);
             request.max_bytes = limits_.max_tensor_bytes;
-            ServedData data = source->read(*root.catalog, request);
+            ServedData data = sources_->read(*root.catalog, request);
             if (data.error) {
                 Error err = data.error;
                 if (err.where.empty()) err.where = root.id;
@@ -1038,16 +1042,80 @@ std::shared_ptr<CatalogDataSource> DataSources::get(CatalogKind kind) const {
     }
 }
 
+namespace {
+// The frame open on this thread, innermost; each frame links to the one open before it. No other
+// thread can reach a frame.
+thread_local DataSources::Frame* t_frame = nullptr;
+}  // namespace
+
+DataSources::Frame::Frame(DataSources& sources) : sources_(sources), previous_(t_frame) { t_frame = this; }
+
+DataSources::Frame::~Frame() { t_frame = previous_; }
+
+DataSources::Frame::Set& DataSources::Frame::set_of(CatalogKind kind, std::shared_ptr<CatalogDataSource> source) {
+    auto [it, taken] = sets_.try_emplace(kind);
+    if (taken) {
+        // The first read of this kind in the frame takes the source's set of copies, if it has one.
+        it->second.source = std::move(source);
+        try {
+            it->second.set = it->second.source->served_set();
+        } catch (...) {
+            it->second.set.reset();
+        }
+    }
+    return it->second;
+}
+
+DataSources::Frame* DataSources::frame() const {
+    for (Frame* f = t_frame; f; f = f->previous_)
+        if (&f->sources_ == this) return f;
+    return nullptr;
+}
+
 std::uint64_t DataSources::generation(std::string_view catalog_id) const {
     const CatalogIdParse parsed = parse_catalog_id(catalog_id);
     if (parsed.error) return 0;
     std::shared_ptr<CatalogDataSource> source = get(parsed.kind);
     if (!source) return 0;
+    const std::string id(catalog_id);
     try {
-        return source->generation(std::string(catalog_id));
+        if (Frame* f = frame()) {
+            if (ServedSet* set = f->set_of(parsed.kind, source).set.get()) return set->generation(id);
+            if (const auto kept = f->kept_generations_.find(id); kept != f->kept_generations_.end())
+                return kept->second;
+        }
+        return source->generation(id);
     } catch (...) {
         return 0;
     }
+}
+
+bool DataSources::frame_keeps_reads(const std::string& catalog_id) const {
+    Frame* f = frame();
+    if (!f) return false;
+    const CatalogIdParse parsed = parse_catalog_id(catalog_id);
+    std::shared_ptr<CatalogDataSource> source = parsed.error ? nullptr : get(parsed.kind);
+    return source && !f->set_of(parsed.kind, std::move(source)).set;
+}
+
+ServedData DataSources::read(const std::string& catalog_id, const ServedRequest& request) {
+    const CatalogIdParse parsed = parse_catalog_id(catalog_id);
+    std::shared_ptr<CatalogDataSource> source = parsed.error ? nullptr : get(parsed.kind);
+    if (!source) {
+        ServedData out;
+        out.error = Error(caliper_codes::kResolveUnavailable, "The source " + catalog_id + " is unavailable.", catalog_id);
+        return out;
+    }
+    Frame* f = frame();
+    if (!f) return source->read(catalog_id, request);
+    if (ServedSet* set = f->set_of(parsed.kind, source).set.get()) return set->read(catalog_id, request);
+    const Frame::Key key{catalog_id, request.max_rows, request.max_cells, request.max_bytes};
+    if (const auto it = f->kept_.find(key); it != f->kept_.end()) return it->second;
+    ServedData out = source->read(catalog_id, request);
+    // Every later read of this id in the frame, with any bounds, carries this generation.
+    if (!out.error) f->kept_generations_.try_emplace(catalog_id, out.generation);
+    f->kept_.emplace(key, out);
+    return out;
 }
 
 DataSources::CacheStats DataSources::cache_stats() const {
@@ -1246,7 +1314,7 @@ TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::s
                     req.max_rows = limits.max_rows;
                     req.max_cells = limits.max_cells;
                     req.max_bytes = limits.max_tensor_bytes;
-                    ServedData served = ds->read(id, req);
+                    ServedData served = sources->read(id, req);
                     if (served.error) {
                         out.error = std::move(served.error);
                         return out;
@@ -1272,7 +1340,7 @@ TensorResult resolve_source_tensor(const blueprint::Blueprint* blueprint, std::s
                 req.max_rows = limits.max_rows;
                 req.max_cells = limits.max_cells;
                 req.max_bytes = limits.max_tensor_bytes;
-                ServedData served = live->read(live_id, req);
+                ServedData served = sources->read(live_id, req);
                 if (!served.error && !served.tabular && served.tensor.valid()) {
                     out.tensor = std::move(served.tensor);
                     return out;

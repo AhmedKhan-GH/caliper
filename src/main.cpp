@@ -639,7 +639,6 @@ public:
             providers_.refresh_retention(program_host_);
             program_host_.pump(program_link_, session_->session());
 #endif
-            save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             if (!pending_demo_launch_id_.empty()) {
                 const std::string demo_id = std::move(pending_demo_launch_id_);
                 pending_demo_launch_id_.clear();
@@ -647,6 +646,7 @@ public:
                 pending_demo_instrument_.clear();
                 launch_builtin_demo_now(demo_id, instrument);
             }
+            save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
@@ -803,6 +803,9 @@ public:
                 // frame's render.
                 if (go_back) pending_home_ = active_instrument_;
             }
+
+            blueprint_page_->draw_opening(!pending_demo_launch_id_.empty(),
+                                          demo_open_inflight_ || (!pending_blueprint_open_.empty() && pending_blueprint_source_.origin == "ui"));
 
             // "Save changes to <name>?" over whatever page is shown, while open.
             save_prompt_.draw();

@@ -59,6 +59,7 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 | `ui.segmented()` | `(label: string, current: number, items: { string }) -> (number, boolean)` |
 | `ui.selectable()` | `(label: string, selected: boolean) -> boolean` |
 | `ui.progress_bar()` | `(fraction: number, label: string?) -> ()` |
+| `ui.scan_progress()` | `(() -> ()) & ((completed: number, total: number) -> ())` |
 | `ui.tooltip()` | `(text: string) -> ()` |
 | `ui.image()` | `((id: string, source: string \| TensorData, opts: ImageOpts?) -> ImageInput) & ((id: string, values: { number }, width: number, height: number, opts: ImageOpts?) -> ImageInput)` |
 

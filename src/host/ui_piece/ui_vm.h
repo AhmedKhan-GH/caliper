@@ -332,6 +332,9 @@ struct UiFrameInput {
     std::uint64_t frame = 0;
     std::optional<std::int64_t> step;
     bool viewer_only = false;
+    bool can_evaluate = true;
+    // The host chrome shows the held mark in the panel's title strip; otherwise the panel draws it.
+    bool held_mark_in_chrome = false;
     bool flush_padding = false;
     bool control_chrome = false;
     std::function<void()> plot_overlay_hook;
@@ -1572,6 +1575,7 @@ struct UiGuardEntry {
 };
 
 struct UiFrameResult {
+    std::optional<caliper::LoadStage> scan;
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
     std::optional<UiPickWrite> pick_write;

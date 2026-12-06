@@ -107,12 +107,50 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
     text_at(dl, L.ui, L.ui_size, ImVec2(cx - b.x * 0.5f, top + a.y + gap), L.faint, hint);
 }
 
+// The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
+// frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
+// then the stage, and never the step. It covers the strip's info while the hold lasts.
+void draw_held_title_mark(const ImRect& header, const std::string& title, std::int64_t step,
+                          const caliper::LoadStage& stage, const BlueprintLook& L) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
+    const float title_w = text_size(L.ui, L.ui_size, fit_text(L.ui, L.ui_size, title, header.GetWidth() - 2.0f * pad)).x;
+    const float left = header.Min.x + pad + title_w + std::round(14.0f * s), right = header.Max.x - pad;
+    const std::string head = "Step " + std::to_string(step);
+    const std::string dot_gap = "  \xC2\xB7  ";
+    std::string text;
+    for (const std::string& candidate : {head + dot_gap + stage.description(), head + dot_gap + stage.label, head}) {
+        if (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left || candidate == head) {
+            text = candidate;
+            break;
+        }
+    }
+    const ImVec2 ts = text_size(L.mono, L.mono_size, text);
+    const float x = std::max(left, right - ts.x);
+    const float y = header.Min.y + (header.GetHeight() - ts.y) * 0.5f;
+    dl->PushClipRect(ImVec2(left - 2.0f * dot - pad, header.Min.y), ImVec2(right, header.Max.y - 1.0f), true);
+    dl->AddRectFilled(ImVec2(x - 2.0f * dot - pad, header.Min.y), ImVec2(right, header.Max.y - 1.0f), L.plate);
+    dl->AddCircleFilled(ImVec2(x - dot - std::round(6.0f * s), header.Min.y + header.GetHeight() * 0.5f), dot,
+                        sternbild::col::status_wait);
+    text_at(dl, L.mono, L.mono_size, ImVec2(x, y), L.accent, text);
+    dl->PopClipRect();
+}
+
 // Sternbild progress or error overlay inside a panel's content rectangle:
 // replaces empty/placeholder content when opaque, or floats in a framed plate
 // card over a translucent scrim while existing content updates.
 void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const BlueprintLook& L) {
     if (!prog.active || c.GetWidth() < 16.0f || c.GetHeight() < 16.0f) return;
-    if (!prog.error && !prog.translucent) ViewLoading::observe({});
+    if (!prog.error && (ViewLoading::project() || !prog.translucent)) {
+        const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
+                        prog.stage == "weights" ? caliper::LoadStageId::model :
+                        prog.stage == "rendering" || prog.stage == "waiting" ? caliper::LoadStageId::frame :
+                        prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
+        caliper::LoadStage stage{id, prog.stage == "starting" ? "Starting Python" : prog.label};
+        if (prog.total > 0) stage.units = caliper::LoadUnits{prog.done, prog.total};
+        ViewLoading::observe(stage, prog.translucent);
+        if (ViewLoading::project()) return;
+    }
     ImGui::SetCursorScreenPos(c.Min);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::BeginChild("##panel_progress", c.GetSize(), ImGuiChildFlags_None,
@@ -194,11 +232,7 @@ void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const Blu
                 const float fill_w = std::round(bar_w * frac);
                 if (fill_w > 0.0f) dl->AddRectFilled(b0, ImVec2(b0.x + fill_w, b1.y), L.accent);
             } else {
-                const double t = std::max(0.0, ImGui::GetTime());
-                const float phase = static_cast<float>(0.5 - 0.5 * std::cos(t * 2.4));
-                const float seg = std::max(28.0f * s, std::round(bar_w * 0.30f));
-                const float sx0 = b0.x + phase * std::max(0.0f, bar_w - seg);
-                dl->AddRectFilled(ImVec2(sx0, b0.y), ImVec2(std::min(b1.x, sx0 + seg), b1.y), L.accent);
+                caliper_ui::draw_activity_mark(dl, b0, b1, L.accent, s);
             }
             dl->AddRect(b0, b1, L.rule);
         }
@@ -385,6 +419,8 @@ PanelData SessionPanelSource::resolve(const blueprint::Blueprint& s, std::string
     const caliper_builder::ChainContext chain = session_chain(session_);
     return caliper_builder::resolve_panel(s, panel_id, session_.store(), limits_, &session_.data_sources(), &chain);
 }
+
+caliper_builder::DataSources* SessionPanelSource::frame_sources() { return &session_.data_sources(); }
 
 uint64_t SessionPanelSource::revision() const { return session_.catalog().revision(); }
 
@@ -1585,8 +1621,16 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     }
     if (f.content.GetWidth() < 8.0f || f.content.GetHeight() < 8.0f) return f;
 
+    if (view.data.state.kind == PanelStateKind::waiting) {
+        const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
+        caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, {}, to_ui_look(L), &stage);
+        return f;
+    }
+    if (view.held_sources) ViewLoading::observe(view.source_gate, true);
     if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
+        if (ViewLoading::project() && !view.source_gate.unavailable && view.progress && !view.progress->error)
+            draw_progress_overlay(*view.progress, f.content, L);
         return f;
     }
     const auto state = view.data.state.kind;
@@ -2519,6 +2563,7 @@ struct BlueprintRuntime::UiPanelStates {
     // SceneViews release their DrawFeed and Backend handles before teardown.
     std::unique_ptr<ProgramHost> isolated_host;
     std::string isolated_workspace;
+    bool can_evaluate = true;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
@@ -2581,7 +2626,7 @@ BlueprintRuntime::BlueprintRuntime(BlueprintTextures& textures)
     });
 }
 
-void BlueprintRuntime::set_isolated(std::string workspace) {
+void BlueprintRuntime::set_isolated(std::string workspace, bool can_evaluate) {
     if (!ui_states_) return;
     if (!ui_states_->isolated_host) {
         if (program_host().state_owner == this) {
@@ -2596,6 +2641,7 @@ void BlueprintRuntime::set_isolated(std::string workspace) {
     }
     ui_states_->scene_host.reset();
     ui_states_->isolated_workspace = std::move(workspace);
+    ui_states_->can_evaluate = can_evaluate;
     ui_states_->isolated_host = std::make_unique<ProgramHost>();
     std::string ws = ui_states_->isolated_workspace;
     ui_states_->isolated_host->workspace = [ws]() {
@@ -3068,6 +3114,8 @@ void BlueprintRuntime::clear_blueprint() {
     ++ui_states_->blueprint_gen;
     blueprint_.reset();
     layout_ = {};
+    // Another instrument is a new scope: its panels start from Loading and the page covers again.
+    ++instrument_;
 }
 
 void BlueprintRuntime::set_source(BlueprintPanelSource* source) {
@@ -3087,6 +3135,15 @@ bool out_of_range(const caliper_builder::Error& e) { return e && e.code == calip
 }  // namespace
 
 void BlueprintRuntime::prepare(Entry& e, const PanelData& resolved, const blueprint::Blueprint* blueprint) {
+    // A busy loader: a panel whose scope has a settled frame keeps it while newer data is pending
+    // (transition 3), and resolves again when the loader is done (the source's revision grows then).
+    // Without a settled frame the panel shows its loading surface (transition 1). A new scope has no
+    // settled frame, so a reset always wins over a busy loader.
+    if (resolved.error.code == caliper_codes::kResolveBusy && panel_phase(e.panel.id) != BlueprintPanelPhase::loading) {
+        e.view.held_sources = true;
+        e.stale = false;
+        return;
+    }
     e.view.source_gate = caliper::source_gate(resolved.sources);
     e.view.held_sources = false;
     if (e.panel.primitive != blueprint::Primitive::ui && !e.view.source_gate.complete() && e.last_good) {
@@ -3149,13 +3206,80 @@ void BlueprintRuntime::prepare(Entry& e, const PanelData& resolved, const bluepr
     bind_scene(e);
 }
 
+void BlueprintRuntime::drop_frame(Entry& e) {
+    textures_.release(e.view.texture);
+    e.view.texture = nullptr;
+    e.view.packed_points.reset();
+    e.view.packed_points_version = 0;
+    e.view.table_rows_json.reset();
+    e.view.table_rows_version = 0;
+    e.view.data = PreparedPanel{};
+    e.view.source_gate = {};
+    e.view.held_sources = false;
+    e.view.progress.reset();
+    e.last_good.reset();
+    e.generation = 0;
+    e.stale = true;
+}
+
+BlueprintRuntime::Scope BlueprintRuntime::current_scope() const {
+    return {history_ ? history_->run() : std::string(), instrument_};
+}
+
+void BlueprintRuntime::sync_scope() {
+    const Scope now = current_scope();
+    if (scope_ && *scope_ == now) return;
+    if (scope_) {
+        // Another run, a new run, a fork that becomes the shown run, or another instrument replaces
+        // every panel's input: the kept frames and prepared views of the old scope go now.
+        for (auto& [id, host] : ui_states_->hosts)
+            if (host) host->reset_frames();
+        for (auto& [id, entry] : entries_) drop_frame(entry);
+        for (auto& [id, entry] : blueprint_preview_entries_) drop_frame(entry);
+        for (auto& [id, entry] : previews_) drop_frame(entry);
+    }
+    phases_.clear();
+    page_open_ = false;
+    scope_ = now;
+}
+
+void BlueprintRuntime::note_panel(const std::string& panel_id, PanelAnswer answer) {
+    drawn_.push_back(panel_id);
+    BlueprintPanelPhase& phase = phases_.try_emplace(panel_id, BlueprintPanelPhase::loading).first->second;
+    switch (answer) {
+        case PanelAnswer::answered: phase = BlueprintPanelPhase::settled; break;   // transitions 2 and 4
+        case PanelAnswer::held: phase = BlueprintPanelPhase::held; break;          // transition 3
+        // Nothing to keep: a recompiled piece, or an explicit state whose source waits again.
+        case PanelAnswer::waiting: phase = BlueprintPanelPhase::loading; break;
+    }
+}
+
+void BlueprintRuntime::open_page() {
+    // A panel in a hidden tab does not draw and does not count; a control leaf has no state.
+    if (!page_open_)
+        page_open_ = std::none_of(drawn_.begin(), drawn_.end(), [this](const std::string& id) {
+            return panel_phase(id) == BlueprintPanelPhase::loading;
+        });
+}
+
+bool BlueprintRuntime::page_covered() const {
+    return blueprint_ && (!page_open_ || !scope_ || !(*scope_ == current_scope()));
+}
+
+BlueprintPanelPhase BlueprintRuntime::panel_phase(const std::string& panel_id) const {
+    const auto it = phases_.find(panel_id);
+    return it == phases_.end() ? BlueprintPanelPhase::loading : it->second;
+}
+
 void BlueprintRuntime::set_preview(const blueprint::Panel& panel, const PanelData& data, const blueprint::Blueprint* blueprint) {
     Entry& e = previews_[panel.id];
     e.panel = panel;
+    preview_blueprints_[panel.id] = blueprint ? *blueprint : blueprint_ ? *blueprint_ : blueprint::Blueprint{};
     prepare(e, data, blueprint);
 }
 
 void BlueprintRuntime::clear_preview(const std::string& panel_id) {
+    preview_blueprints_.erase(panel_id);
     auto it = previews_.find(panel_id);
     if (it == previews_.end()) return;
     textures_.release(it->second.view.texture);
@@ -3205,11 +3329,68 @@ void BlueprintRuntime::update_only(const BlueprintLayout* shown) {
         prepare(e, data);
         if (!source_) e.view.data.state = {PanelStateKind::offline, "No data source", ""};
     }
+    // A preview whose frame a new scope dropped resolves again against the blueprint it was shown with.
+    for (auto& [id, e] : previews_) {
+        if (!e.stale || (shown && !shown->find(id))) continue;
+        const blueprint::Blueprint& bp = preview_blueprints_[id];
+        PanelData data;
+        if ((e.panel.primitive == blueprint::Primitive::scene && e.panel.entities.empty()) ||
+            (e.panel.primitive == blueprint::Primitive::ui && e.panel.bind.empty())) {
+            data.panel = id;
+            data.primitive = e.panel.primitive;
+        } else if (source_) {
+            data = source_->resolve(bp, id);
+        } else {
+            data.panel = id;
+            data.error = caliper_builder::Error(caliper_codes::kResolveUnavailable, "No source of data is attached.", "");
+        }
+        prepare(e, data, &bp);
+    }
+    if (shown && blueprint_preview_) {
+        for (const auto& lp : shown->panels) {
+            if (previews_.count(lp.id)) continue;
+            const blueprint::Panel* pp = blueprint_preview_->find_panel(lp.id);
+            const auto current = entries_.find(lp.id);
+            const bool added = blueprint_preview_added_.count(lp.id) != 0;
+            if (!pp || (!added && current != entries_.end() && current->second.panel == *pp)) continue;
+            Entry& e = blueprint_preview_entries_[lp.id];
+            if (e.panel != *pp) {
+                e.panel = *pp;
+                e.stale = true;
+            }
+            if (!e.stale) continue;
+            PanelData data;
+            if ((pp->primitive == blueprint::Primitive::scene && pp->entities.empty()) ||
+                (pp->primitive == blueprint::Primitive::ui && pp->bind.empty())) {
+                data.panel = lp.id;
+                data.primitive = pp->primitive;
+            } else if (source_) {
+                data = source_->resolve(*blueprint_preview_, lp.id);
+            } else {
+                data.panel = lp.id;
+                data.error = caliper_builder::Error(caliper_codes::kResolveUnavailable, "No source of data is attached.", "");
+            }
+            prepare(e, data, &*blueprint_preview_);
+        }
+    }
 }
 
 const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) const {
     auto it = entries_.find(panel_id);
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
+}
+
+void BlueprintRuntime::collect_loading_sources() const {
+    for (const auto& panel : layout_.panels) {
+        const auto entry = entries_.find(panel.id);
+        if (entry == entries_.end()) continue;
+        if (entry->second.panel.primitive == blueprint::Primitive::ui) {
+            const auto ui = ui_states_->outputs.find(panel.id);
+            if (ui != ui_states_->outputs.end()) ViewLoading::sources(ui->second.source_gate);
+        } else {
+            ViewLoading::sources(entry->second.view.source_gate);
+        }
+    }
 }
 
 std::string BlueprintRuntime::panel_notice(const std::string& panel_id) const {
@@ -3424,12 +3605,18 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     ui_states_->foreign_approve_rects.clear();
     ui_states_->last_draw_links = DrawLinkEvents{};
     ++ui_states_->frame_counter;
+    // A kept frame belongs to one scope: the run identity and the instrument.
+    sync_scope();
+    drawn_.clear();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     // The rules between the panels: the area in the rule colour, which the
     // panels leave showing in the gaps of the layout.
     dl->AddRectFilled(area.Min, area.Max, L.rule);
     layout_ = {};
     if (!blueprint_) return;
+    // Every read of a served source in this frame comes from one state of it (DataSources::Frame).
+    std::optional<caliper_builder::DataSources::Frame> frame;
+    if (caliper_builder::DataSources* sources = source_ ? source_->frame_sources() : nullptr) frame.emplace(*sources);
     // The blueprint shown: the open one, or a preview of the whole blueprint.
     ui_states_->active_program_host().host.set_attachment(run_ ? std::optional<bool>(run_->state().attached) : std::nullopt);
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
@@ -3444,6 +3631,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     give_program_cursor(ui_states_->active_program_host(), history_);
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
+        open_page();   // no data panel draws
         dl->AddRectFilled(area.Min, area.Max, L.ground);
         if (empty_hint_.empty()) draw_state({PanelStateKind::empty, "No panels", shown.instrument.title.value_or("")}, area, L);
         else draw_hint("No panels", empty_hint_, area, L);
@@ -3650,7 +3838,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
                 e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
-                             out_changed, out_cursor_changed](
+                             title_strip = e.view.show_title, out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const blueprint::Program* prog = find_ui_program(shown, panel_id, workspace);
@@ -3671,6 +3859,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ce.key = cache_key;
                     }
                     std::unique_ptr<caliper_ui::UiPanelHost>& host = ui_states_->hosts[panel_id];
+                    if (!ce.resolved.foreign_review && ce.resolved.refusal.ok() && !ViewLoading::prepare_piece(!host))
+                        return true;
                     if (!host) host = std::make_unique<caliper_ui::UiPanelHost>();
                     const float fb_scale =
                         ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
@@ -3704,12 +3894,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         }
                         if (!omit_legacy_hover) hovered = &hit->second;
                     }
-                    const caliper_ui::UiFrameInput input = build_ui_frame_input(
+                    auto input = build_ui_frame_input(
                         shown, panel_id, *prog, ce.resolved, content, ui_states_->frame_counter,
                         /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
                         &read_key_spaces, ui_states_->key_spaces.global_version,
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
+                    input.can_evaluate = ui_states_->can_evaluate;
+                    input.held_mark_in_chrome = title_strip;
 
                     // Scene uniforms use private values until the complete frame is visible.
                     ui_states_->scene_host.set_key_spaces(&input.key_spaces);
@@ -3866,10 +4058,17 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 }
                 ui_states_->scene_host.set_key_spaces(e.view.key_spaces);
             }
+            // The panel's draw reports its answer to the stored state: a wait without a frame, a kept
+            // frame while newer data is pending, or else a complete frame or an explicit state.
+            const ViewLoading::Reports reported = ViewLoading::reports();
             const auto refused = ui_states_->command_notices.find(lp.id);
             e.view.command_notice = refused == ui_states_->command_notices.end() ? PanelState{} : refused->second;
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             ui_states_->drawn_notices[lp.id] = f.notice;
+            // The held mark takes the strip's info place only while the strip shows no notice.
+            if (e.view.data.primitive == blueprint::Primitive::ui && f.header.GetHeight() > 0.0f && f.notice.empty())
+                if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark && uo->shown_step)
+                    draw_held_title_mark(f.header, e.view.data.title, *uo->shown_step, uo->held_stage, L);
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;
@@ -3896,6 +4095,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ForeignPieceApproval{scene_review->target, scene_review->sha256});
                 }
             }
+            const ViewLoading::Reports now = ViewLoading::reports();
+            note_panel(lp.id, now.waits != reported.waits ? PanelAnswer::waiting :
+                              now.holds != reported.holds ? PanelAnswer::held : PanelAnswer::answered);
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
             if (e.view.added) {
                 // A panel the preview adds: a dashed bronze frame inside its rectangle.
@@ -4069,6 +4271,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_interacted_control = false;
         ui_states_->last_interacted_ui_panel.clear();
     }
+    open_page();
 }
 
 struct OffscreenUiSession::Impl {
