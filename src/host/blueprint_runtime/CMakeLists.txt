@@ -22,6 +22,7 @@ add_library(caliper_blueprint_runtime STATIC
     blueprint_layout.cpp
     blueprint_prepare.cpp
     blueprint_runtime.cpp
+    blueprint_session_source.cpp
     blueprint_offscreen.cpp
     blueprint_entities.cpp
     blueprint_shortcuts.cpp

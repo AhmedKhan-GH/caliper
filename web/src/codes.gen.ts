@@ -66,7 +66,6 @@ export const CODES = {
   "blueprint.lint_broken_link": "blueprint.lint_broken_link",
   "blueprint.lint_empty_render": "blueprint.lint_empty_render",
   "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
-  "blueprint.lint_panel_wall": "blueprint.lint_panel_wall",
   "blueprint.missing_key": "blueprint.missing_key",
   "blueprint.missing_slot": "blueprint.missing_slot",
   "blueprint.no_history": "blueprint.no_history",
@@ -632,7 +631,6 @@ export const BLUEPRINT_LINT_PARTIAL_FRAME = "blueprint.lint_partial_frame";
 export const BLUEPRINT_LINT_BROKEN_LINK = "blueprint.lint_broken_link";
 export const BLUEPRINT_LINT_EMPTY_RENDER = "blueprint.lint_empty_render";
 export const BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link";
-export const BLUEPRINT_LINT_PANEL_WALL = "blueprint.lint_panel_wall";
 export const BLUEPRINT_MISSING_KEY = "blueprint.missing_key";
 export const BLUEPRINT_MISSING_SLOT = "blueprint.missing_slot";
 export const BLUEPRINT_NO_HISTORY = "blueprint.no_history";

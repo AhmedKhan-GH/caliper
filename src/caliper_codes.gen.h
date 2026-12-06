@@ -119,7 +119,6 @@ inline constexpr char kBlueprintLintPartialFrame[] = "blueprint.lint_partial_fra
 inline constexpr char kBlueprintLintBrokenLink[] = "blueprint.lint_broken_link";
 inline constexpr char kBlueprintLintEmptyRender[] = "blueprint.lint_empty_render";
 inline constexpr char kBlueprintLintNoContinuousLink[] = "blueprint.lint_no_continuous_link";
-inline constexpr char kBlueprintLintPanelWall[] = "blueprint.lint_panel_wall";
 inline constexpr char kBlueprintMissingKey[] = "blueprint.missing_key";
 inline constexpr char kBlueprintMissingSlot[] = "blueprint.missing_slot";
 inline constexpr char kBlueprintNoHistory[] = "blueprint.no_history";

@@ -463,3 +463,21 @@ features:
     depends_on: [COR-22, SPC-55]
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
+
+  - id: COR-55
+    title: Browser Session Control
+    status: planned
+    scope: core
+    summary: M28 lets the browser window that a person opens from Caliper App do all that the app window can do for the same session, with the same approval rules and one shared instrument. Run start, stop, and fork from either window belong to M23. Approved by the founder on 6 December 2026.
+    depends_on: []
+    docs: docs/roadmap/milestones.md#later-milestones
+    issue: null
+
+  - id: COR-56
+    title: UI Pieces Off the UI Thread
+    status: planned
+    scope: core
+    summary: M29 runs UI piece scripts off the UI thread, thus a slow or runaway piece never freezes the app, and a person can stop and restart it. Approved by the founder on 6 December 2026.
+    depends_on: []
+    docs: docs/roadmap/milestones.md#later-milestones
+    issue: null

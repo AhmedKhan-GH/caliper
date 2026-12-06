@@ -785,7 +785,8 @@ std::vector<std::string> build_feature_install_argv(const SetupEnvironmentState&
     }
     if (unique_ids.empty()) return {};
 
-    std::vector<std::string> argv = {state.uv_exe, "pip", "install", "--python", state.python_exe};
+    std::vector<std::string> argv = {state.uv_exe, "pip", "install", "--python", state.python_exe,
+                                     "--compile-bytecode"};
     if (!state.bundled_wheel.empty()) {
         std::string extras;
         for (size_t i = 0; i < unique_ids.size(); ++i) {

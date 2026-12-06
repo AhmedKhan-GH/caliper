@@ -42,7 +42,7 @@ Choose `canvas` for custom geometry, `plot` for coordinates with axes, and `scen
 
 Use `ui.area` to place fractional regions and inset views. Use `anim.value` or `anim.vec2` to move between states, and use `anim.settled` to detect completion. Caliper owns motion across frames. Use `axis`, `colorbar`, `legend`, `class_bars`, and `tensor_view` for standard visual parts.
 
-Keep companion panels tied to the primary question. The current blueprint lint permits at most four panels. This design limit is a project policy, not a universal perceptual law. Use a separate instrument for a separate question.
+Keep companion panels tied to the primary question. Use a separate instrument for a separate question.
 
 ### Continuous Control
 
@@ -59,6 +59,8 @@ Give related marks the same key space and row key. Source-bound marks use their 
 Use `state.set` for a shared parameter and `cursor.set` for a shared step. A source transform can slice data with `{ state = "selected_digit" }`. All companion views must reflect the same input event. Gesture replay checks the visible result in the frame of that event.
 
 The native check does not establish browser parity. In Caliper Web, `ctx.viewer_only` is true and `cmd.run` sends no commands. Thus an instrument that needs `run.eval` needs Caliper App. Check browser behavior separately before you promise it.
+
+A piece reads `ctx.run_state` to see the run state: `none` (attached, before the first step), `running`, `pausing`, `paused`, `stepping` or `finished`. The field is nil when no script is attached, and the field is nil after the run's script exits or fails. In Caliper Web the field is also nil when the panel's instrument is not the open document. Do not treat nil as `none`.
 
 ### GPU Mark Selection
 
@@ -161,7 +163,6 @@ Token checks resolve immutable aliases and numeric colors in any notation. They 
 | `piece.ui_lint_raw_color` | Constant color in a draw or style position |
 | `piece.ui_lint_raw_spacing` | Pixel constant where a spacing token fits |
 | `piece.ui_lint_manual_drag` | Manual handle or region capture state |
-| `blueprint.lint_panel_wall` | Excess panel count or stock-panel stack |
 | `blueprint.lint_no_continuous_link` | No continuous control with a linked view |
 | `blueprint.lint_broken_link` | Linked pixels fail to update in the event frame |
 | `piece.ui_lint_text_clipped` | Text extends beyond its clip rectangle |
