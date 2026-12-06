@@ -12,7 +12,7 @@
 // script. program.status reads status() of both; the draw status host only
 // reports. Each host pushes its own `program` events (push_program_event()). Without a host, program.status reports each item
 // with host none and state waiting.
-#include <caliper_builder/session/events.h>
+#include <caliper_builder/session/event.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>

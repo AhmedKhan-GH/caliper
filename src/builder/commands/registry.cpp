@@ -100,27 +100,6 @@ json pending_approval_to_json(const PendingApproval& p) {
                 {"review", p.review}};
 }
 
-CommandOutput CommandOutput::ok(json result, UndoRecord undo) {
-    CommandOutput out;
-    out.result = std::move(result);
-    out.undo = std::move(undo);
-    return out;
-}
-
-CommandOutput CommandOutput::unchanged(json result) {
-    CommandOutput out;
-    out.result = std::move(result);
-    out.no_effect = true;
-    return out;
-}
-
-CommandOutput CommandOutput::fail(Error error) {
-    CommandOutput out;
-    out.error = std::move(error);
-    if (out.error.code.empty()) out.error.code = caliper_codes::kCommandFailed;
-    return out;
-}
-
 std::vector<CommandDescriptor> history_command_descriptors() {
     const json steps_arg_schema = json::parse(R"json({
       "type": "object", "additionalProperties": false, "required": [],

@@ -451,7 +451,7 @@ Codes under `interpret.*` originate from `python/caliper/interp/_service.py`.
 | `interpret.result_limit` | `python/caliper/interp/_service.py` | The interpretability reply exceeds the maximum result size limit. |
 | `interpret.stopped` | `python/caliper/interp/_service.py` | The run or interpretability service stops before the request completes. |
 | `interpret.unknown_request` | `src/host/live/live_controls.cpp` | No retained interpretability request matches the polled request ID. |
-| `interpret.unsupported` | `src/builder/include/caliper_builder/session/run_control.h` | The attached run, connection, or hub does not support the `interpretation` wire capability. |
+| `interpret.unsupported` | `src/builder/session/run_control.cpp` | The attached run, connection, or hub does not support the `interpretation` wire capability. |
 | `interpret.watch_changed` | `python/caliper/_publish.py` | The watched model or layer layout changes after publication setup. |
 
 ### Model Interventions

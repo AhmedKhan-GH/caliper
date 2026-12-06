@@ -134,7 +134,29 @@ struct KeptSource {
     std::string note;
 };
 
-class StepHistory {
+// What a page reads from the step history and how it moves the cursor: the calls of the blueprint
+// runtime and of the references (chain_hooks.h). StepHistory is the app's form; a host that keeps
+// no steps of its own can give another. The calls are those of StepHistory below.
+class StepHistorySource {
+public:
+    virtual ~StepHistorySource() = default;
+    virtual std::string run() const = 0;
+    virtual std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const = 0;
+    virtual std::vector<ResourceVersion> resource_versions(const std::string& key) const = 0;
+    virtual std::vector<KeptResource> kept_resources() const = 0;
+    virtual std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const = 0;
+    virtual std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
+                                                                    std::int64_t hi) const = 0;
+    virtual std::vector<std::int64_t> kept_steps() const = 0;
+    virtual CursorState cursor() const = 0;
+    virtual CursorState set_cursor(const CursorState& wanted) = 0;
+    virtual CursorState step_cursor(std::int64_t count) = 0;
+    virtual void tick(double seconds) = 0;
+    // A copy of the kept steps and the cursor (StepHistory::clone()).
+    virtual std::unique_ptr<StepHistorySource> copy() const = 0;
+};
+
+class StepHistory : public StepHistorySource {
 public:
     explicit StepHistory(std::uint64_t budget_bytes = history_budget_bytes());
     ~StepHistory();
@@ -169,7 +191,7 @@ public:
     // Select a managed run. Inactive runs share this history's memory budget.
     // The oldest inactive run is evicted when the combined data exceeds it.
     void select_run(const std::string& run);
-    std::string run() const;
+    std::string run() const override;
     std::uint64_t retained_bytes() const;
     struct RetainedView {
         std::int64_t step = 0;
@@ -217,34 +239,35 @@ public:
     void append_resource(const std::string& program, const std::string& resource, std::uint32_t keep,
                          std::vector<ResourceField> fields, ResourceVersion version);
     // The newest kept version of "<program>/<resource>" at or before `step`.
-    std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const;
-    std::vector<ResourceVersion> resource_versions(const std::string& key) const;
+    std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const override;
+    std::vector<ResourceVersion> resource_versions(const std::string& key) const override;
     // What each resource keeps, by key.
-    std::vector<KeptResource> kept_resources() const;
+    std::vector<KeptResource> kept_resources() const override;
 
     // The newest kept value of `source` at or before `step`.
-    std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const;
+    std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const override;
     // The kept values of `source` from `lo` to `hi`, both included, oldest first.
     std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
-                                                            std::int64_t hi) const;
+                                                            std::int64_t hi) const override;
     std::vector<KeptSource> kept() const;
     // The union of the kept steps of every source and every resource, for a
     // step back or forward.
-    std::vector<std::int64_t> kept_steps() const;
+    std::vector<std::int64_t> kept_steps() const override;
 
-    CursorState cursor() const;
+    CursorState cursor() const override;
     // Moves the cursor as cursor.set does; a step outside the kept steps
     // goes to the nearest kept step. Returns the cursor it took.
-    CursorState set_cursor(const CursorState& wanted);
+    CursorState set_cursor(const CursorState& wanted) override;
     // Moves the cursor by `count` kept steps.
-    CursorState step_cursor(std::int64_t count);
+    CursorState step_cursor(std::int64_t count) override;
     // Advances a playing cursor by the frame's time; at the newest step it
     // becomes live. Called once a frame.
-    void tick(double seconds);
+    void tick(double seconds) override;
 
     // Clones kept step rings, resource rings, and cursor state into an isolated
     // StepHistory (used by non-mutating offscreen gesture replay).
     std::unique_ptr<StepHistory> clone() const;
+    std::unique_ptr<StepHistorySource> copy() const override;
 
 private:
     void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
