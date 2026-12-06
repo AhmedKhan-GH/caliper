@@ -174,9 +174,12 @@ jobs:
             cmake-build-${{ matrix.sanitizer }}/sanitize-*.log
             cmake-build-${{ matrix.sanitizer }}/sanitize-junit-*.xml
           if-no-files-found: ignore
+      # The free disk after the sanitizer build, which is several times larger than the release build.
       - timeout-minutes: 45
         if: always()
-        run: sccache --show-stats
+        run: |
+          sccache --show-stats
+          df -h "$GITHUB_WORKSPACE"
       - timeout-minutes: 45
         if: ${{ !cancelled() }}
         uses: ./.github/actions/source-cache
