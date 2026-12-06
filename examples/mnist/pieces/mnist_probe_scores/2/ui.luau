@@ -258,7 +258,7 @@ return {
 		local wrong = state_typed.int("sr_wrong", -1)
 		local _, panel_h = ui.avail_size()
 		local head_h = (theme.row_height * 3 + theme.space_2) / panel_h
-		local tail_h = (theme.row_height * 11 + theme.space_2 * 2) / panel_h
+		local tail_h = (theme.row_height * 12 + theme.space_2 * 2) / panel_h
 		local gap = theme.space_2 / panel_h
 		ui.area("transform", 0, 0, 1, head_h, function()
 			ui.text(string.format("Probe %d  /  True Class %d", digit, label))
@@ -290,6 +290,12 @@ return {
 			ui.text(accuracy_line("Natural", state_typed.number("sr_acc_natural", -1)))
 			ui.text(accuracy_line("Random", state_typed.number("sr_acc_random", -1)))
 			ui.text(accuracy_line("Worst of 10", state_typed.number("sr_acc_worst", -1)))
+			local grid = state_typed.number("sr_acc_grid", -1)
+			if grid >= 0 then
+				ui.text(string.format("Grid: %.1f%%  (%d of %d digits wrong at some point)", grid * 100, math.floor((1 - grid) * last_digits + 0.5), last_digits))
+			else
+				ui.text_muted("Grid accuracy: computed at the end of the run.")
+			end
 			ui.text_muted("The script evaluates these at the probe steps only.")
 			local held = shown
 			if held then

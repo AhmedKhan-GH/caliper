@@ -4,11 +4,13 @@
 -- demo script, which evaluates them at the probe steps and no other step. Random and worst-of-10 follow
 -- Engstrom, Tran, Tsipras, Schmidt and Madry (ICML 2019), Sections 3 and 4: the random transform is one uniform
 -- draw of the attack space for each digit, and worst-of-10 keeps the one of ten draws with the highest loss.
--- The step scrub moves the cursor on this chart, and the three values at that step go to the measures.
+-- The grid accuracy (a digit is right only when it is right at all 775 grid points) is one value, which the script
+-- computes once at the end of the run, and the chart shows it as one mark. The step scrub moves the cursor on this
+-- chart, and the values at that step go to the measures.
 
-local NAMES: { string } = { "Natural", "Random", "Worst Of 10" }
-local SOURCES: { string } = { "natural", "random", "worst" }
-local STATES: { string } = { "sr_acc_natural", "sr_acc_random", "sr_acc_worst" }
+local NAMES: { string } = { "Natural", "Random", "Worst Of 10", "Grid" }
+local SOURCES: { string } = { "natural", "random", "worst", "grid" }
+local STATES: { string } = { "sr_acc_natural", "sr_acc_random", "sr_acc_worst", "sr_acc_grid" }
 
 local cached_key = ""
 

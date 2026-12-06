@@ -18,6 +18,11 @@ catalog = "live:robust.draws"
 history = 1024
 
 [[source]]
+id = "robust_grid"
+catalog = "live:robust.grid"
+history = 1024
+
+[[source]]
 id = "robust_natural"
 catalog = "live:robust.natural"
 history = 1024
@@ -132,6 +137,12 @@ default = -1.0
 [[state]]
 id = "sr_acc_worst"
 title = "Worst Of 10 Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_acc_grid"
+title = "Grid Accuracy"
 type = "number"
 default = -1.0
 
@@ -276,19 +287,19 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:1fb0b0b1c8c568875cf28fcdf697c9341debee614b356763fb39d069eab8189a" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:a1bcbf676f99eaadf160d80dbed955404e5007891d2acfbd81f1f2da3c847048" }
 
 [[panel]]
 id = "robustness_chart"
 primitive = "ui"
 title = "Accuracy Over Training"
-bind = { natural = "robust_natural", random = "robust_random", worst = "robust_worst" }
+bind = { natural = "robust_natural", random = "robust_random", worst = "robust_worst", grid = "robust_grid" }
 
 [[program]]
 id = "robustness_chart_ui"
 title = "Accuracy Over Training UI"
 panel = "robustness_chart"
-piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:48f61d8b01ff8e5648143180e2883aa8cbdb7df65bb8fb09299f2f3b06168389" }
+piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:44d288daf62cea291ddc78a7203973990b123211510bc7e9c4e589c7f9d63e38" }
 
 [[control]]
 id = "step_transport"
