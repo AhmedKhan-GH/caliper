@@ -19,6 +19,96 @@
 #include <thread>
 #include <vector>
 
+// A test double of a Metal device, at the device argument of caliper_producer_create(): its
+// command queue gives command buffers whose completion can report an error, as when a driver
+// ends a command buffer after a GPU fault. Every other message goes to the real object, and
+// nothing in the library knows the double.
+static int g_fail_next = 0;   // the next tracked command buffers whose completion reports an error
+
+@interface CaliperFailedView : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperFailedView {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (MTLCommandBufferStatus)status { return MTLCommandBufferStatusError; }
+- (NSError*)error {
+    return [NSError errorWithDomain:MTLCommandBufferErrorDomain
+                               code:MTLCommandBufferErrorPageFault
+                           userInfo:@{NSLocalizedDescriptionKey : @"an injected page fault"}];
+}
+@end
+
+@interface CaliperCommandBufferDouble : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperCommandBufferDouble {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block {
+    const bool fail = g_fail_next > 0;
+    if (fail) --g_fail_next;
+    [(id<MTLCommandBuffer>)_target addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        block(fail ? (id<MTLCommandBuffer>)[[CaliperFailedView alloc] initWithTarget:done] : done);
+    }];
+}
+@end
+
+@interface CaliperQueueDouble : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperQueueDouble {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (id<MTLCommandBuffer>)commandBuffer {
+    return (id<MTLCommandBuffer>)[[CaliperCommandBufferDouble alloc] initWithTarget:[(id<MTLCommandQueue>)_target commandBuffer]];
+}
+- (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {
+    return (id<MTLCommandBuffer>)[[CaliperCommandBufferDouble alloc]
+        initWithTarget:[(id<MTLCommandQueue>)_target commandBufferWithUnretainedReferences]];
+}
+@end
+
+@interface CaliperDeviceDouble : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperDeviceDouble {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (BOOL)conformsToProtocol:(Protocol*)protocol { return [_target conformsToProtocol:protocol]; }
+- (id<MTLCommandQueue>)newCommandQueue {
+    return (id<MTLCommandQueue>)[[CaliperQueueDouble alloc] initWithTarget:[(id<MTLDevice>)_target newCommandQueue]];
+}
+@end
+
 namespace {
 
 constexpr uint32_t kRows = 4, kCols = 8;
@@ -491,6 +581,49 @@ TEST_CASE("an import that cannot be in place is refused, never copied") {
     CHECK(caliper_producer_import(f.rt, &t, &h, &e) == CALIPER_PRODUCER_IMPORT_REFUSED);
     CHECK(h == 0);
     caliper_producer_error_free(&e);
+}
+
+TEST_CASE("a pass whose command buffer ends with an error is not a run, and the program runs again at its next pass") {
+    Fixture f;
+    if (f.device == nil) { MESSAGE("no Metal device"); return; }
+    id<MTLDevice> device = (id<MTLDevice>)[[CaliperDeviceDouble alloc] initWithTarget:f.device];
+    caliper_producer* rt = nullptr;
+    caliper_producer_error e{};
+    REQUIRE(caliper_producer_create((__bridge void*)device, &rt, &e) == CALIPER_PRODUCER_OK);
+    caliper_producer_tensor t = f.desc_of(0, kRows * kCols * 4);
+    uint32_t w = 0;
+    REQUIRE(caliper_producer_import(rt, &t, &w, &e) == CALIPER_PRODUCER_OK);
+    Desc d(kRowNorms, w);
+    uint32_t prog = 0;
+    if (!compile_or_skip(rt, d.d, &prog, &e)) {
+        caliper_producer_error_free(&e);
+        caliper_producer_destroy(rt);
+        return;
+    }
+    caliper_producer_frame frame{1, 0.0, 1};
+    caliper_producer_pass pass{};
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    CHECK(pass.ran == 1);
+
+    g_fail_next = 1;   // the command buffer of the next pass ends with an error
+    frame.step = 2;
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    CHECK(g_fail_next == 0);
+    CHECK(pass.ran == 0);   // a failed pass is not a run
+    caliper_producer_program_status st{};
+    REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.runs == 1);
+    CHECK(st.last_step == 1);
+
+    frame.step = 3;   // the next pass runs
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    CHECK(pass.ran == 1);
+    REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.runs == 2);
+    CHECK(st.last_step == 3);
+    caliper_producer_destroy(rt);
 }
 
 TEST_CASE("a program without a stated time limit compiles with 0 and is never stopped for slow passes") {
