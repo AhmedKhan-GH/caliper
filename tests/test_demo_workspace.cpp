@@ -843,6 +843,65 @@ TEST_CASE("demo update: the removed list drops an id when its folder exists agai
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
 }
 
+TEST_CASE("demo update: the real Morph returns after a build that removed it, and an edited copy stays the person's") {
+    const fs::path repo_mnist = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples" / "mnist";
+    REQUIRE(fs::exists(repo_mnist / "instruments/morph/morph.blueprint.toml"));
+    for (const bool edited : {false, true}) {
+        TempDir tmp(edited ? "morph_return_edited" : "morph_return");
+        // The build that removed Morph: the bundle of this repository without its instrument and its pieces.
+        const fs::path without = tmp.path / "without-morph";
+        fs::copy(repo_mnist, without, fs::copy_options::recursive);
+        fs::remove_all(without / "instruments/morph");
+        std::vector<fs::path> morph_pieces;
+        for (const auto& entry : fs::directory_iterator(without / "pieces"))
+            if (entry.path().filename().string().rfind("morph_", 0) == 0) morph_pieces.push_back(entry.path());
+        for (const auto& piece : morph_pieces) fs::remove_all(piece);
+        BuiltInDemo demo;
+        demo.id = "mnist";
+        const fs::path demos_root = tmp.path / "demos";
+        const fs::path ws = demos_root / demo.id / "workspace";
+        std::vector<std::pair<std::string, std::string>> notes;
+        auto publish = [&](const fs::path& bundle) {
+            demo.source_dir = bundle.string();
+            std::string err;
+            const bool done = materialize_demo_workspace(
+                demo, demos_root.string(), nullptr, &err, [](const std::string&) {},
+                [&](const std::string& event, const std::string& detail) { notes.emplace_back(event, detail); });
+            INFO(err);
+            return done;
+        };
+        // The person's build before the cut has Morph, then the removing build, then this build.
+        REQUIRE(publish(repo_mnist));
+        REQUIRE(fs::exists(ws / "instruments/morph/morph.blueprint.toml"));
+        if (edited) write_text_file(ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+        const auto edited_bytes = edited ? folder_bytes(ws / "instruments/morph") : std::map<std::string, std::string>{};
+        REQUIRE(publish(without));
+        if (edited) {
+            CHECK(folder_bytes(ws / "instruments/morph") == edited_bytes);
+            CHECK(removed_ids(ws).empty());
+        } else {
+            CHECK_FALSE(fs::exists(ws / "instruments/morph"));
+            CHECK(removed_ids(ws).count("morph") == 1u);
+        }
+        notes.clear();
+        REQUIRE(publish(repo_mnist));
+        // Morph is not in the removed list any more, and a later update does not delete it.
+        CHECK_FALSE(removed_ids(ws).count("morph"));
+        REQUIRE(publish(repo_mnist));
+        CHECK_FALSE(removed_ids(ws).count("morph"));
+        for (const auto& note : notes) CHECK(note.first != "demo instrument deleted");
+        if (edited) {
+            CHECK(folder_bytes(ws / "instruments/morph") == edited_bytes);
+        } else {
+            CHECK(read_text_file(ws / "instruments/morph/morph.blueprint.toml") ==
+                  read_text_file(repo_mnist / "instruments/morph/morph.blueprint.toml"));
+            CHECK(lists_folder(bundled_list(ws), "instruments/morph"));
+            for (const char* piece : {"morph_boundary_stage", "morph_digit_selector"})
+                CHECK(fs::exists(ws / "pieces" / piece));
+        }
+    }
+}
+
 TEST_CASE("demo update: an instrument skipped for an edit keeps its list entries and updates again once the edit is undone") {
     RetireFixture f("skipped_entries");
     REQUIRE(f.publish(f.first));
