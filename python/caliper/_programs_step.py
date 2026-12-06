@@ -135,6 +135,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
             cad.repass(state["pass"], step)
             state["pass"] = step
         is_pass = capture or state["pass"] == step   # capture retains every evaluation
+        if is_pass:
+            cad.seen(step)                           # a source whose placed pass saw no update stops
         if control_work and not interp:
             # Pauses, actions and interpretation requests inside c.step() are not program work:
             # drop the open cadence cycle so their wall time is not attributed to pass cost D.

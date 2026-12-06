@@ -364,12 +364,13 @@ def test_a_paced_run_thins_its_passes_above_its_share(loop, monkeypatch):
 
 
 def _updating(s, every):
-    """The script updates offered views on schedules (name -> steps between updates) in the view
-    calls of each step, before the snapshots of that step."""
+    """The script updates offered views in the view calls of each step, before the snapshots of
+    that step: ``every`` maps a name to the steps between its updates, or to a function of the
+    step that says whether it updates there."""
     hooks = s.ring.hooks
 
     def with_updates(step):
-        names = [name for name, k in every.items() if step % k == 0]
+        names = [name for name, k in every.items() if (k(step) if callable(k) else step % k == 0)]
         if names:
             P.note_update(names)
         hooks(step)
@@ -405,6 +406,54 @@ def test_two_offered_sources_on_two_schedules_keep_the_updates_that_n_allows(loo
     late = [k for k in s.ring.steps if k >= 300]
     assert late == [k for k in kept if k >= late[0]]
     assert all(b - a >= n for a, b in zip(late, late[1:]))
+
+
+def test_a_source_that_stops_updating_stops_counting_at_its_first_miss(loop, monkeypatch):
+    # The source updates at every second step up to step 300 and then no more. The first pass that
+    # was placed for it after 300 sees no update: the source stops counting at once, and the passes
+    # go on at N alone.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
+    _updating(s, {"probe": lambda k: k % 2 == 0 and k <= 300})
+    s.train(303)
+    assert P._CAD.n == 2 and P._CAD.updates["probe"] == [300, -1]     # dropped at 302
+    s.train(97, first=303)
+    late = [k for k in s.ring.steps if k >= 303]
+    assert late and all(b - a == 2 for a, b in zip(late, late[1:])) and late[-1] >= 397
+
+
+def test_an_irregular_source_never_holds_back_the_passes(loop, monkeypatch):
+    # The source updates at intervals of 1, 2 and 3 steps in turn, so each interval it shows is
+    # broken by the next update: a pass placed for it misses and drops it, and two new updates give
+    # it another interval. The passes stay N or more steps apart, never wait longer than N plus
+    # its longest interval, and keep its updates that they meet.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    ups = set()
+    k = 0
+    for gap in [1, 2, 3] * 200:
+        k += gap
+        ups.add(k)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
+    _updating(s, {"odd": lambda step: step in ups})
+    s.train(400)
+    assert P._CAD.n == 2
+    late = [k for k in s.ring.steps if k >= 200]
+    assert all(2 <= b - a <= 2 + 3 for a, b in zip(late, late[1:]))
+    assert set(late) & ups                                          # its updates that meet a pass
+
+
+def test_a_source_that_changes_its_interval_counts_again_with_the_new_one(loop, monkeypatch):
+    # The source updates at every second step up to 300 and then at every third. The pass placed for
+    # step 302 sees no update and drops it; the updates at 303 and 306 give the new interval, and
+    # the passes follow it.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
+    _updating(s, {"probe": lambda k: k % 2 == 0 if k <= 300 else k % 3 == 0})
+    s.train(303)
+    assert P._CAD.updates["probe"] == [300, -1]                    # dropped at 302
+    s.train(97, first=303)
+    assert P._CAD.updates["probe"][1] == 3
+    assert [k for k in s.ring.steps if k >= 330] == list(range(330, 400, 3))
 
 
 def test_an_update_gives_the_cadence_the_schedule_of_its_source(monkeypatch):
