@@ -274,6 +274,20 @@ TEST_CASE("demo workspace: discover_builtin_demos orders default instrument firs
     CHECK(demos[0].part_names[1] == "Beta View");
 }
 
+TEST_CASE("demo workspace: a default instrument that has no folder leaves the tabs in the order of their names") {
+    // An edited demo.toml of an older app still names grand_tour, which no bundle has since the rename.
+    TempDir tmp("discover_missing_default");
+    write_text_file(tmp.path / "alpha" / "demo.toml",
+                    "caliper_demo = 1\nid = \"alpha\"\ntitle = \"Alpha\"\ndefault_instrument = \"grand_tour\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "class_separation" / "class_separation.caliper.toml",
+                    "[instrument]\nname = \"Class Separation\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "draw" / "draw.caliper.toml", "[instrument]\nname = \"Draw\"\n");
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(tmp.path.string());
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].default_instrument == "grand_tour");
+    CHECK(demos[0].part_ids == std::vector<std::string>{"class_separation", "draw"});
+}
+
 TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and preserves user files") {
     const fs::path repo_examples = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples";
     const std::vector<BuiltInDemo> demos = discover_builtin_demos(repo_examples.string());

@@ -1490,6 +1490,20 @@ struct ClassSeparationPiece {
     bool tour = false;
     float dt = 1.0f / 60.0f;
     bool live = false;
+    int latest = 12;
+    bool has_step = true;
+    bool with_data = true;
+    int tensor_digit = 3;   // the digit that the served slices of the trajectory and the image show
+    int lag_left = 0;       // frames that the served slices still show the old digit after a selection
+    float mouse_x = -50.0f;
+    float mouse_y = -50.0f;
+    bool mouse_down = false;
+    std::vector<caliper_ui::UiStateWrite> writes;
+
+    void select(int digit, int lag) {
+        selected = digit;
+        lag_left = lag;
+    }
 
     explicit ClassSeparationPiece(const std::string& relative) {
         namespace fs = std::filesystem;
@@ -1518,26 +1532,33 @@ struct ClassSeparationPiece {
         input.panel_id = "class_separation_piece";
         input.width = 900.0f;
         input.height = 600.0f;
-        input.step = data_step;
+        if (has_step) input.step = data_step;
+        if (tensor_digit != selected) {
+            if (lag_left <= 0) tensor_digit = selected;
+            else --lag_left;
+        }
+        const double mark = static_cast<double>(tensor_digit);
         input.states["selected_digit"] = selected;
         input.states["grand_tour_rotation"] = tour;
         input.dt = dt;
         input.states["projection_space"] = "probs";
-        input.tensors["labels"] = tensor({512}, labels);
-        input.tensors["logits"] = tensor({512, 10}, logits);
-        if (with_trajectory)
-            input.tensors["trajectory"] = tensor({12, 10}, std::vector<double>(120, 0.1));
-        if (with_image) {
-            input.tensors["image_top"] = tensor({392}, std::vector<double>(392, 0.5));
-            input.tensors["image_bot"] = tensor({392}, std::vector<double>(392, 0.5));
+        if (with_data) {
+            input.tensors["labels"] = tensor({512}, labels);
+            input.tensors["logits"] = tensor({512, 10}, logits);
+            if (with_trajectory)
+                input.tensors["trajectory"] = tensor({12, 10}, std::vector<double>(120, 0.1 + 0.05 * mark));
+            if (with_image) {
+                input.tensors["image_top"] = tensor({392}, std::vector<double>(392, 0.3 + 0.05 * mark));
+                input.tensors["image_bot"] = tensor({392}, std::vector<double>(392, 0.3 + 0.05 * mark));
+            }
         }
         input.cursor.step = cursor_step;
         input.cursor.first = 10;
-        input.cursor.latest = 12;
+        input.cursor.latest = latest;
         input.cursor.live = live;
         input.cursor.has_history = true;
         input.cursor.steps = {10, 12};
-        gui.step_input(-50.0f, -50.0f, false);
+        gui.step_input(mouse_x, mouse_y, mouse_down);
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
         ImGui::Begin("##class_separation_piece", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
@@ -1548,6 +1569,7 @@ struct ClassSeparationPiece {
         scene.lines = 0;
         const auto result = vm.frame(input, backend);
         REQUIRE_MESSAGE(result.ok(), result.error.message);
+        writes.insert(writes.end(), result.state_writes.begin(), result.state_writes.end());
         ImGui::End();
         gui.end_frame();
     }
@@ -1555,6 +1577,30 @@ struct ClassSeparationPiece {
     bool has_widget(const std::string& kind, const std::string& label_part) const {
         for (const auto& w : widgets)
             if (w.kind == kind && w.label.find(label_part) != std::string::npos) return true;
+        return false;
+    }
+
+    // Moves the pointer onto the widget, presses and releases it in three frames.
+    void click(const std::string& kind, const std::string& label_part) {
+        frame();
+        for (const auto& w : widgets) {
+            if (w.kind != kind || w.label.find(label_part) == std::string::npos) continue;
+            mouse_x = w.rect[0] + w.rect[2] * 0.5f;
+            mouse_y = w.rect[1] + w.rect[3] * 0.5f;
+            break;
+        }
+        frame();
+        mouse_down = true;
+        frame();
+        mouse_down = false;
+        frame();
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+    }
+
+    bool wrote(const std::string& id, const nlohmann::json& value) const {
+        for (const auto& w : writes)
+            if (w.id == id && w.value == value) return true;
         return false;
     }
 };
@@ -1685,4 +1731,73 @@ TEST_CASE("ui_gestures: the transport shows its speed menu only for a placed cur
     CHECK_FALSE(has_combo(widgets_of(true, false)));
     CHECK(has_combo(widgets_of(false, false)));
     CHECK(has_combo(widgets_of(false, true)));
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection holds no cloud of the old run when the step numbers restart") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    // A new run starts in the same session: the latest step falls from 12 to 3, and its data is not there yet.
+    piece.latest = 3;
+    piece.cursor_step = 3;
+    piece.with_data = false;
+    piece.frame();
+    CHECK(piece.scene.points == 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector holds no image of the old run when the step numbers restart") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.latest = 3;
+    piece.cursor_step = 3;
+    piece.with_data = false;
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection draws with no step in its frame") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.has_step = false;
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.points > 0);
+}
+
+TEST_CASE("ui_gestures: the trail of a new digit waits for its own tensor and never shows the old trail") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);
+    // The served trajectory still shows digit 3 for two frames after digit 4 is selected.
+    piece.select(4, 2);
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector shows no image until the tensor of the new digit is served") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.select(4, 2);
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: Reset Axes turns Grand Tour Rotation off") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.tour = true;
+    piece.click("small_button", "Reset Axes");
+    CHECK(piece.wrote("grand_tour_rotation", false));
 }
