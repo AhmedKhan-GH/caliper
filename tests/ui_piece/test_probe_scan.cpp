@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-// The shift scan of the mnist_transform_probe piece: it sends scores requests of whole digits, keeps its last
+// The shift scan of the mnist_probe_scores piece (Scores And Measures): it sends scores requests of whole digits, keeps its last
 // complete scan with the step label and the measures until a newer scan is complete, and starts one scan at a
 // time. A synthetic reply stands in for the run (shape [rows, 12]: the tag, the step, 10 log-probabilities).
 
@@ -66,13 +66,13 @@ struct Probe {
     int next_id = 1;  // first position of the next request that a reply answers
 
     Probe() {
-        REQUIRE_MESSAGE(vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau")),
+        REQUIRE_MESSAGE(vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_probe_scores/2/ui.luau")),
                         vm.diagnostic().message);
         input.panel_id = "probe_stage";
         input.width = 960.0f;
         input.height = 600.0f;
         input.dt = 1.0f / 60.0f;
-        input.states = {{"probe_method", "shift"}, {"probe_digit", 0}};
+        input.states = {{"probe_digit", 0}};
         for (int page = 0; page < 8; ++page)
             input.tensors["images_" + std::to_string(page)] = tensor({64, 784}, std::vector<double>(64 * 784, 0.25));
         input.tensors["labels"] = tensor({kDigits}, std::vector<double>(kDigits, 3.0));
@@ -200,7 +200,7 @@ TEST_CASE("probe scan: a complete scan is processed once, and the frames after i
         p.frame();
         steady_ms = std::max(steady_ms, p.last_ms);
         most = std::max(most, p.last_steps);
-        CHECK(p.input.states.at("complete_digits") == kDigits);
+        CHECK(p.backend.shows("Top-1 Change: 25.0%"));
     }
     CHECK(most * 3 < accept_frame);
     MESSAGE("frame ms: first request " << request_ms << ", accept " << accept_ms << ", steady max " << steady_ms << "; steps: request " << request_frame << ", accept " << accept_frame << ", steady max " << most);
@@ -210,18 +210,17 @@ TEST_CASE("probe scan: a complete scan gives the measures and a label with both 
     Probe p;
     p.complete_first_scan(10, 11);
     p.frame();
-    CHECK(p.input.states.at("complete_digits") == kDigits);
-    CHECK(p.input.states.at("top1_change").get<double>() == doctest::Approx(0.25));
-    CHECK(p.input.states.at("consistency").get<double>() == doctest::Approx(0.75 + 0.25 * 65.0 / 81.0));
-    CHECK(p.backend.shows("steps 10 to 11"));
+    CHECK(p.backend.shows("Top-1 Change: 25.0%"));
+    CHECK(p.backend.shows("Consistency: 95.1%"));
+    CHECK(p.backend.shows("scanned at steps 10 to 11"));
 }
 
 TEST_CASE("probe scan: the label names one step when both requests are served at one step") {
     Probe p;
     p.complete_first_scan(12, 12);
     p.frame();
-    CHECK(p.backend.shows("step 12"));
-    CHECK_FALSE(p.backend.shows("steps"));
+    CHECK(p.backend.shows("scanned at step 12"));
+    CHECK_FALSE(p.backend.shows("steps 12"));
 }
 
 TEST_CASE("probe scan: a new step keeps the shown scan, its label and its measures while the next scan builds") {
@@ -230,11 +229,9 @@ TEST_CASE("probe scan: a new step keeps the shown scan, its label and its measur
     p.model_step(12);
     p.frame();
     p.frame();
-    CHECK(p.input.states.at("complete_digits") == kDigits);
-    CHECK(p.input.states.at("top1_change").get<double>() == doctest::Approx(0.25));
-    CHECK(p.input.states.at("consistency").get<double>() == doctest::Approx(0.75 + 0.25 * 65.0 / 81.0));
-    CHECK(p.input.states.at("completed") == kDigits * 9);
-    CHECK(p.backend.shows("steps 10 to 11"));
+    CHECK(p.backend.shows("Top-1 Change: 25.0%"));
+    CHECK(p.backend.shows("Consistency: 95.1%"));
+    CHECK(p.backend.shows("scanned at steps 10 to 11"));
     CHECK(p.backend.progress_bars == 0);
 }
 
@@ -269,10 +266,10 @@ TEST_CASE("probe scan: the next scan replaces the shown scan only when it is com
     p.frame();
     p.answer_last(12);
     p.frame();
-    CHECK(p.backend.shows("steps 10 to 11"));
+    CHECK(p.backend.shows("scanned at steps 10 to 11"));
     p.answer_last(13);
     p.frame();
-    CHECK(p.backend.shows("steps 12 to 13"));
+    CHECK(p.backend.shows("scanned at steps 12 to 13"));
 }
 
 TEST_CASE("probe scan: a reply that carries another tag is dropped") {
@@ -281,7 +278,7 @@ TEST_CASE("probe scan: a reply that carries another tag is dropped") {
     p.input.tensors["eval_reply"] = p.reply(p.sent.back(), 10, 1);
     p.frame();
     CHECK(p.sent.size() == 1);
-    CHECK(p.input.states.at("completed") == 0);
+    CHECK_FALSE(p.backend.shows("Top-1 Change"));
 }
 
 TEST_CASE("probe scan: a reply that is no newer than the data at the send is dropped") {
@@ -303,8 +300,7 @@ TEST_CASE("probe scan: another digit only changes what is shown, with no request
     p.frame();
     p.frame();
     CHECK(p.sent.size() == before);
-    CHECK(p.input.states.at("complete_digits") == kDigits);
-    CHECK(p.input.states.at("true_class") == 3);
+    CHECK(p.backend.shows("Top-1 Change: 25.0%"));
 }
 
 TEST_CASE("probe scan: Rescan starts a new scan and the shown scan stays") {
@@ -316,7 +312,7 @@ TEST_CASE("probe scan: Rescan starts a new scan and the shown scan stays") {
     p.backend.click_rescan = false;
     p.frame();
     CHECK(p.sent.size() == before + 1);
-    CHECK(p.input.states.at("complete_digits") == kDigits);
+    CHECK(p.backend.shows("Top-1 Change: 25.0%"));
 }
 
 TEST_CASE("probe scan: a request without a reply is sent again with the same tag and a longer delay") {
