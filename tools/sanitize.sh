@@ -9,7 +9,7 @@
 #
 # usage: sanitize.sh <worktree> asan|tsan build|test|test-cpu|test-gpu [configure arguments]
 # test-gpu runs the suites with a GPU label (gfx, export, embed, torch, live, blueprint_runtime,
-# the match suites and the shot and wgsl suites); test-cpu runs the others; test runs both.
+# the match suites and the shot and wgsl suites). test-cpu runs the others, and test runs both.
 # The configure arguments after the step go to the first configure of the build folder. They hold
 # what belongs to the machine: the compiler launcher (-DCMAKE_<LANG>_COMPILER_LAUNCHER=ccache or
 # sccache), a LibTorch folder (-DTorch_DIR=...) and the test Python (-DCALIPER_ACCEPTANCE_PYTHON=...).

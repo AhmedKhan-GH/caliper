@@ -22,9 +22,9 @@ concurrency:
 # The ASan (with UBSan) and TSan suites of the merge gate, beside the Build workflow and in parallel with it. Each
 # job runs tools/sanitize.sh, the script of the local sanitizer gate, with its flags, sanitizer options, labels,
 # worker counts and timeouts: build, then the CPU suites, then the GPU suites on the runner's Metal device.
-# tools/sanitizer-expectations.txt lists the failures that are known on main; a failure outside that list fails
+# tools/sanitizer-expectations.txt lists the failures that are known on main. A failure outside that list fails
 # the job, and the job summary shows the listed ones with their reasons. A sanitizer report alone does not fail
-# the job, as in the local gate: an ASan or TSan report fails the test that made it, and a UBSan report is
+# the job, as in the local gate. An ASan or TSan report fails the test that made it, and a UBSan report is
 # listed in the job summary and kept in the artifact.
 #
 # The caches are those of the Build workflow: LibTorch, the dependency archives, the submodules, the uv cache of
@@ -127,7 +127,7 @@ jobs:
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-cpu
-          echo "sanitize.sh exit status $?; the check of the known failures decides the result"
+          echo "sanitize.sh exit status $?. The check of the known failures decides the result."
           set -e
           python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
             "cmake-build-$SANITIZER/sanitize-junit-test-cpu.xml"
@@ -139,7 +139,7 @@ jobs:
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-gpu
-          echo "sanitize.sh exit status $?; the check of the known failures decides the result"
+          echo "sanitize.sh exit status $?. The check of the known failures decides the result."
           set -e
           python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
             "cmake-build-$SANITIZER/sanitize-junit-test-gpu.xml"
