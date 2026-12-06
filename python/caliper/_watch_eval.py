@@ -14,9 +14,11 @@ from ._codes_gen import (
     INTERPRET_BAD_REQUEST,
     INTERPRET_BUSY,
     INTERPRET_CLOSED,
+    INTERPRET_REFUSED,
     INTERPRET_RESULT_LIMIT,
 )
 from ._controls_spec import NAME_MAX, TEXT_MAX
+from ._wire_frame import MAX_VIEWS
 
 __all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX"]
 
@@ -367,6 +369,8 @@ class WatchEvalService:
                     INTERPRET_BUSY,
                     f"At most {EVAL_WAITERS_MAX} model evaluation requests can wait for a step.",
                 )
+            if key and key not in self._waiting:
+                self._check_view_room(protocol.reply_view(key))
             if acknowledge is not None:
                 acknowledge()
             waiting = self._waiting.get(key)
@@ -378,6 +382,26 @@ class WatchEvalService:
             self._waiter_count += 1
             self._has_pending = True
         return "queued", None
+
+    def _check_view_room(self, view: str) -> None:
+        """Refuse a key whose reply view would pass the views of a session (``wire_max_views``) (under
+        ``_lock``). The view of a key stays for the run, and a session advertises at most ``MAX_VIEWS`` views,
+        so a later view would never reach a viewer. The views that the waiting keys will add count too."""
+        new = {protocol.reply_view(k) for k in self._waiting if k} | {view}
+        for route in self._pkg._routes:
+            ring = getattr(route, "ring", None)
+            views = getattr(ring, "views", None)
+            if views is None:
+                continue
+            with ring.lock:
+                count = len(views) + len(new - set(views))
+            if count > MAX_VIEWS:
+                raise Refused(
+                    INTERPRET_REFUSED,
+                    f"The reply view {view} would pass the {MAX_VIEWS} views of a session (wire_max_views). "
+                    "A key names a requester, such as a panel, and its view stays for the run: reuse the keys "
+                    "of the instrument.",
+                )
 
     def on_subscriptions_changed(self, ring) -> None:
         """Schedule an immediate snapshot republish when a viewer subscribes to ``eval.*``."""
@@ -443,11 +467,13 @@ class WatchEvalService:
             cached_views = self._cached_views()
 
         shown: set = set()
+        publications = []
         outcomes = []
         for item in waiting:
             try:
-                result, item_shown = self._evaluate(item.params, step_num, section=item.section)
-                shown |= item_shown
+                result, publication = self._evaluate(item.params, step_num, section=item.section)
+                publications.append(publication)
+                shown.update(name for name, _, _ in publication[0])
                 if not protocol.bounded(result):
                     raise Refused(
                         INTERPRET_RESULT_LIMIT,
@@ -469,9 +495,10 @@ class WatchEvalService:
                 status, payload, err = "error", None, {"code": code, "message": message}
             outcomes.append((item.waiters, status, payload, err))
 
-        # A view that a viewer subscribed to while these requests waited, and that no evaluation showed,
-        # gets its cached snapshot.
-        self._show_views([item for item in cached_views if item[0] in republish and item[0] not in shown])
+        # One publication after every forward pass: the views of these evaluations, and the cached snapshot
+        # of each view that a viewer subscribed to while these requests waited and that no evaluation showed.
+        self._publish_and_show(
+            publications, [item for item in cached_views if item[0] in republish and item[0] not in shown])
 
         for waiters, status, payload, err in outcomes:
             for reply in waiters:
@@ -495,40 +522,49 @@ class WatchEvalService:
             else None
         )
 
-    def _publish_and_show(self, show_items, pub_tensors, *, reply: bool) -> None:
-        """Publish the tensors, remember the views for later subscribers, and show them."""
+    def _publish_and_show(self, publications, cached=()) -> None:
+        """Publish the tensors of the evaluations of one checkpoint, remember their views for later
+        subscribers, and show them with the ``cached`` snapshots as one immediate batch.
+
+        ``publications`` holds one ``(show_items, pub_tensors, reply)`` for each evaluation."""
         from . import _programs, _publish
         model = self._model
         attached_model = _programs._STATE.get("model")
-        safe_pub = {
-            name: tensor
-            for name, tensor in pub_tensors.items()
-            if (not _publish._model_name(model, name))
-            and (attached_model is None or not _publish._model_name(attached_model, name))
-        }
-        if safe_pub:
-            _publish._publish_many(safe_pub)
+        show_items: list[tuple[str, Any, dict]] = []
+        for items, pub_tensors, _reply in publications:
+            safe_pub = {
+                name: tensor
+                for name, tensor in pub_tensors.items()
+                if (not _publish._model_name(model, name))
+                and (attached_model is None or not _publish._model_name(attached_model, name))
+            }
+            if safe_pub:
+                _publish._publish_many(safe_pub)
+            show_items.extend(items)
 
-        view_names = tuple(name for name, _, _ in show_items)
-        current_subs = set()
-        for route in self._pkg._routes:
-            ring = getattr(route, "ring", None)
-            if ring is not None and hasattr(ring, "immediate_publish"):
-                current_subs.update(ring.snapshot_subscriptions(view_names))
-        with self._lock:
-            if not self._closed:
-                if reply:
-                    self._last_replies[show_items[0][0]] = show_items[0]
-                else:
-                    self._last_views = list(show_items)
-                self._last_view_names = tuple(name for name, _, _ in self._cached_views())
-                kept = set(self._last_view_names) - set(view_names)
-                self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
+        if publications:
+            view_names = tuple(name for name, _, _ in show_items)
+            current_subs = set()
+            for route in self._pkg._routes:
+                ring = getattr(route, "ring", None)
+                if ring is not None and hasattr(ring, "immediate_publish"):
+                    current_subs.update(ring.snapshot_subscriptions(view_names))
+            with self._lock:
+                if not self._closed:
+                    for items, _pub_tensors, reply in publications:
+                        if reply:
+                            self._last_replies[items[0][0]] = items[0]
+                        else:
+                            self._last_views = list(items)
+                    self._last_view_names = tuple(name for name, _, _ in self._cached_views())
+                    kept = set(self._last_view_names) - set(view_names)
+                    self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
-        self._show_views(show_items)
+        self._show_views(show_items + list(cached))
 
-    def _evaluate(self, params: dict, step_num, section=None) -> tuple[dict, frozenset]:
-        """Evaluate one request; returns its result and the names of the views it showed."""
+    def _evaluate(self, params: dict, step_num, section=None) -> tuple[dict, tuple]:
+        """Evaluate one request; returns its result and its publication ``(show_items, pub_tensors, reply)``,
+        which the caller publishes after every evaluation of the checkpoint."""
         decoded = protocol.decode_eval_payload(params, section=section)
         options = protocol.eval_options(params) if decoded is not None else None
         if decoded is None or options is None:
@@ -543,7 +579,7 @@ class WatchEvalService:
             return self._evaluate_scores(x, options, step_num)
         return self._evaluate_full(x, step_num)
 
-    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, frozenset]:
+    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
         """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
         log-probabilities, with no hooks and no other publication. The view is ``eval.reply``, or
         ``eval.reply.<key>`` for a request with a key."""
@@ -570,7 +606,6 @@ class WatchEvalService:
         ), dim=1).contiguous()
         prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
         view = protocol.reply_view(options["key"])
-        self._publish_and_show([(view, reply, _reply_budget())], {view: reply}, reply=True)
         return {
             "step": step_val,
             "input_shape": [int(d) for d in batch.shape],
@@ -578,9 +613,9 @@ class WatchEvalService:
             "prediction": prediction,
             "sources": [view],
             "tag": options["tag"],
-        }, frozenset((view,))
+        }, ([(view, reply, _reply_budget())], {view: reply}, True)
 
-    def _evaluate_full(self, x, step_num) -> tuple[dict, frozenset]:
+    def _evaluate_full(self, x, step_num) -> tuple[dict, tuple]:
         """The full reply: the input, output, scores and every picked module's activation."""
         from . import _publish
 
@@ -660,12 +695,10 @@ class WatchEvalService:
                     pub_tensors[single_name] = pub_tensors[name]
             show_items.extend(single_items)
 
-        self._publish_and_show(show_items, pub_tensors, reply=False)
-
         return {
             "step": step_val,
             "input_shape": [int(d) for d in x_f32.shape],
             "output_shape": [int(d) for d in out_f32.shape],
             "prediction": prediction,
             "sources": sources,
-        }, frozenset(name for name, _, _ in show_items)
+        }, (show_items, pub_tensors, False)
