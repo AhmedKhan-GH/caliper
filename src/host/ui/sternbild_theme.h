@@ -198,6 +198,10 @@ ImVec2 solid_button_size(const char* label);
 // from its top edge. A line box holds more room above the capitals than below
 // the descenders, so equal padding alone leaves the last item on the edge.
 void menu_end();
+// The padding a menu takes: the theme's window padding. A popup reads the
+// padding when it begins, so a menu begun inside a child that pushed other
+// padding pushes this around its Begin call, and every menu matches.
+ImVec2 menu_padding();
 
 // Secondary action: a bare word in parchment, 1 px underline on hover.
 bool word_button(const char* label);

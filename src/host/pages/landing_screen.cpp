@@ -1554,7 +1554,11 @@ void LandingScreen::draw_recent(const Context& ctx) {
             remember_item("recent:" + row.name);
             ImGui::SetItemTooltip("%s", row.path.c_str());
             const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-            if (ImGui::BeginPopupContextItem("##recent_menu")) {
+            // The list's child pushed its own padding; the menu takes the theme's.
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, sternbild::menu_padding());
+            const bool menu_open = ImGui::BeginPopupContextItem("##recent_menu");
+            ImGui::PopStyleVar();
+            if (menu_open) {
                 selected_project_ = row.path;
                 if (ImGui::MenuItem("Open", nullptr, false, row.exists && ctx.open_project_folder)) open_project(row);
                 remember_item("menu:open");
@@ -2038,7 +2042,10 @@ void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
     ImGui::SameLine(0.0f, metric::gap);
     if (sternbild::word_button("Actions")) ImGui::OpenPopup("##instrument_actions");
     remember_item("instrument-actions");
-    if (ImGui::BeginPopup("##instrument_actions")) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, sternbild::menu_padding());
+    const bool menu_open = ImGui::BeginPopup("##instrument_actions");
+    ImGui::PopStyleVar();
+    if (menu_open) {
         auto item = [&](const char* label, const char* name, FileAction action) {
             if (ImGui::MenuItem(label)) ctx.file_action(action, row.id);
             remember_item(name);

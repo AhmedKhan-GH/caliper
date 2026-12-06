@@ -318,7 +318,7 @@ void apply_style() {
 
     // Workstation density: default widgets land on metric::row and the
     // docked tab bar on metric::pane_header.
-    st.WindowPadding = ImVec2(metric::pad, kTightGap);
+    st.WindowPadding = menu_padding();
     st.FramePadding = kFramePadding;
     st.CellPadding = kCellPadding;
     st.ItemSpacing = ImVec2(tokens::space::s2, tokens::space::s1);
@@ -899,6 +899,8 @@ bool solid_button(const char* label) {
     ImGui::PopFont();
     return pressed;
 }
+
+ImVec2 menu_padding() { return ImVec2(metric::pad, kTightGap); }
 
 void menu_end() {
     ImFontBaked* font = ImGui::GetFontBaked();

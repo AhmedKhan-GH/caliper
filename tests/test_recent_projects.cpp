@@ -325,6 +325,27 @@ TEST_CASE("landing screen: Remove from Recent Projects in a row's menu asks the 
     CHECK(fs::is_directory(f.t.str("beta")));
 }
 
+// The list's child pushes its own window padding; the row's menu still takes
+// the theme's menu padding, as the project tab menu does, so every menu has the
+// same space around its items.
+TEST_CASE("landing screen: a row's menu has the theme's menu padding") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    REQUIRE(f.rect("recent:beta", r));
+    ui.right_click_center(r, draw);
+    ui.frame(draw);   // a popup is hidden on its first frame, while it sizes itself
+    REQUIRE(f.rect("menu:open", r));
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    REQUIRE_FALSE(g.OpenPopupStack.empty());
+    const ImGuiWindow* menu = g.OpenPopupStack.back().Window;
+    REQUIRE(menu != nullptr);
+    CHECK(menu->WindowPadding.x == sternbild::menu_padding().x);
+    CHECK(menu->WindowPadding.y == sternbild::menu_padding().y);
+}
+
 TEST_CASE("landing screen: with no recent projects Projects is one sentence, New Project and Open Project") {
     HeadlessLandingUi ui;
     ProjectsFixture f;
