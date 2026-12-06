@@ -225,6 +225,14 @@ default = 0
 min = -30.0
 max = 30.0
 
+[[state]]
+id = "sr_color"
+title = "Landscape Color"
+type = "integer"
+default = 1
+min = 1.0
+max = 3.0
+
 [[panel]]
 id = "probe_stage"
 primitive = "ui"
@@ -256,7 +264,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:63643938556a056809cd44df56af3b9e03b7e26083e0ceb579de726610545dd1" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:5b07fd8cd0dc51208704bbdc06d182a36f5cdb435d0ed379e042c00fee893f13" }
 
 [[program]]
 id = "probe_images_0"

@@ -1,65 +1,95 @@
 --!strict
 
--- Spatial Robustness: how small a rotation and shift turns a correct digit into a wrong one.
+-- Spatial Robustness: how far a digit can turn and shift before the network gets it wrong.
 -- Source: Engstrom, Tran, Tsipras, Schmidt and Madry, "Exploring the Landscape of Spatial Robustness",
--- ICML 2019, arXiv:1712.02779. Section 5 gives the MNIST grid (shifts up to 3 px, rotations up to
--- 30 degrees, 5 values per shift direction and 31 rotations, equally spaced with the end points, zero
--- fill), which makes 775 transformed images, and Section 6 the cross-entropy loss. The paper does not
--- give the resampling, thus the run follows the reference code (MadryLab/adversarial_spatial, commit
--- a1c9e36, resnet.py lines 40 to 49) in expand.affine. The natural digit is a separate row, not a grid point.
+-- ICML 2019, arXiv:1712.02779. Section 5 (Attack Space) gives the MNIST grid: rotations of at most 30
+-- degrees, translations of 3 pixels in each direction, zero fill, and 5 values for each translation and 31
+-- for the rotation, equally spaced, which makes 775 transformed images. Section 6 and Figure 2 give the
+-- cross-entropy loss over rotation and translation. The paper does not give the resampling, thus the
+-- run follows the reference code (MadryLab/adversarial_spatial, commit a1c9e36, resnet.py lines 40 to 49)
+-- in expand.affine. The natural digit is a separate row, not a grid point.
+--
+-- The shift axis has a step of half a pixel, from -3 to +3 (13 values). Half a pixel is the largest step that
+-- holds both the grid of the paper (-3, -1.5, 0, +1.5, +3) and the one-pixel shifts (-1, 0, +1) of the
+-- measures of Azulay and Weiss. The landscape and the digit are one linked view.
 
 local MEAN, STD = 0.1307, 0.3081
 local FILL = (0.0 - MEAN) / STD -- a black pixel in the normalized input of the model
-local SHIFTS: { number } = { -3.0, -1.5, 0.0, 1.5, 3.0 } -- the reference np.linspace(-3, 3, 5)
-local SHIFT_STEP = 1.5
-local SHIFT_COUNT = 5
+local SHIFT_STEP = 0.5
+local SHIFT_COUNT = 13 -- from -3 to +3 pixels
 local ANGLE_MAX = 30
 local ANGLE_STEP = 2
 local ANGLE_COUNT = 31
-local GRID_POINTS = SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT -- 775
-local REPLY_ROWS = GRID_POINTS + 1 -- row 0 is the digit as it is
-local REPLY_COLS = 12 -- the tag, the model step, then 10 log-probabilities
 local CLASSES = 10
+local REPLY_COLS = 12 -- the tag, the model step, then 10 log-probabilities
+-- Rows of one scores reply, registry/limits.toml eval_reply_rows_max. A piece cannot read the registry, thus the
+-- registry lists this line as a copy of the limit and checks that the two stay equal.
+local REPLY_ROWS_MAX = 4096
+-- The columns of the grid of the paper among the 13 shifts: -3, -1.5, 0, +1.5, +3 pixels.
+local PAPER_SHIFTS: { number } = { 0, 3, 6, 9, 12 }
+local PAPER_GRID_POINTS = 5 * 5 * ANGLE_COUNT -- 775
+-- The one-pixel shifts of the old probe are the columns -1, 0 and +1 pixels, the indices 4, 6 and 8.
+local ONE_PIXEL_FIRST, ONE_PIXEL_LAST = 4, 8
+local ANGLE_ZERO = 15 -- the index of 0 degrees
 local TAG_MAX = 16777215
-local SENDS_KEPT = 16
 -- Last hang guard only. A request that no reply answers (a dropped command) would hold the single request in
 -- flight for good. The run answers a request at once while it is paused or finished and at the next checkpoint
 -- while it trains, thus 10 s is far above any normal wait. The value is an estimate, with no published source.
 -- The runtime gives a piece no run identity, thus a new run is left to this guard.
 local HANG_GUARD_SECONDS = 10.0
 local MAX_DIGITS = 512
+local PAGE_DIGITS = 64
+local COLOR_ITEMS: { string } = { "Loss", "True-Class P", "Top Class" }
 
+local SHIFTS: { number } = {}
+for k = 0, SHIFT_COUNT - 1 do
+	table.insert(SHIFTS, -3.0 + k * SHIFT_STEP)
+end
 local ANGLES: { number } = {}
 for k = 0, ANGLE_COUNT - 1 do
 	table.insert(ANGLES, -ANGLE_MAX + k * ANGLE_STEP)
 end
 
-type Send = { seq: number, tag: number, digit: number, generation: number, image: { number } }
-type Frame = {
-	seq: number,
-	tag: number,
+type Chunk = { first: number, last: number } -- the shift indices (0 based) of the up-down values in one request
+type Job = {
 	digit: number,
 	label: number,
-	step: number,
+	image: { number },
+	chunk: number,
+	tag: number,
+	generation: number,
+	waiting: boolean,
+	age: number,
+	delay: number,
+	loss: { number },
+	ptrue: { number },
+	pred: { number },
+	step_lo: number,
+	step_hi: number,
+}
+type Frame = {
+	digit: number,
+	label: number,
 	image: { number },
 	loss: { number },
-	prob: { number },
+	ptrue: { number },
 	pred: { number },
 	loss_max: number,
-	wrong_total: number,
-	wrong_by_dy: { number },
+	wrong_total: number, -- the wrong grid points of the 775 of the paper
+	worst: number, -- the index (dxi, dyi, ai flattened) of the worst grid point of the 775
+	strip: { number }, -- the worst loss for each up-down shift
+	step_lo: number,
+	step_hi: number,
 }
 
 -- Module state.
-local sends: { Send } = {}
-local send_seq = 0
-local next_tag = math.random(1, TAG_MAX)
-local waiting_age = 0.0
-local last_latest_sent = -1
-local ever_shown = false
-local resolved_seq = 0 -- the newest request that a reply answered or that a replacement ended
+local job: Job? = nil
 local frame_shown: Frame? = nil
+local ever_shown = false
+local next_tag = math.random(1, TAG_MAX)
+local last_latest_sent = -1
 
+local pages: { TensorData } = {}
 local image_digit = -1
 local image_values: { number } = table.create(784, 0.0)
 
@@ -81,16 +111,33 @@ local function angle_index(a: number): number
 	return clamp(math.floor((a + ANGLE_MAX) / ANGLE_STEP + 0.5), 0, ANGLE_COUNT - 1)
 end
 
--- The row of the reply for one grid point: dx outer, dy middle and the angle inner, after row 0.
-local function reply_row(dxi: number, dyi: number, ai: number): number
-	return 1 + (dxi * SHIFT_COUNT + dyi) * ANGLE_COUNT + ai
+-- The index of one grid point in the cached arrays: dx outer, dy middle and the angle inner.
+local function cell(dxi: number, dyi: number, ai: number): number
+	return (dxi * SHIFT_COUNT + dyi) * ANGLE_COUNT + ai + 1
 end
 
+-- The requests: the up-down values go in groups, and each request holds the natural digit and the product of the
+-- 13 left-right shifts, the group, and the 31 angles. Whole up-down values stay in one request, thus the number of
+-- requests follows from the largest scores reply, and one request gives one model step.
+local function plan_chunks(): { Chunk }
+	local rows = SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT + 1
+	local requests = math.max(1, math.ceil(rows / REPLY_ROWS_MAX))
+	local per = math.ceil(SHIFT_COUNT / requests)
+	local chunks: { Chunk } = {}
+	local first = 0
+	while first < SHIFT_COUNT do
+		local last = math.min(first + per, SHIFT_COUNT) - 1
+		table.insert(chunks, { first = first, last = last })
+		first = last + 1
+	end
+	return chunks
+end
+local CHUNKS = plan_chunks()
+
 -- Draws the digit as the affine expansion of the run builds it, with the order of the reference code of the
--- paper (MadryLab/adversarial_spatial, resnet.py lines 40 to 49): the digit is padded by half its size on
--- each side, rotated about its center with bilinear samples, translated with a second bilinear resample,
--- and cropped to the center, with zero fill. Positive angles turn counterclockwise as displayed, and
--- positive shifts move the digit right and down.
+-- paper: the digit is padded by half its size on each side, rotated about its center with bilinear samples,
+-- translated with a second bilinear resample, and cropped to the center, with zero fill. Positive angles turn
+-- counterclockwise as displayed, and positive shifts move the digit right and down.
 local PAD = 14
 local CANVAS = 28 + 2 * PAD
 local canvas_values: { number } = table.create(CANVAS * CANVAS, 0.0)
@@ -139,8 +186,6 @@ local function transform_image(src: { number }, dx: number, dy: number, degrees:
 end
 
 -- Takes the image of the selected digit from the bound probe pages: eight pages of 64 digits, 784 values each.
-local PAGE_DIGITS = 64
-local pages: { TensorData } = {}
 local function load_image(sel: number): ()
 	if sel == image_digit then
 		return
@@ -183,64 +228,52 @@ local function reply_generation(): number
 	return t.generation or 0
 end
 
-local function send_request(digit: number): ()
+-- The one place that sends a request of this panel. The key gives the panel its own request and its own reply
+-- view beside the scan of Digit Probe.
+local function send_chunk(current: Job): ()
+	local chunk = CHUNKS[current.chunk]
 	local request = buffer.create(784 * 4)
 	for k = 1, 784 do
-		buffer.writef32(request, (k - 1) * 4, (image_values[k] - MEAN) / STD)
+		buffer.writef32(request, (k - 1) * 4, (current.image[k] - MEAN) / STD)
 	end
-	local tag = next_tag
+	local dy: { number } = {}
+	for k = chunk.first, chunk.last do
+		table.insert(dy, SHIFTS[k + 1])
+	end
+	current.tag = next_tag
 	next_tag = if next_tag >= TAG_MAX then 1 else next_tag + 1
-	send_seq += 1
-	local copy: { number } = table.create(784, 0.0)
-	for k = 1, 784 do
-		copy[k] = image_values[k]
-	end
-	table.insert(sends, { seq = send_seq, tag = tag, digit = digit, generation = reply_generation(), image = copy })
-	if #sends > SENDS_KEPT then
-		table.remove(sends, 1)
-	end
-	waiting_age = 0.0
+	current.generation = reply_generation()
+	current.waiting = true
+	current.age = 0.0
+	current.delay = HANG_GUARD_SECONDS
 	cmd.run("run.eval", {
 		shape = { 1, 1, 28, 28 },
 		values = request,
 		reply = "scores",
 		key = "landscape",
-		tag = tag,
-		expand = { affine = { dx = SHIFTS, dy = SHIFTS, angles = ANGLES, fill = FILL } },
+		tag = current.tag,
+		expand = { affine = { dx = SHIFTS, dy = dy, angles = ANGLES, fill = FILL } },
 	})
 end
 
--- Takes a reply when it answers a kept request that is newer than the shown frame, with the right
--- shape and finite values.
-local function accept_reply(): ()
+-- Takes the reply of the request in flight when its tag, shape and values are right, and writes its rows into
+-- the arrays of the job.
+local function receive_chunk(current: Job): ()
+	if not current.waiting then
+		return
+	end
 	local t = sources.tensor("eval_reply")
-	if t == nil or #t.shape ~= 2 or t.shape[1] ~= REPLY_ROWS or t.shape[2] ~= REPLY_COLS then
+	if t == nil or t.truncated or (t.generation or 0) <= current.generation then
 		return
 	end
+	local chunk = CHUNKS[current.chunk]
+	local dy_count = chunk.last - chunk.first + 1
+	local rows = 1 + SHIFT_COUNT * dy_count * ANGLE_COUNT
 	local v = t.values
-	if #v ~= REPLY_ROWS * REPLY_COLS or t.truncated then
+	if #t.shape ~= 2 or t.shape[1] ~= rows or t.shape[2] ~= REPLY_COLS or #v ~= rows * REPLY_COLS then
 		return
 	end
-	local tag = v[1]
-	local request: Send? = nil
-	for _, s in sends do
-		if s.tag == tag then
-			request = s
-		end
-	end
-	if request == nil then
-		return
-	end
-	-- A reply to another digit than the selected one, or to a request that a reply or a replacement
-	-- already closed, is refused.
-	if request.seq <= resolved_seq or request.digit ~= state_typed.int("probe_digit", 0, 0, MAX_DIGITS - 1) then
-		return
-	end
-	if (t.generation or 0) <= request.generation then
-		return
-	end
-	local label = label_of(request.digit)
-	if label == nil then
+	if v[1] ~= current.tag then
 		return
 	end
 	for k = 1, #v do
@@ -249,52 +282,112 @@ local function accept_reply(): ()
 			return
 		end
 	end
-	local loss: { number } = table.create(REPLY_ROWS, 0.0)
-	local prob: { number } = table.create(REPLY_ROWS * CLASSES, 0.0)
-	local pred: { number } = table.create(REPLY_ROWS, 0)
-	local loss_max = 0.0
-	for r = 0, REPLY_ROWS - 1 do
-		local base = r * REPLY_COLS + 2
-		local best = 0
-		for k = 0, CLASSES - 1 do
-			if v[base + k + 1] > v[base + best + 1] then
-				best = k
+	for dxi = 0, SHIFT_COUNT - 1 do
+		for local_dy = 0, dy_count - 1 do
+			for ai = 0, ANGLE_COUNT - 1 do
+				local row = 1 + (dxi * dy_count + local_dy) * ANGLE_COUNT + ai
+				local base = row * REPLY_COLS + 2
+				local best = 0
+				for c = 1, CLASSES - 1 do
+					if v[base + c + 1] > v[base + best + 1] then
+						best = c
+					end
+				end
+				local index = cell(dxi, chunk.first + local_dy, ai)
+				current.pred[index] = best
+				current.loss[index] = -v[base + current.label + 1]
+				current.ptrue[index] = math.exp(v[base + current.label + 1])
 			end
-			prob[r * CLASSES + k + 1] = math.exp(v[base + k + 1])
 		end
-		pred[r + 1] = best
-		loss[r + 1] = -v[base + label + 1]
-		loss_max = math.max(loss_max, loss[r + 1])
 	end
-	local wrong_by_dy: { number } = table.create(SHIFT_COUNT, 0)
-	local wrong_total = 0
+	current.step_lo = math.min(current.step_lo, v[2])
+	current.step_hi = math.max(current.step_hi, v[2])
+	current.waiting = false
+end
+
+-- Computed once when the last reply of a job is taken: the loss scale, the wrong grid points of the paper, the
+-- worst grid point of the paper, and the worst loss for each up-down shift. The draw reads these values.
+local function finish_job(current: Job): Frame
+	local loss_max = 0.0
+	local strip: { number } = table.create(SHIFT_COUNT, 0.0)
 	for dxi = 0, SHIFT_COUNT - 1 do
 		for dyi = 0, SHIFT_COUNT - 1 do
 			for ai = 0, ANGLE_COUNT - 1 do
-				if pred[reply_row(dxi, dyi, ai) + 1] ~= label then
+				local value = current.loss[cell(dxi, dyi, ai)]
+				loss_max = math.max(loss_max, value)
+				strip[dyi + 1] = math.max(strip[dyi + 1], value)
+			end
+		end
+	end
+	local wrong_total = 0
+	local worst = cell(PAPER_SHIFTS[1], PAPER_SHIFTS[1], 0)
+	local worst_loss = -1.0
+	for _, dxi in PAPER_SHIFTS do
+		for _, dyi in PAPER_SHIFTS do
+			for ai = 0, ANGLE_COUNT - 1 do
+				local index = cell(dxi, dyi, ai)
+				if current.pred[index] ~= current.label then
 					wrong_total += 1
-					wrong_by_dy[dyi + 1] += 1
+				end
+				if current.loss[index] > worst_loss then
+					worst_loss = current.loss[index]
+					worst = index
 				end
 			end
 		end
 	end
-	frame_shown = {
-		seq = request.seq,
-		tag = request.tag,
-		digit = request.digit,
-		label = label,
-		step = v[2],
-		image = request.image,
-		loss = loss,
-		prob = prob,
-		pred = pred,
+	return {
+		digit = current.digit,
+		label = current.label,
+		image = current.image,
+		loss = current.loss,
+		ptrue = current.ptrue,
+		pred = current.pred,
 		loss_max = math.max(loss_max, 1e-6),
 		wrong_total = wrong_total,
-		wrong_by_dy = wrong_by_dy,
+		worst = worst,
+		strip = strip,
+		step_lo = current.step_lo,
+		step_hi = current.step_hi,
 	}
-	waiting_age = 0.0
-	resolved_seq = request.seq
-	ever_shown = true
+end
+
+local function new_job(digit: number, label: number): Job
+	local copy: { number } = table.create(784, 0.0)
+	for k = 1, 784 do
+		copy[k] = image_values[k]
+	end
+	return {
+		digit = digit,
+		label = label,
+		image = copy,
+		chunk = 1,
+		tag = 0,
+		generation = 0,
+		waiting = false,
+		age = 0.0,
+		delay = HANG_GUARD_SECONDS,
+		loss = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0.0),
+		ptrue = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0.0),
+		pred = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0),
+		step_lo = math.huge,
+		step_hi = -1,
+	}
+end
+
+-- The flattened index of a cell back to its three parts.
+local function parts(index: number): (number, number, number)
+	local zero = index - 1
+	local ai = zero % ANGLE_COUNT
+	local rest = math.floor(zero / ANGLE_COUNT)
+	return math.floor(rest / SHIFT_COUNT), rest % SHIFT_COUNT, ai
+end
+
+local function step_label(frame: Frame): string
+	if frame.step_lo == frame.step_hi then
+		return string.format("step %d", frame.step_hi)
+	end
+	return string.format("steps %d to %d", frame.step_lo, frame.step_hi)
 end
 
 local function draw_loading(): ()
@@ -307,34 +400,49 @@ return {
 		local cur = cursor.get()
 
 		load_image(sel)
-		-- Another test digit replaces the input: the result of the old digit goes in this frame, and the
-		-- request of the old digit is closed, so that its reply is refused by its tag.
+		-- Another test digit replaces the input: the result of the old digit goes in this frame, and the job
+		-- of the old digit ends, so that its reply is refused by its tag.
 		local held: Frame? = frame_shown
-		local open_request: Send? = sends[#sends]
-		if (held ~= nil and held.digit ~= sel)
-			or (open_request ~= nil and open_request.seq > resolved_seq and open_request.digit ~= sel) then
+		if held ~= nil and held.digit ~= sel then
 			frame_shown = nil
-			resolved_seq = send_seq
 		end
-		accept_reply()
+		local running: Job? = job
+		if running ~= nil and running.digit ~= sel then
+			job = nil
+		end
 
-		-- One request is in flight, and the latest input wins. When a reply has come and the digit or the
-		-- newest step changed after the send, the newest input goes out in the same frame. The step is a
-		-- trigger only and is never compared with the step of a reply. The key gives this panel its own
-		-- request and reply beside the shift scan of Digit Probe.
-		local newest: Send? = sends[#sends]
-		local answered = newest == nil or newest.seq <= resolved_seq
-		if not ctx.viewer_only and image_digit == sel and label_of(sel) ~= nil then
-			if answered then
-				if newest == nil or newest.digit ~= sel or cur.latest ~= last_latest_sent then
-					send_request(sel)
-					last_latest_sent = cur.latest
+		running = job
+		if running ~= nil then
+			receive_chunk(running)
+			if not running.waiting then
+				if running.chunk >= #CHUNKS then
+					frame_shown = finish_job(running)
+					ever_shown = true
+					job = nil
+				else
+					running.chunk += 1
+					if not ctx.viewer_only then
+						send_chunk(running)
+					end
 				end
-			else
-				waiting_age += ctx.dt
-				if waiting_age >= HANG_GUARD_SECONDS then
-					send_request(sel)
+			elseif not ctx.viewer_only then
+				running.age += ctx.dt
+				if running.age >= running.delay then
+					send_chunk(running)
 				end
+			end
+		end
+
+		-- One job is in flight, and the latest input wins. A job starts when none is in flight and the digit has
+		-- no frame, or the model has a newer step than the shown frame. The step is a trigger only.
+		local label = label_of(sel)
+		local current_frame: Frame? = frame_shown
+		if job == nil and not ctx.viewer_only and image_digit == sel and label ~= nil then
+			if current_frame == nil or cur.latest ~= last_latest_sent then
+				local fresh = new_job(sel, label)
+				job = fresh
+				last_latest_sent = cur.latest
+				send_chunk(fresh)
 			end
 		end
 
@@ -343,14 +451,31 @@ return {
 			draw_loading()
 			return
 		end
-		if frame == nil and (image_digit ~= sel or label_of(sel) == nil) then
+		if frame == nil and (image_digit ~= sel or label == nil) then
 			ui.text_muted("Waiting for scores")
 			return
 		end
 
-		local dx = SHIFTS[shift_index(state_typed.number("sr_dx", 0.0, -3.0, 3.0)) + 1]
-		local dy = SHIFTS[shift_index(state_typed.number("sr_dy", 0.0, -3.0, 3.0)) + 1]
-		local angle = ANGLES[angle_index(state_typed.number("sr_angle", 0.0, -ANGLE_MAX, ANGLE_MAX)) + 1]
+		local state_dx = shift_index(state_typed.number("sr_dx", 0.0, -3.0, 3.0))
+		local state_dy = shift_index(state_typed.number("sr_dy", 0.0, -3.0, 3.0))
+		local state_angle = angle_index(state_typed.number("sr_angle", 0.0, -ANGLE_MAX, ANGLE_MAX))
+		local dx_index, dy_index, angle_index_now = state_dx, state_dy, state_angle
+		local color_mode = state_typed.int("sr_color", 1, 1, #COLOR_ITEMS)
+
+		ui.row(function()
+			local next_color, color_changed = ui.segmented("##sr_color", color_mode, COLOR_ITEMS)
+			if color_changed then
+				state.set("sr_color", next_color)
+				color_mode = next_color
+			end
+			if frame ~= nil and ui.small_button("Worst") then
+				local wx, wy, wa = parts(frame.worst)
+				dx_index, dy_index, angle_index_now = wx, wy, wa
+			end
+			if ui.small_button("Reset") then
+				dx_index, dy_index, angle_index_now = 6, 6, ANGLE_ZERO
+			end
+		end)
 
 		local aw, ah = ui.avail_size()
 		local pad = theme.pad
@@ -359,30 +484,28 @@ return {
 		local head_h = th * 2 + gap
 		local top = head_h + gap
 		local body_h = math.max(60, ah - top)
-		local lw = math.floor(aw * 0.42)
-		local bars_h = math.max(th * 3, math.floor(body_h * 0.26))
-		local dig_h = math.max(40, body_h - bars_h - gap)
-		local ring_r = math.max(20, math.min(lw, dig_h) / 2 - pad)
+		local lw = math.floor(aw * 0.36)
+		local ring_r = math.max(20, math.min(lw, body_h) / 2 - pad)
 		local img_s = math.max(28, math.floor((ring_r - 8) * 1.4142))
 		local img_cx = lw / 2
-		local img_cy = top + dig_h / 2
+		local img_cy = top + body_h / 2
 		local cell_px = img_s / 28
 
 		local axis_w = canvas.text_size("-30", true) + 6
 		local rx = lw + gap * 2
 		local map_x = rx + axis_w
-		local map_w = math.max(50, aw - map_x)
+		local map_w = math.max(60, aw - map_x)
 		local cell_w = map_w / SHIFT_COUNT
-		local strip_h = th * 2 + 6
+		local strip_h = th + 6
 		local strip_y = ah - strip_h
-		local bar_y = strip_y - gap - th
+		local scale_y = strip_y - gap - th
 		local map_y = top + th * 2 + 4
-		local map_h = math.max(60, bar_y - gap - map_y)
+		local map_h = math.max(60, scale_y - gap - map_y)
 		local cell_h = map_h / ANGLE_COUNT
 
 		local inp = canvas.begin("spatial_robustness", aw, ah)
 
-		-- Pointer on the landscape and on the strip sets the cursor, and the grab stays until release.
+		-- A press on the landscape or the strip sets the transform, and the grab stays until release.
 		if inp.pressed and frame ~= nil then
 			if inp.x >= map_x and inp.x < map_x + map_w and inp.y >= map_y and inp.y < map_y + map_h then
 				grab = "land"
@@ -395,22 +518,19 @@ return {
 		if not inp.down then
 			grab = ""
 		end
-		local next_dx, next_dy, next_angle = dx, dy, angle
+		local next_dx, next_dy, next_angle = dx_index, dy_index, angle_index_now
 		if grab == "land" then
-			local dxi = clamp(math.floor((inp.x - map_x) / cell_w), 0, SHIFT_COUNT - 1)
-			local ai = clamp(ANGLE_COUNT - 1 - math.floor((inp.y - map_y) / cell_h), 0, ANGLE_COUNT - 1)
-			next_dx = SHIFTS[dxi + 1]
-			next_angle = ANGLES[ai + 1]
+			next_dx = clamp(math.floor((inp.x - map_x) / cell_w), 0, SHIFT_COUNT - 1)
+			next_angle = clamp(ANGLE_COUNT - 1 - math.floor((inp.y - map_y) / cell_h), 0, ANGLE_COUNT - 1)
 		elseif grab == "strip" then
-			local dyi = clamp(math.floor((inp.x - map_x) / cell_w), 0, SHIFT_COUNT - 1)
-			next_dy = SHIFTS[dyi + 1]
+			next_dy = clamp(math.floor((inp.x - map_x) / cell_w), 0, SHIFT_COUNT - 1)
 		end
 
-		-- A drag on the digit moves the shift in snaps of 1.5 px.
+		-- A drag on the digit moves the shift in snaps of half a pixel.
 		canvas.push_transform()
 		canvas.translate(img_cx, img_cy)
 		canvas.scale(cell_px)
-		local hx, hy, shift_drag = canvas.drag("shift", next_dx, next_dy, {
+		local hx, hy, shift_drag = canvas.drag("shift", SHIFTS[next_dx + 1], SHIFTS[next_dy + 1], {
 			radius = img_s * 0.4,
 			min_x = -3.0,
 			max_x = 3.0,
@@ -421,52 +541,43 @@ return {
 		})
 		canvas.pop_transform()
 		if shift_drag.changed then
-			next_dx = SHIFTS[shift_index(hx) + 1]
-			next_dy = SHIFTS[shift_index(hy) + 1]
+			next_dx = shift_index(hx)
+			next_dy = shift_index(hy)
 		end
 
 		-- A drag on the ring sets the angle in snaps of 2 degrees, positive counterclockwise from the top.
-		local rad = math.rad(next_angle)
+		local rad = math.rad(ANGLES[next_angle + 1])
 		local gx, gy, ring_drag = canvas.drag("angle", img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), {
 			radius = 16,
 		})
 		if ring_drag.changed then
-			local deg = math.deg(math.atan2(img_cx - gx, img_cy - gy))
-			next_angle = ANGLES[angle_index(deg) + 1]
+			next_angle = angle_index(math.deg(math.atan2(img_cx - gx, img_cy - gy)))
 		end
 
-		if next_dx ~= dx then
-			state.set("sr_dx", next_dx)
+		if next_dx ~= state_dx or next_dy ~= state_dy or next_angle ~= state_angle then
+			state.set("sr_dx", SHIFTS[next_dx + 1])
+			state.set("sr_dy", SHIFTS[next_dy + 1])
+			state.set("sr_angle", ANGLES[next_angle + 1])
 		end
-		if next_dy ~= dy then
-			state.set("sr_dy", next_dy)
-		end
-		if next_angle ~= angle then
-			state.set("sr_angle", next_angle)
-		end
-		dx, dy, angle = next_dx, next_dy, next_angle
-
-		local dxi = shift_index(dx)
-		local dyi = shift_index(dy)
-		local ai = angle_index(angle)
-		local row = reply_row(dxi, dyi, ai)
+		dx_index, dy_index, angle_index_now = next_dx, next_dy, next_angle
+		local dx, dy, angle = SHIFTS[dx_index + 1], SHIFTS[dy_index + 1], ANGLES[angle_index_now + 1]
 
 		-- The digit as the cursor transform moves it, drawn with the rule of the request.
 		local source_image = if frame ~= nil then frame.image else image_values
-		local key = string.format("%d:%d:%g:%g:%g", if frame ~= nil then frame.seq else -1, sel, dx, dy, angle)
+		local key = string.format("%d:%g:%g:%g", sel, dx, dy, angle)
 		if key ~= shown_key then
 			transform_image(source_image, dx, dy, angle, shown_values)
 			shown_key = key
 		end
 
+		local here = cell(dx_index, dy_index, angle_index_now)
+		local wrong_here = frame ~= nil and frame.pred[here] ~= frame.label
 		-- Header.
-		local row_wrong = false
 		if frame ~= nil then
-			row_wrong = frame.pred[row + 1] ~= frame.label
-			canvas.text(0, 0, string.format("Digit %d  label %d  wrong %d of %d grid points  step %d", frame.digit, frame.label, frame.wrong_total, GRID_POINTS, frame.step), theme.text, true)
-			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d  loss %.2f  predicted %d%s", dx, dy, angle, frame.loss[row + 1], frame.pred[row + 1], if row_wrong then " (wrong)" else ""), theme.secondary, true)
+			canvas.text(0, 0, string.format("Digit %d  label %d  wrong %d of %d grid points  %s", frame.digit, frame.label, frame.wrong_total, PAPER_GRID_POINTS, step_label(frame)), theme.text, true)
+			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d  loss %.2f  predicted %d%s", dx, dy, angle, frame.loss[here], frame.pred[here], if wrong_here then " (wrong)" else ""), theme.secondary, true)
 		else
-			canvas.text(0, 0, string.format("Digit %d  label %d", sel, label_of(sel) or 0), theme.text, true)
+			canvas.text(0, 0, string.format("Digit %d  label %d", sel, label or 0), theme.text, true)
 			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d", dx, dy, angle), theme.secondary, true)
 		end
 
@@ -489,78 +600,87 @@ return {
 		end
 		canvas.rect_filled(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, theme.ground)
 		canvas.image(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, shown_tensor, { colormap = "greys", min = 0.0, max = 1.0 })
-		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if row_wrong then theme.text else theme.rule, 1.0)
+		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
 
 		if frame ~= nil then
-		-- Ten bars for the cursor transform, with the true class outlined.
-		local slot = lw / CLASSES
-		local bars_top = top + dig_h + gap
-		local bar_base = bars_top + bars_h - th - 2
-		local bar_max = math.max(8, bars_h - th * 2 - 4)
-		for k = 0, CLASSES - 1 do
-			local p = frame.prob[row * CLASSES + k + 1]
-			local h = math.max(1, p * bar_max)
-			local bx = k * slot + slot * 0.15
-			local bw = slot * 0.7
-			local fill = if k == frame.pred[row + 1] then theme.accent else theme.secondary
-			canvas.rect_filled(bx, bar_base - h, bw, h, fill)
-			if k == frame.label then
-				canvas.rect(bx - 1, bar_base - bar_max - 1, bw + 2, bar_max + 2, theme.text, 1.0)
-			end
-			canvas.text(k * slot + slot / 2 - 4, bar_base + 2, tostring(k), theme.text, true)
-		end
-
-		-- The loss landscape at the vertical shift of the cursor, as a heat map.
-		canvas.text(rx, top, string.format("Loss at dy %+.1f", dy), theme.text, true)
-		for c = 0, SHIFT_COUNT - 1 do
-			canvas.text(map_x + c * cell_w + cell_w / 2 - 12, top + th + 1, string.format("%+.1f", SHIFTS[c + 1]), theme.secondary, true)
-		end
-		for a = 0, ANGLE_COUNT - 1, 10 do
-			canvas.text(rx, map_y + (ANGLE_COUNT - 1 - a) * cell_h + cell_h / 2 - th / 2, string.format("%+d", ANGLES[a + 1]), theme.secondary, true)
-		end
-		for c = 0, SHIFT_COUNT - 1 do
-			for a = 0, ANGLE_COUNT - 1 do
-				local r = reply_row(c, dyi, a)
-				local cx = map_x + c * cell_w
-				local cy = map_y + (ANGLE_COUNT - 1 - a) * cell_h
-				canvas.rect_filled(cx, cy, cell_w, cell_h, theme.colormap("viridis", clamp(frame.loss[r + 1] / frame.loss_max, 0.0, 1.0)))
-			end
-		end
-		for c = 0, SHIFT_COUNT - 1 do
-			for a = 0, ANGLE_COUNT - 1 do
-				if frame.pred[reply_row(c, dyi, a) + 1] ~= frame.label then
-					canvas.rect(map_x + c * cell_w + 1, map_y + (ANGLE_COUNT - 1 - a) * cell_h + 1, cell_w - 2, cell_h - 2, theme.text, 1.0)
+			-- The loss landscape at the up-down shift of the cursor: rotation down the rows, left-right shift
+			-- across the columns.
+			canvas.text(rx, top, string.format("%s at dy %+.1f", COLOR_ITEMS[color_mode], dy), theme.text, true)
+			for dxi = 0, SHIFT_COUNT - 1 do
+				local tick = false
+				for _, paper in PAPER_SHIFTS do
+					tick = tick or paper == dxi
+				end
+				if tick then
+					canvas.text(map_x + dxi * cell_w + cell_w / 2 - 12, top + th + 1, string.format("%+.1f", SHIFTS[dxi + 1]), theme.secondary, true)
 				end
 			end
-		end
-		canvas.rect(map_x + dxi * cell_w, map_y + (ANGLE_COUNT - 1 - ai) * cell_h, cell_w, cell_h, theme.accent, 2.5)
-
-		-- The color scale from 0 to the largest loss of the reply.
-		local steps = 32
-		local scale_x = map_x + 24
-		local scale_w = math.max(20, map_w - 48)
-		for k = 0, steps - 1 do
-			canvas.rect_filled(scale_x + k * scale_w / steps, bar_y + 2, scale_w / steps + 1, th - 4, theme.colormap("viridis", (k + 0.5) / steps))
-		end
-		canvas.text(map_x, bar_y, "0", theme.secondary, true)
-		canvas.text(scale_x + scale_w + 4, bar_y, string.format("%.1f", frame.loss_max), theme.secondary, true)
-
-		-- Wrong points for each vertical shift. A click selects the shift.
-		for c = 0, SHIFT_COUNT - 1 do
-			local sx = map_x + c * cell_w
-			canvas.rect_filled(sx + 1, strip_y, cell_w - 2, strip_h, theme.plate)
-			canvas.text(sx + cell_w / 2 - 12, strip_y + 2, string.format("%d", frame.wrong_by_dy[c + 1]), theme.text, true)
-			canvas.text(sx + cell_w / 2 - 14, strip_y + 2 + th, string.format("%+.1f", SHIFTS[c + 1]), theme.secondary, true)
-			if c == dyi then
-				canvas.rect(sx + 1, strip_y, cell_w - 2, strip_h, theme.accent, 2.0)
+			for a = 0, ANGLE_COUNT - 1, 10 do
+				canvas.text(rx, map_y + (ANGLE_COUNT - 1 - a) * cell_h + cell_h / 2 - th / 2, string.format("%+d", ANGLES[a + 1]), theme.secondary, true)
 			end
-		end
-		canvas.text(rx, strip_y + 2, "wrong", theme.secondary, true)
-		canvas.text(rx, strip_y + 2 + th, "dy", theme.secondary, true)
+			for dxi = 0, SHIFT_COUNT - 1 do
+				for a = 0, ANGLE_COUNT - 1 do
+					local index = cell(dxi, dy_index, a)
+					local color = 0
+					if color_mode == 1 then
+						color = theme.colormap("viridis", clamp(frame.loss[index] / frame.loss_max, 0.0, 1.0))
+					elseif color_mode == 2 then
+						color = theme.colormap("viridis", clamp(frame.ptrue[index], 0.0, 1.0))
+					else
+						color = theme.series_color(frame.pred[index] + 1)
+					end
+					canvas.rect_filled(map_x + dxi * cell_w, map_y + (ANGLE_COUNT - 1 - a) * cell_h, cell_w, cell_h, color)
+				end
+			end
+			for dxi = 0, SHIFT_COUNT - 1 do
+				for a = 0, ANGLE_COUNT - 1 do
+					if frame.pred[cell(dxi, dy_index, a)] ~= frame.label then
+						canvas.rect(map_x + dxi * cell_w + 1, map_y + (ANGLE_COUNT - 1 - a) * cell_h + 1, cell_w - 2, cell_h - 2, theme.text, 1.0)
+					end
+				end
+			end
+			-- The one-pixel shifts of the old probe: a box around the columns -1 to +1 pixel at 0 degrees.
+			canvas.rect(map_x + ONE_PIXEL_FIRST * cell_w, map_y + (ANGLE_COUNT - 1 - ANGLE_ZERO) * cell_h, (ONE_PIXEL_LAST - ONE_PIXEL_FIRST + 1) * cell_w, cell_h, theme.text, 2.0)
+			-- The worst grid point of the paper, as a cross when it lies on this slice.
+			local worst_dx, worst_dy, worst_a = parts(frame.worst)
+			if worst_dy == dy_index then
+				local wx = map_x + worst_dx * cell_w
+				local wy = map_y + (ANGLE_COUNT - 1 - worst_a) * cell_h
+				canvas.line(wx, wy, wx + cell_w, wy + cell_h, theme.warning, 2.0)
+				canvas.line(wx + cell_w, wy, wx, wy + cell_h, theme.warning, 2.0)
+			end
+			-- The marker: the cell of the transform that the digit shows.
+			canvas.rect(map_x + dx_index * cell_w, map_y + (ANGLE_COUNT - 1 - angle_index_now) * cell_h, cell_w, cell_h, theme.accent, 2.5)
 
-		else
-			canvas.text(rx, top, "Waiting for scores", theme.secondary, true)
+			-- The scale: a color bar for the loss and for the true-class probability, ten class colors with
+			-- their digits for the top class.
+			if color_mode == 3 then
+				local swatch = math.max(8, (map_w - 8) / CLASSES)
+				for c = 0, CLASSES - 1 do
+					canvas.rect_filled(map_x + c * swatch, scale_y + 2, swatch - 2, th - 4, theme.series_color(c + 1))
+					canvas.text(map_x + c * swatch + swatch / 2 - 4, scale_y - th, tostring(c), theme.text, true)
+				end
+			else
+				local steps = 32
+				local scale_x = map_x + 24
+				local scale_w = math.max(20, map_w - 48)
+				for k = 0, steps - 1 do
+					canvas.rect_filled(scale_x + k * scale_w / steps, scale_y + 2, scale_w / steps + 1, th - 4, theme.colormap("viridis", (k + 0.5) / steps))
+				end
+				canvas.text(map_x, scale_y, "0", theme.secondary, true)
+				canvas.text(scale_x + scale_w + 4, scale_y, if color_mode == 1 then string.format("%.1f", frame.loss_max) else "1", theme.secondary, true)
+			end
+
+			-- The worst loss for each up-down shift. A click chooses the slice.
+			for dyi = 0, SHIFT_COUNT - 1 do
+				local sx = map_x + dyi * cell_w
+				canvas.rect_filled(sx + 1, strip_y, cell_w - 2, strip_h, theme.colormap("viridis", clamp(frame.strip[dyi + 1] / frame.loss_max, 0.0, 1.0)))
+				if dyi == dy_index then
+					canvas.rect(sx + 1, strip_y, cell_w - 2, strip_h, theme.accent, 2.0)
+				end
+			end
+			canvas.text(rx, strip_y + 2, "dy", theme.secondary, true)
 		end
 		canvas.finish()
 	end,

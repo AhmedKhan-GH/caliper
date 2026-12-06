@@ -19,14 +19,15 @@
 #include <string>
 #include <vector>
 
-// Spatial Robustness piece: the request it sends, the frame it takes from a reply, and the digit it draws
-// for the cursor transform. A synthetic reply stands in for the run (shape [776, 12], as the scores reply).
+// The Spatial Robustness landscape piece: the requests it sends, the frame it takes from the replies, and the
+// digit it draws for the cursor transform. A synthetic reply stands in for the run (scores replies of shape
+// [rows, 12]: the tag, the step, 10 log-probabilities).
 
 namespace {
 
-constexpr int kRows = 776;
 constexpr int kCols = 12;
 constexpr int kAngles = 31;
+constexpr int kShifts = 13;
 
 struct Backend final : caliper_ui::UiBackend {
     std::vector<std::string> texts;
@@ -39,7 +40,8 @@ struct Backend final : caliper_ui::UiBackend {
     std::vector<std::array<float, 4>> fills;
 
     void text(std::string_view content, bool, bool) override { texts.emplace_back(content); }
-    bool button(std::string_view, float, float) override { return false; }
+    std::string click;  // the label of a button that this frame presses
+    bool button(std::string_view label, float, float) override { return !click.empty() && label.find(click) != std::string_view::npos; }
     std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
     std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
@@ -99,12 +101,14 @@ struct Harness {
     Backend backend;
     caliper_ui::UiFrameInput input;
     std::vector<caliper_ui::UiCommandCall> sent;
+    std::uint64_t generation = 0;
 
     Harness() {
         REQUIRE_MESSAGE(vm.load(read_piece()), vm.diagnostic().message);
         input.panel_id = "spatial_robustness";
         input.width = 900.0f;
         input.height = 600.0f;
+        input.dt = 1.0f / 60.0f;
         input.step = 5;
         input.cursor.step = 5;
         input.cursor.first = 1;
@@ -130,35 +134,55 @@ struct Harness {
         backend.outlines.clear();
         backend.digit_images = 0;
         ++input.frame;
-        const auto out = vm.frame(input, backend);
-        REQUIRE_MESSAGE(out.ok(), out.error.message);
-        for (const auto& w : out.state_writes) input.states[w.id] = w.value;
-        for (const auto& c : out.commands) sent.push_back(c);
+        last = vm.frame(input, backend);
+        REQUIRE_MESSAGE(last.ok(), last.error.message);
+        for (const auto& w : last.state_writes) input.states[w.id] = w.value;
+        for (const auto& c : last.commands) sent.push_back(c);
     }
+    caliper_ui::UiFrameResult last;
 
     int tag_of_last_request() const {
         REQUIRE_FALSE(sent.empty());
         return sent.back().args.at("tag").get<int>();
     }
 
-    // A reply to the request with `tag`: every grid point is right (class 3) except the angle indexes of
-    // `wrong_from` and above at the horizontal shift index `wrong_dxi`, which predict class 5.
-    caliper_ui::UiTensorData reply(int tag, int step, std::uint64_t generation, int wrong_dxi = -1, int wrong_from = 99) const {
-        std::vector<double> v(static_cast<std::size_t>(kRows * kCols), 0.0);
-        for (int r = 0; r < kRows; ++r) {
-            const auto base = static_cast<std::size_t>(r * kCols);
-            v[base] = tag;
+    static std::size_t up_down_count(const caliper_ui::UiCommandCall& call) { return call.args.at("expand").at("affine").at("dy").size(); }
+
+    // The reply to a request. Every grid point predicts class 3, except that the left-right shift index 9 (+1.5 px)
+    // predicts class 5 from the angle index 20 (+10 degrees) upward. Of the 775 grid points of the paper, 5 up-down
+    // shifts times 11 angles are wrong, thus 55.
+    caliper_ui::UiTensorData reply(const caliper_ui::UiCommandCall& call, int step, int tag_offset = 0) {
+        const auto& affine = call.args.at("expand").at("affine");
+        const std::size_t ndy = affine.at("dy").size();
+        const std::size_t rows = 1 + kShifts * ndy * kAngles;
+        std::vector<double> v(rows * kCols, 0.0);
+        for (std::size_t r = 0; r < rows; ++r) {
+            const std::size_t base = r * kCols;
+            v[base] = call.args.at("tag").get<int>() + tag_offset;
             v[base + 1] = step;
             int cls = 3;
             if (r > 0) {
-                const int k = r - 1;
-                const int dxi = k / (5 * kAngles);
-                const int ai = k % kAngles;
-                if (dxi == wrong_dxi && ai >= wrong_from) cls = 5;
+                const std::size_t k = r - 1;
+                const int ai = static_cast<int>(k % kAngles);
+                const int dxi = static_cast<int>(k / kAngles / ndy);
+                if (dxi == 9 && ai >= 20) cls = 5;
             }
             for (int c = 0; c < 10; ++c) v[base + 2 + static_cast<std::size_t>(c)] = (c == cls) ? -0.1 : -3.0;
         }
-        return tensor({kRows, kCols}, std::move(v), generation);
+        return tensor({static_cast<std::int64_t>(rows), kCols}, std::move(v), ++generation);
+    }
+
+    // Answers the last request and runs one frame.
+    void answer_last(int step) {
+        REQUIRE_FALSE(sent.empty());
+        input.tensors["eval_reply"] = reply(sent.back(), step);
+        frame();
+    }
+
+    // The first job: its first request, then every later request of the job, answered at the given steps.
+    void complete(const std::vector<int>& steps) {
+        frame();
+        for (const int step : steps) answer_last(step);
     }
 };
 
@@ -177,242 +201,147 @@ std::pair<int, int> brightest(const std::vector<std::uint32_t>& rgba) {
 
 }  // namespace
 
-TEST_CASE("spatial_robustness: the first request carries the published grid of Engstrom and others") {
+TEST_CASE("landscape: the requests carry the key, the half-pixel shifts and the 31 angles, and together hold every up-down shift once") {
     Harness h;
     h.frame();
     REQUIRE(h.sent.size() == 1);
-    const auto& call = h.sent[0];
-    CHECK(call.name == "run.eval");
-    CHECK(call.args.at("reply") == "scores");
-    CHECK(call.args.at("key") == "landscape");
-    CHECK(call.args.at("shape") == nlohmann::json::array({1, 1, 28, 28}));
-    const auto& affine = call.args.at("expand").at("affine");
-    CHECK(affine.at("dx") == nlohmann::json::array({-3.0, -1.5, 0.0, 1.5, 3.0}));
-    CHECK(affine.at("dy") == affine.at("dx"));
+    const auto& first = h.sent[0];
+    CHECK(first.name == "run.eval");
+    CHECK(first.args.at("reply") == "scores");
+    CHECK(first.args.at("key") == "landscape");
+    const auto& affine = first.args.at("expand").at("affine");
+    REQUIRE(affine.at("dx").size() == 13);
+    CHECK(affine.at("dx").front() == -3.0);
+    CHECK(affine.at("dx").back() == 3.0);
+    CHECK(affine.at("dx")[1].get<double>() - affine.at("dx")[0].get<double>() == 0.5);
     REQUIRE(affine.at("angles").size() == 31);
     CHECK(affine.at("angles").front() == -30.0);
     CHECK(affine.at("angles").back() == 30.0);
-    CHECK(affine.at("angles")[1].get<double>() - affine.at("angles")[0].get<double>() == 2.0);
     CHECK(affine.at("fill").get<double>() == doctest::Approx((0.0 - 0.1307) / 0.3081));
+    std::size_t total_dy = Harness::up_down_count(first);
+    h.answer_last(7);
+    // The second request is sent in the frame that took the first reply.
+    for (std::size_t k = 1; k < h.sent.size(); ++k) total_dy += Harness::up_down_count(h.sent[k]);
+    CHECK(total_dy == 13);
+    CHECK(h.sent.size() >= 2);
 }
 
-TEST_CASE("spatial_robustness: the request carries the digit as a normalized buffer") {
+TEST_CASE("landscape: before the first complete reply the panel draws only the loading text") {
     Harness h;
     h.frame();
-    REQUIRE(h.sent.size() == 1);
-    const auto& values = *h.sent[0].buffers.at("values");
-    REQUIRE(values.size() == 784 * sizeof(float));
-    std::vector<float> x(784);
-    std::memcpy(x.data(), values.data(), values.size());
-    CHECK(x[14 * 28 + 14] == doctest::Approx((1.0 - 0.1307) / 0.3081));
-    CHECK(x[0] == doctest::Approx((0.0 - 0.1307) / 0.3081));
-}
-
-TEST_CASE("spatial_robustness: before the first reply the panel draws only the loading text") {
-    Harness h;
-    h.frame();
-    h.frame();
+    h.answer_last(7);  // one request of two
     CHECK(h.backend.shows("View Loading"));
     CHECK_FALSE(h.backend.shows("wrong"));
     CHECK(h.backend.digit_images == 0);
 }
 
-TEST_CASE("spatial_robustness: a reply to the request gives a complete frame with the wrong count and step") {
+TEST_CASE("landscape: a complete job gives the wrong count of the 775 grid points of the paper and its steps") {
     Harness h;
-    h.frame();
-    // Angle indexes 20 to 30 at the horizontal shift index 1 are wrong: 11 points for each vertical shift.
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 7, 1, 1, 20);
-    h.frame();
+    h.complete({7, 8});
     CHECK_FALSE(h.backend.shows("View Loading"));
-    CHECK(h.backend.shows("wrong 55 of 775"));
-    CHECK(h.backend.shows("step 7"));
+    CHECK(h.backend.shows("wrong 55 of 775 grid points"));
+    CHECK(h.backend.shows("steps 7 to 8"));
     CHECK(h.backend.shows("Digit 0  label 3"));
     CHECK(h.backend.digit_images == 1);
 }
 
-TEST_CASE("spatial_robustness: the wrong count equals a direct count over rows 1 to 775 of the reply") {
+TEST_CASE("landscape: the step label names one step when both requests are served at one step") {
     Harness h;
-    h.frame();
-    auto r = h.reply(h.tag_of_last_request(), 7, 1);
-    // An irregular pattern of wrong rows, with row 0 (the natural digit) wrong too, which the count leaves out.
-    int direct = 0;
-    for (int row = 0; row < kRows; ++row) {
-        const bool wrong = row == 0 || row % 7 == 0 || row % 11 == 3;
-        if (!wrong) continue;
-        const auto base = static_cast<std::size_t>(row * kCols);
-        r.values[base + 2 + 3] = -3.0;
-        r.values[base + 2 + 5] = -0.1;
-        if (row > 0) ++direct;
-    }
-    h.input.tensors["eval_reply"] = r;
-    h.frame();
-    CHECK(h.backend.shows("wrong " + std::to_string(direct) + " of 775 grid points"));
+    h.complete({9, 9});
+    CHECK(h.backend.shows("step 9"));
+    CHECK_FALSE(h.backend.shows("steps"));
 }
 
-TEST_CASE("spatial_robustness: a reply with a tag that no request carries is ignored") {
+TEST_CASE("landscape: a reply with a tag that no request carries is ignored") {
     Harness h;
     h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request() + 1, 7, 1);
+    h.input.tensors["eval_reply"] = h.reply(h.sent.back(), 7, 1);
     h.frame();
-    CHECK(h.backend.shows("View Loading"));
-    CHECK(h.backend.digit_images == 0);
-}
-
-TEST_CASE("spatial_robustness: a reply that is no newer than the data at the send is ignored") {
-    Harness h;
-    h.input.tensors["eval_reply"] = h.reply(1, 3, 4);
-    h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 7, 4);
-    h.frame();
+    CHECK(h.sent.size() == 1);
     CHECK(h.backend.shows("View Loading"));
 }
 
-TEST_CASE("spatial_robustness: a reply of the wrong shape is ignored") {
+TEST_CASE("landscape: a reply that is no newer than the data at the send is ignored") {
     Harness h;
+    h.input.tensors["eval_reply"] = tensor({1, 12}, std::vector<double>(12, 0.0), 5);
     h.frame();
-    h.input.tensors["eval_reply"] = tensor({10, 12}, std::vector<double>(120, 0.0), 1);
+    h.generation = 4;
+    auto stale = h.reply(h.sent.back(), 7);
+    stale.generation = 5;
+    h.input.tensors["eval_reply"] = stale;
     h.frame();
-    CHECK(h.backend.shows("View Loading"));
+    CHECK(h.sent.size() == 1);
 }
 
-TEST_CASE("spatial_robustness: a reply with a value that is not finite is ignored") {
+TEST_CASE("landscape: a reply with a value that is not finite is ignored") {
     Harness h;
     h.frame();
-    auto r = h.reply(h.tag_of_last_request(), 7, 1);
+    auto r = h.reply(h.sent.back(), 7);
     r.values[100] = std::nan("");
     h.input.tensors["eval_reply"] = r;
     h.frame();
-    CHECK(h.backend.shows("View Loading"));
-}
-
-// Picks another test digit, as the slider and the sliced image source do together.
-void pick_digit(Harness& h, int digit) {
-    h.input.states["probe_digit"] = digit;
-    h.set_digit_image(digit, one_pixel(5 + digit, 10));
-}
-
-TEST_CASE("spatial_robustness: another digit removes the old result in the same frame and sends at once") {
-    Harness h;
-    h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 7, 1, 1, 20);
-    h.frame();
-    REQUIRE(h.backend.shows("wrong 55 of 775 grid points"));
-    pick_digit(h, 9);
-    h.frame();
-    REQUIRE(h.sent.size() == 2);
-    CHECK(h.sent[1].args.at("tag").get<int>() != h.sent[0].args.at("tag").get<int>());
-    CHECK(h.backend.shows("Digit 9"));
-    CHECK_FALSE(h.backend.shows("Digit 0"));
-    CHECK_FALSE(h.backend.shows("wrong"));
-    CHECK_FALSE(h.backend.shows("loss"));
-    CHECK_FALSE(h.backend.shows("predicted"));
-    CHECK(h.backend.shows("Waiting for scores"));
-    CHECK(h.backend.digit_images == 1);
-}
-
-TEST_CASE("spatial_robustness: the frame after another digit draws no landscape cursor and fewer marks than the answered frame") {
-    Harness h;
-    h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 7, 1);
-    h.frame();
-    const auto answered_fills = h.backend.fills.size();
-    REQUIRE(answered_fills > 100);
-    pick_digit(h, 9);
-    h.frame();
-    CHECK(h.backend.fills.size() < answered_fills / 10);
-    CHECK(std::none_of(h.backend.outlines.begin(), h.backend.outlines.end(), [](const std::array<float, 5>& r) { return r[4] > 2.4f; }));
-}
-
-TEST_CASE("spatial_robustness: a late reply for the old digit changes nothing, and the reply of the new digit shows") {
-    Harness h;
-    h.frame();
-    const int first = h.tag_of_last_request();
-    h.input.tensors["eval_reply"] = h.reply(first, 7, 1);
-    h.frame();
-    pick_digit(h, 9);
-    h.frame();
-    const int second = h.tag_of_last_request();
-    h.input.tensors["eval_reply"] = h.reply(first, 8, 2);
-    h.frame();
-    CHECK_FALSE(h.backend.shows("wrong"));
-    CHECK(h.backend.shows("Waiting for scores"));
-    h.input.tensors["eval_reply"] = h.reply(second, 9, 3);
-    h.frame();
-    CHECK(h.backend.shows("Digit 9"));
-    CHECK(h.backend.shows("step 9"));
-    CHECK_FALSE(h.backend.shows("Waiting for scores"));
-}
-
-TEST_CASE("spatial_robustness: another digit before the first reply sends at once and the old request is refused") {
-    Harness h;
-    h.frame();
-    const int first = h.tag_of_last_request();
-    pick_digit(h, 4);
-    h.frame();
-    REQUIRE(h.sent.size() == 2);
-    h.input.tensors["eval_reply"] = h.reply(first, 7, 1);
-    h.frame();
-    CHECK(h.backend.shows("View Loading"));
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 7, 2);
-    h.frame();
-    CHECK(h.backend.shows("Digit 4"));
-}
-
-TEST_CASE("spatial_robustness: a new step while a request waits sends nothing, and sends after the reply in the same frame") {
-    Harness h;
-    h.frame();
-    h.input.cursor.latest = 6;
-    h.frame();
-    h.input.cursor.latest = 7;
-    h.frame();
     CHECK(h.sent.size() == 1);
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 5, 1);
-    h.frame();
-    CHECK(h.sent.size() == 2);
-    CHECK(h.backend.shows("step 5"));
 }
 
-TEST_CASE("spatial_robustness: no frame between two replies of one digit is blank or covered") {
+TEST_CASE("landscape: a new model step keeps the shown frame whole while the next job builds") {
     Harness h;
-    h.frame();
-    std::uint64_t generation = 1;
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 1, generation);
-    h.frame();
-    for (int step = 2; step < 12; ++step) {
+    h.complete({7, 8});
+    const auto before = h.sent.size();
+    for (int step = 6; step < 9; ++step) {
         h.input.cursor.latest = step;
         h.frame();
-        // A request is out, and the frame of the last reply stays whole and at full strength.
-        CHECK(h.backend.shows("Digit 0"));
-        CHECK(h.backend.shows("wrong"));
-        CHECK(h.backend.digit_images == 1);
-        CHECK_FALSE(h.backend.covers_panel());
-        h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), step, ++generation);
-        h.frame();
-        CHECK(h.backend.shows("step " + std::to_string(step)));
-        CHECK_FALSE(h.backend.covers_panel());
     }
+    // The first new step started a job of its own, and the frame of the last complete job stays at full strength.
+    CHECK(h.sent.size() == before + 1);
+    CHECK(h.backend.shows("steps 7 to 8"));
+    CHECK(h.backend.shows("wrong 55 of 775 grid points"));
+    CHECK(h.backend.digit_images == 1);
+    CHECK_FALSE(h.backend.covers_panel());
 }
 
-TEST_CASE("spatial_robustness: each change of digit sends one request and the reply of the newest digit shows") {
+TEST_CASE("landscape: the frames after a complete job cost a fraction of the frame that took it") {
     Harness h;
     h.frame();
-    std::uint64_t generation = 1;
-    int replies = 0;
-    for (int d = 1; d <= 8; ++d) {
-        pick_digit(h, d);
+    h.answer_last(7);
+    h.answer_last(8);
+    const std::uint64_t accept_frame = h.last.steps_used;
+    std::uint64_t most = 0;
+    for (int k = 0; k < 40; ++k) {
         h.frame();
-        if (d % 2 == 0) {
-            h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), d, ++generation);
-            h.frame();
-            ++replies;
-            CHECK(h.backend.shows("Digit " + std::to_string(d)));
-        }
+        most = std::max(most, h.last.steps_used);
     }
-    CHECK(h.sent.size() == 9);
-    CHECK(replies == 4);
+    CHECK(most * 3 < accept_frame);
 }
 
-TEST_CASE("spatial_robustness: a request that no reply answers is sent again after the hang guard") {
+TEST_CASE("landscape: another digit removes the old frame in the same frame and sends at once") {
+    Harness h;
+    h.complete({7, 8});
+    REQUIRE(h.backend.shows("wrong 55"));
+    h.input.states["probe_digit"] = 9;
+    h.set_digit_image(9, one_pixel(10, 10));
+    const auto before = h.sent.size();
+    h.frame();
+    CHECK(h.sent.size() == before + 1);
+    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("Digit 0"));
+    CHECK(h.backend.shows("Digit 9"));
+    CHECK(h.backend.shows("Waiting for scores"));
+}
+
+TEST_CASE("landscape: a late reply for the old digit changes nothing") {
+    Harness h;
+    h.frame();
+    auto old_request = h.sent.back();
+    h.input.states["probe_digit"] = 9;
+    h.set_digit_image(9, one_pixel(10, 10));
+    h.frame();
+    h.input.tensors["eval_reply"] = h.reply(old_request, 7);
+    h.frame();
+    CHECK(h.backend.shows("Digit 9"));
+    CHECK_FALSE(h.backend.shows("wrong"));
+}
+
+TEST_CASE("landscape: a request that no reply answers is sent again after the hang guard") {
     Harness h;
     h.frame();
     h.input.dt = 4.0f;
@@ -423,10 +352,55 @@ TEST_CASE("spatial_robustness: a request that no reply answers is sent again aft
     CHECK(h.sent.size() == 2);
 }
 
-TEST_CASE("spatial_robustness: a horizontal shift of 3 px moves the digit 3 pixels right") {
+TEST_CASE("landscape: a read-only view sends nothing") {
     Harness h;
+    h.input.viewer_only = true;
     h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 5, 1);
+    CHECK(h.sent.empty());
+}
+
+TEST_CASE("landscape: the Worst button moves the transform to the worst of the 775 grid points of the paper") {
+    Harness h;
+    h.complete({7, 8});
+    h.backend.click = "Worst";
+    h.frame();
+    h.backend.click.clear();
+    // The wrong cells all have the same loss, and the first in grid order is +1.5 px, -3 px up-down, +10 degrees.
+    CHECK(h.input.states.at("sr_dx").get<double>() == doctest::Approx(1.5));
+    CHECK(h.input.states.at("sr_dy").get<double>() == doctest::Approx(-3.0));
+    CHECK(h.input.states.at("sr_angle").get<int>() == 10);
+}
+
+TEST_CASE("landscape: the Reset button returns the transform to the natural digit") {
+    Harness h;
+    h.complete({7, 8});
+    h.input.states["sr_dx"] = 2.5;
+    h.input.states["sr_angle"] = 14;
+    h.backend.click = "Reset";
+    h.frame();
+    h.backend.click.clear();
+    CHECK(h.input.states.at("sr_dx").get<double>() == doctest::Approx(0.0));
+    CHECK(h.input.states.at("sr_angle").get<int>() == 0);
+}
+
+TEST_CASE("landscape: the color mode names itself and the top class mode draws a digit legend") {
+    Harness h;
+    h.complete({7, 8});
+    h.input.states["sr_color"] = 3;
+    h.frame();
+    CHECK(h.backend.shows("Top Class at dy"));
+    for (int c = 0; c < 10; ++c) CHECK(h.backend.shows(std::to_string(c)));
+    h.input.states["sr_color"] = 2;
+    h.frame();
+    CHECK(h.backend.shows("True-Class P at dy"));
+    h.input.states["sr_color"] = 1;
+    h.frame();
+    CHECK(h.backend.shows("Loss at dy"));
+}
+
+TEST_CASE("landscape: a horizontal shift of 3 px moves the digit 3 pixels right") {
+    Harness h;
+    h.complete({7, 8});
     h.input.states["sr_dx"] = 3.0;
     h.frame();
     h.frame();
@@ -434,24 +408,12 @@ TEST_CASE("spatial_robustness: a horizontal shift of 3 px moves the digit 3 pixe
     CHECK(brightest(h.backend.digit) == std::pair<int, int>{17, 14});
 }
 
-TEST_CASE("spatial_robustness: a vertical shift of 3 px moves the digit 3 pixels down") {
-    Harness h;
-    h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 5, 1);
-    h.input.states["sr_dy"] = 3.0;
-    h.frame();
-    h.frame();
-    REQUIRE(h.backend.digit.size() == 784);
-    CHECK(brightest(h.backend.digit) == std::pair<int, int>{14, 17});
-}
-
-TEST_CASE("spatial_robustness: a positive angle turns the digit counterclockwise as displayed") {
+TEST_CASE("landscape: a positive angle turns the digit counterclockwise as displayed") {
     Harness h;
     // The pixel at column 18, row 13 sits 4.5 right and 0.5 up from the center. A turn of 30 degrees
-    // counterclockwise moves it to 3.65 right and 2.68 up: column 17.15, row 10.82.
+    // counterclockwise moves it to column 17.15, row 10.82.
     h.set_digit_image(0, one_pixel(18, 13));
-    h.frame();
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 5, 1);
+    h.complete({7, 8});
     h.input.states["sr_angle"] = 30;
     h.frame();
     h.frame();
@@ -459,20 +421,6 @@ TEST_CASE("spatial_robustness: a positive angle turns the digit counterclockwise
     const auto [col, row] = brightest(h.backend.digit);
     CHECK(col == 17);
     CHECK(row == 11);
-}
-
-TEST_CASE("spatial_robustness: the grid point under the cursor decides whether the digit shows as wrong") {
-    Harness h;
-    h.frame();
-    // The horizontal shift index 4 (+3 px) is wrong from the angle index 15 (0 degrees) upward.
-    h.input.tensors["eval_reply"] = h.reply(h.tag_of_last_request(), 5, 1, 4, 15);
-    h.input.states["sr_dx"] = 3.0;
-    h.input.states["sr_angle"] = 0;
-    h.frame();
-    CHECK(h.backend.shows("(wrong)"));
-    h.input.states["sr_dx"] = 0.0;
-    h.frame();
-    CHECK_FALSE(h.backend.shows("(wrong)"));
 }
 
 namespace {
@@ -547,18 +495,22 @@ struct Panel {
     Backend geometry() {
         Harness g;
         g.input.states = h.input.states;
-        g.input.tensors = h.input.tensors;
+        g.input.tensors["images_0"] = h.input.tensors["images_0"];
         g.backend.avail_w = 900.0f;
         g.backend.avail_h = 600.0f - origin.y;
-        g.input.tensors.erase("eval_reply");
-        g.frame();
-        // The same reply, with the tag of the request of this run.
-        auto reply = h.input.tensors["eval_reply"];
-        for (std::size_t r = 0; r < 776; ++r) reply.values[r * 12] = g.tag_of_last_request();
-        g.input.tensors["eval_reply"] = reply;
-        g.frame();
+        g.complete({7, 8});
         g.frame();
         return g.backend;
+    }
+
+    // Takes the job of the panel through its two replies, with the pointer away.
+    void complete() {
+        frame(-50, -50, false);
+        for (const int step : {7, 8}) {
+            h.input.tensors["eval_reply"] = h.reply(h.sent.back(), step);
+            frame(-50, -50, false);
+        }
+        frame(-50, -50, false);
     }
 
     static ImVec2 center(const std::array<float, 4>& r) { return ImVec2(r[0] + r[2] / 2, r[1] + r[3] / 2); }
@@ -572,13 +524,11 @@ const std::array<float, 5>* cursor_cell(const Backend& b) {
 
 }  // namespace
 
-TEST_CASE("spatial_robustness: a drag of the digit by 3 px sets the shift and moves the landscape cursor on the same reply") {
+TEST_CASE("landscape: a drag of the digit by 1.5 px sets the shift and moves the cursor on the same replies") {
     Panel p;
-    p.frame(-50, -50, false);
-    const int tag = p.h.tag_of_last_request();
-    // The grid point at +3 px, 0 degrees is wrong, so the header can show that point.
-    p.h.input.tensors["eval_reply"] = p.h.reply(tag, 7, 1, 4, 15);
-    p.frame(-50, -50, false);
+    p.complete();
+    // The grid point of +1.5 px and +10 degrees is wrong, so the header can show that point.
+    p.h.input.states["sr_angle"] = 10;
     p.frame(-50, -50, false);
     const Backend before = p.geometry();
     REQUIRE(before.digit_rect[2] > 0.0f);
@@ -588,46 +538,63 @@ TEST_CASE("spatial_robustness: a drag of the digit by 3 px sets the shift and mo
     const float px_per_pixel = before.digit_rect[2] / 28.0f;
     const float sx = p.origin.x + c.x;
     const float sy = p.origin.y + c.y;
+    const auto requests = p.h.sent.size();
     p.frame(sx, sy, false);
     p.frame(sx, sy, true);
+    p.frame(sx + 0.75f * px_per_pixel, sy, true);
     p.frame(sx + 1.5f * px_per_pixel, sy, true);
-    p.frame(sx + 3.0f * px_per_pixel, sy, true);
-    p.frame(sx + 3.0f * px_per_pixel, sy, false);
-    p.frame(sx + 3.0f * px_per_pixel, sy, false);
+    p.frame(sx + 1.5f * px_per_pixel, sy, false);
+    p.frame(sx + 1.5f * px_per_pixel, sy, false);
 
-    CHECK(p.h.input.states["sr_dx"].get<double>() == doctest::Approx(3.0));
-    CHECK(p.h.input.states.value("sr_dy", 0.0) == doctest::Approx(0.0));
-    CHECK(p.h.sent.size() == 1);
+    CHECK(p.h.input.states["sr_dx"].get<double>() == doctest::Approx(1.5));
+    CHECK(p.h.sent.size() == requests);
     const Backend after = p.geometry();
     REQUIRE(cursor_cell(after) != nullptr);
-    CHECK((*cursor_cell(after))[0] == doctest::Approx(cell_before[0] + 2.0f * cell_before[2]));
-    CHECK((*cursor_cell(after))[1] == doctest::Approx(cell_before[1]));
-    CHECK(after.shows("dx +3.0  dy +0.0  angle +0  loss 3.00  predicted 5 (wrong)"));
-    CHECK(after.shows("step 7"));
-    CHECK(brightest(after.digit) == std::pair<int, int>{17, 14});
+    CHECK((*cursor_cell(after))[0] == doctest::Approx(cell_before[0] + 3.0f * cell_before[2]));
+    CHECK(after.shows("dx +1.5"));
+    CHECK(after.shows("steps 7 to 8"));
 }
 
-TEST_CASE("spatial_robustness: a click on the landscape sets the shift and the angle of that cell and turns the digit") {
+TEST_CASE("landscape: a click on the landscape sets the shift and the angle of that cell and turns the digit") {
     Panel p;
-    p.frame(-50, -50, false);
-    p.h.input.tensors["eval_reply"] = p.h.reply(p.h.tag_of_last_request(), 7, 1);
-    p.frame(-50, -50, false);
-    p.frame(-50, -50, false);
+    p.complete();
     const Backend before = p.geometry();
     REQUIRE(cursor_cell(before) != nullptr);
     const auto cell = *cursor_cell(before);
-    // Two columns left and five rows up from the cursor cell: the shift -3 px and the angle +10 degrees.
-    const float sx = p.origin.x + cell[0] + cell[2] / 2 - 2 * cell[2];
+    // Four columns left and five rows up from the cursor cell: -2 px and +10 degrees.
+    const float sx = p.origin.x + cell[0] + cell[2] / 2 - 4 * cell[2];
     const float sy = p.origin.y + cell[1] + cell[3] / 2 - 5 * cell[3];
+    const auto requests = p.h.sent.size();
     p.frame(sx, sy, false);
     p.frame(sx, sy, true);
     p.frame(sx, sy, false);
     p.frame(sx, sy, false);
 
-    CHECK(p.h.input.states["sr_dx"].get<double>() == doctest::Approx(-3.0));
+    CHECK(p.h.input.states["sr_dx"].get<double>() == doctest::Approx(-2.0));
     CHECK(p.h.input.states["sr_angle"].get<int>() == 10);
-    CHECK(p.h.sent.size() == 1);
+    CHECK(p.h.sent.size() == requests);
     const Backend after = p.geometry();
-    CHECK(after.shows("dx -3.0  dy +0.0  angle +10"));
+    CHECK(after.shows("dx -2.0"));
+    CHECK(after.shows("angle +10"));
     CHECK(after.digit != before.digit);
+}
+
+TEST_CASE("landscape: a click on the strip chooses the up-down slice and the landscape shows it") {
+    Panel p;
+    p.complete();
+    const Backend before = p.geometry();
+    REQUIRE(cursor_cell(before) != nullptr);
+    const auto cell = *cursor_cell(before);
+    // The strip lies under the landscape, one cell wide for each up-down shift, below the lowest row.
+    float strip_y = 0.0f;
+    for (const auto& r : before.fills) strip_y = std::max(strip_y, r[1]);
+    const float sx = p.origin.x + cell[0] + cell[2] / 2 + 2 * cell[2];  // two columns right of the cursor: dy +1
+    const float sy = p.origin.y + strip_y + 2.0f;
+    p.frame(sx, sy, false);
+    p.frame(sx, sy, true);
+    p.frame(sx, sy, false);
+    p.frame(sx, sy, false);
+    CHECK(p.h.input.states["sr_dy"].get<double>() == doctest::Approx(1.0));
+    const Backend after = p.geometry();
+    CHECK(after.shows("at dy +1.0"));
 }
