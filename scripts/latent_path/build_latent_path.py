@@ -1,0 +1,31 @@
+import json, sys, numpy as np
+run = "/Users/ahmed/.worktrees/caliper/scratch/site-latent-path/run"
+out = sys.argv[1]
+L = np.load(f"{run}/latents.npy").astype(np.float64)       # 51 x 4 x 64 x 64
+ts = json.load(open(f"{run}/timesteps.json"))
+scene = json.load(open("/Users/ahmed/.worktrees/caliper/site-latent-path/site/assets/diffusion/scene.json"))
+steps = scene["metadata"]["steps"]
+assert [s["timestep"] for s in steps] == ts, "timesteps differ from scene.json"
+Z = L.reshape(51, -1)
+Zc = Z - Z.mean(0)
+U, S, Vt = np.linalg.svd(Zc, full_matrices=False)
+var = (S**2) / (S**2).sum()
+P = U[:, :3] * S[:3]
+# fix the sign of each component so the path starts at negative PC values (deterministic)
+for k in range(3):
+    if P[-1, k] < P[0, k]: P[:, k] *= -1
+scale = np.abs(P).max()
+Pn = P / scale
+pts = [[round(float(Pn[i, 0]), 4), round(float(Pn[i, 1]), 4), round(float(Pn[i, 2]), 4), steps[i]["evaluation"], steps[i]["inference_step"], steps[i]["timestep"]] for i in range(51)]
+doc = {
+ "schema_version": 2,
+ "source": "Real U-Net input latents (4x64x64, 51 evaluations) of the Stable Diffusion run in scene.json: stable-diffusion-v1-5/stable-diffusion-v1-5 revision 451f4fe16113bff5a5d2269ed5ad43b0592e9a14, fp16, prompt 'a coral reef, underwater photograph, soft light', seed 42 (CPU generator), PNDM, 50 steps, guidance 7.5, rerun with diffusers 0.43.0 and torch 2.15.0 on MPS",
+ "method": "Each latent was flattened to 16384 values. The 51 x 16384 matrix was centred per dimension and decomposed with SVD. Each point is the score on one of the first three principal components. All three axes share one scale factor (largest absolute score = 1) so that distances keep their proportions.",
+ "variance_explained": [round(float(v), 5) for v in var[:3]],
+ "axes": ["PC1", "PC2", "PC3"],
+ "point_fields": ["x", "y", "z", "evaluation", "inference_step", "timestep"],
+ "score_scale": round(float(scale), 4),
+ "points": pts,
+}
+json.dump(doc, open(out, "w"), separators=(",", ":"))
+print(var[:3], var[:3].sum())

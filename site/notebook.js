@@ -254,22 +254,38 @@ function mountNotebook(section) {
     if (btn) btn.disabled = false;
   }
 
-  // Compact interactive 3D latent trajectory canvas widget (real 51-evaluation PCA path from latent-path.json).
+  // Compact interactive 3D latent trajectory widget. The points are the top three principal components of the
+  // 51 real U-Net input latents of the recorded run (latent-path.json). The view turns only with the scroll
+  // progress of the section; a drag orbits it freely and the view stays there until the next scroll.
   function createLatentPath3D(canvas, wrap) {
     if (!canvas || !wrap) {
-      return { setData() {}, setState() {}, resize() {}, stop() {}, getAngles: () => ({ az: 0, el: 0 }) };
+      return { setData() {}, setState() {}, resize() {}, stop() {} };
     }
     const ctx = canvas.getContext('2d');
-    const DEFAULT_AZ = -0.78;
+    const DEFAULT_AZ = -0.5;
     const DEFAULT_EL = 0.34;
-    const CUBE_R = 1.08;
-    const CUBE_VERTS = [
-      [-CUBE_R, -CUBE_R, -CUBE_R], [CUBE_R, -CUBE_R, -CUBE_R],
-      [CUBE_R, CUBE_R, -CUBE_R], [-CUBE_R, CUBE_R, -CUBE_R],
-      [-CUBE_R, -CUBE_R, CUBE_R], [CUBE_R, -CUBE_R, CUBE_R],
-      [CUBE_R, CUBE_R, CUBE_R], [-CUBE_R, CUBE_R, CUBE_R],
-    ];
-    const CUBE_EDGES = [
+    const SWEEP = Math.PI * 3;  // azimuth turned by the scroll across the whole section
+    const P_REST = 0.82;        // scroll progress at which the plate shows the default view
+    const EL_LIMIT = 0.4;
+    const T_FIRST = 981;
+    const T_LAST = 1;
+    // The box follows the extent of the data (all three axes share one scale), with a minimum half size so that a
+    // thin axis stays visible.
+    let ex = 1.08;
+    let ey = 1.08;
+    let ez = 1.08;
+    let boxVerts = [];
+    function setBox(points) {
+      const m = [0, 0, 0];
+      for (const pt of points) for (let k = 0; k < 3; k += 1) m[k] = Math.max(m[k], Math.abs(pt[k]));
+      [ex, ey, ez] = m.map((v) => Math.max(0.24, v * 1.08));
+      boxVerts = [
+        [-ex, -ey, -ez], [ex, -ey, -ez], [ex, ey, -ez], [-ex, ey, -ez],
+        [-ex, -ey, ez], [ex, -ey, ez], [ex, ey, ez], [-ex, ey, ez],
+      ];
+      fit = null;
+    }
+    const BOX_EDGES = [
       [0, 1], [1, 2], [2, 3], [3, 0],
       [4, 5], [5, 6], [6, 7], [7, 4],
       [0, 4], [1, 5], [2, 6], [3, 7],
@@ -277,24 +293,54 @@ function mountNotebook(section) {
 
     let pts = [];
     let lut = null;
-    let az = DEFAULT_AZ;
-    let el = DEFAULT_EL;
-    let dragging = false;
+    let variance = null;
+    let progress = 0;
+    let dAz = 0;
+    let dEl = 0;
     let down = null;
-    let lastDragEnd = -1e9;
     let activeStep = PAUSE_STEP;
     let shown = false;
-    let spinReduced = false;
-    let spinRaf = 0;
-    let spinLast = 0;
+    let fit = null;
     let cssW = 0;
     let cssH = 0;
     let dpr = 1;
+
+    setBox([]);
 
     function viridisHex(frac) {
       const idx = Math.max(0, Math.min(255, Math.round(clamp01(frac) * 255))) * 4;
       if (!lut) return '#2bb3b1';
       return `rgb(${lut[idx]}, ${lut[idx + 1]}, ${lut[idx + 2]})`;
+    }
+
+    const azNow = () => DEFAULT_AZ + (progress - P_REST) * SWEEP + dAz;
+    const elNow = () => Math.max(-EL_LIMIT, Math.min(EL_LIMIT, DEFAULT_EL + dEl));
+
+    // Largest projected extent of the cube and its axis labels over every view the person can reach, so that the
+    // plate never cuts the plot off at any angle. The projection is linear in the focal scale.
+    function fitScale(w, h, camDist) {
+      const key = `${w}|${h}`;
+      if (fit && fit.key === key) return fit.scale;
+      const probes = [...boxVerts, [ex + 0.14, -ey, -ez], [-ex, ey + 0.14, -ez], [-ex, -ey, ez + 0.14]];
+      let mx = 0;
+      let my = 0;
+      for (let a = 0; a < Math.PI * 2; a += 0.1) {
+        for (let b = -EL_LIMIT; b <= EL_LIMIT + 1e-6; b += 0.1) {
+          const ca = Math.cos(a); const sa = Math.sin(a); const ce = Math.cos(b); const se = Math.sin(b);
+          for (const [x, y, z] of probes) {
+            const rx = x * ca - z * sa;
+            const rz0 = x * sa + z * ca;
+            const ry = y * ce - rz0 * se;
+            const rz = y * se + rz0 * ce;
+            const f = 1 / Math.max(0.6, camDist - rz);
+            mx = Math.max(mx, Math.abs(rx * f));
+            my = Math.max(my, Math.abs(ry * f));
+          }
+        }
+      }
+      const scale = Math.min((w * 0.5 - 40) / mx, (h * 0.5 - 10) / my);
+      fit = { key, scale };
+      return scale;
     }
 
     function sizeCanvas() {
@@ -323,9 +369,11 @@ function mountNotebook(section) {
       ctx.fillRect(0, 0, w, h);
 
       const cx = w * 0.5;
-      const cy = h * 0.52;
+      const cy = h * 0.5;
       const camDist = 4.35;
-      const fovScale = Math.min(w * 0.56, h * 1.54);
+      const fovScale = fitScale(w, h, camDist);
+      const az = azNow();
+      const el = elNow();
       const ca = Math.cos(az);
       const sa = Math.sin(az);
       const ce = Math.cos(el);
@@ -349,11 +397,11 @@ function mountNotebook(section) {
       ctx.fillRect(0, 0, w, h);
 
       // 1. Subtle 3D bounding cube (depth-shaded edges).
-      const cv = CUBE_VERTS.map(([x, y, z]) => proj(x, y, z));
+      const cv = boxVerts.map(([x, y, z]) => proj(x, y, z));
       ctx.lineWidth = 1;
-      for (let i = 0; i < CUBE_EDGES.length; i += 1) {
-        const a = cv[CUBE_EDGES[i][0]];
-        const b = cv[CUBE_EDGES[i][1]];
+      for (let i = 0; i < BOX_EDGES.length; i += 1) {
+        const a = cv[BOX_EDGES[i][0]];
+        const b = cv[BOX_EDGES[i][1]];
         const midZ = (a.rz + b.rz) * 0.5;
         const front = midZ > 0;
         ctx.strokeStyle = front ? 'rgba(110, 106, 98, 0.42)' : 'rgba(65, 63, 58, 0.28)';
@@ -364,11 +412,11 @@ function mountNotebook(section) {
       }
 
       // 2. Principal-component axis labels on the bounding cube corner.
-      const axOrigin = proj(-CUBE_R, -CUBE_R, -CUBE_R);
+      const axOrigin = proj(-ex, -ey, -ez);
       const axEnds = [
-        { label: 'PC1', pt: proj(CUBE_R + 0.14, -CUBE_R, -CUBE_R) },
-        { label: 'PC2', pt: proj(-CUBE_R, CUBE_R + 0.14, -CUBE_R) },
-        { label: 'PC3', pt: proj(-CUBE_R, -CUBE_R, CUBE_R + 0.14) },
+        { label: 'PC1', pt: proj(ex + 0.14, -ey, -ez) },
+        { label: 'PC2', pt: proj(-ex, ey + 0.14, -ez) },
+        { label: 'PC3', pt: proj(-ex, -ey, ez + 0.14) },
       ];
       ctx.font = '9.5px "Plex Mono", ui-monospace, Menlo, monospace';
       ctx.textAlign = 'center';
@@ -396,8 +444,9 @@ function mountNotebook(section) {
       let bestDist = Infinity;
       for (let i = 0; i < n; i += 1) {
         const [x, y, z, ev, infStep, ts] = pts[i];
-        projected[i] = { ...proj(x, y, z), i, ev, infStep, ts, frac: i / Math.max(1, n - 1) };
-        floorPts[i] = proj(x, -CUBE_R, z);
+        const frac = Number.isFinite(ts) ? clamp01((T_FIRST - ts) / (T_FIRST - T_LAST)) : i / Math.max(1, n - 1);
+        projected[i] = { ...proj(x, y, z), i, ev, infStep, ts, frac };
+        floorPts[i] = proj(x, -ey, z);
         const d = Math.abs(infStep - activeStep);
         if (d <= bestDist) { bestDist = d; activeIdx = i; }
       }
@@ -488,39 +537,12 @@ function mountNotebook(section) {
       ctx.fillStyle = 'rgba(143, 137, 124, 0.72)';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText('PCA 3D · 99.7% var', 10, 8);
-    }
-
-    function shouldSpin() {
-      return shown && visible && !spinReduced && !document.hidden && pts.length > 0;
-    }
-
-    function stepSpin(now) {
-      spinRaf = 0;
-      if (!shouldSpin()) { spinLast = 0; return; }
-      const dt = spinLast ? Math.min(0.05, Math.max(0, (now - spinLast) / 1000)) : 1 / 60;
-      spinLast = now;
-      if (!dragging && (now - lastDragEnd) > 1600) {
-        az += 0.22 * dt;
-        draw();
-      }
-      spinRaf = requestAnimationFrame(stepSpin);
-    }
-
-    function ensureSpin() {
-      if (shouldSpin() && !spinRaf) {
-        spinLast = 0;
-        spinRaf = requestAnimationFrame(stepSpin);
-      } else if (!shouldSpin() && spinRaf) {
-        cancelAnimationFrame(spinRaf);
-        spinRaf = 0;
-        spinLast = 0;
-      }
+      ctx.fillText(variance ? `PCA of latents · ${variance} var` : 'PCA of latents', 10, 8);
     }
 
     canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
-      down = { x: e.clientX, y: e.clientY, az, el, id: e.pointerId, touch: e.pointerType !== 'mouse', moved: false };
+      down = { x: e.clientX, y: e.clientY, dAz, dEl, id: e.pointerId, touch: e.pointerType !== 'mouse', moved: false };
       try { canvas.setPointerCapture(e.pointerId); } catch {}
     });
     canvas.addEventListener('pointermove', (e) => {
@@ -529,56 +551,50 @@ function mountNotebook(section) {
       const dy = e.clientY - down.y;
       if (!down.moved && Math.hypot(dx, dy) > 3) {
         down.moved = true;
-        dragging = true;
         canvas.classList.add('is-dragging');
       }
       if (down.moved) {
-        az = down.az + dx * 0.011;
-        if (!down.touch) el = Math.max(-1.15, Math.min(1.15, down.el + dy * 0.009));
+        dAz = down.dAz + dx * 0.011;
+        if (!down.touch) dEl = Math.max(-EL_LIMIT - DEFAULT_EL, Math.min(EL_LIMIT - DEFAULT_EL, down.dEl + dy * 0.009));
         draw();
       }
     });
     const endDrag = (e) => {
       if (!down || down.id !== e.pointerId) return;
-      if (down.moved) lastDragEnd = performance.now();
       down = null;
-      dragging = false;
       canvas.classList.remove('is-dragging');
     };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
     canvas.addEventListener('dblclick', () => {
-      az = DEFAULT_AZ;
-      el = DEFAULT_EL;
-      lastDragEnd = performance.now();
+      dAz = 0;
+      dEl = 0;
       draw();
     });
 
     return {
-      setData(points, viridis) {
+      setData(points, viridis, meta) {
         pts = Array.isArray(points) ? points : [];
+        setBox(pts);
         lut = viridis || null;
+        const v = meta && Array.isArray(meta.variance_explained) ? meta.variance_explained : null;
+        variance = v && v.length >= 3 ? `${((v[0] + v[1] + v[2]) * 100).toFixed(1)}%` : null;
         draw();
-        ensureSpin();
       },
-      setState({ active, step, isReduced }) {
+      setState({ active, step, progress: nextProgress }) {
         const nextShown = Boolean(active);
         const nextStep = Number.isFinite(step) && step > 0 ? step : PAUSE_STEP;
-        const nextRed = Boolean(isReduced);
-        const changed = nextShown !== shown || nextStep !== activeStep || nextRed !== spinReduced;
+        const nextP = Number.isFinite(nextProgress) ? nextProgress : progress;
+        const changed = nextShown !== shown || nextStep !== activeStep || Math.abs(nextP - progress) > 1e-6;
         shown = nextShown;
         activeStep = nextStep;
-        spinReduced = nextRed;
+        progress = nextP;
         if (shown && changed) draw();
-        ensureSpin();
       },
       resize() {
         if (shown) draw();
       },
-      stop() {
-        if (spinRaf) { cancelAnimationFrame(spinRaf); spinRaf = 0; spinLast = 0; }
-      },
-      getAngles() { return { az, el }; },
+      stop() {},
     };
   }
 
@@ -1079,13 +1095,12 @@ function mountNotebook(section) {
     const need1 = cellScrollNeed(cells[1] && cells[1].el, vh, maxScroll);
     const need2 = cellScrollNeed(cells[2] && cells[2].el, vh, maxScroll);
     const need3 = cellScrollNeed(cells[3] && cells[3].el, vh, maxScroll);
-    const need4 = cellScrollNeed(cells[4] && cells[4].el, vh, maxScroll);
 
     let scrollPx = 0;
     if (isReduced || p >= 0.745) {
       scrollPx = maxScroll;
     } else if (p >= 0.660) {
-      scrollPx = lerp(need3, need4, cell5Gate.value);
+      scrollPx = lerp(need3, maxScroll, cell5Gate.value);
     } else if (p >= 0.350) {
       scrollPx = need3;
     } else if (p >= 0.310) {
@@ -1271,23 +1286,21 @@ function mountNotebook(section) {
     }
 
     // 4. Cell 5 Output (compact interactive 3D latent_path points widget), driven by out5Gate.
+    // The plate takes its full height from the first frame and only fades in. A height that grows while the track
+    // scrolls to the new bottom leaves the plate hanging below the window until the scroll catches up.
     const out5K = reduced ? 1 : out5Gate.value;
     if (out5) {
       if (out5K <= 0.001) {
-        out5.style.display = 'none';
+        // Hidden but laid out, so the track already scrolls to the final bottom before the plate appears.
+        out5.style.display = '';
         out5.style.opacity = '0';
-        out5.style.maxHeight = ''; out5.style.visibility = '';
+        out5.style.maxHeight = ''; out5.style.visibility = 'hidden';
         out5.style.overflow = '';
       } else if (out5K < 0.999 && !reduced) {
         out5.style.display = '';
         out5.style.opacity = out5K.toFixed(4);
         out5.style.maxHeight = ''; out5.style.visibility = '';
         out5.style.overflow = '';
-        const h5 = out5.offsetHeight;
-        if (h5 > 0) {
-          out5.style.overflow = 'hidden';
-          openTo(out5, Math.ceil(h5 * out5K));
-        }
       } else {
         out5.style.display = '';
         out5.style.opacity = '1';
@@ -1324,7 +1337,7 @@ function mountNotebook(section) {
     if (out4K > 0.001) {
       writeTqdm(infStep);
     }
-    latent3d.setState({ active: out5K > 0.001, step: infStep || PAUSE_STEP, isReduced: reduced });
+    latent3d.setState({ active: out5K > 0.001, step: infStep || PAUSE_STEP, progress: p });
 
     // 6. Scroll inner track first so cursor coordinates reflect the updated layout.
     updateTrackScroll(p, reduced);
@@ -1393,7 +1406,7 @@ function mountNotebook(section) {
       stopResumeTimer();
       latent3d.stop();
     } else {
-      latent3d.setState({ active: reduced || out5Gate.value > 0.001, step: currentStep || PAUSE_STEP, isReduced: reduced });
+      latent3d.setState({ active: reduced || out5Gate.value > 0.001, step: currentStep || PAUSE_STEP });
     }
   });
 
@@ -1616,7 +1629,7 @@ function mountNotebook(section) {
         rec = r;
         viridisRgba = mod.VIRIDIS_RGBA;
         latentPathData = pathResp;
-        latent3d.setData(latentPathData.points, mod.VIRIDIS_RGBA);
+        latent3d.setData(latentPathData.points, mod.VIRIDIS_RGBA, latentPathData);
         stepToEval.clear();
         if (Array.isArray(rec.steps)) {
           for (let i = 0; i < rec.steps.length; i += 1) {
@@ -1667,7 +1680,7 @@ function mountNotebook(section) {
         settle();
       } else {
         request();
-        latent3d.setState({ active: reduced || out5Gate.value > 0.001, step: currentStep || PAUSE_STEP, isReduced: reduced });
+        latent3d.setState({ active: reduced || out5Gate.value > 0.001, step: currentStep || PAUSE_STEP });
       }
     }
   }, { rootMargin: '100% 0px' }).observe(section);
