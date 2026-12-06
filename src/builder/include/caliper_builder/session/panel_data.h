@@ -92,6 +92,8 @@ struct ViewerInputs {
     const ValueStore* values = nullptr;
     const StepHistory* history = nullptr;
     std::optional<bool> run_attached;
+    // The state word of run.state while a script is attached; the page sends it to UI pieces as ctx.run_state.
+    std::optional<std::string> run_state;
     const CursorState* requested_cursor = nullptr;
     CursorState cursor() const;
 };

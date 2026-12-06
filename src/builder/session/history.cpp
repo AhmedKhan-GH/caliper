@@ -20,6 +20,7 @@
 #include <caliper_builder/loaders/tensor_ops.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/source_gate.h>
 
 #include "machine_budget.h"
 

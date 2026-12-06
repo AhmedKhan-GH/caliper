@@ -1263,7 +1263,11 @@ bool install_demo_packages(const DemoSpec& demo,
         err << "caliper: cancelled\n";
         return false;
     }
-    std::vector<std::string> pip_argv = {uv_exe, "pip", "install", "--python", demo_python.string()};
+    // uv does not compile bytecode by default; pip does. The app starts its agents with
+    // PYTHONDONTWRITEBYTECODE, so without this option they import these packages from source at every start.
+    const std::vector<std::string> pip_prefix = {uv_exe, "pip", "install", "--python", demo_python.string(),
+                                                 "--compile-bytecode"};
+    std::vector<std::string> pip_argv = pip_prefix;
     const std::string caliper_spec = build_caliper_package_spec(bundled_wheel, opts.exe_dir, demo.python_features);
     if (!caliper_spec.empty()) {
         pip_argv.push_back(caliper_spec);
@@ -1271,7 +1275,7 @@ bool install_demo_packages(const DemoSpec& demo,
     for (const std::string& arg : demo.install_args) {
         pip_argv.push_back(arg);
     }
-    if (pip_argv.size() == 5) {
+    if (pip_argv.size() == pip_prefix.size()) {
         // Nothing to install.
         return true;
     }

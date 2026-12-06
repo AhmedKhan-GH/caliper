@@ -138,6 +138,7 @@ class ViewState:
     seq: int = 0
     seen: float = -math.inf                     # perf_counter of its last call through due()
     iv: float = 0.0                             # the call's own interval (rate=)
+    eval_reply: bool = False                    # a run.eval reply view (caliper._watch_eval), of any watch
 
     def entry(self) -> dict:
         e = {"id": self.id, "name": self.name, "kind": int(self.kind),
