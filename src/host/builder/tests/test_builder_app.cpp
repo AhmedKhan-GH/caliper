@@ -102,14 +102,17 @@ std::string acceptance_script(const std::string& data) {
         // The blueprint text, then the side chat under Properties.
         "click bar:text", "click panel:curves 0.5 0.6", "wait 10", "leave", "wait 10", "shot app-builder-4-text",
         "chat open", "wait 40", "leave", "wait 10", "shot app-builder-5-with-chat", "chat close",
-        // Saved, Home, and opened again from the landing's command line: the
-        // project's search, whose Enter opens the project on its open instrument.
-        // The first save asks for the name, prefilled with the title.
+        // Saved (the first save asks for the name, prefilled with the title),
+        // Home, and the project opened again from the landing's command line,
+        // whose Enter shows the open instrument without a second read of its
+        // file; then F3 and the saved instrument's tab read it again from the
+        // file, with Don't Save for the empty Untitled.
         "key cmd+s", "dialog Save Instrument", "key enter", "wait 20",
         "key escape", "wait 5", "key escape",
         "page landing", "wait 30",
         "key cmd+k", "wait 5", "type ws", "wait 5", "key enter",
-        "page blueprint", "wait 40", "leave", "wait 10", "shot app-builder-6-reopened",
+        "page blueprint", "key f3", "wait 10", "click tab:run-42", "save dont-save", "tab run-42",
+        "wait 40", "leave", "wait 10", "shot app-builder-6-reopened",
         "quit"};
     std::string out;
     for (const auto& s : steps) out += (out.empty() ? "" : "; ") + s;
@@ -295,19 +298,22 @@ TEST_CASE("builder app: the dashboard built by hand in the hidden app, saved and
     // build from the builder, the save, and the instrument opened again after it.
     const auto journal = caliper_builder::read_journal(ws + "/journal/commands.jsonl");
     bool made = false, imported = false, saved_line = false, reopened = false;
-    size_t built = 0;
+    size_t built = 0, ui_saves = 0;
     for (const auto& e : journal.events) {
         if (e.name == "blueprint.new") made = made || e.origin == caliper_builder::CommandOrigin::ui;
         if (e.name == "data.import") imported = imported || (e.ok && e.origin == caliper_builder::CommandOrigin::ui);
         if (e.origin == caliper_builder::CommandOrigin::builder && e.ok) ++built;
+        if (e.name == "instrument.save" && e.ok && e.origin == caliper_builder::CommandOrigin::ui) ++ui_saves;
         if (e.name == "instrument.save" && e.ok) saved_line = true;
         if (e.name == "instrument.open" && e.ok && saved_line) reopened = true;
     }
     CHECK(made);
     CHECK(imported);
-    // The script's edits make 37 commands of the builder origin, 15 of them
-    // layout.set from its drags.
-    CHECK(built == 37);
+    // The script's edits make 37 commands: 36 of the builder origin, 15 of them
+    // layout.set from its drags, and the first save, which the Save dialog
+    // sends from the ui origin.
+    CHECK(built == 36);
+    CHECK(ui_saves == 1);
     CHECK(saved_line);
     CHECK(reopened);
 

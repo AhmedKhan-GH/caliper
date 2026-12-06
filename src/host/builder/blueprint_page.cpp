@@ -967,6 +967,13 @@ struct BlueprintPage::Impl {
     }
 
     // The blueprint over the work area the strips leave this frame.
+    // Whether the page has read the session's state as it is now: no command
+    // runs, and none was journaled or opened since the last read.
+    bool read_current() const {
+        return app && !app->worker_busy() && journal_read && *journal_read == app->journaled() && opens_read &&
+               *opens_read == app->blueprints_opened();
+    }
+
     void draw_no_instruments(const ImRect& area) {
         const char* sentence = "This project has no instruments.";
         ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui);
@@ -1007,9 +1014,12 @@ struct BlueprintPage::Impl {
         }
         // A project with no instrument: one sentence and one action, New
         // Instrument (VS Code opens an empty folder with its start actions,
-        // JetBrains an empty project with no editor).
+        // JetBrains an empty project with no editor). Only once the page has
+        // read the session's latest state: a new instrument that the page has
+        // not read yet, while the worker runs a command, leaves the area blank
+        // for those frames rather than say that there is none.
         if (open && !from_file && !has_blueprint && no_instruments && new_instrument) {
-            draw_no_instruments(area);
+            if (read_current()) draw_no_instruments(area);
             ImGui::End();
             return;
         }

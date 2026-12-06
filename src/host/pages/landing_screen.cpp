@@ -1496,14 +1496,14 @@ void LandingScreen::draw_no_projects(const Context& ctx) {
 // The recent projects, newest first (JetBrains Welcome list, Xcode's recent
 // list): one two-line row per project, the folder's name on the first line and
 // its full path, with the home folder written "~", in the muted colour and the
-// smaller size on the second. The selected row shows its key, ⏎ Open, at the
-// right; a folder that is gone is muted and says "Not found" there, and does
-// not open. A click selects, a double click or Enter opens the project in its
+// smaller size on the second. The open project says "Open" at the right in
+// the teal of state, selected or not, since a project stays open while the
+// start screen shows; a folder that is gone is muted and says "Not found"
+// there, and does not open. A click selects, a double click or Enter opens the project in its
 // workspace (the open project's too). The row's menu has Open, Show in Finder
 // and Remove from Recent Projects (JetBrains' Welcome row menu).
 void LandingScreen::draw_recent(const Context& ctx) {
     ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
     // The heading, with the section's three buttons at its right end, placed
     // by their width last frame (ImGui has no right-to-left flow). A search
     // says how many projects it shows of all.
@@ -1585,26 +1585,16 @@ void LandingScreen::draw_recent(const Context& ctx) {
             // The selected row's bar, as the other lists draw it.
             if (selected) dl->AddRectFilled(ImVec2(std::floor(mn.x), std::floor(mn.y)), ImVec2(std::floor(mn.x) + 2.0f, std::floor(mx.y)),
                                             col::caliper_teal);
-            // Right end: the selected row's key, or "Not found".
+            // Right end: "Open" for the open project, "Not found" for one that is gone.
             float right = mx.x - inset;
-            if (!row.exists || selected) {
-                const char* word = !row.exists ? "Not found" : "Open";
+            if (row.open || !row.exists) {
+                const char* word = row.open ? "Open" : "Not found";
                 ImGui::PushFont(ui, font_size::ui_small);
                 const ImVec2 ws = ImGui::CalcTextSize(word);
-                ImGui::PopFont();
-                const float wy = std::floor(mn.y + (row_h - ws.y) * 0.5f);
                 right -= ws.x;
-                ImGui::PushFont(ui, font_size::ui_small);
-                dl->AddText(ImVec2(std::floor(right), wy), col::secondary, word);
+                dl->AddText(ImVec2(std::floor(right), std::floor(mn.y + (row_h - ws.y) * 0.5f)),
+                            row.open ? col::caliper_teal_light : col::secondary, word);
                 ImGui::PopFont();
-                if (row.exists) {
-                    ImGui::PushFont(mono, font_size::ui_small);
-                    const char* k = key(kKeyEnter);
-                    const ImVec2 ks = ImGui::CalcTextSize(k);
-                    right -= metric::pad * 0.5f + ks.x;
-                    dl->AddText(ImVec2(std::floor(right), std::floor(mn.y + (row_h - ks.y) * 0.5f)), sternbild::accent().key, k);
-                    ImGui::PopFont();
-                }
                 right -= metric::gap;
             }
             // The two lines, cut with an ellipsis where the right end starts.
