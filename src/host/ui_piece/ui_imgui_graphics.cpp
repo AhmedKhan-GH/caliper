@@ -3183,12 +3183,18 @@ bool ImGuiUiBackend::scene_begin(
 void ImGuiUiBackend::scene_points(std::string_view id, const UiScenePoints& pts) {
     if (!scene_open_ || !scene_provider_)
         return;
+    // The scene host copies these arrays into its batch for the frame.
+    scene_staged_bytes_ += pts.count * (3 * sizeof(float) + (pts.colors ? sizeof(std::uint32_t) : 0) +
+                                        (pts.radii ? sizeof(float) : 0)) +
+                           pts.keys.size() * sizeof(UiPickKey);
     scene_provider_->stage_points(id, pts);
 }
 
 void ImGuiUiBackend::scene_lines(std::string_view id, const UiSceneLines& lines) {
     if (!scene_open_ || !scene_provider_)
         return;
+    scene_staged_bytes_ += lines.count * (3 * sizeof(float) + (lines.colors ? sizeof(std::uint32_t) : 0)) +
+                           lines.keys.size() * sizeof(UiPickKey);
     scene_provider_->stage_lines(id, lines);
 }
 

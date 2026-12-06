@@ -806,6 +806,10 @@ public:
     virtual void plot_line(std::string_view label, const double* xs, const double* ys, std::size_t count) = 0;
     virtual void plot_finish() = 0;
 
+    // Native memory that this frame allocated for the piece outside the Luau heap: draw lists,
+    // textures, staged scene data, widget records and open paths. The piece memory guard counts it.
+    virtual std::size_t frame_host_bytes() const { return 0; }
+
     // Phase 2 layout helpers.
     virtual void row_begin() {}
     virtual void row_end() {}
@@ -1588,6 +1592,7 @@ struct UiFrameResult {
     std::size_t table_rows_max_used = 0;
     std::size_t resource_elements_max_used = 0;
     double frame_ms = 0.0;
+    std::size_t frame_host_bytes = 0;
     bool anim_settled = true;
     bool slow_frame = false;
     std::map<std::string, UiGuardEntry> guard_usage;

@@ -46,6 +46,10 @@ struct UiVm::Impl {
     std::chrono::steady_clock::time_point frame_start{};
     bool limits_exceeded = false;
     std::string limits_error_msg;
+    // The memory guard covers the Luau heap and the native memory of the frame.
+    bool host_check_pending = false;
+    bool host_memory_exceeded = false;
+    std::size_t state_bytes_used = 0;
 
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
@@ -251,6 +255,8 @@ struct UiVm::Impl {
     void reclaim_if_pressured(lua_State* state, std::size_t upcoming_bytes);
 
     static void guard_interrupt(lua_State* state, int gc);
+    std::size_t frame_native_bytes() const;
+    void check_host_memory(lua_State* state);
     UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
 };
 

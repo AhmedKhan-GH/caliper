@@ -634,6 +634,185 @@ return {
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 }
 
+namespace {
+
+// A scene provider that accepts every viewport and stages nothing; the backend counts staged bytes.
+class MemoryGuardSceneProvider final : public caliper_ui::UiSceneProvider {
+public:
+    BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2, const caliper_ui::UiSceneOpts&,
+                               const caliper_ui::UiCanvasInput& canvas_input,
+                               const caliper_ui::UiLookColors&) override {
+        BeginResult res;
+        res.ok = true;
+        res.input.canvas = canvas_input;
+        return res;
+    }
+    void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+    void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+    std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+        return {static_cast<float>(x), static_cast<float>(y)};
+    }
+    std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+        return {px, py, z};
+    }
+    caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+    void abort_viewport() override {}
+};
+
+caliper_ui::UiPanelDrawOutput draw_memory_frame(HeadlessImGui& ui, caliper_ui::UiPanelHost& host, std::uint64_t frame,
+                                                const caliper_ui::UiLookColors& look) {
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+    ImGui::Begin("Memory Guard Host");
+    caliper_ui::UiFrameInput in;
+    in.panel_id = "p_mem";
+    in.frame = frame;
+    const auto out = host.draw(ImVec2(10.0f, 20.0f), ImVec2(620.0f, 460.0f), in, look);
+    ImGui::End();
+    ui.end_frame();
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("ui_piece: the memory guard counts the native data of a frame and keeps the last good frame") {
+    // The removed per-frame counts are replaced by one memory budget for each piece: the Luau heap and the
+    // native memory that a frame allocates (draw lists, textures, staged scene data, state values). Each
+    // heavy frame below stays inside the Luau heap but passes the budget with native data.
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // As the Metal, Vulkan and WebGPU renderers.
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    caliper_ui::UiFrameLimits lim;
+    lim.max_memory_bytes = 16u * 1024u * 1024u;
+    MemoryGuardSceneProvider scenes;
+
+    std::string heavy;
+    SUBCASE("a plot of very many points") {
+        heavy = R"luau(
+        local ys: { number } = table.create(50000, 0.0)
+        for i = 1, 50000 do ys[i] = math.sin(i * 0.01) end
+        if plot.begin("many", { width = 400, height = 200 }) then
+            for _k = 1, 40 do plot.line("s", ys) end
+            plot.finish()
+        end)luau";
+    }
+    SUBCASE("many distinct images") {
+        heavy = R"luau(
+        local values: { number } = table.create(65536, 0.5)
+        local t: TensorData = { shape = { 256, 256 }, dtype = "f32", values = values }
+        for k = 1, 64 do
+            local _i = ui.image("img" .. tostring(k), t, { width = 16, height = 16, min = -k, max = 1 })
+        end)luau";
+    }
+    SUBCASE("many scene batches") {
+        heavy = R"luau(
+        local xs: { number } = table.create(100000, 0.5)
+        local ys: { number } = table.create(100000, 0.5)
+        if scene.begin("many", 300, 200) then
+            for k = 1, 30 do scene.points("p" .. tostring(k), { xs = xs, ys = ys }) end
+            scene.finish()
+        end)luau";
+    }
+    SUBCASE("a very large state value") {
+        heavy = R"luau(
+        local big: { number } = table.create(100000, 1.0)
+        for k = 1, 12 do state.set("big" .. tostring(k), big) end)luau";
+    }
+    CAPTURE(heavy);
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        canvas.begin("ok", 180, 80)
+        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
+        canvas.finish()
+        if ctx.frame == 2 then)luau" + heavy + R"luau(
+        end
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&scenes);
+    host.set_piece("prog_mem", "sha256:mem", src, lim);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    const auto out1 = draw_memory_frame(ui, host, 1, look);
+    REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+
+    const auto out2 = draw_memory_frame(ui, host, 2, look);
+    CHECK(out2.error.code == caliper_codes::kProgramUiOverMemory);
+    CHECK(out2.kept_last_good_frame);
+    CHECK_FALSE(out2.error_card);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: a large frame inside the memory budget draws and is kept as the last good frame") {
+    // 60,000 rectangles give more than 524,288 vertices, which the removed kept-frame cap refused to copy.
+    HeadlessImGui ui;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // As the Metal, Vulkan and WebGPU renderers.
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        canvas.begin("large", 600, 400)
+        for i = 0, 59999 do
+            canvas.rect_filled((i % 300) * 2, (i // 300) * 2, 2, 2, 0xFF3377AA)
+        end
+        canvas.finish()
+        if ctx.frame == 2 then
+            local _big = buffer.create(65 * 1024 * 1024)
+        end
+    end,
+}
+)luau";
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_large", "sha256:large", src);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    const auto out1 = draw_memory_frame(ui, host, 1, look);
+    REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
+    REQUIRE(ImGui::GetDrawData() != nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 524288);
+
+    const auto out2 = draw_memory_frame(ui, host, 2, look);
+    CHECK(out2.error.code == caliper_codes::kProgramUiOverMemory);
+    CHECK(out2.kept_last_good_frame);
+    CHECK_FALSE(out2.error_card);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: without a kept frame, a memory breach retries once in the same frame and then shows the error card") {
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _big = buffer.create(65 * 1024 * 1024)
+    end,
+}
+)luau";
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_retry", "sha256:retry", src);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    const auto out1 = draw_memory_frame(ui, host, 1, look);
+    CHECK(out1.error.code == caliper_codes::kProgramUiOverMemory);
+    CHECK(out1.retried_after_gc);
+    CHECK_FALSE(out1.recovered_after_gc);
+    CHECK_FALSE(out1.kept_last_good_frame);
+    CHECK(out1.error_card);
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
 TEST_CASE("ui_piece: source and array guards are cumulative and survive pcall") {
     HeadlessImGui ui;
     for (const std::string operation : {

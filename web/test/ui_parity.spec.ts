@@ -845,6 +845,13 @@ end }`;
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _i = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })\nend\nreturn { draw = draw }\n',
       },
       {
+        id: 'err_draw_memory',
+        // 600,000 rectangles grow the draw list past the 64 MiB budget, which counts native frame data
+        // with the Luau heap; the wasm32 heap must never see an unchecked allocation failure.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    canvas.begin("flood", 400, 300)\n    for i = 1, 600000 do\n        canvas.rect_filled(i % 380, (i // 380) % 280, 6, 6, theme.accent)\n    end\n    canvas.finish()\nend\nreturn { draw = draw }\n',
+      },
+      {
         id: 'err_memory',
         codes: [PROGRAM_UI_OVER_MEMORY],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _big = buffer.create(65 * 1024 * 1024)\nend\nreturn { draw = draw }\n',

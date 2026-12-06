@@ -3314,8 +3314,8 @@ copies = [
 ]
 
 [limit.piece_ui_memory_bytes_max]
-summary = "Maximum Luau VM heap allocation in bytes enforced by budgeted_alloc for one UI piece."
-source = "A runaway allocation fails inside the piece with program.ui_over_memory (budgeted_alloc in src/host/ui_piece/ui_vm.cpp). Without the guard, it exhausts the app process or the 2,048 MiB wasm32 heap (-sMAXIMUM_MEMORY in web/wasm/CMakeLists.txt). The value covers the measured peak heap of the MNIST exemplar pieces (3.68 MiB over 2,000 frames) and of a 10,000-point stress piece (12.02 MiB)."
+summary = "Maximum memory in bytes of one UI piece: its Luau VM heap and the native memory that one frame allocates for it."
+source = "Without it, one frame of a piece can make the app allocate without bound. Dear ImGui sizes its draw buffers with int (ImVector in third_party/imgui/imgui.h), which overflows at 2^31 elements, and the wasm32 heap stops at 2,048 MiB (-sMAXIMUM_MEMORY in web/wasm/CMakeLists.txt), where a failed allocation is not checked. budgeted_alloc and UiVm::Impl::check_host_memory in src/host/ui_piece/ui_vm.cpp refuse the frame with program.ui_over_memory. The value covers the measured peak heap of the MNIST exemplar pieces (3.68 MiB over 2,000 frames) and of a 10,000-point stress piece (12.02 MiB)."
 status = "active"
 class = "input_safety"
 value = 67108864

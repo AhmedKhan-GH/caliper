@@ -42,6 +42,8 @@ public:
     void promote_pending();
     void discard_pending();
     bool uploads_ready() const;
+    // Bytes of the pixel data of the textures that the current frame uses.
+    std::size_t frame_bytes() const;
     unsigned int source_texture_bank() const { return source_texture_bank_; }
     void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
@@ -91,6 +93,7 @@ public:
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
+    std::size_t frame_host_bytes() const override;
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
     void set_scene_delegate_hook(const std::function<bool(float, float, float, float)>* hook) {
@@ -840,6 +843,10 @@ public:
     ImVec2 panel_min_;
     ImVec2 panel_max_;
     std::vector<UiWidgetRect>& widgets_;
+    // The panel window that this backend draws into, and its draw data before the frame.
+    ImGuiWindow* root_window_ = nullptr;
+    std::size_t root_base_bytes_ = 0;
+    std::size_t scene_staged_bytes_ = 0;
 
     struct TableScope {
         bool pushed_style = false;

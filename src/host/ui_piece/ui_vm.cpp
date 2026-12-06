@@ -495,6 +495,18 @@ int l_state_get(lua_State* state) {
     return 1;
 }
 
+std::size_t json_native_bytes(const nlohmann::json& j) {
+    std::size_t bytes = sizeof(nlohmann::json);
+    if (j.is_string()) {
+        bytes += j.get_ref<const std::string&>().size();
+    } else if (j.is_array()) {
+        for (const auto& e : j) bytes += json_native_bytes(e);
+    } else if (j.is_object()) {
+        for (auto it = j.begin(); it != j.end(); ++it) bytes += it.key().size() + json_native_bytes(it.value());
+    }
+    return bytes;
+}
+
 int l_state_set(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -572,6 +584,8 @@ int l_state_set(lua_State* state) {
     if (!self->working_states.contains(key) || self->working_states[key] != value)
         self->active_backend->area_link_write();
     self->working_states[key] = value;
+    // The value lives twice in native memory: in the working states and in the write for the host.
+    self->state_bytes_used += 2 * json_native_bytes(value) + key.size();
     self->state_writes.push_back(UiStateWrite{key, std::move(value)});
     return 0;
 }
@@ -4086,6 +4100,23 @@ void UiVm::Impl::ingest_backend_mark_pick(bool selectable) {
 void UiVm::Impl::require_frame(lua_State* state) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
+    // Luau runs the interrupt before the next call or loop step, which then counts what this call allocated.
+    host_check_pending = true;
+}
+
+std::size_t UiVm::Impl::frame_native_bytes() const {
+    std::size_t bytes = state_bytes_used + recorded_path.size() * sizeof(RecordedPathCmd);
+    if (active_backend)
+        bytes += active_backend->frame_host_bytes();
+    return bytes;
+}
+
+void UiVm::Impl::check_host_memory(lua_State* state) {
+    if (memory.current_bytes + frame_native_bytes() <= limits.max_memory_bytes)
+        return;
+    host_memory_exceeded = true;
+    luaL_error(state, "UI piece frame exceeded memory limit (%zu bytes of Luau heap and native frame data)",
+               limits.max_memory_bytes);
 }
 
 void UiVm::Impl::require_outside_explicit_canvas(lua_State* state) {
@@ -4277,6 +4308,12 @@ void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
 
     if (self->limits_exceeded)
         luaL_error(state, "%s", self->limits_error_msg.c_str());
+    if (self->host_memory_exceeded)
+        luaL_error(state, "UI piece frame exceeded memory limit");
+    if (self->host_check_pending) {
+        self->host_check_pending = false;
+        self->check_host_memory(state);
+    }
 }
 
 UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
@@ -4289,7 +4326,7 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
     }
     d.line = parse_luau_error_line(raw_msg);
 
-    if (rc == LUA_ERRMEM || memory.exceeded) {
+    if (rc == LUA_ERRMEM || memory.exceeded || host_memory_exceeded) {
         d.code = caliper_codes::kProgramUiOverMemory;
         d.message = raw_msg.empty()
             ? ("UI piece exceeded memory limit (" + std::to_string(limits.max_memory_bytes) + " bytes).")
@@ -4370,6 +4407,9 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
 
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
+    impl_->host_check_pending = false;
+    impl_->host_memory_exceeded = false;
+    impl_->state_bytes_used = 0;
     impl_->frame_start = caliper_ui::UiClock::now();
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
 
@@ -4452,6 +4492,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
+    impl_->host_check_pending = false;
+    impl_->host_memory_exceeded = false;
+    impl_->state_bytes_used = 0;
     impl_->widgets_drawn = 0;
     impl_->plot_points_drawn = 0;
     impl_->canvas_primitives_drawn = 0;
@@ -4595,7 +4638,10 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
     check_mask_bytes();
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
+    out.frame_host_bytes = impl_->frame_native_bytes();
+    if (rc == LUA_OK && impl_->memory.current_bytes + out.frame_host_bytes > impl_->limits.max_memory_bytes)
+        impl_->host_memory_exceeded = true;
+    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded || impl_->host_memory_exceeded) {
         if (impl_->scene_open) {
             backend.scene_abort();
             impl_->scene_open = false;
@@ -5011,6 +5057,8 @@ bool UiVm::collect_garbage_and_recover() {
     impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
+    impl_->host_check_pending = false;
+    impl_->host_memory_exceeded = false;
     impl_->diagnostic = UiDiagnostic{};
     return true;
 }

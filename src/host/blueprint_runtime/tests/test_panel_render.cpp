@@ -1039,7 +1039,9 @@ return {
             CHECK(gu[key]["ratio"].get<double>() <= 1.0);
         }
         CHECK(gu["source_bytes"]["used"].get<std::uint64_t>() > 0);
-        CHECK(gu["memory_bytes"]["used"].get<std::uint64_t>() == r["peak_heap_bytes"].get<std::uint64_t>());
+        // The memory guard counts the Luau heap and the native data of the frame (draw lists and more).
+        CHECK(gu["memory_bytes"]["used"].get<std::uint64_t>() >= r["peak_heap_bytes"].get<std::uint64_t>());
+        CHECK(gu["memory_bytes"]["used"].get<std::uint64_t>() <= gu["memory_bytes"]["limit"].get<std::uint64_t>());
     }
 
     // 2. Intentionally leaking piece reports positive post-GC heap_growth_bytes.

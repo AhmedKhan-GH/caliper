@@ -925,7 +925,7 @@ The checker reports `peak_heap_bytes`, `heap_growth_bytes`, and `guard_usage` fo
 
 `heap_growth_bytes` compares live Luau allocations after full collection. `peak_heap_bytes` and the memory guard include reserved allocator pages. Free slots in those pages do not count as live heap growth.
 
-The memory guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
+The memory guard counts the Luau heap and the native memory of each frame: the draw lists of the panel and its child windows, the textures that the frame uses, staged scene points and lines, widget records, state values, and open vector paths. `UiVm` checks the total before the next call or loop step after each host call and once after `draw(ctx)` returns, thus a frame overshoots by at most one call. The memory guard also counts resident source textures and shared GPU masks, including mask rollback buffers and snapshots. A rejected source frame restores the previous mask state.
 
 Animation telemetry reports retained channels against the LRU capacity. Area and source-view refusals use guard recovery and report the attempted size. `UiPanelHost` retains the highest use across both attempts in a frame.
 
@@ -945,7 +945,7 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-The table below lists the UI guards, their limits, and the failure that each guard prevents. No guard limits the time of a frame or the number of steps, widgets, or draw primitives in it. A guard marked "to be derived" protects against a real failure, but its value comes from an earlier calibration and is not derived from that failure yet.
+The table below lists the UI guards, their limits, and the failure that each guard prevents. No guard limits the time of a frame or the number of steps, widgets, or draw primitives in it. The memory guard bounds the memory that a frame allocates. A guard marked "to be derived" protects against a real failure, but its value comes from an earlier calibration and is not derived from that failure yet.
 
 | Guard | Limit | Enforcement and Basis |
 |---|---:|---|
@@ -953,7 +953,7 @@ The table below lists the UI guards, their limits, and the failure that each gua
 | `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
 | Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Never stops a frame |
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
-| Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
+| Piece memory guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`) for the Luau heap, and a check of the native data of each frame. A runaway piece fails inside its panel, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
 | Static type-check timeout (`kTypeCheckMsMax`) | `500.0 ms` | Luau's own `Luau::FrontendOptions::moduleTimeLimitSec` at load (`piece_ui_typecheck_ms_max`) |
 | Scene viewport guard (`kSceneViewsMax`) | `32` viewports | Equals `UiSceneHost::kMaxCachedViewports` (`piece_ui_scene_views_max`) |
 | Tensor value guard (`kTensorValuesMax`) | `1,048,576` values | Bounds the native copy of a tensor source outside the Luau heap. To be derived (`piece_ui_tensor_values_max`) |
@@ -1000,7 +1000,7 @@ Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
   piece.ui_check_timeout    Static type check exceeded moduleTimeLimitSec (0.5 s)
   piece.ui_lint_slow_frame  Panel or control frame exceeded its quality budget (16.0 ms or [ui].frame_ms) in blueprint.check
   program.ui_error          Runtime Luau error or missing draw export caught by UiCheckpoint
-  program.ui_over_memory    VM allocation exceeded the 64 MiB heap guard (LUA_ERRMEM)
+  program.ui_over_memory    Luau heap and native frame data exceeded the 64 MiB memory guard
   program.ui_over_limits    Frame exceeded a per-frame resource guard (source reads, commands, command arrays and buffers, scene views, source textures and scenes, area depth, pick masks)
 ```
 
