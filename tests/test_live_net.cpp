@@ -4234,6 +4234,95 @@ TEST_CASE("live/controls: the keys of run.eval in flight keep the bound of retai
     CHECK(source.sent.size() == 66);
 }
 
+namespace {
+// The error code of a polled run.eval request, "" when it has none.
+std::string eval_error(caliper_live::RunControls& controls, uint32_t id) {
+    const auto out = controls.interpret("run.eval", Json::object(), id);
+    const Json* error = out.find("error");
+    return error ? error->find("code")->as_string() : std::string();
+}
+
+// `lanes` keys in flight, each with a waiting request; returns the wire IDs and the waiting aliases.
+std::pair<std::vector<uint32_t>, std::vector<uint32_t>> lanes_in_flight(caliper_live::RunControls& controls, int lanes) {
+    std::vector<uint32_t> wire, waiting;
+    for (int i = 0; i < lanes; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        wire.push_back(request_of(controls.interpret("run.eval", eval_of(float(i), "scores", key.c_str()), 0)));
+    }
+    for (int i = 0; i < lanes; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        waiting.push_back(request_of(controls.interpret("run.eval", eval_of(float(100 + i), "scores", key.c_str()), 0)));
+    }
+    return {wire, waiting};
+}
+}  // namespace
+
+TEST_CASE("live/controls: a closed connection ends the requests of every key with an error each can read") {
+    // Two keys, and 64 keys, which fill the 64 retained requests: no failure may evict another.
+    for (const int lanes : {2, 64}) {
+        INFO("lanes " << lanes);
+        ScriptedSource source;
+        caliper_live::RunControls controls;
+        controls.update(&source, 0);
+        const auto [wire, waiting] = lanes_in_flight(controls, lanes);
+        REQUIRE(source.sent.size() == size_t(lanes));
+        source.alive = false;
+        controls.update(&source, 1);
+        for (int i = 0; i < lanes; ++i) {
+            INFO("key k" << i);
+            CHECK(eval_error(controls, wire[size_t(i)]) == CALIPER_NET_ERR_NOT_ATTACHED);
+            CHECK(eval_error(controls, waiting[size_t(i)]) == CALIPER_NET_ERR_NOT_ATTACHED);
+        }
+    }
+}
+
+TEST_CASE("live/controls: an interpretation error without an ID ends the requests of every key with that error") {
+    for (const int lanes : {2, 64}) {
+        INFO("lanes " << lanes);
+        ScriptedSource source;
+        caliper_live::RunControls controls;
+        controls.update(&source, 0);
+        const auto [wire, waiting] = lanes_in_flight(controls, lanes);
+        caliper_live::ControlReply error;
+        error.op = CALIPER_NET_OP_INTERPRET;
+        error.status = CALIPER_NET_STATUS_ERROR;
+        error.error_code = CALIPER_NET_ERR_BAD_REQUEST;
+        error.error_message = "The producer decoder refused a message.";
+        source.replies.push_back(error);
+        controls.update(&source, 1);
+        for (int i = 0; i < lanes; ++i) {
+            INFO("key k" << i);
+            CHECK(eval_error(controls, wire[size_t(i)]) == CALIPER_NET_ERR_BAD_REQUEST);
+            CHECK(eval_error(controls, waiting[size_t(i)]) == CALIPER_NET_ERR_BAD_REQUEST);
+        }
+        // Every key is free again.
+        request_of(controls.interpret("run.eval", eval_of(1, "scores", "k0"), 0));
+        CHECK(source.sent.size() == size_t(lanes) + 1);
+    }
+}
+
+TEST_CASE("live/controls: the aliases of all keys share one table of the newest 64") {
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+    request_of(controls.interpret("run.eval", eval_of(1, "scores", "a"), 0));
+    const uint32_t b_wire = request_of(controls.interpret("run.eval", eval_of(2, "scores", "b"), 0));
+    const uint32_t b1 = request_of(controls.interpret("run.eval", eval_of(3, "scores", "b"), 0));
+    const uint32_t b2 = request_of(controls.interpret("run.eval", eval_of(4, "scores", "b"), 0));
+    CHECK(request_of(controls.interpret("run.eval", Json::object(), b1)) == b2);
+    // 65 replacements of key a fill the table with newer aliases of key a.
+    for (int i = 0; i < 66; ++i) request_of(controls.interpret("run.eval", eval_of(float(10 + i), "scores", "a"), 0));
+    // The waiting request of key b stays readable; its replaced alias is past the newest 64, as one key's
+    // alias is today when 64 newer aliases follow it.
+    CHECK(request_of(controls.interpret("run.eval", Json::object(), b2)) == b2);
+    CHECK(eval_error(controls, b1) == "interpret.unknown_request");
+    finish(source, b_wire, 2);
+    controls.update(&source, 1);
+    REQUIRE(source.sent.size() == 3);
+    CHECK(*source.sent.back().value.find("params") == eval_of(4, "scores", "b"));
+    CHECK(request_of(controls.interpret("run.eval", Json::object(), b2)) == 3);
+}
+
 TEST_CASE("live/net: read-only connection without WELCOME control still sends run.eval") {
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);

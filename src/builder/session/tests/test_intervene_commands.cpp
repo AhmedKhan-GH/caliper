@@ -583,12 +583,13 @@ TEST_CASE("interpretation: run.eval sends the key of a scores request and refuse
         CHECK(run.interpretations.back()["reply"] == "scores");
         CHECK(run.interpretations.back()["tag"] == 3);
     }
-    // A request without a key sends none, as before keys; an empty key is an argument left out, as for every
-    // optional argument whose schema refuses an empty string.
-    for (const json& none : {json(), json("")}) {
-        REQUIRE(invoke(*session, "run.eval", scores(none), CommandOrigin::mcp).ok);
-        CHECK_FALSE(run.interpretations.back().contains("key"));
-    }
+    // A request without a key, or with a null key, sends none, as before keys.
+    REQUIRE(invoke(*session, "run.eval", scores(json()), CommandOrigin::mcp).ok);
+    CHECK_FALSE(run.interpretations.back().contains("key"));
+    json null_key = scores(json());
+    null_key["key"] = nullptr;
+    REQUIRE(invoke(*session, "run.eval", null_key, CommandOrigin::mcp).ok);
+    CHECK_FALSE(run.interpretations.back().contains("key"));
     REQUIRE(run.interpretations.size() == 5);
 
     auto refusal = [&](const json& args) {
@@ -599,7 +600,8 @@ TEST_CASE("interpretation: run.eval sends the key of a scores request and refuse
     CHECK(refusal({{"values", values}, {"key", "scan"}}) == refused);
     CHECK(refusal({{"values", values}, {"reply", "full"}, {"key", "scan"}}) == refused);
     CHECK(refusal(scores(longest + "k")) == refused);
-    for (const char* key : {".scan", "-scan", "a b", "a/b", "\xc3\xa9"}) CHECK(refusal(scores(key)) == refused);
+    // An empty key is refused too: it never joins the requester without a key, which Draw's full form is.
+    for (const char* key : {"", ".scan", "-scan", "a b", "a/b", "\xc3\xa9"}) CHECK(refusal(scores(key)) == refused);
     CHECK(refusal(scores(1)) == refused);
     CHECK(run.interpretations.size() == 5);
     session->set_run_control(nullptr);
