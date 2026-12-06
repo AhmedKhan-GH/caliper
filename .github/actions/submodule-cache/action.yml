@@ -24,7 +24,7 @@ runs:
         key: submodules-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.hash }}
         restore-keys: submodules-${{ runner.os }}-${{ runner.arch }}-
     # When the exact key exists, the save finds it taken and uploads nothing.
-    - if: ${{ inputs.mode == 'save' && !cancelled() }}
+    - if: ${{ inputs.mode == 'save' && success() }}
       uses: actions/cache/save@v6
       with:
         path: .git/modules
