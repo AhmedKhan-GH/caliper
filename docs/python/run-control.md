@@ -31,7 +31,7 @@ When no control request waits, `caliper.step()` increments its step counter, che
 
 While paused inside `caliper.step()`, the checkpoint continues to apply new parameter changes, interventions, and actions as they arrive. Before the first `caliper.step()` call of a script, parameters take effect immediately, while pause, single-step, and actions wait until the first checkpoint executes.
 
-A finished managed run holds the weights from its last update. Call `caliper.finish()` before explicit cleanup if your script removes its watch. The app can evaluate or fork the model at that step. The call also writes `kept/checkpoint-<step>.pt` after the last update. This final checkpoint records the finished state, and a fork resumes at the next step. The MNIST Draw instrument binds stable `eval.single.*` sources and retains one evaluation per step for up to 64 steps. Batch evaluations from other instruments do not erase its history.
+A finished managed run holds the weights from its last update. Call `caliper.finish()` before explicit cleanup if your script removes its watch. The app can evaluate the model at that step. The call also writes `kept/checkpoint-<step>.pt` after the last update. This final checkpoint records the finished state, and a fork resumes at the next step. The MNIST Draw instrument binds stable `eval.single.*` sources and retains one evaluation per step for up to 64 steps. Batch evaluations from other instruments do not erase its history.
 
 ## Parameters and Actions
 

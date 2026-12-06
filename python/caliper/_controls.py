@@ -679,7 +679,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             if self.state == RUN_FINISHED:
                 from ._managed import CHECKPOINT, STOP
                 if op != w.OP_RUN or name not in (CHECKPOINT, STOP):
-                    return error(w.ERR_UNSUPPORTED, "The run finished. Start a new run or fork this run.")
+                    return error(w.ERR_UNSUPPORTED, "The run finished. Start a new run.")
             if op in (w.OP_PAUSE, w.OP_STEP) and self.state == RUN_NONE:
                 return error(w.ERR_UNSUPPORTED, "the script has called no checkpoint "
                                                 "(caliper.step()) yet")

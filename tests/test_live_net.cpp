@@ -2816,7 +2816,7 @@ TEST_CASE("live/controls: why a control is off, and what a checkpoint unlocks") 
     for (const char* op : {"pause", "resume", "step", "set", "run"}) CHECK(rc.why_not(op).empty());
     src.controls_now(CALIPER_NET_RUN_FINISHED, 0.001);
     rc.update(&src, 5);
-    const std::string finished = "The run finished. Start a new run or fork this run.";
+    const std::string finished = "The run finished. Start a new run.";
     for (const char* op : {"pause", "resume", "step", "set", "intervene", "interpret"}) {
         CHECK(rc.why_not(op) == finished);
     }

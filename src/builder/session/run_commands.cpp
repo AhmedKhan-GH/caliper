@@ -165,7 +165,7 @@ CommandOutput pause(const json& args, RunControl& control) {
     const RunState state = control.state();
     if (Error e = check_control(state)) return CommandOutput::fail(std::move(e));
     if (state.state == "finished")
-        return CommandOutput::fail(fail(kRunRefused, "The run finished. Start a new run or fork this run.", "args.op"));
+        return CommandOutput::fail(fail(kRunRefused, "The run finished. Start a new run.", "args.op"));
     const std::string op_name = str_arg(args, "op");
     RunPauseOp op = RunPauseOp::pause;
     if (op_name == "resume") {

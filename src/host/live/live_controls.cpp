@@ -494,7 +494,7 @@ std::string RunControls::why_not(const char* op, const char* action) const {
                              (std::strcmp(action, "caliper.checkpoint") == 0 ||
                               std::strcmp(action, "caliper.stop") == 0);
     if (controls_.run_state == CALIPER_NET_RUN_FINISHED && !held_action)
-        return "The run finished. Start a new run or fork this run.";
+        return "The run finished. Start a new run.";
     if (needs_checkpoint && controls_.run_state == CALIPER_NET_RUN_NONE)
         return "the script has called no checkpoint yet";
     return "";
