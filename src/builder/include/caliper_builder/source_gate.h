@@ -22,8 +22,17 @@ struct BoundSource {
     bool on_demand = false;
 };
 
+// The catalog prefix of an evaluation source, which answers the present model on demand: live:eval.reply,
+// live:eval.reply.<key> and every other view that run.eval publishes.
+inline constexpr std::string_view kOnDemandCatalogPrefix = "live:eval.";
+
 inline bool is_on_demand_catalog(std::string_view catalog) {
-    return catalog.rfind("live:eval.", 0) == 0;
+    return catalog.rfind(kOnDemandCatalogPrefix, 0) == 0;
+}
+
+// True when `text` (an entry such as "panel: live:eval.reply.scan") names an evaluation source.
+inline bool mentions_on_demand_catalog(std::string_view text) {
+    return text.find(kOnDemandCatalogPrefix) != std::string_view::npos;
 }
 
 struct SourceGate {

@@ -812,7 +812,7 @@ A UI piece evaluates interactive inputs on the watched model through `cmd.run("r
 
 Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, thus a `3x512x512` (`3 MiB`) input transfers cleanly. Payloads up to `16,384` elements use `data_b64` base64 chunks, and larger payloads use a Caliper Net v3.2 binary `Section` named `"input"`. `CommandJournal` stores compact metadata (`buffer_bytes` and `shape`, or `source` and `shape`) on both success and failure. A `3x512x512` `run.eval` buffer call writes a `213 B` journal line in `0.285 ms`.
 
-`RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
+`RunControls` keeps at most one `run.eval` request in flight on the wire for each requester. A request without a key is one requester, and each `key` of a scores request is another requester ([Requests by Key](#requests-by-key)). While the request of a requester waits for a reply, newer calls of that requester overwrite its single pending slot. When the reply arrives, the transport dispatches the newest pending input of that requester immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
 
 A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Use a newer `eval.classification` snapshot to pair class scores with their input. Check its input values too, because other controls can submit evaluations.
 
@@ -855,7 +855,7 @@ A panel that needs only the class scores of a batch sends `reply = "scores"`. Th
 
 `live:eval.reply` is a `float32` tensor of shape `[R, 2 + K]`, with one row for each evaluated row. Column 0 holds the tag of the request. Column 1 holds the model step, or `-1` before the first step. The last `K` columns hold the log-probabilities from `log_softmax` of the model output. When the output already holds probabilities, these columns hold their logarithm, and a zero probability becomes the logarithm of `1.17549435e-38`, the smallest normal `float32`. The reply result adds `tag` to the summary, and its `sources` list is `["eval.reply"]`.
 
-`tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
+`tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request of the same requester that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
 
 `expand` builds the batch from one input of shape `[1, C, H, W]` on the model device. Row 0 is always the input. A scores reply holds at most `4,096` rows (`eval_reply_rows_max`), the largest heatmap extent of the wire, so that `eval.reply` keeps every row, and the run refuses a longer request. The batch also holds at most `4,194,304` values (`eval_input_elements_max`). `fill` is in model input space. Thus `0` is the dataset mean of a normalized model, a gray square as in the occlusion of Zeiler and Fergus, and an empty pixel of the normalized MNIST model is `(0 - 0.1307) / 0.3081`.
 
@@ -875,6 +875,29 @@ cmd.run("run.eval", {
     shape = { 1, 1, 28, 28 },
     values = normalized,
     reply = "scores",
+    tag = request_tag,
+    expand = { occlude = { size = 6, stride = 1, fill = 0 } },
+})
+```
+
+#### Requests by Key
+
+`key` is an optional name of the requester of a scores request, such as one panel. It is valid only with `reply = "scores"`. It follows the grammar of a view name, `[A-Za-z0-9_][A-Za-z0-9_.-]*`, with at most `52` bytes, so that `eval.reply.<key>` fits the `63` bytes of a view name (`wire_name_max`). A key outside the grammar or the length gets `command.invalid_args`, and so does an empty key. Only a request with no key, or with a null key, is a request without a key.
+
+A key names a requester, not a request. Each panel keeps one fixed key, and the `tag` names each request. Do not put a counter or a tag in the key. The view of each key stays for the run, and a session holds at most `256` views (`wire_max_views`). Thus the run refuses a new key whose view would pass that limit at once with `interpret.refused`, and the message names the limit. When other views take the room while the key waits, the run refuses the key at the checkpoint in the same way, before its forward pass. The views and the waiting requests of the other keys stay as they are. A key whose view name is already another view of the run, such as `eval.reply.act`, the activation of a module named `reply`, also gets `interpret.refused`.
+
+The reply of a keyed request is the view `live:eval.reply.<key>`, with the same columns, tag and step as `live:eval.reply`, and its `sources` list is `["eval.reply.<key>"]`. A newer request replaces only the waiting request of its own key. It never replaces or delays a request of another key. A request without a key is one requester, as before keys, and the full form of `run.eval` is that requester too. Thus two panels of one instrument send two keys, and neither panel replaces the request of the other.
+
+At a checkpoint, the run serves every key that waits, with one evaluation each, in the order in which the keys began to wait. All of these evaluations use the same model state, thus their replies carry the same step, and the panels of one instrument agree on the step. The run publishes the reply views of the checkpoint in one batch after the last forward pass, and it sends the replies after that batch. Serving two keys at one checkpoint costs the two forward passes that two checkpoints cost. At most `256` requests wait in the run (`eval_waiters_max`). At most `64` keys, the requester without a key included, wait in the run or have a request in flight in `RunControls` (`live_interpretations_max`). `RunControls` keeps `64` interpretation requests with their replies, and the other interpretation methods share them. A request past these bounds gets `interpret.busy`.
+
+A blueprint binds the reply of this call as `live:eval.reply.scan`:
+
+```luau
+cmd.run("run.eval", {
+    shape = { 1, 1, 28, 28 },
+    values = normalized,
+    reply = "scores",
+    key = "scan",
     tag = request_tag,
     expand = { occlude = { size = 6, stride = 1, fill = 0 } },
 })

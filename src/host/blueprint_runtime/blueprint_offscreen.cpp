@@ -24,6 +24,7 @@
 #endif
 
 #include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/source_gate.h>
 #include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
@@ -366,7 +367,7 @@ std::string check_source_origin(const blueprint::Blueprint& bp, const std::strin
 }
 
 bool is_eval_origin(const std::string& origin) {
-    return origin.rfind("live:eval.", 0) == 0;
+    return caliper::is_on_demand_catalog(origin);
 }
 
 std::string binding_root_source(const std::string& binding) {
@@ -392,8 +393,10 @@ std::string slot_origin(const blueprint::Blueprint& bp, const blueprint::Panel& 
     return check_source_origin(bp, binding_root_source(it->second.bindings.front()));
 }
 
-std::string extract_eval_identifier(const std::string& text) {
-    constexpr std::string_view kPrefix = "live:eval.";
+// The evaluation source that `text` names. A name in prose can end with the period of its sentence, which is
+// dropped, unless the blueprint has a source of that very name: a key may end with a dot.
+std::string extract_eval_identifier(const std::string& text, const blueprint::Blueprint* bp = nullptr) {
+    constexpr std::string_view kPrefix = caliper::kOnDemandCatalogPrefix;
     const std::size_t pos = text.find(kPrefix);
     if (pos == std::string::npos) return {};
     std::size_t end = pos + kPrefix.size();
@@ -405,21 +408,28 @@ std::string extract_eval_identifier(const std::string& text) {
             break;
         }
     }
+    const std::size_t full = end;
     while (end > pos + kPrefix.size() && text[end - 1] == '.') --end;
+    if (bp) {
+        for (const auto& source : bp->sources) {
+            if (!source.catalog || source.catalog->size() <= end - pos || source.catalog->size() > full - pos) continue;
+            if (text.compare(pos, source.catalog->size(), *source.catalog) == 0) return *source.catalog;
+        }
+    }
     return text.substr(pos, end - pos);
 }
 
 std::string eval_error_source(const blueprint::Blueprint& bp,
                               const blueprint::Panel& panel,
                               const caliper_builder::Error& err) {
-    if (const std::string id = extract_eval_identifier(err.where); !id.empty()) return id;
+    if (const std::string id = extract_eval_identifier(err.where, &bp); !id.empty()) return id;
     if (!err.where.empty()) {
         const std::string src_origin = check_source_origin(bp, err.where);
         if (is_eval_origin(src_origin)) return src_origin;
         const std::string bind_origin = slot_origin(bp, panel, err.where);
         if (is_eval_origin(bind_origin)) return bind_origin;
     }
-    if (const std::string id = extract_eval_identifier(err.message); !id.empty()) return id;
+    if (const std::string id = extract_eval_identifier(err.message, &bp); !id.empty()) return id;
     return {};
 }
 
