@@ -878,7 +878,9 @@ end }`;
 
   test('a Luau draw longer than 100 ms keeps drawing with the slow-frame mark and no error card', async ({ page }, info) => {
     // Founder decision of 6 December 2026: no time or step limit interrupts a UI piece.
-    // 100,000,000 Luau safepoints per frame, far past the removed 16,000,000-step guard.
+    // 200,000,000 Luau safepoints per frame, far past the removed 16,000,000-step guard.
+    // The measured frame must take at least three times the removed 100 ms limit, or the test
+    // proves nothing and fails.
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
       appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
@@ -891,7 +893,7 @@ end }`;
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
     const source = '--!strict\nlocal frames = 0\nlocal function draw(_ctx: UiContext): ()\n' +
-      '    local acc = 0\n    for _i = 1, 100000000 do\n        acc += 1\n    end\n' +
+      '    local acc = 0\n    for _i = 1, 200000000 do\n        acc += 1\n    end\n' +
       '    frames += 1\n    state.set("frames", frames)\n    ui.text("Slow " .. tostring(acc))\nend\n' +
       'return { draw = draw }\n';
     const mock = standaloneUiMock('slow_luau', 'panel', 'Slow Luau', source, { frames: 0 }, false);
@@ -902,7 +904,7 @@ end }`;
     const stats = await waitUiStats(page, 'panel', { minFrames: 2, expectErrorCard: false }, consoleLines);
     expect(stats.errorCard).toBe(false);
     expect(stats.state).toBe('ready');
-    expect(Number(stats.frameMs)).toBeGreaterThan(100);
+    expect(Number(stats.frameMs), 'frame too short to prove the removal').toBeGreaterThanOrEqual(3 * 100);
     expect(stats.slowFrame).toBe(true);
     expect(Number(stats.stateValues?.frames)).toBeGreaterThanOrEqual(2);
     expect(pageErrors).toEqual([]);

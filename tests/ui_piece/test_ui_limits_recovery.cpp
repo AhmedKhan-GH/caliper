@@ -571,6 +571,9 @@ TEST_CASE("ui_piece: a Luau draw far longer than 100 ms keeps drawing, keeps its
     // Founder decision of 6 December 2026: no time or step limit interrupts a UI piece.
     // The loop does its slow work in Luau, about one second per frame in a release build:
     // 300,000,000 safepoints, far past the removed 16,000,000-step guard and 100 ms watchdog.
+    // Each frame must measure at least three times the removed 100 ms limit on the machine that
+    // runs the test, or the test proves nothing and fails.
+    constexpr double kRemovedFrameLimitMs = 100.0;
     HeadlessImGui ui;
     ImGuiErrorCounter errors;
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -613,7 +616,8 @@ return {
         CHECK_FALSE(out.error_card);
         CHECK_FALSE(out.kept_last_good_frame);
         CHECK_FALSE(out.retried_after_gc);
-        CHECK(out.frame_ms > 100.0);
+        REQUIRE_MESSAGE(out.frame_ms >= 3.0 * kRemovedFrameLimitMs,
+                        "frame took " << out.frame_ms << " ms, too short to prove the removal");
         CHECK(out.slow_frame);
         CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
         CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::warning));
