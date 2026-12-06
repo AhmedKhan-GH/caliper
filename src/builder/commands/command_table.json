@@ -14555,6 +14555,13 @@
             "required": [],
             "type": "object"
           },
+          "key": {
+            "description": "With reply scores, the requester of the request, such as one panel: its reply is the view eval.reply.<key>, and a newer request replaces only the waiting request of the same key. A view name of at most 52 bytes, so that eval.reply.<key> fits the 63-byte view name limit; without a key the reply is eval.reply.",
+            "maxLength": 52,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+            "type": "string"
+          },
           "reply": {
             "default": "full",
             "description": "full publishes the input, the output, the scores and each module activation; scores publishes only the view eval.reply of shape [rows, 2 + classes]: the tag, the model step (-1 before the first step) and the log-probabilities of each row, with no module hooks.",
@@ -14671,7 +14678,7 @@
         ],
         "type": "object"
       },
-      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device."
+      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device. A scores request with a key replies in eval.reply.<key>, and a newer request replaces only the waiting request of its own key."
     },
     {
       "agents": true,

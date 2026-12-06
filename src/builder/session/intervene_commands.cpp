@@ -567,7 +567,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     if (!request && name == "run.eval") {
         for (auto it = params.begin(); it != params.end(); ++it) {
             if (it.key() != "values" && it.key() != "shape" && it.key() != "source" && it.key() != "reply" &&
-                it.key() != "tag" && it.key() != "expand")
+                it.key() != "tag" && it.key() != "expand" && it.key() != "key")
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
         }
@@ -577,7 +577,8 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
         if (reply_it != params.end() && !scores && !(reply_it->is_string() && *reply_it == "full"))
             return fail_with_recorded(
                 fail(caliper_codes::kCommandInvalidArgs, "reply must be \"full\" or \"scores\".", "args.reply"));
-        for (const char* key : {"tag", "expand"}) {
+        // The key names the requester of a scores request; its view name grammar and length are in the schema.
+        for (const char* key : {"tag", "expand", "key"}) {
             if (params.contains(key) && !scores)
                 return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                                std::string(key) + " needs reply \"scores\".", std::string("args.") + key));
@@ -593,7 +594,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                            "expand must be {\"occlude\": {...}} or {\"affine\": {...}}.",
                                            "args.expand"));
-        for (const char* key : {"reply", "tag", "expand"}) {
+        for (const char* key : {"reply", "tag", "expand", "key"}) {
             if (const auto it = params.find(key); it != params.end()) reply_options[key] = *it;
         }
         for (const auto& [bkey, _] : context.invocation.buffers) {
