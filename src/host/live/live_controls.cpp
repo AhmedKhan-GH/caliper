@@ -304,7 +304,16 @@ void RunControls::fail_pending_eval(EvalLane& lane, const std::string& code, con
 // Every request in flight ended (the connection closed, or the producer refused a message without an ID):
 // the waiting request of each key fails with it.
 void RunControls::end_eval_lanes(const std::string& code, const std::string& message) {
-    for (auto& [key, lane] : eval_lanes_) fail_pending_eval(lane, code, message);
+    // The request in flight of each key already holds the error, and the waiting request of the key resolves
+    // to it. Thus no failure takes a retained request of its own, which would evict the failure of another key.
+    for (auto& [key, lane] : eval_lanes_) {
+        if (lane.pending && lane.in_flight != 0) {
+            record_eval_alias(lane.pending->alias_id, lane.in_flight);
+            lane.pending.reset();
+        } else {
+            fail_pending_eval(lane, code, message);
+        }
+    }
     eval_lanes_.clear();
 }
 
