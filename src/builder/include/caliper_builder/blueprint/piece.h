@@ -500,7 +500,7 @@ struct Draw {
     std::vector<DrawPass> passes;            // 1 to kDrawPasses
     std::optional<PickMap> pick;
     std::optional<TextTable> text;
-    std::optional<double> frame_ms;          // kFrameMsDefault when absent
+    std::optional<double> frame_ms;          // no wish when absent: no draw_over_time warning
     std::optional<std::uint32_t> memory_mb;  // kDrawMemoryMbDefault when absent
 };
 inline bool operator==(const Draw& a, const Draw& b) {

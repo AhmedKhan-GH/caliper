@@ -733,9 +733,9 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.not_found` | `src/builder/include/caliper_builder/programs/sandbox.h` | No program with the requested ID exists in the open blueprint. |
 | `program.output_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | A one-pass program output declaration disagrees with WGSL storage slots or output kind. |
 | `program.over_budget` | `src/builder/include/caliper_builder/programs/sandbox.h` | Program compute passes exceed the training-time overhead budget at the cadence cap. |
+| `program.slow_pass` | `python/caliper/_programs_cadence.py` | A program's median pass takes longer than its stated `time_ms`, thus it runs at a lower rate and keeps running. |
 | `program.over_limits` | `src/builder/include/caliper_builder/programs/sandbox.h` | A GPU program exceeds count, workgroup, parameter, time, or memory declaration limits. |
 | `program.over_memory` | `src/builder/include/caliper_builder/programs/sandbox.h` | Producer program outputs and tensors exceed `memory_mb` or the runtime memory budget. |
-| `program.over_time` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer compute pass exceeds the `time_ms` budget and stops. |
 | `program.over_web_limits` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece pass exceeds WebGPU default limits for slots, textures, stage variables, or workgroups. |
 | `program.params_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | The declared `params` names or types disagree with `struct Params` in WGSL. |
 | `program.reserved_name` | `src/builder/include/caliper_builder/programs/pieces.h` | Piece WGSL declares an identifier that starts with `caliper_`, `Caliper`, `CALIPER_`, or contains `__`. |

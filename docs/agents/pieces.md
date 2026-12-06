@@ -100,7 +100,7 @@ The two halves share one manifest and the file `common.wgsl`. They run in differ
 
 ### Derive Half
 
-The derive half runs at a pass of the shared cadence, inside the budget of the run. The table `derive` holds `passes` (1 to 8), `time_ms` (4 by default, at most 50), `memory_mb` (64 by default, at most 512) and `every` (1 to 10,000). A pass has `entry`, a compute entry point of `derive.wgsl` that is never named `main`, `workgroups` (`[1, 1, 1]` when absent) and `writes`, the resources that the pass changes.
+The derive half runs at a pass of the shared cadence, inside the budget of the run. The table `derive` holds `passes` (1 to 8), `time_ms` (no default, at most 50), `memory_mb` (64 by default, at most 512) and `every` (1 to 10,000). A stated `time_ms` is the wish of the piece for the GPU time of one run of its passes. When its runs take longer, the derive half runs at a lower rate with the warning `program.slow_pass` and continues to run, as [GPU Programs](gpu-programs.md) describes. A pass has `entry`, a compute entry point of `derive.wgsl` that is never named `main`, `workgroups` (`[1, 1, 1]` when absent) and `writes`, the resources that the pass changes.
 
 The passes run in their order in one submit, with a barrier between two passes. After a run, the runtime publishes each published resource that a pass names in `writes`. A published resource that no pass names is static, and the runtime publishes it after the first run only. A resource keeps its contents from one run to the next, thus the derive half can keep state such as a running mean. A counter returns to zero before each run.
 
@@ -122,7 +122,7 @@ The draw half runs in the viewer every frame, after the draws of the scene. The 
 | `passes` | 1 to 16 passes of one frame, in order |
 | `pick` | The item map, with `resource` and `fields` |
 | `text` | The text table, with `anchors`, `position`, `string`, `priority`, `strings` or `strings_from`, and `align` |
-| `frame_ms` | The most GPU time of one frame in milliseconds, 4 when absent and at most 16 |
+| `frame_ms` | The most GPU time of one frame in milliseconds, at most 16. A draw half without it gets no frame-time warning |
 | `memory_mb` | The budget of the resources, buffer inputs, draw buffers and targets in the viewer, 64 when absent and at most 512 |
 
 A pass has these keys. A compute pass uses `entry`, `workgroups` and `writes`. A render pass uses the other keys.

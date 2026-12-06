@@ -493,7 +493,30 @@ TEST_CASE("an import that cannot be in place is refused, never copied") {
     caliper_producer_error_free(&e);
 }
 
-TEST_CASE("the watchdog stops a program over its time limit, and a timeout stops every program") {
+TEST_CASE("a program without a stated time limit compiles with 0 and is never stopped for slow passes") {
+    Fixture f;
+    if (f.device == nil) { MESSAGE("no Metal device"); return; }
+    const std::string slow = replaced(kRowNorms, "c < 8u; c++) { let v = w[row * 8u + c];",
+                                      "c < 200000u; c++) { let v = w[row * 8u + c % 8u];");
+    Desc d(slow.c_str(), f.w);
+    d.d.time_limit_ms = 0.0;   // the program states no limits.time_ms: no wish
+    uint32_t prog = 0;
+    caliper_producer_error e{};
+    if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
+    caliper_producer_frame frame{1, 0.0, 1};
+    caliper_producer_pass pass{};
+    for (int i = 0; i < 5; ++i) {
+        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+        CHECK(pass.ran == 1);
+    }
+    caliper_producer_program_status st{};
+    REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.runs == 5);
+    CHECK(st.stop_code == nullptr);
+}
+
+TEST_CASE("a program over its time limit keeps running, and a timeout stops every program") {
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
     // A long loop over the row, thus every pass is over the sandbox's least limit of 0.01 ms.
@@ -507,15 +530,15 @@ TEST_CASE("the watchdog stops a program over its time limit, and a timeout stops
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
     for (int i = 0; i < 3; ++i) REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
-    CHECK(pass.stopped == 1);
+    CHECK(pass.stopped == 0);   // over its time limit on 3 passes: it keeps running (the library lowers its rate)
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
-    CHECK(st.state == CALIPER_PRODUCER_STOPPED);
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
     CHECK(st.runs == 3);
-    REQUIRE(st.stop_code);
-    CHECK(std::string(st.stop_code) == "program.over_time");
+    CHECK(st.stop_code == nullptr);
+    CHECK(st.last_pass_ms > d.d.time_limit_ms);
     REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
-    CHECK(pass.ran == 0);   // a stopped program does not run again
+    CHECK(pass.ran == 1);       // a fourth pass runs
 
     d.d.time_limit_ms = 50.0;
     d.d.id = "norms2";

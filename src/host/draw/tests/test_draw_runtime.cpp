@@ -702,7 +702,9 @@ TEST_CASE("a program over its frame time for 30 frames warns, naming its costlie
     cd::DrawRuntime rt(h.gfx, true, checks());
     cd::Instance in;
     in.program = "tower_arcs";
-    REQUIRE(rt.install(ex::ring_arcs(), in, 1).ok());
+    cs::Piece arcs = ex::ring_arcs();
+    arcs.draw->frame_ms = 4.0;   // a stated draw.frame_ms: without one there is no such warning
+    REQUIRE(rt.install(arcs, in, 1).ok());
     give_arcs(rt, ex::arc_resources(), 1);
     CHECK(rt.status().frame_limit_ms == doctest::Approx(4.0));
 
@@ -753,7 +755,9 @@ TEST_CASE("a program over its frame time for 30 frames warns, naming its costlie
 TEST_CASE("a measured frame back under the limit records no warning") {
     Host h;
     cd::DrawRuntime rt(h.gfx, true, checks());
-    REQUIRE(rt.install(ex::ring_arcs(), {}, 1).ok());
+    cs::Piece arcs = ex::ring_arcs();
+    arcs.draw->frame_ms = 4.0;   // a stated draw.frame_ms
+    REQUIRE(rt.install(arcs, {}, 1).ok());
     give_arcs(rt, ex::arc_resources(), 1);
     for (int i = 0; i < 30; ++i) {
         frame(h, rt);
@@ -766,6 +770,22 @@ TEST_CASE("a measured frame back under the limit records no warning") {
     CHECK(rt.status().state == cd::DrawState::running);
     CHECK(rt.status().warning.ok());
     CHECK(frame(h, rt).size() == 1);
+}
+
+TEST_CASE("a draw half without a stated frame_ms has no frame-time warning and measures no pass alone") {
+    Host h;
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    REQUIRE_FALSE(ex::ring_arcs().draw->frame_ms);
+    REQUIRE(rt.install(ex::ring_arcs(), {}, 1).ok());
+    give_arcs(rt, ex::arc_resources(), 1);
+    CHECK(rt.status().frame_limit_ms == 0.0);   // no wish
+    for (int i = 0; i < 40; ++i) {
+        REQUIRE(frame(h, rt).size() == 1);      // never a frame that measures each pass alone
+        rt.frame_done(20.0);                    // over the old default of 4 ms, under the heavy-frame rule
+    }
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().frame_ms == doctest::Approx(20.0));
+    CHECK(rt.status().warning.ok());
 }
 
 TEST_CASE("a workspace piece's frame pending past the hang guard stops its program, and the other program of the panel goes on") {
@@ -1589,7 +1609,7 @@ TEST_CASE("the draw host gives each panel its programs, packs params and refuses
     CHECK(j["state"] == "stopped");
     CHECK(j["error"]["code"] == cp::kProgramDrawTimeout);
     CHECK(j["warning"].is_null());
-    CHECK(j["frame_limit_ms"] == 4.0);
+    CHECK(j["frame_limit_ms"] == 0.0);   // the piece states no draw.frame_ms
 
     // A program that leaves the blueprint leaves its panel; a changed piece gets a new revision.
     const std::uint64_t before = host.feed("pattern")->programs()[0].revision;

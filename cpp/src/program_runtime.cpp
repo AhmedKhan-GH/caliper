@@ -14,7 +14,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -37,7 +39,9 @@ namespace wire = caliper_net::wire;
 
 namespace {
 
-constexpr double kProgramDefaultTimeMs = 4.0;
+// The pass times in the median that sets a program's own rate: the window of the cadence
+// (python/caliper/_programs.py, COST_SAMPLES).
+constexpr std::size_t kCostSamples = 8;
 constexpr uint64_t kProgramDefaultMemoryMb = 64;
 constexpr int kReaperPollMs = 10;
 constexpr size_t kPieceMaxPasses = 8;
@@ -282,7 +286,10 @@ struct ProgramRecord {
 
     // Limits & runtime state
     uint32_t every_min = 1;
-    double time_ms = kProgramDefaultTimeMs;
+    double time_ms = 0.0;           // the stated limits.time_ms: the wish for a pass's GPU time; 0: none
+    std::deque<double> pass_ms;     // the GPU times of its last kCostSamples passes
+    uint32_t slow_every = 1;        // its own rate: one pass in slow_every, from pass_ms and time_ms
+    Json warning;                   // program.slow_pass while slow_every is above 1
     uint64_t memory_mb = kProgramDefaultMemoryMb;
     uint32_t handle = 0;
     bool compiled = false;
@@ -295,16 +302,25 @@ struct ProgramRecord {
     uint64_t memory_bytes = 0;
     std::chrono::steady_clock::time_point installed_at = std::chrono::steady_clock::now();
 
+    double median_pass_ms() const {
+        std::vector<double> sorted(pass_ms.begin(), pass_ms.end());
+        std::sort(sorted.begin(), sorted.end());
+        const std::size_t n = sorted.size();
+        return n % 2 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
+    }
+
     Json to_status_json() const {
         Json o = Json::object();
         o.set("id", id);
         o.set("kind", kind);
         o.set("state", state);
         if (is_piece && piece_pin.is_object()) o.set("piece", piece_pin);
-        o.set("every", static_cast<uint64_t>(every_min));
+        o.set("every", static_cast<uint64_t>(std::max(every_min, slow_every)));
         o.set("every_min", static_cast<uint64_t>(every_min));
         if (last_pass_ms >= 0.0) o.set("last_pass_ms", last_pass_ms);
         else o.set("last_pass_ms", Json());
+        if (!pass_ms.empty()) o.set("median_pass_ms", median_pass_ms());
+        else o.set("median_pass_ms", Json());
         o.set("last_cost_ms", Json());
         o.set("step_ms", Json());
         o.set("overhead_share", Json());
@@ -315,7 +331,7 @@ struct ProgramRecord {
         o.set("memory_bytes", memory_bytes);
         o.set("memory_limit_bytes", memory_mb << 20);
         o.set("error", error.is_object() ? error : Json());
-        o.set("warning", Json());
+        o.set("warning", warning.is_object() ? warning : Json());
         o.set("sha256", sha256);
         return o;
     }
@@ -350,6 +366,35 @@ Json make_prog_error(const std::string& code, const std::string& message, uint32
     e.set("line", static_cast<uint64_t>(line));
     e.set("column", static_cast<uint64_t>(column));
     return e;
+}
+
+// A program whose median pass takes longer than its stated time_ms runs at a lower rate, one pass in
+// ceil(median / time_ms), as a browser gives a page whose frame work runs long fewer frames; it is
+// never stopped for it. Without a stated time_ms it has no wish and keeps its rate.
+void note_pass_time(ProgramRecord& p) {
+    if (p.last_pass_ms >= 0.0) {
+        p.pass_ms.push_back(p.last_pass_ms);
+        while (p.pass_ms.size() > kCostSamples) p.pass_ms.pop_front();
+    }
+    uint32_t every = 1;
+    double median = 0.0;
+    if (p.time_ms > 0.0 && !p.pass_ms.empty()) {
+        median = p.median_pass_ms();
+        every = static_cast<uint32_t>(std::min<double>(CALIPER_NET_PROGRAM_EVERY_MAX, std::ceil(median / p.time_ms)));
+        every = std::max<uint32_t>(every, 1);
+    }
+    p.slow_every = every;
+    if (every > 1) {
+        char text[320];
+        std::snprintf(text, sizeof text,
+                      "The program runs at a lower rate: one pass in %u, because its median pass of %.2f ms is "
+                      "above its limits.time_ms of %g ms. It continues to run, and its rate comes back when its "
+                      "passes are faster.",
+                      static_cast<unsigned>(every), median, p.time_ms);
+        p.warning = make_prog_error(caliper_codes::kProgramSlowPass, text);
+    } else {
+        p.warning = Json();
+    }
 }
 
 bool valid_sha256_pin(const std::string& h) {
@@ -1511,7 +1556,8 @@ void ProgramManager::run_at_step(int64_t step) {
                 p.pending_params.clear();
                 p.params_dirty = false;
             }
-            if (p.last_step >= 0 && step - p.last_step < static_cast<int64_t>(p.every_min)) continue;
+            if (p.last_step >= 0 && step - p.last_step < static_cast<int64_t>(std::max(p.every_min, p.slow_every)))
+                continue;
 
             due_ids.push_back(p.id);
         }
@@ -1556,11 +1602,12 @@ void ProgramManager::run_at_step(int64_t step) {
                     p.last_step = pst.last_step;
                     p.last_pass_ms = pst.last_pass_ms;
                     p.memory_bytes = pst.memory_bytes;
+                    note_pass_time(p);
                     if (pst.state == CALIPER_PRODUCER_RUNNING) p.state = "running";
                     else if (pst.state == CALIPER_PRODUCER_STOPPED) {
                         p.state = "stopped";
-                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramOverTime,
-                                                  "Program stopped by runtime watchdog.");
+                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramTimeout,
+                                                  "The runtime stopped the program.");
                     }
                 }
                 if (p.state != "running") continue;

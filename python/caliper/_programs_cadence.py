@@ -5,7 +5,7 @@ from collections import deque
 import math
 
 from . import _controls
-from ._codes_gen import PROGRAM_OVER_BUDGET
+from ._codes_gen import PROGRAM_OVER_BUDGET, PROGRAM_SLOW_PASS
 from ._programs_types import _Program
 
 
@@ -398,9 +398,48 @@ def _mark(marks, step: int, now: float, is_pass: bool) -> list:
     return done
 
 
+def _program_every(p: _Program) -> int:
+    """The fewest steps between two passes of program ``p``: its ``every``, and its own rate when its
+    passes take longer than its stated ``time_ms``, one cadence pass in ``slow_every``."""
+    from . import _programs as _mod
+
+    cad = _mod._CAD
+    return min(_mod.EVERY_MAX, max(p.every_min, p.slow_every * (cad.n or cad.n_min())))
+
+
 def _every_ok(p: _Program, step: int) -> bool:
-    """Whether ``every`` lets program ``p`` run at ``step``."""
-    return p.last_step is None or step < p.last_step or step - p.last_step >= p.every_min
+    """Whether ``every`` and the program's own rate let program ``p`` run at ``step``."""
+    return p.last_step is None or step < p.last_step or step - p.last_step >= _program_every(p)
+
+
+def _note_pass_time(p: _Program) -> bool:
+    """A pass of ``p`` took ``p.last_pass_ms``: its own rate follows the median of its last passes
+    (the cadence's window, ``COST_SAMPLES``) against its stated ``time_ms``. A program whose passes
+    take longer than it wishes runs one cadence pass in ``ceil(median / time_ms)`` and keeps running,
+    as a browser gives a page whose frame work runs long fewer frames; its rate comes back once the
+    median of its last passes is within its wish. Without a stated ``time_ms`` it has no wish of its
+    own. Returns whether its warning changed."""
+    from . import _programs as _mod
+
+    if p.last_pass_ms is not None and p.last_pass_ms >= 0:
+        p.pass_ms.append(p.last_pass_ms)
+    every, median = 1, None
+    if p.time_ms and p.pass_ms:
+        median = _median(p.pass_ms)
+        every = max(1, min(_mod.EVERY_MAX, math.ceil(median / p.time_ms)))
+    p.slow_every = every
+    slow = p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS
+    if every > 1:
+        message = (f"The program runs at a lower rate: one pass in {every}, because its median pass of "
+                   f"{median:.2f} ms is above its limits.time_ms of {p.time_ms:g} ms. It continues to run, and "
+                   "its rate comes back when its passes are faster.")
+        changed = not slow or p.warning.get("message") != message
+        p.warning = {"code": PROGRAM_SLOW_PASS, "message": message, "line": None, "column": None}
+        return changed
+    if slow:
+        p.warning = None
+        return True
+    return False
 
 
 def _floor_due(ring, now: float) -> bool:
@@ -488,6 +527,8 @@ def _update_over_budget() -> list:
                 p.warning = None
                 changed.append(p)
             continue
+        if p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS:
+            continue                         # its own lower rate says more about it
         was_warned = p.warning is not None and p.warning.get("code") == PROGRAM_OVER_BUDGET
         p.warning = dict(warning)
         if not was_warned:

@@ -504,9 +504,9 @@ def steps(r):
     slow["name"] = "digit_ring_slow"
     slow["params"] = list(slow["params"]) + [{"name": "burn", "default": 25000.0, "min": 0.0, "max": 100000.0}]
     slow["derive"] = dict(slow["derive"], time_ms=50.0)
-    slow["draw"] = dict(slow["draw"], passes=list(slow["draw"]["passes"]) + [
+    slow["draw"] = dict(slow["draw"], frame_ms=4.0, passes=list(slow["draw"]["passes"]) + [
         {"kind": "render", "fragment": "burn_fs", "blend": "alpha", "depth": "none"}
-    ])
+    ])   # a stated frame_ms: a draw half without one has no frame-time warning
     burn_code = """
 @fragment
 fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {

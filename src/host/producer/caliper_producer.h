@@ -69,7 +69,7 @@ typedef enum caliper_producer_status {
 
 typedef struct caliper_producer_error {
     caliper_producer_status status;
-    const char* code;   /* a static string of sandbox.h, such as "program.over_time"; never freed     */
+    const char* code;   /* a static string of sandbox.h, such as "program.timeout"; never freed       */
     uint32_t line;      /* in the program's WGSL, from 1; 0 when the error has no place                */
     uint32_t column;
     char* message;      /* one plain sentence, owned; caliper_producer_error_free() frees it           */
@@ -157,7 +157,7 @@ typedef struct caliper_producer_program_desc {
     size_t param_count;                      /* at most 16                                    */
     /* dispatch and limits */
     uint32_t workgroups[3];                  /* zeros: derived (sandbox.h dispatch_size())    */
-    double time_limit_ms;
+    double time_limit_ms;                    /* the stated limits.time_ms: 0 or up to 50; 0 for none */
     uint64_t memory_limit_bytes;
 } caliper_producer_program_desc;
 
@@ -193,7 +193,6 @@ typedef struct caliper_producer_program_status {
     uint64_t runs;                 /* passes run                                               */
     int64_t last_step;             /* -1 before the first pass                                 */
     double last_pass_ms;           /* GPU time of its last dispatch; < 0 when unknown          */
-    uint32_t over_time_passes;     /* passes over time_limit_ms in a row                       */
     uint64_t memory_bytes;         /* its outputs and its bound tensors                        */
     const char* stop_code;         /* the code that stopped it, or NULL; static                */
 } caliper_producer_program_status;
@@ -245,8 +244,8 @@ caliper_producer_status caliper_producer_rebind(caliper_producer* runtime, uint3
 
 /* Runs one pass of `programs` (one submit for each, in order) and waits for it,
  * at most `timeout_ms`. The caller calls it only after the framework's work on
- * the bound tensors is complete (TorchAdapter.framework_done()). A program over
- * its time limit on 3 passes in a row stops with "program.over_time". A timeout
+ * the bound tensors is complete (TorchAdapter.framework_done()). A pass over a
+ * program's time limit does not stop it: the caller lowers its rate. A timeout
  * stops every program and returns CALIPER_PRODUCER_TIMEOUT. The pass itself
  * cannot be stopped: the GPU runs it until the driver ends the work, and the
  * runtime only stops waiting for it. */

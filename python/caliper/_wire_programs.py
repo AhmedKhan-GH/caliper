@@ -305,7 +305,7 @@ def _program_error(v) -> bool:
 
 
 _STATUS_KEYS = (("every", _int_in(1, PROGRAM_EVERY_MAX)), ("every_min", _int_in(1, PROGRAM_EVERY_MAX)),
-                ("last_pass_ms", _nonneg), ("last_cost_ms", _nonneg), ("step_ms", _nonneg),
+                ("last_pass_ms", _nonneg), ("median_pass_ms", _nonneg), ("last_cost_ms", _nonneg), ("step_ms", _nonneg),
                 ("overhead_share", _nonneg), ("passes_per_s", _nonneg),
                 ("last_step", _safe_uint), ("runs", _safe_uint), ("memory_bytes", _safe_uint),
                 ("memory_limit_bytes", _safe_uint), ("error", _program_error),

@@ -737,7 +737,10 @@ def test_the_declared_every_is_a_floor(run):
 
 
 @needs_device
-def test_a_program_over_its_time_limit_stops_and_training_continues(run):
+def test_a_program_over_its_time_limit_runs_at_a_lower_rate_and_training_continues(run):
+    """A program whose passes take longer than its stated time_ms is never stopped: it keeps running
+    at a lower rate, and its status says so in words (program.slow_pass), as a browser gives a page
+    whose frame work runs long fewer frames."""
     net, opt, _, _ = run
     seen = []
     P.listeners.append(seen.append)
@@ -748,14 +751,93 @@ def test_a_program_over_its_time_limit_stops_and_training_continues(run):
     P.install("slow", decl, src, scene="s")
     for i in range(10):
         _train(net, opt, 1, first=i)
-        if P.status()[0]["state"] == "stopped":
-            break
     st = P.status()[0]
-    assert st["state"] == "stopped" and st["runs"] == 3
-    assert st["error"]["code"] == "program.over_time"
-    assert seen[-1]["state"] == "stopped" and not P.ACTIVE
-    _train(net, opt, 3, first=100)                   # no pass, no error
-    assert P.status()[0]["runs"] == 3
+    assert st["state"] == "running" and st["error"] is None and P.ACTIVE
+    assert st["warning"]["code"] == "program.slow_pass"
+    assert "runs at a lower rate" in st["warning"]["message"]
+    assert st["every"] > st["every_min"]
+    assert not any(e.get("state") == "stopped" for e in seen)
+    _train(net, opt, 3, first=100)                   # training goes on, with no error
+    assert P.status()[0]["state"] == "running"
+
+
+class _Reported:
+    """The runtime, whose status reports the GPU time of a pass from ``times[0]``, so that the
+    slowness of a program is deterministic, not a load on the machine."""
+
+    def __init__(self, rt, times):
+        self._rt, self._times = rt, times
+
+    def __getattr__(self, name):
+        return getattr(self._rt, name)
+
+    def status(self, handle):
+        st = dict(self._rt.status(handle))
+        if st.get("last_pass_ms") is not None:
+            st["last_pass_ms"] = self._times[0]
+        return st
+
+
+def _pass_times(times):
+    """Report the pass times of ``times`` from now on; the ``run`` fixture closes the runtime."""
+    P._STATE["rt"] = _Reported(P._runtime(), times)
+
+
+def _runs_until(net, opt, pid, runs, first, limit=2000):
+    """Train until program ``pid`` has run ``runs`` more times; returns the next step and the steps
+    between its last two runs."""
+    start = next(i["runs"] for i in P.status() if i["id"] == pid)
+    steps = []
+    i = first
+    while i < first + limit:
+        _train(net, opt, 1, first=i)
+        item = next(x for x in P.status() if x["id"] == pid)
+        if item["last_step"] == i:
+            steps.append(i)
+        i += 1
+        if item["runs"] >= start + runs:
+            break
+    return i, steps
+
+
+@needs_device
+def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
+    """With passes of 9 ms against a stated time_ms of 4, the program runs one cadence pass in
+    ceil(9 / 4) = 3; once the median of its last passes (the cadence's window, COST_SAMPLES) is
+    within its wish again, its rate and its status come back."""
+    net, opt, _, _ = run
+    decl, src = _geometry(4, time_ms=4)
+    P.install("p", decl, src, scene="s")
+    times = [9.0]
+    _train(net, opt, 1)
+    _pass_times(times)
+    i, _ = _runs_until(net, opt, "p", P.COST_SAMPLES, first=1)
+    item = next(x for x in P.status() if x["id"] == "p")
+    n = P._CAD.n or P._CAD.n_min()
+    assert item["state"] == "running" and item["warning"]["code"] == "program.slow_pass"
+    assert "one pass in 3" in item["warning"]["message"] and item["every"] == P._CAD.period(3 * n)
+    i, steps = _runs_until(net, opt, "p", 2, first=i)
+    assert steps[-1] - steps[-2] >= 3 * n            # one pass in 3 of the cadence
+    times[0] = 1.0
+    i, _ = _runs_until(net, opt, "p", P.COST_SAMPLES // 2 + 1, first=i)
+    item = next(x for x in P.status() if x["id"] == "p")
+    assert item["warning"] is None and item["every"] == P._CAD.period(item["every_min"])
+
+
+@needs_device
+def test_a_program_without_a_stated_time_is_never_stopped_or_slowed(run):
+    """A program with no stated time_ms has no wish of its own: passes of 500 ms do not stop it and
+    do not lower its rate; it follows the cadence share alone."""
+    net, opt, _, _ = run
+    decl, src = _geometry(4)
+    assert "time_ms" not in decl["limits"]
+    P.install("q", decl, src, scene="s")
+    _train(net, opt, 1)
+    _pass_times([500.0])
+    i, _ = _runs_until(net, opt, "q", P.COST_SAMPLES + 2, first=1)
+    item = next(x for x in P.status() if x["id"] == "q")
+    assert item["state"] == "running" and item["warning"] is None and item["error"] is None
+    assert item["every"] == P._CAD.period(item["every_min"])
 
 
 @needs_device

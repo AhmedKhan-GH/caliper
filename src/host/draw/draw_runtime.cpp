@@ -1253,7 +1253,7 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
             return refuse(refusal(cp::kProgramBadPass, "A pass with pick writes target \"host\" only.",
                                   pass_where(k) + ".pick"));
 
-    m.status.frame_limit_ms = std::min(pl::kFrameMsMax, draw.frame_ms.value_or(pl::kFrameMsDefault));
+    m.status.frame_limit_ms = draw.frame_ms ? std::min(pl::kFrameMsMax, *draw.frame_ms) : 0.0;   // 0: no wish
     m.status.memory_limit_bytes =
         std::uint64_t(std::min(pl::kDrawMemoryMbMax, draw.memory_mb.value_or(pl::kDrawMemoryMbDefault))) * kMiB;
 
@@ -1992,7 +1992,7 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     if (e.pass < 0) {
         if (gpu_ms < 0) return;
         record_window(gpu_ms);
-        if (gpu_ms <= limit) {
+        if (limit <= 0 || gpu_ms <= limit) {       // a draw half without a stated frame_ms has no warning
             m.over = 0;
             if (!m.panel_warned) clear_warning(m);
             return;
@@ -2018,7 +2018,7 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     }
     if (any_measured) record_window(total);
     const std::string code = m.measure_code;
-    if (code == cp::kProgramDrawOverTime && m.measure_message.empty() && total <= limit) {
+    if (code == cp::kProgramDrawOverTime && m.measure_message.empty() && (limit <= 0 || total <= limit)) {
         m.over = 0;   // the time came back under the limit while it measured
         if (!m.panel_warned) clear_warning(m);
         return;

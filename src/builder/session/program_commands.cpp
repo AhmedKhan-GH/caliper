@@ -50,6 +50,7 @@ json program_status_json(const ProgramStatus& s) {
                 {"every", opt(s.every)},
                 {"every_min", opt(s.every_min)},
                 {"last_pass_ms", opt(s.last_pass_ms)},
+                {"median_pass_ms", opt(s.median_pass_ms)},
                 {"last_cost_ms", opt(s.last_cost_ms)},
                 {"step_ms", opt(s.step_ms)},
                 {"overhead_share", opt(s.overhead_share)},
@@ -161,7 +162,7 @@ json instance_status(const blueprint::Blueprint& s, const blueprint::Program& p,
         const std::string state = out["state"] == "refused" ? "refused" : out["state"] == "review" ? "review" : "waiting";
         out["draw"] = {{"state", state},
                        {"frame_ms", nullptr},
-                       {"frame_limit_ms", d.frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)},
+                       {"frame_limit_ms", d.frame_ms.value_or(0.0)},   // 0: the piece states none
                        {"memory_bytes", 0},
                        {"memory_limit_bytes",
                         std::uint64_t(d.memory_mb.value_or(blueprint::piece_limits::kDrawMemoryMbDefault)) << 20},

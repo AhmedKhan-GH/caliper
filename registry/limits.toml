@@ -875,17 +875,6 @@ copies = [
     { file = "src/host/producer/producer.mm", pattern = 'constexpr double kTimeoutFactor = (?P<value>\d+)\.0;' },
 ]
 
-[limit.producer_over_time_passes]
-summary = "Consecutive compute passes over limits.time_ms that stop a GPU program."
-source = "Three-pass over-time rule shared by program_limits and producer.mm."
-status = "active"
-class = "wait"
-value = 3
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kOverTimePasses = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr uint32_t kOverTimePasses = (?P<value>\d+);' },
-]
-
 [limit.vulkan_timeline_wait_ns]
 summary = "Wait timeout in nanoseconds on a Vulkan timeline semaphore before fallback to a staged frame."
 source = "2 s hang guard in vulkan_renderer.cpp so a stuck GPU never deadlocks the UI thread."
@@ -4667,17 +4656,15 @@ copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kRuntimeShare = (?P<value>\d+\.\d+);' },
 ]
 
-[limit.program_default_time_ms]
-summary = "Default per-pass or per-frame GPU time limit in milliseconds for a GPU program."
-source = "4 ms default keeps one program pass under a quarter of a 60 Hz frame."
+[limit.ui_piece_frame_ms_default]
+summary = "Default GPU time in milliseconds of one frame of a UI piece, above which its panel shows the Slow badge."
+source = "4 ms, a quarter of a 60 Hz frame; no measurement."
 status = "active"
 class = "tuning"
 value = 4
 copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kTimeMsDefault = (?P<value>\d+)\.0;' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
-    { file = "src/builder/include/caliper_builder/session/program_host.h", pattern = 'double frame_limit_ms = (?P<value>\d+);' },
-    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr double kProgramDefaultTimeMs = (?P<value>\d+)\.0;$' },
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
 ]
 
 [limit.program_default_memory_mb]
@@ -6653,6 +6640,7 @@ copies = [
     { file = "python/caliper/_programs.py", pattern = '^COST_SAMPLES = (?P<value>\d+)\b' },
     { file = "python/caliper/_programs.py", pattern = '^RATE_PASSES = (?P<value>\d+)\b' },
     { file = "python/caliper/_programs.py", pattern = '^VIEW_SAMPLES = (?P<value>\d+)\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr std::size_t kCostSamples = (?P<value>\d+);' },
 ]
 
 [limit.py_cadence_change_band]

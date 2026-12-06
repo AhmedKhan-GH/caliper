@@ -40,7 +40,7 @@ struct ProgramError {
 struct DrawStatus {
     std::string state = "waiting";                // "waiting", "review", "compiled", "running", "refused" or "stopped"
     std::optional<double> frame_ms;               // GPU time of the last frame; null when unknown
-    double frame_limit_ms = 4;                    // the piece's draw.frame_ms
+    double frame_limit_ms = 0;                    // the piece's draw.frame_ms; 0 when it states none
     std::uint64_t memory_bytes = 0;               // resources, buffer inputs, draw buffers and targets
     std::uint64_t memory_limit_bytes = 0;         // the piece's draw.memory_mb in bytes
     std::optional<std::int64_t> resource_step;    // the step of the newest resource version that a frame drew
@@ -65,6 +65,7 @@ struct ProgramStatus {
     std::optional<std::uint32_t> every;           // steps between passes: N, or a multiple of N
     std::optional<std::uint32_t> every_min;       // the declared limits.every
     std::optional<double> last_pass_ms;           // GPU time of the last pass or frame
+    std::optional<double> median_pass_ms;         // the median GPU time of the last 8 passes
     std::optional<double> last_cost_ms;           // the overhead D of a pass, shared by all programs
     std::optional<double> step_ms;                // the base step time b
     std::optional<double> overhead_share;         // D / (N b): the share of the training time

@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from time import perf_counter
 
 from . import _controls
-from ._codes_gen import PROGRAM_OVER_TIME, PROGRAM_UNKNOWN_INPUT
+from ._codes_gen import PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
@@ -269,7 +269,7 @@ def _run_programs(due, step, now, immediate, changed):
                 changed.append(p)
             if p.last_step is None and _mod._load_log.enabled:
                 _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
-            every = 1 if immediate else _mod._CAD.period(p.every_min)
+            every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
             res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
             if res.get("ran"):
                 p.runs += 1                  # a compile again starts a new native count
@@ -284,9 +284,11 @@ def _run_programs(due, step, now, immediate, changed):
         st = rt.status(p.handle)
         p.last_step = int(step)
         p.last_pass_ms = st.get("last_pass_ms")
-        p.every = 1 if immediate else _mod._CAD.period(p.every_min)
+        if _mod._note_pass_time(p):
+            changed.append(p)
+        p.every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
         if st.get("state") == "stopped":
-            code = st.get("stop_code") or PROGRAM_OVER_TIME
+            code = st.get("stop_code") or PROGRAM_TIMEOUT
             p.state = "stopped"
             p.error = {"code": code, "message": _STOP_TEXT.get(code, code), "line": None,
                        "column": None}
