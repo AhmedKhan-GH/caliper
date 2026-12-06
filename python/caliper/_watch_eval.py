@@ -22,7 +22,7 @@ __all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX"
 
 EVAL_MODULES_MAX = 60
 EVAL_WAITERS_MAX = 256
-REPLY_VIEW = "eval.reply"
+REPLY_VIEW = protocol.EVAL_REPLY_VIEW
 FLOAT32_MIN_NORMAL = 1.17549435e-38
 
 
@@ -248,8 +248,25 @@ def _filter_modules(picked_modules) -> list[tuple[str, Any, str]]:
     return selected
 
 
+class _Waiting:
+    """The newest request of one key and every caller that waits for its reply."""
+
+    __slots__ = ("params", "section", "waiters")
+
+    def __init__(self, params, section, waiters):
+        self.params = params
+        self.section = section
+        self.waiters = waiters
+
+
 class WatchEvalService:
-    """Coalesced, state-isolated read-only evaluation on a watched PyTorch model."""
+    """Coalesced, state-isolated read-only evaluation on a watched PyTorch model.
+
+    Each key of a request is one requester; a request without a key has the key ``""``. A newer request
+    replaces the waiting request of its own key only, and every caller of that key receives the reply of
+    the newest. A checkpoint serves every waiting key, one evaluation each, in the order in which the keys
+    began to wait, so that all of them answer the same model state and step.
+    """
 
     def __init__(self, pkg, model, picked_modules):
         self._pkg = pkg
@@ -257,12 +274,11 @@ class WatchEvalService:
         self._modules = _filter_modules(picked_modules)
         self._lock = threading.Lock()
         self._closed = False
-        self._latest_params = None
-        self._latest_section = None
-        self._waiters: list = []
+        self._waiting: dict[str, _Waiting] = {}     # by key, in the order in which the keys began to wait
+        self._waiter_count = 0
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
-        self._last_reply: tuple[str, Any, dict] | None = None
+        self._last_replies: dict[str, tuple[str, Any, dict]] = {}   # by reply view
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
         self._has_pending = False
@@ -311,12 +327,12 @@ class WatchEvalService:
             if self._closed:
                 return
             self._closed = True
-            self._latest_params = None
-            self._latest_section = None
-            waiters, self._waiters = self._waiters, []
+            waiters = [reply for waiting in self._waiting.values() for reply in waiting.waiters]
+            self._waiting = {}
+            self._waiter_count = 0
             self._republish_views.clear()
             self._last_views.clear()
-            self._last_reply = None
+            self._last_replies.clear()
             self._last_view_names = ()
             self._seen_subs.clear()
             self._has_pending = False
@@ -328,10 +344,11 @@ class WatchEvalService:
                 pass
 
     def submit(self, metadata, reply, *, acknowledge=None, section=None):
-        """Accept one ``run.eval`` request, coalescing to the newest input payload."""
+        """Accept one ``run.eval`` request, coalescing to the newest input payload of its key."""
         if not protocol.request(metadata, section=section) or metadata["method"] != protocol.EVAL_METHOD:
             raise Refused(INTERPRET_BAD_REQUEST, "Invalid model evaluation request.")
         params = deepcopy(metadata["params"])
+        key = params.get("key", "")
         owned_section = None
         if section is not None:
             from . import _wire_frame
@@ -345,16 +362,20 @@ class WatchEvalService:
         with self._lock:
             if self._closed:
                 raise Refused(INTERPRET_CLOSED, "The model evaluation service is closed.")
-            if len(self._waiters) >= EVAL_WAITERS_MAX:
+            if self._waiter_count >= EVAL_WAITERS_MAX:
                 raise Refused(
                     INTERPRET_BUSY,
                     f"At most {EVAL_WAITERS_MAX} model evaluation requests can wait for a step.",
                 )
             if acknowledge is not None:
                 acknowledge()
-            self._latest_params = params
-            self._latest_section = owned_section
-            self._waiters.append(reply)
+            waiting = self._waiting.get(key)
+            if waiting is None:
+                self._waiting[key] = _Waiting(params, owned_section, [reply])
+            else:
+                waiting.params, waiting.section = params, owned_section
+                waiting.waiters.append(reply)
+            self._waiter_count += 1
             self._has_pending = True
         return "queued", None
 
@@ -406,66 +427,63 @@ class WatchEvalService:
                     pkg.show(tensor, name, rate=0)
 
     def step(self, step_num=None) -> int:
-        """Execute at most one coalesced evaluation on the run thread."""
+        """Execute the waiting evaluations on the run thread, one for each key, and return their number."""
         with self._lock:
             if self._closed:
                 return 0
-            params = self._latest_params
-            section = self._latest_section
-            waiters = self._waiters
+            waiting = list(self._waiting.values())
             republish = set(self._republish_views)
-            if params is None and not republish:
+            if not waiting and not republish:
                 self._has_pending = False
                 return 0
-            self._latest_params = None
-            self._latest_section = None
-            self._waiters = []
+            self._waiting = {}
+            self._waiter_count = 0
             self._republish_views.clear()
             self._has_pending = False
             cached_views = self._cached_views()
 
-        if params is None:
-            selected = [item for item in cached_views if item[0] in republish]
-            self._show_views(selected)
-            return 0
-
-        shown: frozenset = frozenset()
-        try:
-            result, shown = self._evaluate(params, step_num, section=section)
-            if not protocol.bounded(result):
-                raise Refused(
-                    INTERPRET_RESULT_LIMIT,
-                    "The model evaluation result exceeds the structured metadata limits.",
+        shown: set = set()
+        outcomes = []
+        for item in waiting:
+            try:
+                result, item_shown = self._evaluate(item.params, step_num, section=item.section)
+                shown |= item_shown
+                if not protocol.bounded(result):
+                    raise Refused(
+                        INTERPRET_RESULT_LIMIT,
+                        "The model evaluation result exceeds the structured metadata limits.",
+                    )
+                status, payload, err = "ok", result, None
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    raise
+                code = getattr(exc, "code", INTERPRET_BAD_REQUEST)
+                if not protocol.text(code, NAME_MAX, False):
+                    code = INTERPRET_BAD_REQUEST
+                message = (
+                    str(exc)
+                    .replace("\0", "")
+                    .encode("utf-8", errors="replace")[:TEXT_MAX]
+                    .decode("utf-8", errors="ignore")
                 )
-            status, payload, err = "ok", result, None
-        except BaseException as exc:
-            if not isinstance(exc, Exception):
-                raise
-            code = getattr(exc, "code", INTERPRET_BAD_REQUEST)
-            if not protocol.text(code, NAME_MAX, False):
-                code = INTERPRET_BAD_REQUEST
-            message = (
-                str(exc)
-                .replace("\0", "")
-                .encode("utf-8", errors="replace")[:TEXT_MAX]
-                .decode("utf-8", errors="ignore")
-            )
-            status, payload, err = "error", None, {"code": code, "message": message}
+                status, payload, err = "error", None, {"code": code, "message": message}
+            outcomes.append((item.waiters, status, payload, err))
 
-        # A view that a viewer subscribed to while this request waited, and that this evaluation did not
-        # show, gets its cached snapshot.
+        # A view that a viewer subscribed to while these requests waited, and that no evaluation showed,
+        # gets its cached snapshot.
         self._show_views([item for item in cached_views if item[0] in republish and item[0] not in shown])
 
-        for reply in waiters:
-            try:
-                reply(status, payload, err)
-            except Exception:
-                pass
-        return 1
+        for waiters, status, payload, err in outcomes:
+            for reply in waiters:
+                try:
+                    reply(status, payload, err)
+                except Exception:
+                    pass
+        return len(waiting)
 
     def _cached_views(self) -> list[tuple[str, Any, dict]]:
         """The last snapshot of each view, for a viewer that subscribes later (under ``_lock``)."""
-        return list(self._last_views) + ([self._last_reply] if self._last_reply is not None else [])
+        return list(self._last_views) + list(self._last_replies.values())
 
     def _step_value(self, step_num):
         from . import _controls
@@ -500,7 +518,7 @@ class WatchEvalService:
         with self._lock:
             if not self._closed:
                 if reply:
-                    self._last_reply = show_items[0]
+                    self._last_replies[show_items[0][0]] = show_items[0]
                 else:
                     self._last_views = list(show_items)
                 self._last_view_names = tuple(name for name, _, _ in self._cached_views())
@@ -527,7 +545,8 @@ class WatchEvalService:
 
     def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, frozenset]:
         """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
-        log-probabilities, with no hooks and no other publication."""
+        log-probabilities, with no hooks and no other publication. The view is ``eval.reply``, or
+        ``eval.reply.<key>`` for a request with a key."""
         import torch
         from . import _eval_expand
 
@@ -550,15 +569,16 @@ class WatchEvalService:
             scores,
         ), dim=1).contiguous()
         prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
-        self._publish_and_show([(REPLY_VIEW, reply, _reply_budget())], {REPLY_VIEW: reply}, reply=True)
+        view = protocol.reply_view(options["key"])
+        self._publish_and_show([(view, reply, _reply_budget())], {view: reply}, reply=True)
         return {
             "step": step_val,
             "input_shape": [int(d) for d in batch.shape],
             "output_shape": [int(d) for d in out.shape],
             "prediction": prediction,
-            "sources": [REPLY_VIEW],
+            "sources": [view],
             "tag": options["tag"],
-        }, frozenset((REPLY_VIEW,))
+        }, frozenset((view,))
 
     def _evaluate_full(self, x, step_num) -> tuple[dict, frozenset]:
         """The full reply: the input, output, scores and every picked module's activation."""
