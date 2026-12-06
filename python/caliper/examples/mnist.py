@@ -177,8 +177,9 @@ def robustness(
     """Natural, random and worst-of-10 accuracy over the probe digits, and the draws for each digit.
 
     The transform is the code of the scores reply (``caliper._eval_expand.affine_rows``), not a second
-    implementation. The draws are ``[digits, 4 * ROBUST_DRAWS]``: for draw k, the columns 4k to 4k + 3 hold the
-    shift dx, the shift dy, the angle in degrees and the cross-entropy loss. Draw 0 is the random transform.
+    implementation. The draws are ``[digits, 5 * ROBUST_DRAWS]``: for draw k, the columns 5k to 5k + 4 hold the
+    shift dx, the shift dy, the angle in degrees, the cross-entropy loss and 1 when the prediction is wrong (0
+    when it is right). Draw 0 is the random transform.
     """
     from caliper._eval_expand import affine_rows
     digits = probe_x.size(0)
@@ -209,7 +210,8 @@ def robustness(
     rows = torch.arange(digits)
     random_accuracy = correct[:, 0].float().mean().item()
     worst_accuracy = correct[rows, worst].float().mean().item()
-    table = torch.cat((draws.cpu(), loss.cpu().unsqueeze(-1)), dim=-1).reshape(digits, 4 * ROBUST_DRAWS)
+    wrong = (~correct).float().cpu().unsqueeze(-1)
+    table = torch.cat((draws.cpu(), loss.cpu().unsqueeze(-1), wrong), dim=-1).reshape(digits, 5 * ROBUST_DRAWS)
     return natural.float().mean().item(), random_accuracy, worst_accuracy, table.contiguous()
 
 
