@@ -122,6 +122,6 @@ features:
     title: Browser Renderer Decision
     status: planned
     scope: supporting
-    summary: Before M22 starts, Caliper Web either keeps its TypeScript blueprint renderer or uses the C++ blueprint runtime compiled to WebAssembly, so that each view feature is built once.
+    summary: Caliper Web uses the C++ blueprint runtime compiled to WebAssembly in place of its TypeScript blueprint renderer, so that each view feature is built once. The choice is made, and the TypeScript renderer leaves the repository when the Beta ships the new page.
     depends_on: []
     issue: null
