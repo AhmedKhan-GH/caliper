@@ -87,27 +87,11 @@ public:
         std::vector<UiWidgetRect>& widgets,
         std::string panel_id = {},
         UiSceneProvider* scene_provider = nullptr,
-        UiImageTexturePool* image_pool = nullptr,
-        const VectorLimits& vector_limits = {});
+        UiImageTexturePool* image_pool = nullptr);
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
-    void set_vector_limits(const VectorLimits& limits) { vector_surface_.set_limits(limits); }
-    bool vector_guard_exceeded() const override { return vector_usage_.exceeded; }
-
-    std::size_t peak_vector_primitives() const {
-        return vector_usage_.primitives;
-    }
-    std::size_t peak_vector_path_points() const {
-        return vector_usage_.path_points;
-    }
-    std::size_t peak_vector_subpaths() const {
-        return vector_usage_.subpaths;
-    }
-    std::size_t peak_vector_transform_depth() const {
-        return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
-    }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
     void set_scene_delegate_hook(const std::function<bool(float, float, float, float)>* hook) {
         scene_delegate_hook_ = hook;
@@ -652,7 +636,6 @@ public:
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
-    void record_vector_high_water();
     void finish_open_canvas_for_imgui();
     void restore_plot_input_map();
     bool require_active_vector_surface(std::string* error_out) const;
@@ -918,12 +901,7 @@ public:
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
-    VectorFrameUsage vector_usage_;
     VectorSurface vector_surface_;
-    std::size_t peak_vector_primitives_ = 0;
-    std::size_t peak_vector_path_points_ = 0;
-    std::size_t peak_vector_subpaths_ = 0;
-    std::size_t peak_vector_transform_depth_ = 0;
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;

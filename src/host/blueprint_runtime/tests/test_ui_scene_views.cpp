@@ -1339,8 +1339,6 @@ return {
     REQUIRE(out1.has_value());
     CHECK_MESSAGE(out1->error.ok(), out1->error.code << ": " << out1->error.message);
     CHECK_FALSE(out1->error_card);
-    REQUIRE(out1->guard_usage.count("scene_points") == 1);
-    CHECK(out1->guard_usage.at("scene_points").used == 100000u);
 
     const auto orange = f1.count([](uint32_t rgb) {
         const int r = int(rgb & 0xff), g = int((rgb >> 8) & 0xff), b = int((rgb >> 16) & 0xff);

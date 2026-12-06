@@ -1030,10 +1030,7 @@ return {
         CHECK(p["heap_growth_bytes"] == r["heap_growth_bytes"]);
         const json& gu = p["guard_usage"];
         REQUIRE(gu.is_object());
-        for (const char* key : {"memory_bytes", "source_bytes", "widgets", "canvas_primitives",
-                                "vector_primitives", "vector_path_points", "vector_subpaths",
-                                "vector_transform_depth", "plot_points", "heatmap_cells", "image_pixels",
-                                "scene_points", "scene_views", "tensor_values", "table_rows",
+        for (const char* key : {"memory_bytes", "source_bytes", "scene_views", "tensor_values", "table_rows",
                                 "resource_elements", "commands", "cmd_array_values", "cmd_buffer_bytes"}) {
             CAPTURE(key);
             REQUIRE(gu.contains(key));
@@ -1042,11 +1039,7 @@ return {
             CHECK(gu[key]["ratio"].get<double>() <= 1.0);
         }
         CHECK(gu["source_bytes"]["used"].get<std::uint64_t>() > 0);
-        CHECK(gu["canvas_primitives"]["used"].get<std::uint64_t>() >= 2);
-        CHECK(gu["vector_primitives"]["used"].get<std::uint64_t>() >= 1);
-        CHECK(gu["plot_points"]["used"].get<std::uint64_t>() == 4);
         CHECK(gu["memory_bytes"]["used"].get<std::uint64_t>() == r["peak_heap_bytes"].get<std::uint64_t>());
-        CHECK(r["guard_usage"]["plot_points"]["used"].get<std::uint64_t>() == 4);
     }
 
     // 2. Intentionally leaking piece reports positive post-GC heap_growth_bytes.
@@ -1236,8 +1229,6 @@ return {
     CHECK(r["runtime_errors"].empty());
     CHECK(r["ok"] == true);
     CHECK(r["guard_usage"]["tensor_values"]["used"].get<std::uint64_t>() == 65536u);
-    CHECK(r["guard_usage"]["heatmap_cells"]["used"].get<std::uint64_t>() == 65536u);
-    CHECK(r["guard_usage"]["image_pixels"]["used"].get<std::uint64_t>() == 65536u);
 
     s.set_host(nullptr);
     s.close();

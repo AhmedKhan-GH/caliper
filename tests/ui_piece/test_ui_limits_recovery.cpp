@@ -571,25 +571,13 @@ TEST_CASE("ui_piece: source and array guards are cumulative and survive pcall") 
     HeadlessImGui ui;
     for (const std::string operation : {
              "sources.tensor('x')", "sources.table('x')", "sources.resource('x')",
-             "cmd.run('run.eval', {values={1,2}})",
-             "canvas.begin('v',100,100); canvas.polyline({0,0,10,10}, theme.line); canvas.finish()",
-             "canvas.begin('v',100,100); canvas.rect_filled(0,0,10,10,theme.line); canvas.finish()",
-             "canvas.begin('v',100,100); canvas.push_transform(); canvas.push_transform(); canvas.finish()",
-             "canvas.begin('v',100,100); canvas.begin_path(); canvas.move_to(0,0); canvas.begin_path(); canvas.move_to(1,1); canvas.finish()"}) {
+             "cmd.run('run.eval', {values={1,2}})"}) {
         CAPTURE(operation);
         caliper_ui::UiFrameLimits limits;
         limits.max_tensor_values = 3;
         limits.max_table_rows = 3;
         limits.max_resource_elements = 3;
         limits.max_cmd_array_values = 3;
-        limits.max_vector_path_points = 3;
-        limits.max_vector_subpaths = 1;
-        limits.max_vector_transform_depth = 1;
-        if (operation.find("rect_filled") != std::string::npos) {
-            limits.max_vector_primitives = 1;
-            limits.max_vector_path_points = 128;
-            limits.max_vector_subpaths = 128;
-        }
         caliper_ui::UiPanelHost host;
         host.set_piece("cumulative", "h", "return {draw=function(ctx: UiContext) "
             "if ctx.frame > 1 then pcall(function() " + operation + "; " + operation +
@@ -619,8 +607,7 @@ TEST_CASE("ui_piece: source and array guards are cumulative and survive pcall") 
                 const char* key = operation.find("sources.tensor") == 0 ? "tensor_values" :
                     operation.find("sources.table") == 0 ? "table_rows" :
                     operation.find("sources.resource") == 0 ? "resource_elements" :
-                    operation.find("cmd.run") == 0 ? "cmd_array_values" :
-                    operation.find("polyline") != std::string::npos ? "vector_path_points" : nullptr;
+                    operation.find("cmd.run") == 0 ? "cmd_array_values" : nullptr;
                 if (key) {
                     REQUIRE(out.guard_usage.count(key) == 1);
                     CHECK(out.guard_usage.at(key).used == 4);
@@ -907,11 +894,7 @@ return {
         CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
         CHECK_FALSE(out.error_card);
         REQUIRE(out.guard_usage.count("tensor_values") == 1);
-        REQUIRE(out.guard_usage.count("heatmap_cells") == 1);
-        REQUIRE(out.guard_usage.count("image_pixels") == 1);
         CHECK(out.guard_usage.at("tensor_values").used == 65536u);
-        CHECK(out.guard_usage.at("heatmap_cells").used == 65536u);
-        CHECK(out.guard_usage.at("image_pixels").used == 65536u);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
@@ -963,8 +946,6 @@ return {
 
         CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
         CHECK_FALSE(out.error_card);
-        REQUIRE(out.guard_usage.count("scene_points") == 1);
-        CHECK(out.guard_usage.at("scene_points").used == 100000u);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
@@ -1086,15 +1067,13 @@ TEST_CASE("ui_piece: control chrome restores style stacks after guard recovery")
     ImGuiErrorCounter errors;
     auto look = caliper_ui::sternbild_ui_look();
     look.ui_font = ImGui::GetIO().Fonts->Fonts[0];
-    caliper_ui::UiFrameLimits limits;
-    limits.max_widgets = 1;
     caliper_ui::UiPanelHost host;
     host.set_piece("control", "control", R"luau(
 return {draw = function(ctx: UiContext)
     ui.text("First")
-    if ctx.frame > 1 then ui.text("Overflow") end
+    if ctx.frame > 1 then local _big = buffer.create(65 * 1024 * 1024) end
 end}
-)luau", limits);
+)luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     for (int frame = 1; frame <= 3; ++frame) {
         ui.new_frame();

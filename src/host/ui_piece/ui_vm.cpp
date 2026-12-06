@@ -520,7 +520,7 @@ int l_state_set(lua_State* state) {
         value = std::string(s, slen);
     } else if (t == LUA_TTABLE) {
         const int n = lua_objlen(state, 2);
-        if (n < 0 || static_cast<std::size_t>(n) > self->limits.max_plot_points)
+        if (n < 0)
             luaL_error(state, "state array exceeds maximum length");
         nlohmann::json arr = nlohmann::json::array();
         for (int i = 1; i <= n; ++i) {
@@ -4158,69 +4158,30 @@ void UiVm::Impl::source_image_dims(
 void UiVm::Impl::consume_widget(lua_State* state) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (widgets_drawn >= limits.max_widgets) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame widget limit (" +
-            std::to_string(limits.max_widgets) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     ++widgets_drawn;
 }
 
 void UiVm::Impl::consume_plot_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_plot_points ||
-        plot_points_drawn > limits.max_plot_points - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame plot point limit (" +
-            std::to_string(limits.max_plot_points) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     plot_points_drawn += count;
 }
 
 void UiVm::Impl::consume_canvas_primitives(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_canvas_primitives ||
-        canvas_primitives_drawn > limits.max_canvas_primitives - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame canvas primitive limit (" +
-            std::to_string(limits.max_canvas_primitives) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     canvas_primitives_drawn += count;
 }
 
 void UiVm::Impl::consume_heatmap_cells(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_heatmap_cells ||
-        heatmap_cells_drawn > limits.max_heatmap_cells - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame heatmap cell limit (" +
-            std::to_string(limits.max_heatmap_cells) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     heatmap_cells_drawn += count;
 }
 
 void UiVm::Impl::consume_image_pixels(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_image_pixels ||
-        image_pixels_drawn > limits.max_image_pixels - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame image pixel limit (" +
-            std::to_string(limits.max_image_pixels) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     image_pixels_drawn += count;
 }
 
@@ -4240,14 +4201,6 @@ void UiVm::Impl::consume_scene_view(lua_State* state) {
 void UiVm::Impl::consume_scene_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_scene_points ||
-        scene_points_drawn > limits.max_scene_points - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame scene vertex limit (" +
-            std::to_string(limits.max_scene_points) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     scene_points_drawn += count;
 }
 
@@ -4513,10 +4466,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->source_texture_side_max_used = 0;
     impl_->source_texture_texels_max_used = 0;
     impl_->source_scene_points_max_used = 0;
-    impl_->gesture_path_points_max_used = 0;
-    impl_->recorded_path_points_max_used = 0;
-    impl_->decoded_path_points_used = 0;
-    impl_->gesture_lasso_vertices_max_used = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;
     impl_->canvas_reserved = false;
@@ -4611,13 +4560,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         };
         rec("memory_bytes", dst.peak_memory_bytes, impl_->limits.max_memory_bytes);
         rec("source_bytes", impl_->loaded_source_bytes, impl_->limits.max_source_bytes);
-        rec("widgets", dst.widgets_drawn, impl_->limits.max_widgets);
-        rec("canvas_primitives", dst.canvas_primitives_drawn, impl_->limits.max_canvas_primitives);
-        rec("plot_points", dst.plot_points_drawn, impl_->limits.max_plot_points);
-        rec("heatmap_cells", dst.heatmap_cells_drawn, impl_->limits.max_heatmap_cells);
-        rec("image_pixels", dst.image_pixels_drawn, impl_->limits.max_image_pixels);
         rec("scene_views", dst.scene_views_drawn, impl_->limits.max_scene_views);
-        rec("scene_points", dst.scene_points_drawn, impl_->limits.max_scene_points);
         rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
         rec("table_rows", dst.table_rows_max_used, impl_->limits.max_table_rows);
         rec("resource_elements", dst.resource_elements_max_used, impl_->limits.max_resource_elements);
@@ -4630,10 +4573,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("source_texture_side", impl_->source_texture_side_max_used, impl_->limits.max_source_texture_side);
         rec("source_texture_texels", impl_->source_texture_texels_max_used, impl_->limits.max_source_texture_texels);
         rec("source_scene_points", impl_->source_scene_points_max_used, impl_->limits.max_source_scene_points);
-        rec("gesture_path_points", impl_->gesture_path_points_max_used, impl_->limits.max_vector_path_points);
-        rec("vector_path_points", impl_->decoded_path_points_used, impl_->limits.max_vector_path_points);
-        rec("recorded_path_points", impl_->recorded_path_points_max_used, impl_->limits.max_vector_path_points);
-        rec("gesture_lasso_vertices", impl_->gesture_lasso_vertices_max_used, limits::kGestureLassoVerticesMax);
     };
 
     out.memory_bytes = impl_->memory.current_bytes;
@@ -4651,10 +4590,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
-    if (backend.vector_guard_exceeded() && !impl_->limits_exceeded) {
-        impl_->limits_exceeded = true;
-        impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
-    }
     check_mask_bytes();
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
         if (impl_->scene_open) {

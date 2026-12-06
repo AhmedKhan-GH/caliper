@@ -295,24 +295,14 @@ struct UiFrameLimits {
     std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
     double quality_frame_ms = limits::kQualityFrameMs;
-    std::size_t max_widgets = limits::kWidgetsMax;
-    std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
     std::size_t max_cmd_array_values = limits::kCmdArrayValuesMax;
     std::size_t max_cmd_buffer_bytes = limits::kCmdBufferBytesMax;
-    std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
-    std::size_t max_vector_primitives = limits::kCanvasPrimitivesMax;
-    std::size_t max_vector_path_points = limits::kCanvasPathPointsMax;
-    std::size_t max_vector_subpaths = limits::kCanvasSubpathsMax;
-    std::size_t max_vector_transform_depth = limits::kCanvasTransformDepthMax;
-    std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
-    std::size_t max_image_pixels = limits::kImagePixelsMax;
     std::size_t max_tensor_values = limits::kTensorValuesMax;
     std::size_t max_table_rows = limits::kTableRowsMax;
     std::size_t max_resource_elements = limits::kResourceElementsMax;
     std::size_t max_pick_mask_bytes = limits::kPickMaskBytesMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
-    std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;
     std::size_t max_area_depth = limits::kAreaDepthMax;
     std::size_t max_source_texture_side = limits::kSourceTextureSideMax;
@@ -805,7 +795,6 @@ struct UiThemeTokens {
 
 class UiBackend {
 public:
-    virtual bool vector_guard_exceeded() const { return false; }
     virtual ~UiBackend() = default;
 
     // Core Phase 1 methods (kept pure virtual for existing RecordingBackend subclasses).

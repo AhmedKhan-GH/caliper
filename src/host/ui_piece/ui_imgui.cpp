@@ -176,37 +176,18 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
     return a.max_source_bytes == b.max_source_bytes &&
            a.max_memory_bytes == b.max_memory_bytes &&
            a.quality_frame_ms == b.quality_frame_ms &&
-           a.max_widgets == b.max_widgets &&
-           a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
            a.max_cmd_array_values == b.max_cmd_array_values &&
            a.max_cmd_buffer_bytes == b.max_cmd_buffer_bytes &&
-           a.max_canvas_primitives == b.max_canvas_primitives &&
-           a.max_vector_primitives == b.max_vector_primitives &&
-           a.max_vector_path_points == b.max_vector_path_points &&
-           a.max_vector_subpaths == b.max_vector_subpaths &&
-           a.max_vector_transform_depth == b.max_vector_transform_depth &&
-           a.max_heatmap_cells == b.max_heatmap_cells &&
-           a.max_image_pixels == b.max_image_pixels &&
            a.max_tensor_values == b.max_tensor_values &&
            a.max_table_rows == b.max_table_rows &&
            a.max_resource_elements == b.max_resource_elements &&
            a.max_scene_views == b.max_scene_views &&
-           a.max_scene_points == b.max_scene_points &&
            a.max_anim_channels == b.max_anim_channels &&
            a.max_area_depth == b.max_area_depth &&
            a.max_source_texture_side == b.max_source_texture_side &&
            a.max_source_texture_texels == b.max_source_texture_texels &&
            a.max_source_scene_points == b.max_source_scene_points;
-}
-
-VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
-    VectorLimits vl;
-    vl.max_primitives = lim.max_vector_primitives;
-    vl.max_path_points = lim.max_vector_path_points;
-    vl.max_subpaths = lim.max_vector_subpaths;
-    vl.max_transform_depth = lim.max_vector_transform_depth;
-    return vl;
 }
 
 }  // namespace
@@ -499,8 +480,7 @@ ImGuiUiBackend::ImGuiUiBackend(
     std::vector<UiWidgetRect>& widgets,
     std::string panel_id,
     UiSceneProvider* scene_provider,
-    UiImageTexturePool* image_pool,
-    const VectorLimits& vector_limits)
+    UiImageTexturePool* image_pool)
     : look_(look),
       panel_min_(panel_min),
       panel_max_(panel_max),
@@ -508,8 +488,6 @@ ImGuiUiBackend::ImGuiUiBackend(
       panel_id_(std::move(panel_id)),
       scene_provider_(scene_provider),
       image_pool_(image_pool) {
-    vector_surface_.set_limits(vector_limits);
-    vector_surface_.set_frame_usage(&vector_usage_);
 }
 
 ImGuiUiBackend::~ImGuiUiBackend() {
@@ -2621,7 +2599,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->scene_provider->begin_panel_frame();
         if (waiting_gate) impl_->scene_provider->use_source_snapshot(impl_->shown_scene_sources);
     }
-    const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
 
     std::map<std::string, UiGuardEntry> attempt_usage;
     auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
@@ -2632,8 +2609,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             out.widgets,
             active_input->panel_id,
             impl_->scene_provider,
-            &impl_->image_pool,
-            vlim);
+            &impl_->image_pool);
         backend_out->defer_key_mask_commit = true;
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
@@ -2668,22 +2644,10 @@ UiPanelDrawOutput UiPanelHost::draw(
         res_out.guard_usage = attempt_usage;
     };
 
-    std::size_t vec_prims = 0;
-    std::size_t vec_path_pts = 0;
-    std::size_t vec_subpaths = 0;
-    std::size_t vec_tdepth = 0;
-    auto capture_vector_hw = [&](const ImGuiUiBackend& b) {
-        vec_prims = std::max(vec_prims, b.peak_vector_primitives());
-        vec_path_pts = std::max(vec_path_pts, b.peak_vector_path_points());
-        vec_subpaths = std::max(vec_subpaths, b.peak_vector_subpaths());
-        vec_tdepth = std::max(vec_tdepth, b.peak_vector_transform_depth());
-    };
-
     UiFrameResult res;
     std::unique_ptr<ImGuiUiBackend> backend;
     out.retried_after_gc = impl_->holding_last_good_frame;
     run_attempt(res, backend);
-    capture_vector_hw(*backend);
     out.recovered_after_gc = out.retried_after_gc && res.ok();
 
     if (!res.ok()) {
@@ -2698,8 +2662,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
             out.retried_after_gc = true;
             run_attempt(res, backend);
-            capture_vector_hw(*backend);
-            if (res.ok()) {
+                    if (res.ok()) {
                 out.recovered_after_gc = true;
             } else {
                 unwind_attempt(*backend);
@@ -2724,17 +2687,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         res.slow_frame ||
         (impl_->limits.quality_frame_ms > 0.0 && elapsed_ms > impl_->limits.quality_frame_ms);
     out.guard_usage = std::move(res.guard_usage);
-    {
-        auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {
-            used = std::max(used, out.guard_usage[key].used);
-            const double ratio = limit > 0 ? static_cast<double>(used) / static_cast<double>(limit) : 0.0;
-            out.guard_usage[key] = UiGuardEntry{used, limit, ratio};
-        };
-        rec("vector_primitives", vec_prims, impl_->limits.max_vector_primitives);
-        rec("vector_path_points", vec_path_pts, impl_->limits.max_vector_path_points);
-        rec("vector_subpaths", vec_subpaths, impl_->limits.max_vector_subpaths);
-        rec("vector_transform_depth", vec_tdepth, impl_->limits.max_vector_transform_depth);
-    }
     out.missing_sources = std::move(res.missing_sources);
     out.empty_sources = std::move(res.empty_sources);
     out.nan_sources = std::move(res.nan_sources);

@@ -127,36 +127,6 @@ end }
     CHECK(out.pick_writes.empty());
 }
 
-TEST_CASE("linked picks: highlight strokes consume vector guards through pcall") {
-    HeadlessImGui ui;
-    for (std::size_t limit : {2u, 4u}) {
-        caliper_ui::UiFrameLimits limits;
-        limits.max_vector_primitives = limit;
-        caliper_ui::UiPanelHost host;
-        host.set_piece("highlight_guard", "highlight_guard", R"luau(
-return { draw = function(_ctx: UiContext): ()
-    picks.select({ key = 1, space = "rows" })
-    canvas.begin("marks", 100, 100)
-    pcall(function()
-        canvas.rect_filled(10, 10, 40, 40, theme.line, {key = 1, key_space = "rows"})
-    end)
-    canvas.finish()
-end }
-)luau", limits);
-        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-        ui.new_frame();
-        const auto out = draw_host_frame(host, {}, ImVec2(0, 0), ImVec2(200, 200));
-        ui.end_frame();
-        if (limit == 2) {
-            CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
-            CHECK(out.guard_usage.at("vector_primitives").ratio > 1.0);
-        } else {
-            CHECK_MESSAGE(out.error.ok(), out.error.message);
-            CHECK(out.guard_usage.at("vector_primitives").used == 4);
-        }
-    }
-}
-
 TEST_CASE("linked picks: furniture modules preserve scoped picks and source aliases") {
     HeadlessImGui ui;
     caliper_ui::UiPanelHost host;

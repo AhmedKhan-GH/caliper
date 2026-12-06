@@ -67,10 +67,6 @@ struct UiVm::Impl {
     std::uint64_t source_texture_side_max_used = 0;
     std::uint64_t source_texture_texels_max_used = 0;
     std::uint64_t source_scene_points_max_used = 0;
-    std::uint64_t gesture_path_points_max_used = 0;
-    std::uint64_t recorded_path_points_max_used = 0;
-    std::uint64_t decoded_path_points_used = 0;
-    std::uint64_t gesture_lasso_vertices_max_used = 0;
     bool plot_open = false;
     bool scene_open = false;
     bool canvas_reserved = false;

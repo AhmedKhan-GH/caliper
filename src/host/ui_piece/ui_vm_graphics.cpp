@@ -2231,8 +2231,6 @@ void open_canvas_tracking(UiVm::Impl* self, std::string_view id, bool explicit_s
 
 void check_canvas_backend_ok(lua_State* state, bool ok, const std::string& err, const char* fallback) {
     auto* self = UiVm::Impl::from_state(state);
-    if (!ok && self && self->active_backend && self->active_backend->vector_guard_exceeded())
-        self->fail_guard(state, err.empty() ? fallback : err);
     if (!ok)
         luaL_error(state, "%s", err.empty() ? fallback : err.c_str());
 }
@@ -2708,12 +2706,7 @@ std::vector<CanvasPoint3D> parse_canvas_points(
     lua_pop(state, 1);
 
     if (elem1_type == LUA_TTABLE) {
-        UiVm::Impl* self = UiVm::Impl::from_state(state);
-        const std::size_t max_pts = self ? self->limits.max_vector_path_points : limits::kCanvasPathPointsMax;
         const std::size_t pair_count = static_cast<std::size_t>(n);
-        if (self)
-            self->check_guard(state, self->decoded_path_points_used + pair_count, max_pts,
-                              self->decoded_path_points_used, "vector path points");
         pts.reserve(pair_count);
         for (int i = 1; i <= n; ++i) {
             lua_rawgeti(state, abs_idx, i);
@@ -2760,12 +2753,7 @@ std::vector<CanvasPoint3D> parse_canvas_points(
                 fn_name,
                 n);
         }
-        UiVm::Impl* self = UiVm::Impl::from_state(state);
-        const std::size_t max_pts = self ? self->limits.max_vector_path_points : limits::kCanvasPathPointsMax;
         const std::size_t pair_count = static_cast<std::size_t>(n / 2);
-        if (self)
-            self->check_guard(state, self->decoded_path_points_used + pair_count, max_pts,
-                              self->decoded_path_points_used, "vector path points");
         pts.reserve(pair_count);
         for (std::size_t k = 0; k < pair_count; ++k) {
             const int ix = static_cast<int>(2 * k + 1);
@@ -3032,8 +3020,6 @@ void append_recorded_path_cmd(
     const char* fn_name) {
     if (!self->plot_open && !self->scene_open)
         return;
-    self->check_guard(state, self->recorded_path_points_max_used + 1, self->limits.max_vector_path_points,
-                      self->recorded_path_points_max_used, "recorded path points");
     cmd.space = self->active_coord_space;
     if (cmd.kind != UiVm::Impl::RecordedPathCmd::Kind::ClosePath) {
         if (!self->path_has_geometry) {
@@ -3248,10 +3234,6 @@ int l_canvas_with_space(lua_State* state) {
 int l_canvas_push_transform(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_canvas_open(state, self, "canvas.push_transform");
-    if (self->canvas_transform_depth >= self->limits.max_vector_transform_depth) {
-        self->fail_guard(state, "vector transform stack limit exceeded (max " +
-            std::to_string(self->limits.max_vector_transform_depth) + ")");
-    }
 
     std::string err;
     const bool ok = self->active_backend->canvas_push_transform(&err);
@@ -4432,11 +4414,9 @@ void draw_brush_overlay(UiVm::Impl* self, float x0, float y0, float x1, float y1
 
     std::string err;
     bool pushed = false;
-    if (self->canvas_transform_depth < limits::kCanvasTransformDepthMax) {
-        pushed = self->active_backend->canvas_push_transform(&err);
-        if (pushed)
-            self->active_backend->canvas_reset_transform();
-    }
+    pushed = self->active_backend->canvas_push_transform(&err);
+    if (pushed)
+        self->active_backend->canvas_reset_transform();
 
     UiCanvasFillOptions fill_opts;
     self->active_backend->canvas_rect_filled_ex(x0, y0, w, h, fill_col, fill_opts, /*has_opts=*/true, &err);
@@ -4460,11 +4440,9 @@ void draw_lasso_overlay(UiVm::Impl* self, const std::vector<std::pair<float, flo
 
     std::string err;
     bool pushed = false;
-    if (self->canvas_transform_depth < limits::kCanvasTransformDepthMax) {
-        pushed = self->active_backend->canvas_push_transform(&err);
-        if (pushed)
-            self->active_backend->canvas_reset_transform();
-    }
+    pushed = self->active_backend->canvas_push_transform(&err);
+    if (pushed)
+        self->active_backend->canvas_reset_transform();
 
     const bool closed = pts.size() >= 3;
     if (closed) {
@@ -4601,14 +4579,9 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         }
         const int pidx = lua_absindex(state, -1);
         const int pn = lua_objlen(state, pidx);
-        self->check_guard(state, self->gesture_path_points_max_used + static_cast<std::uint64_t>(std::max(0, pn)), self->limits.max_vector_path_points,
-                          self->gesture_path_points_max_used, "gesture path points");
         if (pn < 2) {
             lua_pop(state, 1);
-            luaL_error(
-                state,
-                "canvas DragOpts.path must contain between 2 and %zu {x, y} points",
-                limits::kCanvasPathPointsMax);
+            luaL_error(state, "canvas DragOpts.path must contain at least 2 {x, y} points");
         }
         opts.path.reserve(static_cast<std::size_t>(pn));
         for (int i = 1; i <= pn; ++i) {
@@ -4644,8 +4617,6 @@ UiDragOptions parse_drag_opts(lua_State* state, int idx) {
         }
         const int sidx = lua_absindex(state, -1);
         const int sn = lua_objlen(state, sidx);
-        self->check_guard(state, self->gesture_path_points_max_used + static_cast<std::uint64_t>(std::max(0, sn)), self->limits.max_vector_path_points,
-                          self->gesture_path_points_max_used, "gesture snap values");
         if (sn < 0) {
             lua_pop(state, 1);
             luaL_error(state, "canvas DragOpts.snap_values exceeds maximum length");
@@ -4822,7 +4793,7 @@ UiRegionOptions parse_region_opts(
         }
         const int midx = lua_absindex(state, -1);
         const int mn = lua_objlen(state, midx);
-        if (mn < 0 || static_cast<std::size_t>(mn) > limits::kCanvasPrimitivesMax) {
+        if (mn < 0) {
             lua_pop(state, 1);
             luaL_error(state, "canvas %s.marks exceeds maximum mark count", opts_name);
         }
@@ -5024,8 +4995,6 @@ int l_canvas_lasso(lua_State* state) {
         ptr,
         self->scene_open);
 
-    self->check_guard(state, std::max(res.state.points.size(), res.lasso_vertices_attempted), limits::kGestureLassoVerticesMax,
-                      self->gesture_lasso_vertices_max_used, "gesture lasso vertices");
     if (res.suppress_navigation)
         self->active_backend->suppress_surface_navigation();
     if (res.scene_gesture.has_value())

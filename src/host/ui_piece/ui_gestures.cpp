@@ -548,10 +548,7 @@ void UiGestureStore::end_scope(std::string_view scope_key) {
 }
 
 void UiGestureStore::add_mark(std::string_view scope_key, UiRegisteredMark mark) {
-    auto& dst = current_marks_[std::string(scope_key)];
-    if (dst.size() >= limits::kCanvasPrimitivesMax)
-        return;
-    dst.push_back(std::move(mark));
+    current_marks_[std::string(scope_key)].push_back(std::move(mark));
 }
 
 bool UiGestureStore::scope_suppresses_navigation(std::string_view scope_key) const {
@@ -1189,11 +1186,8 @@ UiRegionResult UiGestureStore::step_lasso(
                     const float dx = cx - entry.vertices.back().first;
                     const float dy = cy - entry.vertices.back().second;
                     if (dx * dx + dy * dy >= kLassoDecimateSq) {
-                        res.lasso_vertices_attempted = entry.vertices.size() + 1;
-                        if (entry.vertices.size() < limits::kGestureLassoVerticesMax) {
-                            entry.vertices.emplace_back(cx, cy);
-                            appended = true;
-                        }
+                        entry.vertices.emplace_back(cx, cy);
+                        appended = true;
                     }
                 }
             }
