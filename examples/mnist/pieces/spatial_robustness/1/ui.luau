@@ -533,17 +533,20 @@ return {
 		-- its first step). Those facts end the job, as a front end of the Jupyter kernel protocol drops its pending
 		-- requests when the kernel restarts; a new run is also a new input, so the frame of the old run goes too.
 		-- No request is sent again because of time alone.
+		-- Without an attached run (run state nil) nothing can answer, so nothing is sent; when a run attaches again,
+		-- the shown frame is refreshed on its model.
 		local run_state = ctx.run_state
 		if run_state ~= last_run_state then
 			if run_state == nil or run_state == "none" then
 				job = nil
+				last_latest_sent = -1
 			end
 			if run_state == "none" then
 				frame_shown = nil
-				last_latest_sent = -1
 			end
 			last_run_state = run_state
 		end
+		local can_send = ctx.can_evaluate and run_state ~= nil
 
 		running = job
 		if running ~= nil then
@@ -552,7 +555,7 @@ return {
 				if running.chunk >= #CHUNKS then
 					frame_shown = finish_job(running)
 					job = nil
-				elseif ctx.can_evaluate then
+				elseif can_send then
 					running.chunk += 1
 					send_chunk(running)
 				else
@@ -570,7 +573,7 @@ return {
 		local current_frame: Frame? = frame_shown
 		-- A panel that cannot evaluate (a read-only view, or a host that cannot answer) sends nothing and shows no
 		-- loading state, because that wait would never end.
-		if job == nil and ctx.can_evaluate and image_digit == sel and label ~= nil then
+		if job == nil and can_send and image_digit == sel and label ~= nil then
 			if current_frame == nil or (cur.live and cur.latest ~= last_latest_sent) then
 				local fresh = new_job(sel, label)
 				job = fresh

@@ -413,7 +413,8 @@ return {
 			end
 			last_run_state = run_state
 		end
-		scan_update(count, model_step, not ctx.can_evaluate)
+		-- Without an attached run (run state nil) nothing can answer, so nothing is sent.
+		scan_update(count, model_step, not ctx.can_evaluate or run_state == nil)
 		grid_update(ctx.run_state, ctx.can_evaluate, count, cur.latest, labels)
 		-- From the first complete pass on, every frame writes the newest result (or -1 after a new run), so that a
 		-- frame whose writes the host drops while it holds the panel loses nothing. Before it, nothing is written.
