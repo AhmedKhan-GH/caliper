@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include "app_paths.h"
+#include "../builder/workspace_files.h"
 #include "builder/demo_files.h"
 #include "demo_workspace.h"
 #include "instrument_loader.h"
@@ -17,6 +18,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -714,6 +717,56 @@ TEST_CASE("app start: a changed leftover stays whole in staging when instruments
         if (changed) CHECK(folder_bytes(f.ws / "instruments/.staging/caliper-removing-morph") == staged_bytes);
         else CHECK(staging_clear(f));
     }
+}
+
+namespace {
+struct AfterCheck {
+    explicit AfterCheck(std::function<void()> hook) { caliper_host::testing::after_staged_check = std::move(hook); }
+    ~AfterCheck() { caliper_host::testing::after_staged_check = nullptr; }
+};
+}  // namespace
+
+TEST_CASE("app start: a file added to a staged folder after the check survives, and the folder moves back as the person's") {
+    RetireFixture f("start_added_after_check");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    AfterCheck hook([&] { write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/notes.txt", "my notes\n"); });
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(folder_bytes(f.ws / "instruments/morph") == std::map<std::string, std::string>{{"notes.txt", "my notes\n"}});
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a listed file changed after the check survives, and the folder moves back as the person's") {
+    RetireFixture f("start_changed_after_check");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    AfterCheck hook([&] {
+        write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n");
+    });
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(folder_bytes(f.ws / "instruments/morph") ==
+          std::map<std::string, std::string>{{"morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n"}});
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a busy workspace lock makes the resolver return at once, and a later round resolves the leftover") {
+    RetireFixture f("start_lock_busy");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    CHECK(caliper_host::has_staged_removals(f.ws, {}));
+    std::future<void> round;  // declared first, so that it is joined after the lock is released
+    {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock held(f.ws, ec);
+        REQUIRE_FALSE(ec);
+        round = std::async(std::launch::async, [&] { caliper_host::resolve_demo_removals(f.ws, {}); });
+        REQUIRE(round.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+        CHECK(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    }
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(staging_clear(f));
+    CHECK_FALSE(caliper_host::has_staged_removals(f.ws, {}));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
 }
 
 TEST_CASE("demo update: a publish resolves a leftover in staging before it does anything else") {

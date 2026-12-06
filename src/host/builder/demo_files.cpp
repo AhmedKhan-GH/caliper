@@ -155,23 +155,51 @@ Settle settle_staged(const fs::path& root, const fs::path& workspace, const std:
         error = move_directory(root, workspace / waiting, workspace / folder);
         return error ? Settle::stuck : Settle::returned;
     }
-    std::vector<fs::path> file_paths, directory_paths;
-    const auto base = root / workspace;
-    for (fs::recursive_directory_iterator it(base / waiting, fs::directory_options::none, error), end;
-         !error && it != end; it.increment(error)) {
-        const auto relative = workspace / waiting / it->path().lexically_relative(base / waiting);
-        (it->symlink_status().type() == fs::file_type::directory ? directory_paths : file_paths).push_back(relative);
+    if (testing::after_staged_check) testing::after_staged_check();
+    std::vector<fs::path> file_paths, directory_paths;  // relative to the staged folder
+    const auto top = root / workspace / waiting;
+    for (fs::recursive_directory_iterator it(top, fs::directory_options::none, error), end; !error && it != end;
+         it.increment(error)) {
+        std::error_code type_error;
+        const auto type = it->symlink_status(type_error).type();
+        if (type_error) {
+            error = type_error;
+            break;
+        }
+        (type == fs::file_type::directory ? directory_paths : file_paths).push_back(it->path().lexically_relative(top));
     }
     if (error) return Settle::partial;
-    for (const auto& file : file_paths)
-        if ((error = remove_regular(root, file))) return Settle::partial;
+    // Only the listed names and the system files of a file browser go, and a listed file goes only if it still has
+    // its listed digest. Whatever else is there, because it came after the check, stays.
+    for (const auto& file : file_paths) {
+        const auto name = relative_name(folder / file);
+        const auto entry = listed.find(name);
+        if (entry == listed.end() && !system_file(file.filename())) continue;
+        if (entry != listed.end()) {
+            std::string actual;
+            if (file_digest(root, workspace / waiting / file, actual) || actual != entry->second) continue;
+        }
+        error = remove_regular(root, workspace / waiting / file);
+        if (error == std::errc::no_such_file_or_directory || error == std::errc::invalid_argument) {
+            error.clear();  // gone already, or no longer a regular file: it stays
+            continue;
+        }
+        if (error) return Settle::partial;
+    }
     std::sort(directory_paths.begin(), directory_paths.end(), [](const fs::path& a, const fs::path& b) {
         return std::distance(a.begin(), a.end()) > std::distance(b.begin(), b.end());
     });
-    for (const auto& directory : directory_paths)
-        if ((error = remove_empty_directory(root, directory))) return Settle::partial;
-    if ((error = remove_empty_directory(root, workspace / waiting))) return Settle::partial;
-    return Settle::done;
+    for (const auto& directory : directory_paths) {
+        error = remove_empty_directory(root, workspace / waiting / directory);
+        if (error == std::errc::directory_not_empty || error == std::errc::no_such_file_or_directory) error.clear();
+        else if (error) return Settle::partial;
+    }
+    error = remove_empty_directory(root, workspace / waiting);
+    if (!error) return Settle::done;
+    if (error != std::errc::directory_not_empty) return Settle::partial;
+    // Something that is not a copy of a bundled file is left in the folder: it is the person's.
+    error = move_directory(root, workspace / waiting, workspace / folder);
+    return error ? Settle::stuck : Settle::returned;
 }
 
 // Moves a folder that passed its check out of the instrument scan with one rename, and then settles it. The
@@ -229,10 +257,24 @@ std::map<std::string, StagedOutcome> resolve_staging(const fs::path& root, const
 }
 }  // namespace
 
-void resolve_demo_removals(const fs::path& root, const fs::path& workspace, const DemoFileNote& on_note) {
+namespace testing {
+std::function<void()> after_staged_check;
+}
+
+bool has_staged_removals(const fs::path& root, const fs::path& workspace) {
     std::error_code ec;
-    if (fs::symlink_status(root / workspace / "instruments" / ".staging", ec).type() == fs::file_type::not_found) return;
-    caliper_workspace::WorkspaceLock lock(root, ec, workspace);
+    const std::string prefix = kRemovalPrefix;
+    for (fs::directory_iterator it(root / workspace / "instruments" / ".staging", ec), end; !ec && it != end;
+         it.increment(ec))
+        if (it->path().filename().string().compare(0, prefix.size(), prefix) == 0) return true;
+    return false;
+}
+
+void resolve_demo_removals(const fs::path& root, const fs::path& workspace, const DemoFileNote& on_note) {
+    if (!has_staged_removals(root, workspace)) return;
+    // No wait for the lock: a busy workspace is skipped, and the next start or publish tries again.
+    std::error_code ec;
+    caliper_workspace::WorkspaceLock lock(root, ec, workspace, false);
     if (ec) return;
     std::map<std::string, std::string> previous;
     std::set<std::string> removed;

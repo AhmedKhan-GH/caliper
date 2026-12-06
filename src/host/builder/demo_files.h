@@ -16,10 +16,19 @@ using DemoFileNote = std::function<void(const std::string& event, const std::str
 // already (left by an update that stopped early); any other content skips its group. An instrument that
 // the old list names and the new bundle does not have is deleted when its folder is unchanged, and stays in
 // place as the person's instrument when it is not. Without a list, nothing is deleted.
+namespace testing {
+// Runs after the second check of a staged folder and before its delete. Tests use it to change the folder there.
+extern std::function<void()> after_staged_check;
+}
+
+// Whether a folder waits in the staging folder of the workspace. It only lists one folder, so any thread may call it.
+bool has_staged_removals(const std::filesystem::path& root, const std::filesystem::path& workspace);
+
 // Resolves each instrument folder that waits in the staging folder of the workspace after an update stopped in
 // the middle of a delete, so that none stays behind. A folder that matches its listed digests is deleted. Any
 // other folder moves back to instruments/<id>. It runs at every publish and at every start of an app that opens the
-// workspace. Pass the workspace folder as `root` and an empty `workspace` for a folder outside the demos folder.
+// workspace. It takes the workspace lock without a wait and does nothing if another holder has it. It hashes and
+// deletes, so the app calls it from a job, not from the UI thread. Pass the workspace folder as `root` and an empty `workspace` for a folder outside the demos folder.
 void resolve_demo_removals(const std::filesystem::path& root, const std::filesystem::path& workspace,
                            const DemoFileNote& on_note = {});
 

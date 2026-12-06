@@ -1408,11 +1408,17 @@ private:
             return agent_settings_open() || save_prompt_.is_open();
         }, [this](const std::string& id) { session_->request_instrument_stop(id); });
 #if CALIPER_WITH_BUILDER
-        if (!workspace_dir_.empty())
-            caliper_host::resolve_demo_removals(workspace_dir_, {}, [&](const std::string& event, const std::string& detail) {
-                std::cerr << "[demo] " << event << ": " << detail << std::endl;
-                landing_.log(event, "demo", detail);
-            });
+        // A folder that waits in staging after a stopped update is resolved in a job. The UI thread only looks.
+        if (!workspace_dir_.empty() && caliper_host::has_staged_removals(workspace_dir_, {}))
+            caliper_host::host_job_system().submit(
+                "demo removals",
+                [](void* user, const CaliperJobControl*) {
+                    std::unique_ptr<std::string> workspace(static_cast<std::string*>(user));
+                    caliper_host::resolve_demo_removals(*workspace, {}, [](const std::string& event, const std::string& detail) {
+                        std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                    });
+                },
+                new std::string(workspace_dir_));
 #endif
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
