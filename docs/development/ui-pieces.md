@@ -478,7 +478,7 @@ A scan piece calls `ui.scan_progress(completed, total)` until it has a complete 
 
 A piece can test `ctx.can_evaluate` before it starts a model scan. This field is false in a frozen replay. Its controls can still use the stored inputs.
 
-A piece can read `ctx.run_state` to learn what the attached run does now. The field holds one of the words of `run.state`: `none`, `running`, `pausing`, `paused`, `stepping` or `finished`. The value `none` means a script is attached but has not made its first step. The field is nil when no script is attached. The host reads it in the same frame as the sources, and Caliper Web gives the same values to a piece.
+A piece can read `ctx.run_state` to learn what the attached run does now. The field holds one of the words of `run.state`: `none`, `running`, `pausing`, `paused`, `stepping` or `finished`. The value `none` means a script is attached but has not made its first step. The field is nil when no script is attached. Caliper App reads it in the same frame as the sources, and Caliper Web gives the same values to a piece.
 
 The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. A counted stage also shows them when its ratio cannot advance the held fill. Time alone adds no fill.
 
