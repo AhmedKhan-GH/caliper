@@ -9,6 +9,7 @@
 // when a check fails.
 #include "builder/runs_panel.h"
 #include "builder/demo_launch.h"
+#include "demos_gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
@@ -97,7 +98,7 @@ struct HeadlessUi {
 
 }  // namespace
 
-TEST_CASE("demo launch: shared instruments review one run and execute its approved fork") {
+TEST_CASE("demo launch: shared instruments review one run and start no scheduled fork") {
     const auto ws = fresh_dir("demo-launch");
     write_text(fs::path(ws) / "capture.py", "print('capture')\n");
     auto session = open_session(ws);
@@ -118,15 +119,12 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     run.script = "capture.py";
     run.instruments = {"model", "words"};
     run.args = {"--prompt", "two words"};
-    run.fork_id = "capture-2";
-    run.fork_step = 100;
-    run.fork_params_json = R"({"lr":0.001})";
     demo.runs = {run};
     REQUIRE(caliper_host::review_demo_run(demo, "model", panel, runner));
     tick(*session, panel, &runner);
     CHECK(runner.starts.empty());
-    CHECK(panel.card().find("fork_step=100") != std::string::npos);
-    CHECK(panel.card().find("fork_lr=0.001") != std::string::npos);
+    CHECK(panel.card().find("fork_step") == std::string::npos);
+    CHECK(panel.card().find("fork_lr") == std::string::npos);
     REQUIRE(panel.approve());
     tick(*session, panel, &runner);
     REQUIRE(runner.starts.size() == 1);
@@ -138,24 +136,101 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     runner.runs[0].step = 99;
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     CHECK(runner.forks.empty());
+    CHECK(attempted.empty());
     runner.runs[0].step = 100;
+    runner.checkpoint_ready = true;
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     CHECK(runner.forks.empty());
     CHECK(attempted.empty());
-    runner.checkpoint_ready = true;
-    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].step == 100);
-    CHECK(runner.forks[0].require_exact_step);
-    CHECK(runner.forks[0].params["lr"] == 0.001);
-    CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
-    CHECK(runner.forks.size() == 1);
     runner.runs[0].state = "exited";
     std::string restored;
     REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner,
         [&](const std::string& id) { restored = id; }));
     CHECK(restored == "capture-1");
     CHECK(runner.starts.size() == 1);
+}
+
+TEST_CASE("demo launch: shipped registry schedules no fork and attached user runs never fork") {
+    REQUIRE(caliper_demos::kDemosCount > 0);
+    bool saw_stable_diffusion = false;
+    bool saw_finetune = false;
+    std::vector<caliper_host::BuiltInDemo> shipped;
+    for (std::size_t i = 0; i < caliper_demos::kDemosCount; ++i) {
+        const auto& def = caliper_demos::kDemos[i];
+        caliper_host::BuiltInDemo demo;
+        demo.id = def.id;
+        demo.title = def.title;
+        demo.summary = def.summary;
+        const json runs = json::parse(def.runs_json);
+        REQUIRE(runs.is_array());
+        for (const auto& item : runs) {
+            CHECK_FALSE(item.contains("fork_id"));
+            CHECK_FALSE(item.contains("fork_step"));
+            CHECK_FALSE(item.contains("fork_params"));
+            caliper_host::DemoRunSpec spec;
+            spec.id = item.value("id", std::string());
+            spec.script = item.value("script", std::string());
+            if (item.contains("instruments")) spec.instruments = item.at("instruments").get<std::vector<std::string>>();
+            if (item.contains("args")) spec.args = item.at("args").get<std::vector<std::string>>();
+            if (item.contains("params")) spec.params_json = item.at("params").dump();
+            CHECK(spec.fork_id.empty());
+            CHECK(spec.fork_step == 0);
+            CHECK(spec.fork_params_json == "{}");
+            if (demo.id == "stable-diffusion" && spec.id == "finetune-1") saw_finetune = true;
+            demo.runs.push_back(std::move(spec));
+        }
+        if (demo.id == "stable-diffusion") {
+            saw_stable_diffusion = true;
+            CHECK(demo.summary.find("fork") == std::string::npos);
+        }
+        shipped.push_back(std::move(demo));
+    }
+    CHECK(saw_stable_diffusion);
+    CHECK(saw_finetune);
+
+    FakeRunner runner;
+    cb::RunEntry managed;
+    managed.id = "finetune-1";
+    managed.managed = true;
+    managed.state = "running";
+    managed.script = "src/caliper_diffusion/finetune.py";
+    managed.step = 100;
+    managed.params = json{{"fork_id", "finetune-2"}, {"fork_step", 100}, {"fork_lr", 0.001}};
+    runner.runs.push_back(managed);
+
+    cb::RunEntry attached_user;
+    attached_user.id = cb::kUserRunId;
+    attached_user.managed = false;
+    attached_user.attached = true;
+    attached_user.state = "running";
+    attached_user.script = "src/caliper_diffusion/finetune.py";
+    attached_user.step = 100;
+    runner.runs.push_back(attached_user);
+
+    std::set<std::string> attempted;
+    for (const auto& demo : shipped) {
+        CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    }
+    CHECK(runner.forks.empty());
+    CHECK(runner.starts.empty());
+    CHECK(attempted.empty());
+
+    // Even when a demo spec carries fork fields, an attached user run never forks.
+    FakeRunner attach_runner;
+    attach_runner.runs.push_back(attached_user);
+    caliper_host::BuiltInDemo synthetic_demo;
+    synthetic_demo.id = "stable-diffusion";
+    caliper_host::DemoRunSpec synthetic_spec;
+    synthetic_spec.id = "finetune-1";
+    synthetic_spec.script = "src/caliper_diffusion/finetune.py";
+    synthetic_spec.fork_id = "finetune-2";
+    synthetic_spec.fork_step = 100;
+    synthetic_spec.fork_params_json = R"({"lr":0.001})";
+    synthetic_demo.runs.push_back(synthetic_spec);
+    CHECK(caliper_host::advance_demo_forks(synthetic_demo, attach_runner, attempted).empty());
+    CHECK(attach_runner.forks.empty());
+    CHECK(attach_runner.starts.empty());
+    CHECK(attempted.empty());
 }
 
 TEST_CASE("demo launch: saved run folders do not collide with the next session") {
