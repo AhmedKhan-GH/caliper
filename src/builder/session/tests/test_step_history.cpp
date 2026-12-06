@@ -541,3 +541,21 @@ TEST_CASE("shrink_for_pressure drops older steps while keeping the latest and he
         CHECK(h.at("act", 12)->second.element(0) == doctest::Approx(12.0f));
     }
 }
+
+TEST_CASE("the transport speed of the blueprint holds when the run changes, and a speed the person set stays with its run") {
+    const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n"
+                                                    "[[control]]\nid = \"t\"\nkind = \"transport\"\nbind = \"cursor\"\n"
+                                                    "options = { speed = 2 }\n");
+    StepHistory h;
+    h.configure(s);
+    h.select_run("first");
+    CHECK(h.cursor().speed == doctest::Approx(2));
+    CursorState want = h.cursor();
+    want.speed = 5;
+    h.set_cursor(want);
+    CHECK(h.cursor().speed == doctest::Approx(5));
+    h.select_run("second");
+    CHECK(h.cursor().speed == doctest::Approx(2));
+    h.select_run("first");
+    CHECK(h.cursor().speed == doctest::Approx(5));
+}

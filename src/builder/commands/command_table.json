@@ -14477,6 +14477,93 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "expand": {
+            "additionalProperties": false,
+            "description": "With reply scores and a [1, C, H, W] input, one of occlude or affine, which builds the evaluated batch on the model device; the batch holds at most 4,194,304 values, and a scores reply at most 4,096 rows.",
+            "properties": {
+              "affine": {
+                "additionalProperties": false,
+                "description": "Row 0 is the natural input, then one row for each grid point, dx outer, dy middle and angles inner: the image padded by half its size, a bilinear rotation about the center, a separate bilinear translation and a crop to the center, as in the reference code of Engstrom and others.",
+                "properties": {
+                  "angles": {
+                    "description": "Rotations about the center in degrees; positive turns counterclockwise as displayed.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 512,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "dx": {
+                    "description": "Translations in pixels; positive moves right.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 512,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "dy": {
+                    "description": "Translations in pixels; positive moves down.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 512,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "fill": {
+                    "description": "The value of samples outside the input, in model input space.",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "dx",
+                  "dy",
+                  "angles",
+                  "fill"
+                ],
+                "type": "object"
+              },
+              "occlude": {
+                "additionalProperties": false,
+                "description": "Row 0 is the input, then one row for each square origin, oy outer and ox inner, from 0 to H - size and W - size in steps of stride, on every channel.",
+                "properties": {
+                  "fill": {
+                    "description": "The value of the covered square, in model input space.",
+                    "type": "number"
+                  },
+                  "size": {
+                    "description": "The side of the square in pixels, at most the input height and width.",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "stride": {
+                    "description": "The step between square origins in pixels.",
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "size",
+                  "stride",
+                  "fill"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "reply": {
+            "default": "full",
+            "description": "full publishes the input, the output, the scores and each module activation; scores publishes only the view eval.reply of shape [rows, 2 + classes]: the tag, the model step (-1 before the first step) and the log-probabilities of each row, with no module hooks.",
+            "enum": [
+              "full",
+              "scores"
+            ],
+            "type": "string"
+          },
           "request_id": {
             "description": "Poll a prior request of this command without another model evaluation.",
             "maximum": 4294967295,
@@ -14499,6 +14586,12 @@
             "maxLength": 255,
             "minLength": 1,
             "type": "string"
+          },
+          "tag": {
+            "description": "With reply scores, a number copied into column 0 of each row of eval.reply and into the result, which names the request that a reply answers; 0 when absent.",
+            "maximum": 16777215,
+            "minimum": 0,
+            "type": "integer"
           },
           "values": {
             "additionalProperties": false,
@@ -14578,7 +14671,7 @@
         ],
         "type": "object"
       },
-      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources."
+      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device."
     },
     {
       "agents": true,

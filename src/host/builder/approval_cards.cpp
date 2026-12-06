@@ -33,6 +33,8 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include "stderr_line.h"
+#include <sstream>
 #endif
 
 namespace caliper_host {
@@ -44,6 +46,12 @@ namespace blueprint = caliper_builder::blueprint;
 using nlohmann::json;
 
 namespace {
+// A log line goes to the test's stream when there is one, and otherwise to standard error as one whole line.
+void approval_line(std::ostream* err, const std::string& text) {
+    if (err) *err << text << std::endl;
+    else write_stderr_line(text);
+}
+
 
 std::string str_arg(const json& args, const char* key) {
     const auto it = args.find(key);
@@ -301,8 +309,9 @@ void ApprovalCards::clear() {
 
 void ApprovalCards::line(const ApprovalCard& c, const std::string& detail) {
     if (hooks_.log) hooks_.log(c.origin + " approval", c.what, detail);
-    std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-    o << "[approval] " << c.id << " " << c.name << " (" << c.origin << ") " << detail << std::endl;
+    std::ostringstream o;
+    o << "[approval] " << c.id << " " << c.name << " (" << c.origin << ") " << detail;
+    approval_line(hooks_.err, o.str());
 }
 
 void ApprovalCards::sync(cb::Session* s, bool busy, double now) {
@@ -486,15 +495,17 @@ bool ApprovalCards::decide_rule(const std::string& id, bool saved) {
         if (c.id != id || c.state != ApprovalState::waiting || !c.rules) continue;
         const cb::Error e = session_->allow_always(c.invocation, saved ? cb::RuleScope::saved : cb::RuleScope::session);
         if (e) {
-            std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-            o << "[approval] " << c.name << ": no rule added: " << e.code << std::endl;
+            std::ostringstream o;
+            o << "[approval] " << c.name << ": no rule added: " << e.code;
+            approval_line(hooks_.err, o.str());
             return false;
         }
         if (hooks_.log)
             hooks_.log(saved ? "rule saved" : "rule for this session", c.name, c.origin == "mcp" ? "mcp" : "side chat");
-        std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
+        std::ostringstream o;
         o << "[approval] " << c.id << " " << c.name << " (" << c.origin << ") "
-          << (saved ? "rule saved" : "rule for this session") << std::endl;
+          << (saved ? "rule saved" : "rule for this session");
+        approval_line(hooks_.err, o.str());
         return decide(id, true);
     }
     return false;
@@ -538,8 +549,9 @@ void ApprovalCards::apply_decisions() {
         const int got = std::sscanf(it->c_str(), "%15s %71s %15s", verb, name, origin);
         const std::string v = verb;
         if (got < 2 || (v != "approve" && v != "deny" && v != "session" && v != "always")) {
-            std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-            o << "[approval] decision line ignored: " << *it << std::endl;
+            std::ostringstream o;
+            o << "[approval] decision line ignored: " << *it;
+            approval_line(hooks_.err, o.str());
             it = decisions_waiting_.erase(it);
             continue;
         }
@@ -558,8 +570,9 @@ void ApprovalCards::apply_decisions() {
         it = decisions_waiting_.erase(it);
         if (v == "session" || v == "always") {
             if (!rules) {
-                std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-                o << "[approval] decision line ignored, the card offers no rule: " << v << " " << name << std::endl;
+                std::ostringstream o;
+                o << "[approval] decision line ignored, the card offers no rule: " << v << " " << name;
+                approval_line(hooks_.err, o.str());
                 continue;
             }
             decide_rule(id, v == "always");

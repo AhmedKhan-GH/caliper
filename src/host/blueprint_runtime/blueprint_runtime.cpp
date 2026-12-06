@@ -1556,11 +1556,13 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     }
     // The header's info, or the error that the panel shows over the last good
     // data it keeps.
-    const bool held = !view.data.notice.ready();
+    const PanelState& notice = view.data.notice.ready() ? view.command_notice : view.data.notice;
+    const bool held = !notice.ready();
     if (hh > 0.0f && view.data.state.ready() && (held || !view.data.info.empty())) {
         const float left = title_end + 14.0f * s, right = rect.Max.x - pad;
-        const std::string line = held ? view.data.notice.label + "  " + view.data.notice.detail : view.data.info;
+        const std::string line = held ? notice.label + "  " + notice.detail : view.data.info;
         const std::string info = fit_text(L.mono, L.mono_size, line, right - left);
+        if (held) f.notice = info;
         if (!info.empty()) {
             const ImVec2 is = text_size(L.mono, L.mono_size, info);
             text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, rect.Min.y + (hh - is.y) * 0.5f),
@@ -2527,6 +2529,9 @@ struct BlueprintRuntime::UiPanelStates {
     std::vector<caliper_ui::UiCursorWrite> pending_cursor_writes;
     std::vector<UiPanelCommand> pending_commands;
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
+    std::map<std::string, PanelState> command_notices;   // by panel id (note_command_result)
+    std::map<std::string, std::string> drawn_notices;    // by panel id, as the last draw showed them
+    std::string command_notice_run;                      // the run they were refused in
     std::string last_interacted_ui_panel;
     bool last_interacted_control = false;
     DrawLinkEvents last_draw_links;
@@ -3055,6 +3060,8 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->pending_cursor_writes.clear();
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
+    ui_states_->command_notices.clear();
+    ui_states_->drawn_notices.clear();
     ++ui_states_->blueprint_gen;
     blueprint_.reset();
     layout_ = {};
@@ -3202,6 +3209,11 @@ const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) con
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
 }
 
+std::string BlueprintRuntime::panel_notice(const std::string& panel_id) const {
+    const auto it = ui_states_->drawn_notices.find(panel_id);
+    return it == ui_states_->drawn_notices.end() ? std::string() : it->second;
+}
+
 std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(const std::string& panel_id) const {
     auto it = ui_states_->outputs.find(panel_id);
     if (it == ui_states_->outputs.end()) return std::nullopt;
@@ -3229,6 +3241,22 @@ std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands
     std::vector<UiPanelCommand> out;
     out.swap(ui_states_->pending_commands);
     return out;
+}
+
+std::uint64_t BlueprintRuntime::blueprint_generation() const { return ui_states_->blueprint_gen; }
+
+void BlueprintRuntime::note_command_result(const std::string& panel_id, const std::string& command,
+                                           const caliper_builder::CommandResult& result, std::uint64_t generation) {
+    if (generation != ui_states_->blueprint_gen) return;
+    if (result.ok) {
+        ui_states_->command_notices.erase(panel_id);
+        return;
+    }
+    if (result.error.code == caliper_codes::kCommandNeedsApproval) return;
+    ui_states_->command_notices[panel_id] = PanelState{
+        PanelStateKind::error, command + " was refused",
+        result.error.message.empty() ? result.error.code : result.error.message};
+    ui_states_->command_notice_run = history_ ? history_->run() : std::string();
 }
 
 std::vector<BlueprintRuntime::ForeignPieceApproval> BlueprintRuntime::take_foreign_piece_approvals() {
@@ -3381,6 +3409,9 @@ void BlueprintRuntime::clear_blueprint_preview() {
 
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     textures_.collect();
+    // A refusal belongs to the run it happened in.
+    if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run)
+        ui_states_->command_notices.clear();
     ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
@@ -3832,7 +3863,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 }
                 ui_states_->scene_host.set_key_spaces(e.view.key_spaces);
             }
+            const auto refused = ui_states_->command_notices.find(lp.id);
+            e.view.command_notice = refused == ui_states_->command_notices.end() ? PanelState{} : refused->second;
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
+            ui_states_->drawn_notices[lp.id] = f.notice;
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;
