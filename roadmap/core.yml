@@ -468,7 +468,7 @@ features:
     title: Browser Session Control
     status: planned
     scope: core
-    summary: M28 lets the browser window that a person opens from Caliper App do all that the app window can do for the same session, with the same approval rules and one shared instrument. Approved by the founder on 6 December 2026.
+    summary: M28 lets the browser window that a person opens from Caliper App do all that the app window can do for the same session, with the same approval rules and one shared instrument. Run start, stop, and fork from either window belong to M23. Approved by the founder on 6 December 2026.
     depends_on: []
     docs: docs/roadmap/milestones.md#later-milestones
     issue: null
