@@ -567,6 +567,69 @@ return {
 
 }
 
+TEST_CASE("ui_piece: a Luau draw far longer than 100 ms keeps drawing, keeps its state, and shows the slow-frame mark") {
+    // Founder decision of 6 December 2026: no time or step limit interrupts a UI piece.
+    // The loop does its slow work in Luau, about one second per frame in a release build:
+    // 300,000,000 safepoints, far past the removed 16,000,000-step guard and 100 ms watchdog.
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const std::string src = R"luau(
+--!strict
+local frames = 0
+return {
+    draw = function(_ctx: UiContext): ()
+        local acc = 0
+        for _i = 1, 300000000 do
+            acc += 1
+        end
+        frames += 1
+        state.set("acc", acc)
+        state.set("frames", frames)
+        canvas.begin("slow", 180, 80)
+        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
+        canvas.finish()
+    end,
+}
+)luau";
+
+    caliper_ui::UiPanelHost host;
+    host.set_piece("prog_slow_luau", "sha256:slow_luau", src);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
+
+    for (std::uint64_t frame = 1; frame <= 2; ++frame) {
+        CAPTURE(frame);
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
+        ImGui::Begin("Slow Luau Host");
+        caliper_ui::UiFrameInput in;
+        in.frame = frame;
+        const auto out = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in, look);
+        ImGui::End();
+        ui.end_frame();
+
+        CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
+        CHECK_FALSE(out.error_card);
+        CHECK_FALSE(out.kept_last_good_frame);
+        CHECK_FALSE(out.retried_after_gc);
+        CHECK(out.frame_ms > 100.0);
+        CHECK(out.slow_frame);
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::warning));
+        nlohmann::json acc;
+        nlohmann::json frames;
+        for (const auto& w : out.state_writes) {
+            if (w.id == "acc") acc = w.value;
+            if (w.id == "frames") frames = w.value;
+        }
+        CHECK(acc == 300000000);
+        CHECK(frames == frame);
+    }
+    CHECK(host.diagnostic().ok());
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
 TEST_CASE("ui_piece: source and array guards are cumulative and survive pcall") {
     HeadlessImGui ui;
     for (const std::string operation : {
