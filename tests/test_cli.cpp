@@ -295,7 +295,7 @@ TEST_CASE("cli: info prints the versions and every service") {
     ctx.caps.ui_stack_hash = "0123456789abcdef";
     const Run r = run({"info"}, ctx);
     CHECK(r.code == 0);
-    CHECK(r.out == "host 0.6.0\nabi_epoch 4\nsdk 0.3.0\nlibtorch 2.5.1\n"
+    CHECK(r.out == "version " CALIPER_VERSION_PRODUCT "\nhost 0.6.0\nabi_epoch 4\nsdk 0.3.0\nlibtorch 2.5.1\n"
                    "ui_stack 0123456789abcdef\n"
                    "service caliper.log.v1\nservice caliper.ui.v1\n");
     ctx.sdk_version.clear();
@@ -461,7 +461,11 @@ TEST_CASE("cli: info and list as JSON hold what the text forms print") {
     ctx.caps.torch_version = "2.5.1";
     CHECK(info_json(ctx) ==
           "{\"abi_epoch\":4,\"host\":\"0.6.0\",\"libtorch\":\"2.5.1\",\"sdk\":\"0.3.0\","
-          "\"services\":[\"caliper.log.v1\",\"caliper.ui.v1\"],\"ui_stack\":null}");
+          "\"services\":[\"caliper.log.v1\",\"caliper.ui.v1\"],\"ui_stack\":null,"
+          "\"version\":\"" CALIPER_VERSION_PRODUCT "\"}");
+    // The Caliper version is the registry's product version (registry/versions.toml),
+    // and "host" stays the host compatibility version.
+    CHECK(info_json(ctx).find("\"version\":\"" CALIPER_VERSION_PRODUCT "\"") != std::string::npos);
 
     fake_instrument(t.path / "dev", "x", "x.app", "2.0.0", "torch=\"9.9.9\"\n");
     fake_instrument(t.path / "user", "x", "x.app", "1.0.0");

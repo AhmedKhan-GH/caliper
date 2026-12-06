@@ -53,6 +53,7 @@ from caliper._versions_gen import (  # noqa: E402
     ABI_EPOCH,
     BLUEPRINT_FORMAT,
     HTTP_API_PREFIX,
+    PRODUCT,
     SDK_VERSION,
     WIRE_PROTOCOL_MAJOR,
 )
@@ -114,7 +115,7 @@ class FakeCaliper:
                 fake._record(self, "GET", None)
                 if self.path == f"{_API_PREFIX}/info":
                     self._json(200, {"abi_epoch": ABI_EPOCH, "host": "0.6.0", "libtorch": None, "sdk": SDK_VERSION,
-                                     "services": ["caliper.ui.v1"], "ui_stack": None})
+                                     "services": ["caliper.ui.v1"], "ui_stack": None, "version": PRODUCT})
                 elif self.path == f"{_API_PREFIX}/instruments":
                     self._json(200, {"instruments": []})
                 elif self.path == f"{_API_PREFIX}/capture.png":

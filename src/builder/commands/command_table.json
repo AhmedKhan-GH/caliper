@@ -24,7 +24,7 @@
             "type": "integer"
           },
           "host": {
-            "description": "The app's version.",
+            "description": "The app's host compatibility version, which min_host checks.",
             "type": "string"
           },
           "libtorch": {
@@ -54,6 +54,10 @@
               "string",
               "null"
             ]
+          },
+          "version": {
+            "description": "The Caliper version.",
+            "type": "string"
           }
         },
         "required": [
@@ -62,7 +66,8 @@
           "libtorch",
           "sdk",
           "services",
-          "ui_stack"
+          "ui_stack",
+          "version"
         ],
         "type": "object"
       },

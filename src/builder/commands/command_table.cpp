@@ -666,14 +666,15 @@ const Row kRows[] = {
      "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it "
      "offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing.",
      kNoArgs,
-     R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack", "version"],
       "properties": {
         "abi_epoch": {"type": "integer", "description": "The Instrument ABI epoch that instrument libraries must be built for."},
-        "host": {"type": "string", "description": "The app's version."},
+        "host": {"type": "string", "description": "The app's host compatibility version, which min_host checks."},
         "libtorch": {"type": ["string", "null"], "description": "The libtorch version, or null when the app has none."},
         "sdk": {"type": ["string", "null"], "description": "The Caliper SDK version, or null when it is not known."},
         "services": {"type": "array", "items": {"type": "string"}, "description": "The service ids the app offers to instruments, such as caliper.data.v1."},
-        "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."}}})json",
+        "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."},
+        "version": {"type": "string", "description": "The Caliper version."}}})json",
      "{}"},
     {"app.instruments", false, false, true,
      "Lists the instruments that the app found. Each entry includes its manifest id, version, kind, folder, and status. "

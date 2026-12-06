@@ -560,7 +560,7 @@ TEST_CASE("app session: the host serves app.info, app.instruments, app.launch, c
     h.info_json = [] {
         return std::string(R"({"abi_epoch":)" CALIPER_VERSION_ABI_EPOCH_STR
                            R"(,"host":"0.6.0","libtorch":null,"sdk":")" CALIPER_VERSION_SDK_VERSION
-                           R"(","services":["caliper.log.v1"],"ui_stack":null})");
+                           R"(","services":["caliper.log.v1"],"ui_stack":null,"version":")" CALIPER_VERSION_PRODUCT R"("})");
     };
     h.instruments_json = [] {
         return std::string(R"({"instruments":[{"status":"READY","id":"dev.example.one","version":"1.0.0",)"

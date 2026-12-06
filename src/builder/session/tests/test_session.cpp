@@ -67,7 +67,8 @@ public:
                                   {"libtorch", nullptr},
                                   {"sdk", nullptr},
                                   {"services", json::array()},
-                                  {"ui_stack", nullptr}});
+                                  {"ui_stack", nullptr},
+                                  {"version", "0.0.0-test"}});
     }
     CommandOutput app_instruments() override { return CommandOutput::ok({{"instruments", json::array()}}); }
     CommandOutput app_launch(const std::string& id) override {

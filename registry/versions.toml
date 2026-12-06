@@ -14,6 +14,8 @@ source = "registry/versions.toml generates CALIPER_VERSION_PRODUCT in src/calipe
 status = "active"
 copies = [
     { file = "docs/index.md", pattern = '^This repository builds Caliper `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`\.' },
+    { file = "docs/agents/http-api.md", pattern = '"version":"(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"\}' },
+    { file = "docs/reference/instrument-commands.md", pattern = '^version (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
     { file = "site/index.html", pattern = '<p class="demo-index">Version (?P<value>[0-9]+\.[0-9]+\.[0-9]+)</p>' },
     { file = "site/index.html", pattern = 'Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) runs on Apple Silicon' },
     { file = "site/index.html", pattern = 'releases/download/v(?P<value>[0-9]+\.[0-9]+\.[0-9]+)/' },
