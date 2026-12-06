@@ -8,6 +8,7 @@ add_library(caliper_builder_blueprint STATIC
     control.cpp
     entity.cpp
     json_form.cpp
+    layout.cpp
     patch.cpp
     reference.cpp
     blueprint.cpp
