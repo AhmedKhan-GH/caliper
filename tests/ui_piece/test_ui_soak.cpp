@@ -253,41 +253,6 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.series["accuracy"] = make_series(40, 0.35, 0.96);
         in.series["loss"] = make_series(40, 1.80, 0.12);
     }
-    if (name == "morph_digit_selector" || name == "morph_boundary_stage") {
-        in.tensors["bank"] = make_synthetic_tensor({280, 224}, 0.45, 0.5);
-        caliper_ui::UiTensorData meta;
-        meta.shape = {80, 4};
-        meta.dtype = "f32";
-        meta.values.resize(320);
-        for (int slot = 0; slot < 80; ++slot) {
-            const int cls = slot / 8;
-            meta.values[static_cast<std::size_t>(slot) * 4u + 0u] = static_cast<double>(cls);
-            meta.values[static_cast<std::size_t>(slot) * 4u + 1u] = static_cast<double>(cls);
-            meta.values[static_cast<std::size_t>(slot) * 4u + 2u] = 0.94;
-            meta.values[static_cast<std::size_t>(slot) * 4u + 3u] = static_cast<double>(slot * 3);
-        }
-        in.tensors["meta"] = std::move(meta);
-        in.states["digit_a"] = 32;
-        in.states["digit_b"] = 72;
-        in.states["morph_mode"] = "linear";
-        in.states["morph_alpha"] = 0.48;
-        in.states["rescan_seq"] = 0;
-        in.states["flip_alpha"] = 0.50;
-        in.states["flip_from"] = 4;
-        in.states["flip_to"] = 9;
-        in.states["flip_prob"] = 0.51;
-        in.states["flip_slope"] = 3.2;
-        in.states["flip_count"] = 1;
-        in.series["acc"] = make_series(40, 0.35, 0.96);
-        in.series["loss"] = make_series(40, 1.80, 0.12);
-    }
-    if (name == "morph_boundary_stage") {
-        in.tensors["eval_probs"] = make_probs_tensor(1, 4);
-        in.tensors["eval_output"] = make_logits_tensor(1, 4);
-        in.tensors["eval_input"] = make_synthetic_tensor({1, 1, 28, 28}, 0.45, 0.5);
-        in.tensors["eval_fc1"] = make_synthetic_tensor({1, 128}, 1.0, 0.3);
-        in.tensors["eval_result"] = make_classification_tensor(in.tensors.at("eval_input"), in.tensors.at("eval_probs"), 100);
-    }
     if (name == "digit_occlusion" || name == "spatial_invariance") {
         for (int page = 0; page < 8; ++page)
             in.tensors["images_" + std::to_string(page)] = make_synthetic_tensor({64, 784}, 0.4, 0.5);
@@ -379,114 +344,6 @@ TEST_CASE("MNIST probes recover discarded evaluations with a paused model") {
     CHECK(in.states["scan_step"] == 100);
 }
 
-TEST_CASE("Morph bars use only the matching endpoint label") {
-    HeadlessImGui ui;
-    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
-    std::string source = read_file_text(path);
-    const auto call = source.find("class_bars.draw(0, 0, cw, bars_h,");
-    REQUIRE(call != std::string::npos);
-    source.replace(call, std::string("class_bars.draw").size(), "observe_bars");
-    source.insert(source.find("\n") + 1, R"(
-local function observe_bars(x: number, y: number, w: number, h: number, values: any, opts: any): ()
-    state.set("observed_label", opts.true_class or -1)
-    class_bars.draw(x, y, w, h, values, opts)
-end
-)");
-    for (double alpha : {0.0, 0.48, 1.0}) {
-        caliper_ui::UiPanelHost host;
-        host.set_piece("morph", "morph", source);
-        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-        auto in = make_exemplar_input("morph_boundary_stage");
-        in.states["digit_a"] = 32;
-        in.states["digit_b"] = 72;
-        in.states["morph_alpha"] = alpha;
-        ui.new_frame();
-        ImGui::SetNextWindowSize(ImVec2(800, 640));
-        ImGui::Begin("Morph Labels");
-        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        service_synthetic_eval(out, in);
-        CHECK(in.states["observed_label"] == (alpha == 0 ? 4 : alpha == 1 ? 9 : -1));
-    }
-}
-
-TEST_CASE("Morph sweep completes when the input view retains one image") {
-    HeadlessImGui ui;
-    caliper_ui::UiPanelHost host;
-    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
-    host.set_piece("morph", "morph", read_file_text(path));
-    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-    auto in = make_exemplar_input("morph_boundary_stage");
-    int requests = 0;
-    for (int frame = 0; frame < 200; ++frame) {
-        ui.new_frame();
-        ImGui::SetNextWindowSize(ImVec2(800, 640));
-        ImGui::Begin("Morph Sweep");
-        in.frame++;
-        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        service_synthetic_eval(out, in);
-        requests += static_cast<int>(out.commands.size());
-        // Draw can leave this view at one image while Morph evaluates a batch.
-        auto& input = in.tensors["eval_input"];
-        input.shape = {28, 28};
-        input.values.resize(784);
-        if (requests >= 2 && in.states.value("flip_alpha", -1.0) >= -0.25 &&
-            in.tensors["eval_probs"].values.size() == 10) break;
-    }
-    CHECK(requests >= 2);
-    CHECK(in.states.value("flip_alpha", -1.0) >= -0.25);
-    CHECK(in.tensors["eval_probs"].values.size() == 10);
-}
-
-TEST_CASE("Morph rail cancellation restores alpha before the press") {
-    HeadlessImGui ui;
-    ImGui::GetIO().ConfigInputTrickleEventQueue = false;
-    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/1/ui.luau";
-    std::string source = read_file_text(path);
-    const auto point = source.find("local lp = canvas.local_pointer()");
-    REQUIRE(point != std::string::npos);
-    source.insert(point, R"(
-        local tx, ty = canvas.to_screen(rail_x0 + rail_w * 0.8, rail_y + rail_h / 2)
-        state.set("rail_test_x", tx)
-        state.set("rail_test_y", ty)
-        )");
-    caliper_ui::UiPanelHost host;
-    host.set_piece("morph", "morph", source);
-    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-    auto in = make_exemplar_input("morph_boundary_stage");
-    auto frame = [&] {
-        ui.new_frame();
-        ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(800, 640));
-        ImGui::Begin("Morph Cancellation");
-        in.frame++;
-        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        for (const auto& sw : out.state_writes) in.states[sw.id] = sw.value;
-        REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
-    };
-    frame();
-    auto& io = ImGui::GetIO();
-    io.AddMousePosEvent(in.states["rail_test_x"].get<float>(), in.states["rail_test_y"].get<float>());
-    frame();
-    io.AddMouseButtonEvent(0, true);
-    frame();
-    CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.8).epsilon(0.002));
-    io.AddKeyEvent(ImGuiKey_Escape, true);
-    frame();
-    CHECK(in.states["morph_alpha"].get<double>() == doctest::Approx(0.48));
-}
-
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
     const std::vector<std::string> exemplars = {
@@ -495,8 +352,6 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         "digit_draw_pad",
         "mnist_class_axes",
         "mnist_digit_inspector",
-        "morph_boundary_stage",
-        "morph_digit_selector",
         "pool_and_channel_detail",
         "digit_occlusion",
         "spatial_invariance",

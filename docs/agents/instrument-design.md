@@ -88,7 +88,6 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 |---|---|---|
 | Grand Tour | When do the ten classes separate? | Handles on a class projection |
 | Draw | Which features respond to a stroke? | Input image as a freehand control |
-| Morph | Where between two digits does the class flip? | Path scrub with an exact event mark |
 | Digit Occlusion | Which region changes the predicted class? | Movable occlusion square with linked scores |
 | Spatial Invariance | Which translations preserve the prediction? | Image translation handle with a consistency map |
 
