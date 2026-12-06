@@ -222,7 +222,7 @@ bool reads_newest_evaluation(const blueprint::Blueprint& s, const blueprint::Sou
     return true;
 }
 
-std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistory& history,
+std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistorySource& history,
                                                                   const blueprint::Blueprint* blueprint,
                                                                   const std::string& source, std::int64_t step) {
     const blueprint::Source* found = blueprint ? blueprint->find_source(source) : nullptr;
@@ -1131,6 +1131,8 @@ void StepHistory::tick(double seconds) {
     }
     c.step = (std::int64_t)next;
 }
+
+std::unique_ptr<StepHistorySource> StepHistory::copy() const { return clone(); }
 
 std::unique_ptr<StepHistory> StepHistory::clone() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
