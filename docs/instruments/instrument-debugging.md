@@ -66,7 +66,7 @@ bool on_init(caliper::Host& host) override {
 
 Host logging goes to the same sink as the diagnostics of Caliper App, which are the launch console and the dev-mode tail. On macOS, the log proxy sends each line from the instrument host to the app. Each message carries the instrument's identity. Logging keeps working when the dylib's stdio has no terminal, as in a bundled app. Declare `caliper.log.v1` in the `required` list of your manifest, as the Hello World instrument does.
 
-When the loader turns an instrument away, the diagnostic is on the **landing screen** and not in the console. The instrument's row in the Instruments pane shows its status: `REFUSED`, `FAILED` or `QUARANTINED`. When you select the row, the Inspector shows the reason under Status and beside the disabled `⏎ Launch` button (see [Refusal Messages](../reference/refusal-messages.md)). The reason is one of these:
+When the loader turns an instrument away, the diagnostic is on the **landing screen** and not in the console. The instrument's row in the Instruments section shows its status: `REFUSED`, `FAILED` or `QUARANTINED`. When you select the row, the Inspector shows the reason under Status and beside the disabled `⏎ Launch` button (see [Refusal Messages](../reference/refusal-messages.md)). The reason is one of these:
 
 - A missing or malformed manifest
 - An `id` or `version` that disagrees with the descriptor

@@ -43,10 +43,10 @@ Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `vi
 
 ## Caliper App Attachment
 
-1. Open the Caliper App landing screen and press `F4`, or click `F4 Attach to process` in the Projects pane.
+1. Open the Caliper App landing screen and press `F4`, or click `F4 Attach Session` in the Projects section.
 2. Highlight a live session or stream row with the arrow keys and press Enter, or click `⏎ Attach`.
 
-The Projects pane lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with `⏎ Attach` disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
+The Sessions section lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with `⏎ Attach` disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
 
 To attach automatically at app launch, set `CALIPER_AUTOATTACH=<pid>`:
 

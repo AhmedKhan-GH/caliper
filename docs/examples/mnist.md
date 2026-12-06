@@ -169,7 +169,7 @@ Run `python -m caliper.examples.mnist` in `--mode app` to wait for Caliper App t
 python -m caliper.examples.mnist --mode app
 ```
 
-Start the `caliper` desktop executable, press `F4` (`Attach to process`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
+Start the `caliper` desktop executable, press `F4` (`Attach Session`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
 
 ```sh
 python -m caliper.examples.mnist --mode attach --steps 200
