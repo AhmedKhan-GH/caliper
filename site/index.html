@@ -30,7 +30,7 @@ img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="site.css?v=202612022400">
-<link rel="stylesheet" href="landing.css?v=202612022400">
+<link rel="stylesheet" href="landing.css?v=202612052200">
 <link rel="stylesheet" href="finetune.css?v=202612022400">
 <link rel="stylesheet" href="player.css?v=202612022400">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
@@ -43,7 +43,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script src="vendor/gsap-3.15.1/gsap.min.js" defer></script>
 <script src="editor.js?v=202612022400" defer></script>
 <script type="module" src="unet.js?v=202612031600"></script>
-<script type="module" src="notebook.js?v=202612031600"></script>
+<script type="module" src="notebook.js?v=202612052200"></script>
 <script type="module" src="attribution.js?v=202612031600"></script>
 <script type="module" src="player.js?v=202612022400"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
@@ -312,8 +312,8 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
                   <div class="nb-input" data-nb-code="5">
                     <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty">z <span class="p">=</span> <span class="m">torch</span><span class="p">.</span><span class="f">stack</span><span class="p">(</span>latents<span class="p">).</span><span class="f">flatten</span><span class="p">(</span><span class="n">1</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
                     <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty">u<span class="p">,</span> s<span class="p">,</span> _ <span class="p">=</span> <span class="m">torch</span><span class="p">.</span><span class="m">linalg</span><span class="p">.</span><span class="f">svd</span><span class="p">(</span>z <span class="p">-</span> z<span class="p">.</span><span class="f">mean</span><span class="p">(</span><span class="n">0</span><span class="p">),</span> <span class="n">False</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
-                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">points</span><span class="p">(</span>u<span class="p">[:,</span> :<span class="n">3</span><span class="p">]</span> <span class="p">*</span> s<span class="p">[:</span><span class="n">3</span><span class="p">],</span> <span class="a">name</span><span class="p">=</span><span class="s">"latent_path"</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
-                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">widget</span><span class="p">(</span><span class="s">"latent_path"</span><span class="p">,</span> <span class="s">"points"</span><span class="p">,</span> <span class="a">height</span><span class="p">=</span><span class="n">180</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">points</span><span class="p">(</span>u<span class="p">[:,</span> :<span class="n">3</span><span class="p">],</span> <span class="a">name</span><span class="p">=</span><span class="s">"latent_path"</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">widget</span><span class="p">(</span><span class="s">"latent_path"</span><span class="p">,</span> <span class="s">"points"</span><span class="p">,</span> <span class="a">height</span><span class="p">=</span><span class="n">250</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
                   </div>
                   <div class="nb-out" data-nb-out="5">
                     <div class="nb-wplate nb-wplate-3d" data-nb-3d-plate>

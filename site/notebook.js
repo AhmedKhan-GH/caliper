@@ -266,7 +266,7 @@ function mountNotebook(section) {
     const DEFAULT_EL = 0.34;
     const SWEEP = Math.PI * 3;  // azimuth turned by the scroll across the whole section
     const P_REST = 0.82;        // scroll progress at which the plate shows the default view
-    const EL_LIMIT = 0.4;
+    const EL_LIMIT = 0.9;
     const T_FIRST = 981;
     const T_LAST = 1;
     // The box follows the extent of the data (all three axes share one scale), with a minimum half size so that a
@@ -283,7 +283,6 @@ function mountNotebook(section) {
         [-ex, -ey, -ez], [ex, -ey, -ez], [ex, ey, -ez], [-ex, ey, -ez],
         [-ex, -ey, ez], [ex, -ey, ez], [ex, ey, ez], [-ex, ey, ez],
       ];
-      fit = null;
     }
     const BOX_EDGES = [
       [0, 1], [1, 2], [2, 3], [3, 0],
@@ -300,7 +299,6 @@ function mountNotebook(section) {
     let down = null;
     let activeStep = PAUSE_STEP;
     let shown = false;
-    let fit = null;
     let cssW = 0;
     let cssH = 0;
     let dpr = 1;
@@ -315,33 +313,6 @@ function mountNotebook(section) {
 
     const azNow = () => DEFAULT_AZ + (progress - P_REST) * SWEEP + dAz;
     const elNow = () => Math.max(-EL_LIMIT, Math.min(EL_LIMIT, DEFAULT_EL + dEl));
-
-    // Largest projected extent of the cube and its axis labels over every view the person can reach, so that the
-    // plate never cuts the plot off at any angle. The projection is linear in the focal scale.
-    function fitScale(w, h, camDist) {
-      const key = `${w}|${h}`;
-      if (fit && fit.key === key) return fit.scale;
-      const probes = [...boxVerts, [ex + 0.14, -ey, -ez], [-ex, ey + 0.14, -ez], [-ex, -ey, ez + 0.14]];
-      let mx = 0;
-      let my = 0;
-      for (let a = 0; a < Math.PI * 2; a += 0.1) {
-        for (let b = -EL_LIMIT; b <= EL_LIMIT + 1e-6; b += 0.1) {
-          const ca = Math.cos(a); const sa = Math.sin(a); const ce = Math.cos(b); const se = Math.sin(b);
-          for (const [x, y, z] of probes) {
-            const rx = x * ca - z * sa;
-            const rz0 = x * sa + z * ca;
-            const ry = y * ce - rz0 * se;
-            const rz = y * se + rz0 * ce;
-            const f = 1 / Math.max(0.6, camDist - rz);
-            mx = Math.max(mx, Math.abs(rx * f));
-            my = Math.max(my, Math.abs(ry * f));
-          }
-        }
-      }
-      const scale = Math.min((w * 0.5 - 40) / mx, (h * 0.5 - 10) / my);
-      fit = { key, scale };
-      return scale;
-    }
 
     function sizeCanvas() {
       const w = wrap.clientWidth;
@@ -368,16 +339,31 @@ function mountNotebook(section) {
       ctx.fillStyle = '#12110f';
       ctx.fillRect(0, 0, w, h);
 
-      const cx = w * 0.5;
-      const cy = h * 0.5;
       const camDist = 4.35;
-      const fovScale = fitScale(w, h, camDist);
       const az = azNow();
       const el = elNow();
       const ca = Math.cos(az);
       const sa = Math.sin(az);
       const ce = Math.cos(el);
       const se = Math.sin(el);
+
+      // Scale and centre the view so that the box (which holds the whole path) fills the plate in every view.
+      let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
+      for (const [x, y, z] of boxVerts) {
+        const rx = x * ca - z * sa;
+        const rz0 = x * sa + z * ca;
+        const ry = y * ce - rz0 * se;
+        const rz = y * se + rz0 * ce;
+        const f = 1 / Math.max(0.6, camDist - rz);
+        x0 = Math.min(x0, rx * f); x1 = Math.max(x1, rx * f);
+        y0 = Math.min(y0, ry * f); y1 = Math.max(y1, ry * f);
+      }
+      const PAD_X = 14;
+      const PAD_TOP = 22; // clear of the hint text at the top left
+      const PAD_BOTTOM = 12;
+      const fovScale = Math.min((w - 2 * PAD_X) / (x1 - x0), (h - PAD_TOP - PAD_BOTTOM) / (y1 - y0));
+      const cx = w * 0.5 - ((x0 + x1) * 0.5) * fovScale;
+      const cy = (PAD_TOP + h - PAD_BOTTOM) * 0.5 + ((y0 + y1) * 0.5) * fovScale;
 
       const proj = (x, y, z) => {
         const rx = x * ca - z * sa;
@@ -411,20 +397,13 @@ function mountNotebook(section) {
         ctx.stroke();
       }
 
-      // 2. Principal-component axis labels on the bounding cube corner.
+      // 2. Axes along the three edges that meet at one corner. Their labels are placed with the other labels below.
       const axOrigin = proj(-ex, -ey, -ez);
       const axEnds = [
-        { label: 'PC1', pt: proj(ex + 0.14, -ey, -ez) },
-        { label: 'PC2', pt: proj(-ex, ey + 0.14, -ez) },
-        { label: 'PC3', pt: proj(-ex, -ey, ez + 0.14) },
+        { label: 'PC1', pt: proj(ex, -ey, -ez), dir: proj(ex + 0.3, -ey, -ez) },
+        { label: 'PC2', pt: proj(-ex, ey, -ez), dir: proj(-ex, ey + 0.3, -ez) },
+        { label: 'PC3', pt: proj(-ex, -ey, ez), dir: proj(-ex, -ey, ez + 0.3) },
       ];
-      ctx.font = '9.5px "Plex Mono", ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#7b766c';
-      for (const ax of axEnds) {
-        ctx.fillText(ax.label, ax.pt.sx, ax.pt.sy);
-      }
       ctx.strokeStyle = 'rgba(179, 139, 89, 0.22)';
       ctx.beginPath();
       ctx.moveTo(axOrigin.sx, axOrigin.sy);
@@ -512,32 +491,81 @@ function mountNotebook(section) {
       ctx.arc(act.sx, act.sy, 7.2, 0, Math.PI * 2);
       ctx.stroke();
 
+      // Labels never overlap: each one tries positions around its anchor and takes the first that is free and
+      // inside the plate. The step, noise and reef labels always draw. An axis label that finds no free place is dropped.
       ctx.font = '10px "Plex Mono", ui-monospace, Menlo, monospace';
       ctx.textBaseline = 'middle';
-      const pStart = projected[0];
-      const pEnd = projected[n - 1];
-      ctx.fillStyle = '#c1baaa';
-      ctx.textAlign = pStart.sx < cx ? 'right' : 'left';
-      ctx.fillText('noise', pStart.sx + (pStart.sx < cx ? -8 : 8), pStart.sy);
-      ctx.fillStyle = '#e8e0d0';
-      ctx.textAlign = pEnd.sx > cx ? 'left' : 'right';
-      ctx.fillText('reef', pEnd.sx + (pEnd.sx > cx ? 8 : -8), pEnd.sy);
+      ctx.textAlign = 'left';
+      const taken = [];
+      const hintText = variance ? `PCA of latents · ${variance} var · whitened` : 'PCA of latents · whitened';
+      taken.push({ x: 6, y: 4, w: ctx.measureText(hintText).width + 8, h: 14 });
+      const legend = wrap.querySelector('.nb-3d-legend');
+      if (legend) {
+        const lr = legend.getBoundingClientRect();
+        const cr = canvas.getBoundingClientRect();
+        taken.push({ x: lr.left - cr.left - 3, y: lr.top - cr.top - 3, w: lr.width + 6, h: lr.height + 6 });
+      }
+      // Points occupy space too: keep labels off the dots.
+      const dotBoxes = projected.map((q) => ({ x: q.sx - 4, y: q.sy - 4, w: 8, h: 8 }));
+      const hit = (a, b) => a.x - 3 < b.x + b.w && b.x < a.x + a.w + 3 && a.y - 2 < b.y + b.h && b.y < a.y + a.h + 2;
+      const DIRS = [[1, 0], [-1, 0], [0, -1], [0, 1], [0.7, -0.7], [-0.7, -0.7], [0.7, 0.7], [-0.7, 0.7]];
+      function place(text, ax, ay, color, essential, pref, avoidDots) {
+        const tw = ctx.measureText(text).width;
+        const th = 12;
+        let best = null;
+        for (const dist of [11, 19, 29]) {
+          const order = pref ? [pref, ...DIRS.filter((d) => d !== pref)] : DIRS;
+          for (const [dx, dy] of order) {
+            const px = ax + dx * dist;
+            const py = ay + dy * dist;
+            const rect = { x: dx > 0.3 ? px : (dx < -0.3 ? px - tw : px - tw / 2), y: py - th / 2, w: tw, h: th };
+            if (rect.x < 3 || rect.y < 3 || rect.x + rect.w > w - 3 || rect.y + rect.h > h - 3) continue;
+            let bad = taken.some((t) => hit(rect, t));
+            if (!bad && avoidDots) bad = dotBoxes.some((t) => hit(rect, t));
+            if (!bad) { best = rect; break; }
+          }
+          if (best) break;
+        }
+        if (!best && essential) {
+          // No free place: take the position with the least overlap with the other labels.
+          let score = Infinity;
+          for (const [dx, dy] of DIRS) {
+            const px = ax + dx * 12;
+            const py = ay + dy * 12;
+            const rect = { x: Math.max(3, Math.min(w - 3 - tw, dx > 0.3 ? px : (dx < -0.3 ? px - tw : px - tw / 2))), y: Math.max(3, Math.min(h - 3 - th, py - th / 2)), w: tw, h: th };
+            const sc = taken.filter((t) => hit(rect, t)).length;
+            if (sc < score) { score = sc; best = rect; }
+          }
+        }
+        if (!best) return;
+        taken.push(best);
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.fillText(text, best.x, best.y + best.h / 2);
+      }
 
       const prev = projected[Math.max(0, activeIdx - 2)];
       const next = projected[Math.min(n - 1, activeIdx + 2)];
       let nx = act.sx - (prev.sx + next.sx) * 0.5;
       let ny = act.sy - (prev.sy + next.sy) * 0.5;
       const nlen = Math.hypot(nx, ny);
-      if (nlen > 0.5) { nx /= nlen; ny /= nlen; } else { nx = -0.75; ny = -0.65; }
-      ctx.fillStyle = '#b38b59';
-      ctx.textAlign = nx < -0.15 ? 'right' : (nx > 0.15 ? 'left' : 'center');
-      ctx.fillText(`step ${act.infStep}`, act.sx + nx * 14, act.sy + ny * 13);
+      if (nlen > 0.5) { nx /= nlen; ny /= nlen; } else { nx = 0; ny = -1; }
+      place(`step ${act.infStep}`, act.sx, act.sy, '#b38b59', true, [nx, ny], true);
+      place('noise', projected[0].sx, projected[0].sy, '#c1baaa', true, null, true);
+      place('reef', projected[n - 1].sx, projected[n - 1].sy, '#e8e0d0', true, null, true);
+      ctx.font = '9.5px "Plex Mono", ui-monospace, Menlo, monospace';
+      for (const ax of axEnds) {
+        const dx = ax.dir.sx - ax.pt.sx;
+        const dy = ax.dir.sy - ax.pt.sy;
+        const len = Math.hypot(dx, dy) || 1;
+        place(ax.label, ax.pt.sx, ax.pt.sy, '#7b766c', false, [dx / len, dy / len], true);
+      }
 
-      // Subtle corner hint.
+      ctx.font = '10px "Plex Mono", ui-monospace, Menlo, monospace';
       ctx.fillStyle = 'rgba(143, 137, 124, 0.72)';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(variance ? `PCA of latents · ${variance} var` : 'PCA of latents', 10, 8);
+      ctx.fillText(hintText, 10, 8);
     }
 
     canvas.addEventListener('pointerdown', (e) => {
