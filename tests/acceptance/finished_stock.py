@@ -314,7 +314,10 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 check_recorded_values(s, name, early_values[name])
             elif name != "grand_tour":
                 # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
+                # Each row holds the model step, the 784 input pixels and the 10 class scores.
                 shape, flat = values_snapshot(s, name)["eval_result"]
+                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
+                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
                 if np.any(flat.reshape(shape)[:, 0] != 400):
                     raise Fail(f"{name} at the held cursor does not show the newest evaluation")
             if name == "grand_tour":
