@@ -2332,10 +2332,10 @@ copies = [
 
 [entries."interpret.unsupported"]
 summary = "The attached run, connection, or hub does not support the `interpretation` wire capability."
-source = "src/builder/include/caliper_builder/session/run_control.h"
+source = "src/builder/session/run_control.cpp"
 status = "active"
 copies = [
-    { file = "src/builder/include/caliper_builder/session/run_control.h", pattern = '\bcaliper_codes::kInterpretUnsupported\b' },
+    { file = "src/builder/session/run_control.cpp", pattern = '\bcaliper_codes::kInterpretUnsupported\b' },
     { file = "src/builder/session/intervene_commands.cpp", pattern = '\bcaliper_codes::kInterpretUnsupported\b' },
     { file = "src/host/live/live_attach.h", pattern = '\bcaliper_codes::kInterpretUnsupported\b' },
     { file = "python/caliper/_controls.py", pattern = '\bINTERPRET_UNSUPPORTED\b' },
