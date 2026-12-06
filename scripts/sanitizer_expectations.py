@@ -10,7 +10,7 @@ or timeout) and every failed doctest assertion in the test's output is at a loca
 that test and sanitizer. Any other failed test fails the check. The script writes the accepted
 failures with their reasons, and the entries whose test ran without that failure, to the file
 named by GITHUB_STEP_SUMMARY, or to standard output when that variable is unset. It exits 1 when
-a failure is not accepted or the JUnit file is missing, else 0.
+a failure is not accepted, or when the JUnit file is missing or lists no test, else 0.
 """
 import os
 import re
@@ -117,6 +117,9 @@ def main(argv: list[str]) -> int:
         return 1
     entries = read_expectations(expectations, sanitizer)
     names, failures = read_results(junit)
+    if not names:
+        print(f"::error title=Sanitizer results::{junit} lists no test: the label filter selected nothing.")
+        return 1
     accepted, rejected = judge(failures, entries)
     suite = junit.stem.removeprefix("sanitize-junit-")
     text = render(sanitizer, suite, accepted, rejected, entries, names)

@@ -1,0 +1,189 @@
+# .github/workflows/sanitizers.yml
+name: Sanitizers
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
+                   '.github/workflows/pages.yml']
+  pull_request:
+    # A draft pull request starts no job (the job checks the draft flag), and marking it ready starts it.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
+                   '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sanitizers-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  # A newer push cancels the older run of a pull request. A run on main has its own group, thus nothing cancels it
+  # and no queued run of main is replaced.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The ASan (with UBSan) and TSan suites of the merge gate, beside the Build workflow and in parallel with it. Each
+# job runs tools/sanitize.sh, the script of the local sanitizer gate, with its flags, sanitizer options, labels,
+# worker counts and timeouts: build, then the CPU suites, then the GPU suites on the runner's Metal device.
+# tools/sanitizer-expectations.txt lists the failures that are known on main; a failure outside that list fails
+# the job, and the job summary shows the listed ones with their reasons. A sanitizer report alone does not fail
+# the job, as in the local gate: an ASan or TSan report fails the test that made it, and a UBSan report is
+# listed in the job summary and kept in the artifact.
+#
+# The caches are those of the Build workflow: LibTorch, the dependency archives, the submodules, the uv cache of
+# the test Python, and sccache. sccache keys each object by the compiler, the flags and the preprocessed source,
+# thus the sanitizer objects are entries of their own beside the release objects of the Build workflow.
+env:
+  # LIBTORCH_VERSION and ACCEPTANCE_TORCH_VERSION are the same as in build.yml (LIBTORCH_VERSION is checked by
+  # scripts/registry.py).
+  LIBTORCH_VERSION: 2.5.1
+  ACCEPTANCE_TORCH_VERSION: 2.15.0
+  SCCACHE_GHA_ENABLED: "true"
+
+jobs:
+  sanitizer:
+    if: ${{ github.event.pull_request.draft != true }}
+    name: ${{ matrix.sanitizer }}
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [asan, tsan]
+    # Apple Silicon, as the macos job of build.yml: the libtorch archive CMake downloads is arm64.
+    runs-on: macos-15
+    # The step and job limits of the macos job of build.yml.
+    timeout-minutes: 120
+    env:
+      SANITIZER: ${{ matrix.sanitizer }}
+    steps:
+      - timeout-minutes: 45
+        uses: actions/checkout@v7
+      - timeout-minutes: 45
+        uses: ./.github/actions/source-cache
+        with:
+          mode: restore
+      - timeout-minutes: 45
+        run: brew install ninja uv
+      - timeout-minutes: 45
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
+      - timeout-minutes: 45
+        run: ./init-submodules.sh
+      - timeout-minutes: 45
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
+      - timeout-minutes: 45
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+      - timeout-minutes: 45
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      # The C++ tests that invoke Python need the full test Python, as in the macos job of build.yml.
+      - timeout-minutes: 45
+        uses: ./.github/actions/test-python
+        with:
+          torch-version: ${{ env.ACCEPTANCE_TORCH_VERSION }}
+      # The release preset builds the runtime WGSL compiler from source (CALIPER_WGSL_FROM_SOURCE=ON), with the
+      # Rust toolchain of the runner image. Cargo's registry and the crate's target folder are cached as in build.yml,
+      # under the sanitizer's build folder.
+      - timeout-minutes: 45
+        name: Check the Rust toolchain
+        run: |
+          if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
+            echo "::error::The runner image has no Rust toolchain (rustc and cargo), which the WGSL compiler build needs"
+            exit 1
+          fi
+          rustc --version
+          cargo --version
+      - timeout-minutes: 45
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            cmake-build-${{ matrix.sanitizer }}/caliper-wgsl/source/cargo-target
+          key: caliper-wgsl-source-macos-arm64-${{ matrix.sanitizer }}-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
+      # The machine's part of the configure: the compiler launcher and the test Python, which also becomes the
+      # builder test Python, as the local gate does.
+      - timeout-minutes: 45
+        id: build
+        name: Build
+        run: >-
+          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" build
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
+          -DCALIPER_ACCEPTANCE_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
+      # sanitize.sh exits with the status of ctest, which counts the listed failures too. The check after it
+      # decides the result of the step.
+      - timeout-minutes: 45
+        name: CPU suites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set +e
+          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-cpu
+          echo "sanitize.sh exit status $?; the check of the known failures decides the result"
+          set -e
+          python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
+            "cmake-build-$SANITIZER/sanitize-junit-test-cpu.xml"
+      # The suites with a GPU label, on the runner's Metal device (Apple Paravirtual device). A suite that finds no
+      # device reports itself as skipped, and the CTest summary lists it as not run.
+      - timeout-minutes: 45
+        name: GPU suites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set +e
+          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-gpu
+          echo "sanitize.sh exit status $?; the check of the known failures decides the result"
+          set -e
+          python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
+            "cmake-build-$SANITIZER/sanitize-junit-test-gpu.xml"
+      # Each distinct sanitizer report with its first Caliper frame (tools/sanitize-summary.py), for both suites.
+      - timeout-minutes: 45
+        name: Sanitizer reports
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          for suite in test-cpu test-gpu; do
+            dir="cmake-build-$SANITIZER/sanitizer-reports-$suite"
+            [ -d "$dir" ] || continue
+            {
+              echo "### Sanitizer Reports, ${SANITIZER} ${suite}"
+              echo
+              echo "$(ls "$dir" | wc -l | tr -d ' ') report files. Each line is one distinct report: count, kind and first Caliper frame."
+              echo
+              echo '```text'
+              python3 tools/sanitize-summary.py "$dir"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      # A test that skipped did not run, and it is listed as not run, never as passed. The job's result does not change.
+      - timeout-minutes: 45
+        if: always()
+        name: CTest summary
+        run: |
+          mkdir -p "$RUNNER_TEMP/ctest-junit"
+          cp cmake-build-"$SANITIZER"/sanitize-junit-*.xml "$RUNNER_TEMP/ctest-junit/" 2>/dev/null || true
+          python3 scripts/ctest_summary.py "$RUNNER_TEMP/ctest-junit"
+      - timeout-minutes: 45
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sanitizer-${{ matrix.sanitizer }}
+          path: |
+            cmake-build-${{ matrix.sanitizer }}/sanitizer-reports-*
+            cmake-build-${{ matrix.sanitizer }}/sanitize-*.log
+            cmake-build-${{ matrix.sanitizer }}/sanitize-junit-*.xml
+          if-no-files-found: ignore
+      - timeout-minutes: 45
+        if: always()
+        run: sccache --show-stats
+      - timeout-minutes: 45
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - timeout-minutes: 45
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save

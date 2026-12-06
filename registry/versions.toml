@@ -138,6 +138,7 @@ status = "active"
 copies = [
     { file = "cmake/Dependencies.cmake", pattern = '^set\(PYTORCH_VERSION "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"\)$' },
     { file = ".github/workflows/build.yml", pattern = '^  LIBTORCH_VERSION: (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
+    { file = ".github/workflows/sanitizers.yml", pattern = '^  LIBTORCH_VERSION: (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
     { file = "README.md", pattern = 'alt="LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
     { file = "README.md", pattern = 'img\.shields\.io/badge/LibTorch-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)-' },
     { file = "README.md", pattern = 'Caliper instruments use \*\*LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\*\*\.' },
