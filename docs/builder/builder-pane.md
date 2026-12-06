@@ -14,7 +14,7 @@ There are three ways to the pane:
 
 ⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace.
 
-The first save of an instrument that was never saved opens the **Save** dialog. **Name** shows the title, and **New ID** shows the id that the name gives, as `instrument.save` derives it. When the first proposal is in use, it gets `-2`, `-3`, and so on. Edit either field, then press Enter or choose **Save**. The dialog sets the title and saves the instrument under the id. Esc or **Cancel** saves nothing.
+The first save of an instrument that was never saved opens the **Save Instrument** dialog. **Name** shows the title, and **ID** shows the id that the name gives, as `instrument.save` derives it. When the first proposal is in use, it gets `-2`, `-3`, and so on. The ID follows the name until you edit the ID. Press Return or choose **Save**. The dialog sets the title and saves the instrument under the id. Esc or **Cancel** saves nothing.
 
 The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
 

@@ -202,11 +202,13 @@ The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below th
 
 ### Projects
 
-A project is a folder that Caliper App opens as its workspace, and any folder opens. The list shows the recent projects, newest first. Each row shows the folder name and its parent folder. The full path shows when the pointer stays on the row. `OPEN` marks the open project. A row whose folder is missing shows `NOT FOUND` and does not open.
+A project is a folder that Caliper App opens as its workspace, and any folder opens. The list shows the recent projects, newest first. Each row shows the folder name, and under it the full path of the folder. **Open** at the right of a row marks the open project, which stays open while the landing screen shows. A row whose folder is missing is muted, shows **Not found**, and does not open.
 
-Double-click a row, or select it and press Enter, to open its project. The project opens in its workspace, on the instrument that was open in it ([Project Tabs](../builder/workspace.md#project-tabs)). The open project shows its workspace again. The menu of a row has **Open** and **Remove from Recent Projects**. Removal takes the project off the list and keeps its files. Type in the command bar to search the projects as you type. Every space-separated term must match the folder name or the path, in any case.
+Double-click a row, or select it and press Enter, to open its project. The project opens in its workspace, on the instrument that was open in it ([Project Tabs](../builder/workspace.md#project-tabs)). The open project shows its workspace again. Right-click a row for **Open**, **Show in Finder**, and **Remove from Recent Projects**. **Show in Finder** shows the folder in a Finder window. Removal takes the project off the list and keeps its files. For a missing folder, **Open** and **Show in Finder** are disabled.
 
-With no recent project, the section shows the sentence "No recent projects." and `New Project`.
+Type in the command bar to search the projects as you type. Every space-separated term must match the folder name or the path, in any case. During a search, the heading gives the number of rows that match, such as "2 of 8 projects". When no row matches, the list says so.
+
+With no recent project, the section shows the sentence "No recent projects.", `New Project`, and `F2 Open Project`.
 
 `New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. `F2 Open Project` opens the folder panel of macOS, and then it opens the folder that you choose. On Windows and Linux, the app shows its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project.
 

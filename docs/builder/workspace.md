@@ -44,11 +44,11 @@ If you quit with **Don’t Save**, the instrument file keeps its saved contents.
 
 ## Project Tabs
 
-The tabs in the top bar are the saved instruments of the project, in the order of the workspace. For a demo, the default instrument comes first. The other parts follow in the order of the demo. Saved copies follow the demo parts. The current instrument has a bronze label. A tab shows a dot when its instrument has unsaved changes.
+The tabs in the top bar are the saved instruments of the project, in the order of the workspace. For a demo, the default instrument comes first. The other parts follow in the order of the demo. Saved copies follow the demo parts. The current instrument has a teal label. A tab shows a dot when its instrument has unsaved changes. When the tabs do not fit, the strip scrolls.
 
 A project opens on the instrument that was open in it. When that instrument is gone, or no instrument was open, the project opens on its first tab. A project with no saved instrument shows the sentence "This project has no instruments." and **New Instrument**.
 
-Click a tab to open its instrument. On macOS, press Command-1 through Command-9 to open one of the first nine tabs from the left. On other platforms, use Ctrl with the same digit. Right-click a tab for **Open as Copy**, **Duplicate**, **Rename**, and **Remove** ([Saved Instruments](#saved-instruments)).
+Click a tab to open its instrument. On macOS, press Command-1 through Command-9 to open one of the first nine tabs from the left. On other platforms, use Ctrl with the same digit. Right-click a tab for **Open as Copy…**, **Duplicate…**, **Rename…**, and **Remove…** ([Saved Instruments](#saved-instruments)). The menu acts on that tab's instrument, and the instrument that shows stays.
 
 Click **+** at the end of the tabs, or press F3, to make a new instrument. **F3 New Instrument** also shows in the page bar. The new instrument opens in build mode. When the open instrument has unsaved changes, the app asks to save them first.
 
