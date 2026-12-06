@@ -24,6 +24,7 @@
 #endif
 
 #include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/source_gate.h>
 #include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
@@ -366,7 +367,7 @@ std::string check_source_origin(const blueprint::Blueprint& bp, const std::strin
 }
 
 bool is_eval_origin(const std::string& origin) {
-    return origin.rfind("live:eval.", 0) == 0;
+    return caliper::is_on_demand_catalog(origin);
 }
 
 std::string binding_root_source(const std::string& binding) {
