@@ -364,7 +364,8 @@ body { background: transparent; }
 .at-vp { flex: 1; min-height: 0; container-type: size; display: flex; align-items: center; justify-content: center; padding: 12px; background: #12110f; }
 /* The atlas is 3.9 MB, so it is not named here for every visitor: attribution.js sets --at-atlas once its data has loaded, and the static fallback names it itself. */
 .attrib.is-static { --at-atlas: url("./assets/attribution/frames.jpg"); }
-.at-tile { width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); max-width: 100%; max-height: 100%; background-image: var(--at-atlas); background-size: 800% 700%; background-position: 28.5714% 100%; background-repeat: no-repeat; }
+/* attribution.js measures the viewport box and sets --at-tile in px, because Safari can leave cqw/cqh stale after the dock resizes; the cq fallback only applies before that first measurement. */
+.at-tile { flex: none; aspect-ratio: 1; width: var(--at-tile, min(100cqw, 100cqh)); height: var(--at-tile, min(100cqw, 100cqh)); background-image: var(--at-atlas); background-size: 800% 700%; background-position: 28.5714% 100%; background-repeat: no-repeat; }
 
 /* Agent panel and scrollable tool log */
 .at-agent { flex: none; width: calc(var(--at-ag-w, 26) * 1%); min-width: 228px; border-left: 1px solid #393836; display: flex; flex-direction: column; min-height: 0; }

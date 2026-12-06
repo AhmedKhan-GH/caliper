@@ -5,7 +5,6 @@
 #include <caliper_builder/blueprint/annotation.h>
 #include <caliper_builder/blueprint/control.h>
 #include <caliper_builder/blueprint/entity.h>
-#include <caliper_builder/blueprint/limits.h>
 #include <caliper_builder/blueprint/reference.h>
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/session/piece_commands.h>
@@ -23,10 +22,6 @@
 namespace caliper_builder {
 namespace {
 
-constexpr const char* kSrcPanelCount =
-    "Cowan, Behavioral and Brain Sciences 24(1):87-114, 2001; "
-    "docs/agents/instrument-design.md#one-question-and-one-decisive-visual";
-constexpr const char* kSrcStockPanels = "docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
 constexpr const char* kSrcContinuousLink =
     "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#continuous-control";
 
@@ -76,10 +71,6 @@ bool is_non_ui_geometric_primitive(blueprint::Primitive p) {
     return p == blueprint::Primitive::series || p == blueprint::Primitive::heatmap ||
            p == blueprint::Primitive::points || p == blueprint::Primitive::histogram ||
            p == blueprint::Primitive::image || p == blueprint::Primitive::scene;
-}
-
-bool is_stock_panel_primitive(blueprint::Primitive p) {
-    return p != blueprint::Primitive::ui && p != blueprint::Primitive::scene;
 }
 
 void collect_panel_refs(const blueprint::Panel& panel, RefCollector& refs) {
@@ -157,42 +148,7 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
     (void)workspace;
 #endif
 
-    // Check 1: blueprint.lint_panel_wall
-    bool emitted_panel_wall = false;
-    if (bp.panels.size() > blueprint::limits::kLintPanelsMax) {
-        blueprint::Diagnostic d;
-        d.severity = blueprint::Severity::warning;
-        d.code = caliper_codes::kBlueprintLintPanelWall;
-        d.path = "panel";
-        d.message = "Blueprint declares " + std::to_string(bp.panels.size()) +
-                    " panels, exceeding the " + std::to_string(blueprint::limits::kLintPanelsMax) +
-                    "-panel limit (source: " + kSrcPanelCount + ").";
-        out.push_back(std::move(d));
-        emitted_panel_wall = true;
-    }
-
-    std::size_t stock_panels = 0;
-    std::size_t custom_panels = 0;
-    for (const blueprint::Panel& panel : bp.panels) {
-        if (is_stock_panel_primitive(panel.primitive)) {
-            ++stock_panels;
-        } else {
-            ++custom_panels;
-        }
-    }
-    if (!emitted_panel_wall && stock_panels > blueprint::limits::kLintStockPanelsMax && custom_panels == 0) {
-        blueprint::Diagnostic d;
-        d.severity = blueprint::Severity::warning;
-        d.code = caliper_codes::kBlueprintLintPanelWall;
-        d.path = "panel";
-        d.message = "Blueprint stacks " + std::to_string(stock_panels) +
-                    " stock non-UI panels without a scene or UI geometric view, exceeding the " +
-                    std::to_string(blueprint::limits::kLintStockPanelsMax) + "-panel stock limit (source: " +
-                    kSrcStockPanels + ").";
-        out.push_back(std::move(d));
-    }
-
-    // Check 2: blueprint.lint_no_continuous_link
+    // Check: blueprint.lint_no_continuous_link
     RefCollector view_refs;
     bool has_cursor_history_or_window = false;
     for (const blueprint::Source& src : bp.sources) {

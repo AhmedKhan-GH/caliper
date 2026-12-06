@@ -967,14 +967,6 @@ copies = [
     { file = "src/builder/session/ui_lint.cpp", pattern = '\bcaliper_codes::kBlueprintLintNoContinuousLink\b' },
 ]
 
-[entries."blueprint.lint_panel_wall"]
-summary = "A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view."
-source = "src/builder/session/ui_lint.cpp"
-status = "active"
-copies = [
-    { file = "src/builder/session/ui_lint.cpp", pattern = '\bcaliper_codes::kBlueprintLintPanelWall\b' },
-]
-
 [entries."blueprint.missing_key"]
 summary = "A blueprint table, transform, annotation, or piece pin omits a required key."
 source = "src/builder/blueprint/validate.cpp"
