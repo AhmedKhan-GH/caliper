@@ -344,7 +344,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:a862c6f11b05305f0b7a57ce6e50980fd67ff9ccdace06bd10e5908c870b799c" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:ed2d885897f75755083c565330c516e84fd434480b890b852c78a58e0ddb3340" }
 
 [[panel]]
 id = "probe_scores"
