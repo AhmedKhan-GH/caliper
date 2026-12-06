@@ -26,7 +26,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
       - run: brew install ninja uv
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
       - run: ./init-submodules.sh
       - uses: actions/cache@v6
         with:
@@ -166,3 +172,11 @@ jobs:
           test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true"
       - if: always()
         run: sccache --show-stats
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save

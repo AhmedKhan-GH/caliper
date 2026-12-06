@@ -27,9 +27,11 @@ Branch protection is off on `main`, so GitHub does not require checks. The perso
 
 ## Test Lanes
 
-Pull requests and pushes use the merge lane. The scheduled workflow calls the same native and browser workflows with `nightly: true`. Thus both lanes use the same platforms, build options, and dependencies. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class and the packaged install job.
+Pull requests and pushes use the merge lane. The nightly workflow, which starts only by hand (`workflow_dispatch`), calls the same native and browser workflows with `nightly: true`. Thus both lanes use the same platforms, build options, and dependencies. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class and the packaged install job.
 
 The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, and SDK checks. The packaged install check runs nightly. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
+
+The hosted macOS runner has no Metal device, thus the GPU and acceptance suites skip there. At the end of each native job, the step `CTest summary` reads the JUnit files of every `ctest` step and runs `scripts/ctest_summary.py`. The script writes a table of passed, failed, and `NOT RUN ON THIS RUNNER` tests to the job summary, lists each test that did not run with its reason, and adds one `notice` annotation with the count. A skipped test never counts as passed there. The result of the job does not change. The `ctest` line "tests passed" counts skipped tests as passed, thus read the job summary for the real counts.
 
 Before a merge, the lead runs the eight [local real-model acceptance suites](testing.md#local-real-model-gate) with `CALIPER_REQUIRE_GPU=1` on a Mac with Metal. Every suite must pass, and a skip fails the gate. The pull request records each result.
 
@@ -123,6 +125,10 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 
 **LibTorch.** `actions/cache` stores `~/.cache/caliper/libtorch` under a key with `LIBTORCH_VERSION` from `build.yml`. Both `LIBTORCH_VERSION` and `PYTORCH_VERSION` in `cmake/Dependencies.cmake` track the `libtorch` entry in `registry/versions.toml`, and `scripts/registry.py` checks both copies.
 
+**Dependency archives.** `.github/actions/source-cache` stores the folder in `CALIPER_SOURCE_CACHE_DIR` under a key per job with the hash of the three files that pin the archives. See Run Failures for what a cold cache does.
+
+**Submodules.** `.github/actions/submodule-cache` stores `.git/modules` under a key with the hash of the pinned submodule commits and sets `CALIPER_KEEP_SUBMODULE_GIT=1`. Then `init-submodules.sh` keeps that folder, checks out each pinned commit from it, and fetches only a commit that it lacks. The job saves the cache only when it succeeds, and every job initializes the same nine submodules, so they share one key. The script ends with a line for each submodule that is not at its pinned commit.
+
 **Compiled objects.** Compilers run through [sccache](https://github.com/mozilla/sccache) and store objects in GitHub Actions cache (`SCCACHE_GHA_ENABLED`). A run recompiles only translation units whose preprocessed source, flags, or compiler changed.
 
 **Docs packages.** `.github/workflows/docs.yml` and `.github/workflows/pages.yml` cache pip downloads through `actions/setup-python`, with a key from `pyproject.toml`. When the pinned docs packages do not change, the install step reads them from the cache.
@@ -153,19 +159,18 @@ An object with a cache write error misses once on the next run and then caches n
 
 ## Run Failures
 
-**Downloads.** Configure steps fetch unauthenticated sources from GitHub:
+**Downloads.** Configure steps fetch unauthenticated sources from GitHub. Each one is a source archive with a SHA-256 hash in `cmake/Dependencies.cmake`:
 
-- Release tarballs for `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
-- Git clones of `tomlplusplus` and `doctest` on both lanes.
-- A Git clone of the Sternbild design token repository pinned in `cmake/SternbildTokens.cmake` for jobs that configure Caliper App, Caliper JS, the wheel, or the WGSL library.
+- Release archives of `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
+- Archives of the tags of `tomlplusplus`, `doctest`, `nlohmann_json`, and `luau`.
+- The Apache Arrow release source archive from the Apache archive server (`src/host/instrument_process/arrow.cmake`), checked with the SHA-512 that Apache publishes. It is 17.8 MB, vendors flatbuffers, and has no other download.
+- The archive of the pinned commit of the Sternbild design token repository, for jobs that configure Caliper App, Caliper JS, the wheel, or the WGSL library.
 
-`cmake/SternbildTokens.cmake` pins both `STERNBILD_TOKENS_TAG` and `STERNBILD_TOKENS_COMMIT`. Configure queries the remote tag with `git ls-remote` and stops if the network is unreachable or if the tag moved. Set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout at the pinned commit for offline configures. Existing build directories that hold the pinned commit skip network checks.
+The build jobs keep these archives in one folder for the whole job. The local action `.github/actions/source-cache` sets `CALIPER_SOURCE_CACHE_DIR` to that folder, and `caliper_declare_archive` in `cmake/Dependencies.cmake` downloads each archive into it once and gives `FetchContent` the local file. Each workflow and job has its own cache, because jobs fetch different archives and a cache key is written once. The action restores the newest cache of the job with the same pins at the start of the job, else the newest cache of the job. The key holds the job, the hash of `cmake/Dependencies.cmake`, `cmake/SternbildTokens.cmake` and `src/host/instrument_process/arrow.cmake`, and the run number. At the end of the job, the action saves a new cache only if the job added an archive, also when a later step failed.
 
-During transient GitHub download errors or 504 timeouts, rerun only the failed jobs:
+After one run has saved the cache, a job downloads no dependency source. Every configure in the job unpacks the same archives, including the second build folder, the Python extensions, the WebAssembly build, and the wheel. On a cold cache, the first configure downloads the archives. If GitHub fails at that time, the job fails once. The next run downloads again until a run saves the cache. A cache that no job read for seven days is deleted by GitHub, and the next run is cold again.
 
-```sh
-gh run rerun <run-id> --failed
-```
+`cmake/SternbildTokens.cmake` pins `STERNBILD_TOKENS_TAG` and `STERNBILD_TOKENS_COMMIT`, and `cmake/Dependencies.cmake` holds the hash of the archive of that commit. Set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout at the pinned commit for offline configures. A local build that sets no `CALIPER_SOURCE_CACHE_DIR` downloads into its own build folder, as before.
 
 **Windows test timeouts at 600 s.** A hang usually indicates a missing DLL that opened a desktop loader dialog on the runner. Run the executable directly in bash to observe exit code `0xC0000135` immediately.
 

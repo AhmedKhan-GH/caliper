@@ -138,7 +138,9 @@ With `USE_CUDA=ON`, `cmake/Dependencies.cmake` matches the CUDA Toolkit version 
 
 CMake fetches extra source packages with `FetchContent` at configure time: `doctest` (`v2.4.11`), `tomlplusplus` (`v3.4.0`), `nlohmann_json` (`v3.11.3` with the builder), and `luau` (`0.748` for UI pieces and `web/wasm`). On Windows, `cmake/Dependencies.cmake` also fetches `zlib` (`v1.3.1`), static `curl` (`8.11.1` with Schannel TLS), and `Vulkan-Headers`, `volk`, and `glslang` at `vulkan-sdk-1.3.290.0`.
 
-`cmake/SternbildTokens.cmake` fetches the Sternbild design token package (`packages/sternbild-tokens-c`), pinned to tag `design-v2.1.0` and commit `2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99`. On the first configure of a build directory, CMake verifies that the remote tag points to that exact commit. It then clones the package and provides `sternbild::tokens` plus the house fonts. Later configures reuse the cached checkout offline. For an offline initial configure, pass `-DFETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS=<path>` to a local checkout at that exact commit.
+`cmake/SternbildTokens.cmake` fetches the Sternbild design token package (`packages/sternbild-tokens-c`), pinned to tag `design-v2.1.0` and commit `2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99`. CMake downloads the archive of that commit and checks its SHA-256 hash, which `cmake/Dependencies.cmake` holds. It provides `sternbild::tokens` plus the house fonts. Later configures of the build directory reuse the unpacked copy offline. For an offline initial configure, pass `-DFETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS=<path>` to a local checkout at that exact commit.
+
+Every `FetchContent` download is an archive with a hash. To share the archives between build directories, set the environment variable or CMake variable `CALIPER_SOURCE_CACHE_DIR` to a folder. CMake then downloads each archive once into that folder and every build directory unpacks it from there. CI sets this variable. It is optional and has no default.
 
 ## Caliper Py Extensions and Caliper Viewer
 

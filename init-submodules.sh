@@ -16,8 +16,15 @@ echo "Cleaning git submodules..."
 git submodule deinit -f --all 2>/dev/null || true
 
 # Remove submodule entries from .git
-echo "Removing .git/modules..."
-rm -rf .git/modules
+# CI restores .git/modules from a cache (.github/actions/submodule-cache) and sets
+# CALIPER_KEEP_SUBMODULE_GIT=1. The objects there are complete clones, so the update below
+# checks out each pinned commit from them and fetches only a commit that they lack.
+if [ "${CALIPER_KEEP_SUBMODULE_GIT:-}" = 1 ]; then
+    echo "Keeping .git/modules (restored cache)..."
+else
+    echo "Removing .git/modules..."
+    rm -rf .git/modules
+fi
 
 # Remove all third_party directories forcefully
 echo "Removing all third_party directories..."
@@ -76,6 +83,14 @@ git config -f .gitmodules --get-regexp 'path$' | awk '{print $2}' | while read -
         else
             echo "    ✗ failed to clone $sm_name — build may not work"
         fi
+    fi
+done
+
+# A cache can hold other commits than the pins. Report each submodule that is not at its pin.
+git ls-files -s -- third_party | awk '$1 == "160000" { print $2, $4 }' | while read -r pin sm_path; do
+    head=$(git -C "$sm_path" rev-parse HEAD 2>/dev/null || echo none)
+    if [ "$head" != "$pin" ]; then
+        echo "  ! $(basename "$sm_path") is at ${head:0:10}, the pinned commit is ${pin:0:10}"
     fi
 done
 
