@@ -1263,8 +1263,8 @@ bool install_demo_packages(const DemoSpec& demo,
         err << "caliper: cancelled\n";
         return false;
     }
-    // uv does not compile bytecode by default; pip does. The app starts Python with PYTHONDONTWRITEBYTECODE,
-    // so without this option every start imports the packages from source.
+    // uv does not compile bytecode by default; pip does. The app starts its agents with
+    // PYTHONDONTWRITEBYTECODE, so without this option they import these packages from source at every start.
     const std::vector<std::string> pip_prefix = {uv_exe, "pip", "install", "--python", demo_python.string(),
                                                  "--compile-bytecode"};
     std::vector<std::string> pip_argv = pip_prefix;
