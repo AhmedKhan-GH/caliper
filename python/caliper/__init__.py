@@ -242,41 +242,79 @@ def _route_attached(r, name: str | None = None) -> bool:
     return getattr(r.transport, "n_attached", 0) > 0 and hasattr(ring, "views") and name not in ring.views
 
 
-def _untaken(r, name: str, source, replay) -> None:
+_UNCOPIED: set = set()  # views whose skipped call could not be copied, warned once each
+
+
+def _untaken(r, name: str, source, replay, copied=None):
     """Route ``r`` took no snapshot of a call of view ``name`` (``source``: the source of an offered
-    view, else None) while a viewer subscribes to it, at a step that no pass opened: the route keeps
-    the newest such call, ``replay`` as (function, arguments), with the run's step and the version
-    counters of its tensors (``_call_versions``), not a copy. caliper.finish() sends it before the
-    run's finished state (rule G2), and a later call that the route takes drops it. Only the network
-    route's ring (``NetRing.untaken``) keeps them."""
+    view, else None) while a viewer subscribes to it, at a step that no pass opened. As a logging
+    tool does, the route keeps a copy of the call's value (``_copy_call``) with the run's step, in
+    place of the copy of the view's earlier skipped call, and caliper.finish() sends it before the
+    run's finished state (rule G2). The copy goes when a later call of the view passes, at the
+    finish, when the view loses its last subscriber, when the route closes, and when a later call's
+    value cannot be copied. Only the network route's ring (``NetRing.untaken``) keeps copies.
+    ``copied`` is the copy that an earlier route made of the same call (False: it failed); the
+    return value is the copy for the next route."""
     untaken = getattr(r.ring, "untaken", None)
     if untaken is None or getattr(r.transport, "n_attached", 0) <= 0:
-        return
+        return copied
     v = r.ring.views.get(name)
-    if v is not None and v.groups:
-        untaken[(name, source)] = (replay, _CTL.n, _call_versions(replay[1]))
+    if v is None or not v.groups:
+        return copied
+    if copied is None:
+        copied = _copy_call(name, replay) or False
+    if copied is False:
+        untaken.pop((name, source), None)
+    else:
+        untaken[(name, source)] = (copied, _CTL.n)
+    return copied
 
 
-def _call_versions(args):
-    """The version counters of the tensor arguments of a view call, which an in-place change of a
-    tensor or of a view of it moves; None when a change could go unseen: an argument that is an
-    array other than a tensor (NumPy), or a call without a tensor, whose getter reads the value
-    when it runs. A tensor made with ``.data`` has a counter of its own, which its base's changes
-    do not move."""
+def _clone(t):
+    import torch
+    with torch.no_grad():
+        return t.detach().clone()
+
+
+def _copy_call(name: str, replay):
+    """A copy of a skipped view call that later changes of its tensors cannot reach: (function,
+    arguments) with each tensor argument cloned, detached, on its device; a getter (the source of an
+    offered view) is read now and its value cloned. None, with one warning for the view, when the
+    value is not a tensor or the clone raises; nothing raises into the person's script."""
+    fn, args = replay
     torch = sys.modules.get("torch")
-    out = []
-    for a in args:
-        if torch is not None and isinstance(a, torch.Tensor):
-            out.append(a._version)
-        elif hasattr(a, "__array__"):
-            return None
-    return tuple(out) or None
+    try:
+        if fn is _dv_dispatch:
+            entry, source = args[0], args[1]
+            t = args[2] if len(args) > 2 else None
+            if t is None:
+                src = entry.sources.get(source)
+                t = src.fetch() if src is not None else None
+            if torch is None or not isinstance(t, torch.Tensor):
+                raise TypeError(f"its value is a {type(t).__name__}, not a tensor")
+            return fn, (entry, source, _clone(t))
+        out = list(args)
+        for i in range(4, len(args)):       # _dispatch(kind, name, rate, make, a, b, c, d, e)
+            a = args[i]
+            if torch is not None and isinstance(a, torch.Tensor):
+                out[i] = _clone(a)
+            elif i == 4 or hasattr(a, "__array__"):
+                raise TypeError(f"its value is a {type(a).__name__}, not a tensor")
+        return fn, tuple(out)
+    except Exception as e:                  # noqa: BLE001 - the call goes on without a copy
+        if name not in _UNCOPIED:
+            _UNCOPIED.add(name)
+            warnings.warn(f"caliper: view {name!r} keeps no copy of a call that no pass took ({e}), so the "
+                          "end of the run cannot send it", RuntimeWarning, stacklevel=4)
+        return None
 
 
 def _untaken_all(name: str, replay) -> None:
-    """A view call that no route took because the pass gate held it back (``_untaken``)."""
+    """A view call that no route took because the pass gate held it back (``_untaken``), copied once
+    for all routes."""
+    copied = None
     for r in _routes:
-        _untaken(r, name, None, replay)
+        copied = _untaken(r, name, None, replay, copied)
 
 
 def _took(r, name: str, source) -> None:
@@ -286,25 +324,18 @@ def _took(r, name: str, source) -> None:
 
 
 def _send_untaken() -> None:
-    """Rule G2, at the end of a run: each network route sends the newest call of each subscribed
-    view that no pass took, so that the newest kept step of every view is its last call before the
-    run announces its finished state. A call whose tensors no change moved since goes out with the
-    step of the call; any other (a changed tensor, a getter, an array without a version counter)
-    sends the state at the finish, thus it goes out with the run's last completed step. A call that
+    """Rule G2, at the end of a run: each network route sends the copy of the last skipped call of
+    each subscribed view, with the step of that call, so that the newest kept step of every view is
+    its last call, with its value then, before the run announces its finished state. A call that
     fails does not stop the others."""
-    last = _CTL.n
     for r in list(_routes):
         untaken = getattr(r.ring, "untaken", None)
         if not untaken:
             continue
         with LOCK:
-            calls = list(untaken.values())
+            calls = sorted(untaken.values(), key=lambda call: call[1])
             untaken.clear()
-        stamped = []
-        for (fn, args), step, versions in calls:
-            same = versions is not None and _call_versions(args) == versions
-            stamped.append((step if same else last, fn, args))
-        for step, fn, args in sorted(stamped, key=lambda call: call[0]):
+        for (fn, args), step in calls:
             try:
                 with r.ring.immediate_publish(step=step):
                     fn(*args)
@@ -866,11 +897,12 @@ def update(name: str | None = None):
         ):
             break
     else:
-        for r in _routes:
-            for e in entries or _dataview.REGISTRY.fetchable():
-                for src, s in list(e.sources.items()):
-                    if s.get is not None:
-                        _untaken(r, e.name, src, (_dv_dispatch, (e, src)))
+        for e in entries or _dataview.REGISTRY.fetchable():
+            for src, s in list(e.sources.items()):
+                if s.get is not None:
+                    copied = None
+                    for r in _routes:
+                        copied = _untaken(r, e.name, src, (_dv_dispatch, (e, src)), copied)
         return False
     taken = False
     for e in entries or _dataview.REGISTRY.fetchable():
@@ -1023,8 +1055,9 @@ def _dv_hook(entry, source, t):
         if _route_attached(r, entry.name):
             break
     else:
+        copied = None
         for r in _routes:
-            _untaken(r, entry.name, source, (_dv_dispatch, (entry, source, t)))
+            copied = _untaken(r, entry.name, source, (_dv_dispatch, (entry, source, t)), copied)
         return False
     if t is not None:
         _dataview.REGISTRY.observe(entry, source, t)

@@ -774,6 +774,8 @@ class _Producer:
                 v = self.ring.views.get(g.view)
                 if v is not None and v.groups.get(g.key) is g:
                     del v.groups[g.key]
+                    if not v.groups:
+                        self.ring.drop_untaken(g.view)   # no subscriber: its copy goes
         self.ring.changed()
 
     def history(self, st) -> _History | None:
