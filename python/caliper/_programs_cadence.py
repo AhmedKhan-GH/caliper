@@ -68,15 +68,17 @@ class _Cadence:
     threshold, and a small pace that throttles a run keeps its thinning. A run without a pace keeps
     the rule above.
 
-    Under a library pace with N above 1, a pass has no fixed phase: when N steps passed after the
-    last pass, the pass waits for the next step at which an offered source that the script updates
-    on a schedule (``caliper.update``) updates, as a recorder keeps a point at each step that the
-    script logs. A step without such an update takes no pass, because a pass there keeps nothing
-    of those sources, and the passes stay at least N steps apart. A source counts only while its
-    schedule holds: its interval comes from its last two updates (:meth:`note_update`), and a pass
-    that was placed for it and saw no update of it stops it at once (:meth:`seen`), until two new
-    updates give an interval again, as file readahead stops at the first read that breaks its
-    pattern. Without a counting source the passes keep to N alone.
+    Under a library pace with N above 1, a pass has no fixed phase. When a pass is due at step
+    ``d``, N steps after the last pass, the cadence looks at the steps ``d`` to ``d + N - 1``
+    (:meth:`place`). Among the offered sources that the script updates on a schedule
+    (``caliper.update``) and that are predicted to update there, the one whose last kept update is
+    the oldest, a source never kept first, places the pass on its predicted step, as round-robin
+    scheduling serves the least recently served. Without one the pass is at ``d``. Thus a pass
+    waits at most N - 1 steps, the passes are never closer than N steps, and their rate stays
+    between one in N and one in 2N - 1 steps. A source counts only while its schedule holds: its
+    interval comes from its last two updates (:meth:`note_update`), and a pass that was placed for
+    it and saw no update of it stops it at once (:meth:`seen`), until two new updates give an
+    interval again, as file readahead stops at the first read that breaks its pattern.
     """
 
     def __init__(self):
@@ -101,7 +103,9 @@ class _Cadence:
         self.view_cost: dict = {}   # pass step -> the training thread's time in its view calls
         self.extra = 0.0            # the training thread's time in the parts sent since the last cycle
         self.updates: dict = {}     # offered view -> [the pass step of its last update, its interval]
-        self.placing = None         # (step, sources) of the pass that update_due() placed last
+        self.kept: dict = {}        # offered view -> the step of the last pass at its update
+        self.window = None          # (d, (step, sources) or None): the placement of the pass due at d
+        self.placing = None         # (step, sources) of the pass that place() placed last
         self.placed = None          # (step, sources) of the open pass that was placed for them
 
     def restart(self) -> None:
@@ -190,28 +194,52 @@ class _Cadence:
             elif step > rec[0]:
                 rec[1], rec[0] = step - rec[0], step
 
-    def update_due(self, step: int):
-        """Under a library pace with N above 1, whether the pass of ``step`` meets an update of an
-        offered source that keeps a schedule: True or False, or None when no source counts, and
-        then the passes keep to N alone."""
-        if not (self.pace > 0 and (self.n or self.n_min()) > 1):
-            return None
-        keeps = False
-        meets = []
-        for name, (last, every) in list(self.updates.items()):
-            if every <= 0 or step <= last:
-                continue                             # no interval, or the update is this pass's
-            keeps = True
-            if (step - last) % every == 0:
-                meets.append(name)
-        if meets:
-            self.placing = (step, meets)
+    def place(self, step: int) -> bool:
+        """Whether the due pass may run at ``step``: at once, except under a library pace with N
+        above 1 in a training run, where it runs at the step that the window rule of the class
+        places, or at ``d`` without a counting source there."""
+        from . import _programs as _mod
+
+        n = self.n or self.n_min()
+        last = self.last_pass
+        if not (self.pace > 0 and not _mod._STATE["interp"] and n > 1) or last is None or step < last:
             return True
-        return False if keeps else None
+        d = last + n
+        if self.window is None or self.window[0] != d:
+            self.window = (d, self._target(d, n))
+        target = self.window[1]
+        if target is None or step > target[0]:
+            return True
+        if step == target[0]:
+            self.placing = target
+            return True
+        return False
+
+    def _target(self, d: int, n: int):
+        """The step in ``d`` to ``d + n - 1`` of the counting source whose last kept update is the
+        oldest, with the counting sources predicted there, or None."""
+        best = None
+        for name, (last, every) in list(self.updates.items()):
+            if every <= 0 or last >= d:
+                continue                             # no interval, or not a prediction
+            step = last + -(-(d - last) // every) * every
+            if step <= d + n - 1:
+                key = (self.kept.get(name, -math.inf), step)
+                if best is None or key < best[0]:
+                    best = (key, step)
+        if best is None:
+            return None
+        step = best[1]
+        return step, [name for name, (last, every) in self.updates.items()
+                      if every > 0 and last < step and (step - last) % every == 0]
 
     def seen(self, step: int) -> None:
-        """The pass of ``step`` closes: a source that it was placed for and that did not update for
-        it stops counting, until two new updates give an interval."""
+        """The pass of ``step`` closes: each source that updated for it keeps the step as its last
+        kept update, and a source that it was placed for and that did not update for it stops
+        counting, until two new updates give an interval."""
+        for name, rec in list(self.updates.items()):
+            if rec[0] == step:
+                self.kept[name] = step
         placed, self.placed = self.placed, None
         if placed is None or placed[0] != step:
             return

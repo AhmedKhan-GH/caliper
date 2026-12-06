@@ -697,11 +697,12 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
             so a viewer gets its reply without waiting for the next step. A pause that arrives ends
             the hold. `0`, the default, holds nothing. While a pass of the views and GPU programs
             takes at most 2 % of the pace, each step publishes their data, so a viewer keeps every step.
-            Above that share, the passes are N steps or more apart, and each one waits for a step
-            at which an offered view that the script updates at a steady interval updates. A view
-            counts while its last two updates give an interval, and it stops at the first pass that
-            misses its update, until two new updates give an interval again. Without such a view,
-            the passes keep to N alone.
+            Above that share, the passes are N steps or more apart, where N, the number of steps
+            from one pass to the next, grows with the cost of a pass. A due pass can wait up to
+            N - 1 steps for a step at which an offered view that the script updates at a steady
+            interval updates, and the view whose last kept update is the oldest decides that step.
+            A view counts while its last two updates give an interval, and it stops at the first
+            pass placed for it that misses its update, until two new updates give an interval again.
 
     Returns:
         WatchHandle: The handle of the hooks. Its `remove()` takes them off, with the parameter

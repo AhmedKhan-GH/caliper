@@ -208,8 +208,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         # Under a library pace, the next step's view calls come after the hold of this checkpoint,
         # thus a view's rate is judged at that time.
         calls_t = now + cad.pace if paced else now
-        # Under a pace with N above 1, a due pass waits for a step at which an offered source updates.
-        if cad.due(nxt) and cad.update_due(nxt) is not False:   # the decision for the next step
+        # Under a pace with N above 1, a due pass runs at the step that the window rule places.
+        if cad.due(nxt) and cad.place(nxt):          # the decision for the next step
             if any(_mod._every_ok(p, nxt) and
                    (not inference or p.kind != "piece" or _inference_work(p, links, ready=True))
                    for p in live) or \
