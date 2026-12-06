@@ -4,7 +4,7 @@ An agent that uses Caliper MCP (`caliper-mcp`) can start a Python script in the 
 
 ## Runs Panel
 
-Press Command+Shift+R on macOS or Ctrl+Shift+R on other platforms to open the Runs panel. The panel shows hosted runs and runs from the app's metrics store. In the metrics table, each scalar tag shows its value at the highest recorded step. The app updates these values as the instrument sends data. Scroll each table to see more rows.
+The Runs panel is hidden in the beta. It has no button and no shortcut, and nothing in the app opens it. Caliper App starts the run of the built-in demo by itself when you launch the unchanged demo. A run that an agent starts with `run.start` shows its card in the approval tray. Use `run.list` to list the runs.
 
 ## Tools
 
@@ -42,7 +42,7 @@ If a script removes its watch or calls `caliper.close()`, call `caliper.finish()
 
 ## Review Cards
 
-A managed run executes Python code on your computer. As a result, `run.start` and `run.fork` wait for your card in the modes Ask and Accept edits, and for your own runs panel. No rule of a session and no saved rule removes this card. The mode Allow all runs both commands without a card. The mode Read only refuses both commands. The card shows the script, the arguments and the parameters. `run.stop` is a `run` command as in [Run Control and Events](run-control-and-events.md#approval-rules): it asks the origins `agent` and `mcp`, and a rule can allow it.
+A managed run executes Python code on your computer. As a result, `run.start` and `run.fork` wait for your card in the approval tray in the modes Ask and Accept edits. No rule of a session and no saved rule removes this card. The mode Allow all runs both commands without a card. The mode Read only refuses both commands. The card shows the script, the arguments and the parameters. `run.stop` is a `run` command as in [Run Control and Events](run-control-and-events.md#approval-rules): it asks the origins `agent` and `mcp`, and a rule can allow it.
 
 ## Logs and Files
 

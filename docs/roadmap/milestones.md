@@ -57,7 +57,7 @@ The Beta is a complete visualization app on one demo, the MNIST network. It has 
 - A staged loading surface that shows the current stage of every wait. A view updates in place, never clears between two updates, and resets at once when a new input arrives.
 - The start screen, a clean install, and the docs.
 
-The Beta takes in four milestones in part. From M15 it takes the loading gate, which becomes the staged loading surface. From M17 it takes the check of the saved-instrument features on the hallmark instruments. From M22 it takes the second window for the hallmark instruments. From M27 it takes scan jobs that keep the previous complete result and the staged loading surface for project open and run start. The pause, resume, step, hold, and scrub controls and the Runs panel stay as they are.
+The Beta takes in four milestones in part. From M15 it takes the loading gate, which becomes the staged loading surface. From M17 it takes the check of the saved-instrument features on the hallmark instruments. From M22 it takes the second window for the hallmark instruments. From M27 it takes scan jobs that keep the previous complete result and the staged loading surface for project open and run start. The pause, resume, step, hold, and scrub controls stay as they are. The Runs panel is hidden in the Beta and returns in a later milestone.
 
 ## Agent-Built Instruments
 
