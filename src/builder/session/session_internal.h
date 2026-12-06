@@ -137,6 +137,8 @@ struct Document {
 
 nlohmann::json document_fields(const Document& d);
 std::shared_ptr<Document> read_document(const nlohmann::json& value);
+// Whether an undo record opens, replaces or edits the document with this id.
+bool undo_names_document(const UndoRecord& record, std::uint64_t id);
 
 struct LoadedBlueprint {
     Error error;
