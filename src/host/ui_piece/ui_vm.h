@@ -294,7 +294,6 @@ struct UiCommandCall {
 struct UiFrameLimits {
     std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
-    std::uint64_t max_steps = limits::kStepsMax;
     double quality_frame_ms = limits::kQualityFrameMs;
     std::size_t max_widgets = limits::kWidgetsMax;
     std::size_t max_plot_points = limits::kPlotPointsMax;
@@ -1587,7 +1586,6 @@ struct UiFrameResult {
     std::size_t commands_queued = 0;
     std::size_t cmd_array_values_max_used = 0;
     std::size_t cmd_buffer_bytes_used = 0;
-    std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
@@ -1610,7 +1608,7 @@ struct UiFrameResult {
     bool ok() const { return error.ok(); }
 };
 
-// Returns true when `code` is a runaway guard refusal (memory, steps, or per-frame count limit).
+// Returns true when `code` is a runaway guard refusal (memory or per-frame count limit).
 bool is_ui_runaway_guard_code(std::string_view code);
 
 class UiVm {

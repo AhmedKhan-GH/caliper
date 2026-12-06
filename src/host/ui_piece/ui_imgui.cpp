@@ -175,7 +175,6 @@ ImFont* font_or_current(ImFont* font) {
 bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
     return a.max_source_bytes == b.max_source_bytes &&
            a.max_memory_bytes == b.max_memory_bytes &&
-           a.max_steps == b.max_steps &&
            a.quality_frame_ms == b.quality_frame_ms &&
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
@@ -1801,10 +1800,9 @@ bool draw_ui_foreign_review_card(
                 std::snprintf(
                     lbuf,
                     sizeof lbuf,
-                    "frame_ms <= %.1f ms, memory <= %zu MiB, steps <= %llu",
+                    "frame_ms <= %.1f ms, memory <= %zu MiB",
                     info.frame_ms,
-                    limits::kMemoryBytesMax >> 20,
-                    static_cast<unsigned long long>(limits::kStepsMax));
+                    limits::kMemoryBytesMax >> 20);
                 limits_line = lbuf;
             }
             ImGui::TextUnformatted(limits_line.data(), limits_line.data() + limits_line.size());
@@ -2714,7 +2712,6 @@ UiPanelDrawOutput UiPanelHost::draw(
                                   caliper_ui::UiClock::now() - draw_t0)
                                   .count();
 
-    out.steps_used = res.steps_used;
     out.memory_bytes = res.memory_bytes;
     out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm.peak_memory_bytes());
     out.widgets_drawn = res.widgets_drawn;

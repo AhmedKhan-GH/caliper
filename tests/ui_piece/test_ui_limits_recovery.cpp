@@ -148,11 +148,8 @@ return {
         if ctx.frame == 2 then
             canvas.begin("bad", 200, 120)
             canvas.rect_filled(10, 10, 80, 40, 0xFF0000FF)
-            -- Trip per-frame step guard mid-canvas on frame 2 only.
-            local s = 0
-            for i = 1, 50000 do
-                s += i
-            end
+            -- Trip the per-VM memory guard mid-canvas on frame 2 only.
+            local _big = buffer.create(65 * 1024 * 1024)
             canvas.finish()
             return
         end
@@ -165,7 +162,6 @@ return {
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        lim.max_steps = 5000;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_transient_spike", "sha256:transient_spike", src, lim);
@@ -188,7 +184,7 @@ return {
         CHECK_FALSE(out1.kept_last_good_frame);
         CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
 
-        // Frame 2: shifts panel origin and trips step guard mid-canvas.
+        // Frame 2: shifts panel origin and trips the memory guard mid-canvas.
         // Expect: bogus red rect unwound, GC runs, relocated green last-good frame held, zero error card.
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
@@ -204,7 +200,7 @@ return {
         CHECK_FALSE(out2.retried_after_gc);
         CHECK(out2.kept_last_good_frame);
         CHECK_FALSE(out2.error_card);
-        CHECK(out2.error.code == caliper_codes::kProgramUiOverSteps);
+        CHECK(out2.error.code == caliper_codes::kProgramUiOverMemory);
         CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF0000FFu));
         CHECK(draw_data_has_color_near(ImGui::GetDrawData(), 0xFF228844u, 120.0f, 90.0f));
 
@@ -311,8 +307,7 @@ return {
 return {
     draw = function(ctx: UiContext): ()
         if ctx.frame >= 2 then
-            while true do
-            end
+            local _big = buffer.create(65 * 1024 * 1024)
         end
         canvas.begin("ok", 180, 80)
         canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
@@ -322,7 +317,6 @@ return {
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        lim.max_steps = 4000;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_persistent", "sha256:persistent", src, lim);
@@ -354,7 +348,7 @@ return {
         CHECK_FALSE(out2.retried_after_gc);
         CHECK(out2.kept_last_good_frame);
         CHECK_FALSE(out2.error_card);
-        CHECK(out2.error.code == caliper_codes::kProgramUiOverSteps);
+        CHECK(out2.error.code == caliper_codes::kProgramUiOverMemory);
 
         // Frame 3: still runaway after post-GC retry -> shows error card and latches.
         ui.new_frame();
@@ -369,7 +363,7 @@ return {
         CHECK(out3.retried_after_gc);
         CHECK_FALSE(out3.kept_last_good_frame);
         CHECK(out3.error_card);
-        CHECK(out3.error.code == caliper_codes::kProgramUiOverSteps);
+        CHECK(out3.error.code == caliper_codes::kProgramUiOverMemory);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
@@ -676,10 +670,7 @@ return {
         end
         ui.image("img256", t, { width = 256, height = 256, colormap = "greys", min = 0.0, max = 1.0 })
         if ctx.frame == 2 then
-            local s = 0
-            for i = 1, 50000 do
-                s += i
-            end
+            local _big = buffer.create(65 * 1024 * 1024)
         end
     end,
 }
@@ -704,7 +695,6 @@ return {
     };
 
     caliper_ui::UiFrameLimits lim;
-    lim.max_steps = 5000;
 
     caliper_ui::UiPanelHost host;
     host.set_piece("prog_img_pool_safe", "sha256:img_pool_safe", src, lim);
@@ -744,7 +734,7 @@ return {
     CHECK(px1 == 0xFF000000u);
 
     // Frame 2: attempts to draw solid white 256x256 (greys(1.0) == 0xFFFFFFFF) then trips
-    // step guard and replays last_good_frame before the deferred retry.
+    // the memory guard and replays last_good_frame before the deferred retry.
     // Expect: pinned tex1 still holds 0xFF000000, with one tentative texture.
     caliper_ui::UiTensorData t2;
     t2.shape = {256, 256};
@@ -974,9 +964,7 @@ return {
         CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
         CHECK_FALSE(out.error_card);
         REQUIRE(out.guard_usage.count("scene_points") == 1);
-        REQUIRE(out.guard_usage.count("steps") == 1);
         CHECK(out.guard_usage.at("scene_points").used == 100000u);
-        CHECK(out.guard_usage.at("steps").used < caliper_ui::limits::kStepsMax);
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
@@ -986,7 +974,6 @@ TEST_CASE("ui_piece: last good frame includes nested areas in overlap order") {
     HeadlessImGui ui;
     ImGuiErrorCounter errors;
     caliper_ui::UiFrameLimits lim;
-    lim.max_steps = 5000;
     lim.quality_frame_ms = 0.000001;
     caliper_ui::UiPanelHost host;
     host.set_piece("area_cache", "h", R"luau(
@@ -1002,8 +989,7 @@ return {draw = function(ctx: UiContext)
         canvas.finish()
     end)
     if ctx.frame == 2 then
-        local n = 0
-        for i = 1, 50000 do n += i end
+        local _big = buffer.create(65 * 1024 * 1024)
     end
 end}
 )luau", lim);

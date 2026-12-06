@@ -748,7 +748,6 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.ui_error` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export. |
 | `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
 | `program.ui_over_memory` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`. |
-| `program.ui_over_steps` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget. |
 | `program.unavailable` | `src/builder/include/caliper_builder/programs/sandbox.h` | The producer GPU program runtime is closed, unsupported on this platform, or not announced. |
 | `program.unknown_input` | `src/builder/include/caliper_builder/programs/sandbox.h` | A program names an input tensor handle or live name absent from the producer runtime. |
 | `program.unknown_resource` | `src/builder/include/caliper_builder/programs/pieces.h` | A pass, pick map, or text table names a resource or target ID absent from the piece. |

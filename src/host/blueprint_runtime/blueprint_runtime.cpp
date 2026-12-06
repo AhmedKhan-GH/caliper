@@ -522,7 +522,8 @@ caliper_ui::UiForeignReviewInfo build_foreign_review_info(const blueprint::Bluep
         info.frame_ms = piece.ui ? piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)
                                  : blueprint::piece_limits::kFrameMsDefault;
         char buf[160];
-        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= 8 MiB, steps <= 100,000", info.frame_ms);
+        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= %zu MiB", info.frame_ms,
+                      caliper_ui::limits::kMemoryBytesMax >> 20);
         info.limits_summary = buf;
     } else {
         info.frame_ms = piece.draw ? piece.draw->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)

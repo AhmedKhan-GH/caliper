@@ -978,7 +978,6 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"message", diag.message},
         {"line", diag.line},
         {"frames", frames},
-        {"stepsUsed", out ? out->steps_used : std::uint64_t(0)},
         {"memoryBytes", out ? out->memory_bytes : std::size_t(0)},
         {"widgetsDrawn", out ? out->widgets_drawn : std::size_t(0)},
         {"plotPointsDrawn", out ? out->plot_points_drawn : std::size_t(0)},

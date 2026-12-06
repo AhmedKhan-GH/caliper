@@ -133,7 +133,6 @@ TEST_CASE("ui scene: cached targets survive tentative draws and viewport evictio
     caliper_ui::UiPanelHost host;
     host.set_scene_provider(&scenes);
     caliper_ui::UiFrameLimits limits;
-    limits.max_steps = 2000;
     host.set_piece("cached_scene", "h", R"luau(
 return { draw = function(ctx: UiContext)
     if scene.begin('v', 160, 160, {interactive=false, half_height=1}) then
@@ -141,7 +140,7 @@ return { draw = function(ctx: UiContext)
             color=if ctx.frame == 1 then 0xFF0000FF else 0xFF00FF00})
         scene.finish()
     end
-    if ctx.frame > 1 then while true do end end
+    if ctx.frame > 1 then local _big = buffer.create(65 * 1024 * 1024) end
 end }
 )luau", limits);
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);

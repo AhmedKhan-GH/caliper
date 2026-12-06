@@ -424,7 +424,6 @@ CODES: dict[str, str] = {
     "program.ui_error": "program.ui_error",
     "program.ui_over_limits": "program.ui_over_limits",
     "program.ui_over_memory": "program.ui_over_memory",
-    "program.ui_over_steps": "program.ui_over_steps",
     "program.unavailable": "program.unavailable",
     "program.unknown_input": "program.unknown_input",
     "program.unknown_resource": "program.unknown_resource",
@@ -991,7 +990,6 @@ PROGRAM_TOO_LARGE = "program.too_large"
 PROGRAM_UI_ERROR = "program.ui_error"
 PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits"
 PROGRAM_UI_OVER_MEMORY = "program.ui_over_memory"
-PROGRAM_UI_OVER_STEPS = "program.ui_over_steps"
 PROGRAM_UNAVAILABLE = "program.unavailable"
 PROGRAM_UNKNOWN_INPUT = "program.unknown_input"
 PROGRAM_UNKNOWN_RESOURCE = "program.unknown_resource"

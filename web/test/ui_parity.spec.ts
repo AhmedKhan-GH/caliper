@@ -29,7 +29,6 @@ import {
   PIECE_UI_TYPE_ERROR,
   PROGRAM_UI_ERROR,
   PROGRAM_UI_OVER_MEMORY,
-  PROGRAM_UI_OVER_STEPS,
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
@@ -92,7 +91,6 @@ interface UiStats {
   message: string;
   line: number;
   frames: number;
-  stepsUsed: number;
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
@@ -837,11 +835,6 @@ end }`;
         id: 'err_type',
         codes: [PIECE_UI_TYPE_ERROR],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local bad: number = "oops"\n    ui.text(tostring(bad))\nend\nreturn { draw = draw }\n',
-      },
-      {
-        id: 'err_steps',
-        codes: [PROGRAM_UI_OVER_STEPS],
-        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    while true do end\nend\nreturn { draw = draw }\n',
       },
       {
         id: 'err_memory',

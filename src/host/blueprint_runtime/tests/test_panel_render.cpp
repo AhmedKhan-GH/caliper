@@ -1030,7 +1030,7 @@ return {
         CHECK(p["heap_growth_bytes"] == r["heap_growth_bytes"]);
         const json& gu = p["guard_usage"];
         REQUIRE(gu.is_object());
-        for (const char* key : {"memory_bytes", "source_bytes", "steps", "widgets", "canvas_primitives",
+        for (const char* key : {"memory_bytes", "source_bytes", "widgets", "canvas_primitives",
                                 "vector_primitives", "vector_path_points", "vector_subpaths",
                                 "vector_transform_depth", "plot_points", "heatmap_cells", "image_pixels",
                                 "scene_points", "scene_views", "tensor_values", "table_rows",
@@ -1042,7 +1042,6 @@ return {
             CHECK(gu[key]["ratio"].get<double>() <= 1.0);
         }
         CHECK(gu["source_bytes"]["used"].get<std::uint64_t>() > 0);
-        CHECK(gu["steps"]["used"].get<std::uint64_t>() > 0);
         CHECK(gu["canvas_primitives"]["used"].get<std::uint64_t>() >= 2);
         CHECK(gu["vector_primitives"]["used"].get<std::uint64_t>() >= 1);
         CHECK(gu["plot_points"]["used"].get<std::uint64_t>() == 4);

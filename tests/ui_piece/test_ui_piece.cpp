@@ -265,7 +265,6 @@ return {
 
     const caliper_ui::UiFrameResult res = vm.frame(input, backend);
     REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
-    CHECK(res.steps_used > 0);
     CHECK(res.widgets_drawn == 8);
     CHECK(res.plot_points_drawn == 5);
 
@@ -465,54 +464,7 @@ return {
     }
 }
 
-TEST_CASE("ui_piece: per-frame step budget and anti-pcall escape") {
-    SUBCASE("plain infinite loop stops with program.ui_over_steps") {
-        const std::string src = R"luau(
-return {
-    draw = function(ctx: UiContext): ()
-        while true do
-        end
-    end,
-}
-)luau";
-        caliper_ui::UiVm vm;
-        caliper_ui::UiFrameLimits lim;
-        lim.max_steps = 5000;
-        REQUIRE(vm.load(src, lim));
-
-        RecordingBackend backend;
-        caliper_ui::UiFrameInput input;
-        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
-        CHECK_FALSE(res.ok());
-        CHECK(res.error.code == caliper_codes::kProgramUiOverSteps);
-        CHECK(res.steps_used > lim.max_steps);
-    }
-
-    SUBCASE("pcall loop cannot escape latched step limit") {
-        const std::string src = R"luau(
-return {
-    draw = function(ctx: UiContext): ()
-        while true do
-            pcall(function()
-                while true do
-                end
-            end)
-        end
-    end,
-}
-)luau";
-        caliper_ui::UiVm vm;
-        caliper_ui::UiFrameLimits lim;
-        lim.max_steps = 5000;
-        REQUIRE(vm.load(src, lim));
-
-        RecordingBackend backend;
-        caliper_ui::UiFrameInput input;
-        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
-        CHECK_FALSE(res.ok());
-        CHECK(res.error.code == caliper_codes::kProgramUiOverSteps);
-    }
-
+TEST_CASE("ui_piece: per-frame count guards") {
     SUBCASE("widget cap stops with program.ui_over_limits") {
         const std::string src = R"luau(
 return {
@@ -594,7 +546,6 @@ return {
 
     caliper_ui::UiVm vm;
     caliper_ui::UiFrameLimits lim;
-    lim.max_steps = 500000;
 
     REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
     const std::size_t loaded_heap = vm.current_memory_bytes();
@@ -1254,7 +1205,6 @@ return {
             "    end,\n"
             "}\n";
         caliper_ui::UiFrameLimits lim;
-        lim.max_steps = 500000;
         host.set_piece("prog_canvas_cap", "sha256:canvas_cap", src, lim);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
 
@@ -4750,7 +4700,6 @@ return {
                 std::string(tc.body) + "\n    end,\n}\n";
             caliper_ui::UiVm vm;
             caliper_ui::UiFrameLimits lim;
-            lim.max_steps = 200000;
             lim.max_vector_transform_depth = 64;
             lim.max_vector_subpaths = 256;
             lim.max_vector_path_points = 16384;
@@ -5008,7 +4957,6 @@ return {
             " do\n            canvas.rect_filled(i % 200, 0, 2, 2, theme.accent)\n"
             "        end\n        canvas.finish()\n    end,\n}\n";
         caliper_ui::UiFrameLimits lim_65k;
-        lim_65k.max_steps = 500000;
         caliper_ui::UiPanelHost host_65k;
         host_65k.set_piece("prog_vec_65k", "sha256:vec_65k", over_65k_src, lim_65k);
         REQUIRE_MESSAGE(host_65k.diagnostic().ok(), host_65k.diagnostic().code << ": " << host_65k.diagnostic().message);

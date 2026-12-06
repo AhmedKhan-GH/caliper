@@ -4305,7 +4305,7 @@ void UiVm::Impl::reclaim_if_pressured(lua_State* state, std::size_t upcoming_byt
     }
 }
 
-void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
+void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
     if (gc >= 0)
         return;
 
@@ -4318,17 +4318,8 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
             self->limits.max_pick_mask_bytes)
         self->fail_guard(state, "Pick mask bytes exceeded the per-frame limit.");
 
-    if (self->steps_exceeded)
-        luaL_error(state, "UI piece exceeded per-frame step limit");
     if (self->limits_exceeded)
         luaL_error(state, "%s", self->limits_error_msg.c_str());
-
-    ++self->steps;
-    if (self->steps > self->limits.max_steps) {
-        self->steps_exceeded = true;
-        luaL_error(state, "UI piece exceeded per-frame step limit (%llu)",
-                   static_cast<unsigned long long>(self->limits.max_steps));
-    }
 }
 
 UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
@@ -4345,11 +4336,6 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
         d.code = caliper_codes::kProgramUiOverMemory;
         d.message = raw_msg.empty()
             ? ("UI piece exceeded memory limit (" + std::to_string(limits.max_memory_bytes) + " bytes).")
-            : raw_msg;
-    } else if (steps_exceeded) {
-        d.code = caliper_codes::kProgramUiOverSteps;
-        d.message = raw_msg.empty()
-            ? ("UI piece exceeded per-frame step limit (" + std::to_string(limits.max_steps) + ").")
             : raw_msg;
     } else if (limits_exceeded) {
         d.code = caliper_codes::kProgramUiOverLimits;
@@ -4425,18 +4411,15 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         return false;
     }
 
-    impl_->steps = 0;
-    impl_->steps_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->frame_start = caliper_ui::UiClock::now();
-    lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
+    lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
 
     rc = lua_pcall(impl_->T, 0, 1, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
 
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
-        impl_->limits_exceeded) {
+    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
         impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->T);
         impl_->close();
         return false;
@@ -4510,8 +4493,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->limits_error_msg = "Pick mask bytes exceeded the per-frame limit.";
     };
 
-    impl_->steps = 0;
-    impl_->steps_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->widgets_drawn = 0;
@@ -4618,7 +4599,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         }
     } cleanup{impl_.get(), base_top, prev_cursor_frame};
 
-    lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
+    lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
     lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
     const int rc = lua_pcall(impl_->T, 0, 0, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
@@ -4630,7 +4611,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         };
         rec("memory_bytes", dst.peak_memory_bytes, impl_->limits.max_memory_bytes);
         rec("source_bytes", impl_->loaded_source_bytes, impl_->limits.max_source_bytes);
-        rec("steps", dst.steps_used, impl_->limits.max_steps);
         rec("widgets", dst.widgets_drawn, impl_->limits.max_widgets);
         rec("canvas_primitives", dst.canvas_primitives_drawn, impl_->limits.max_canvas_primitives);
         rec("plot_points", dst.plot_points_drawn, impl_->limits.max_plot_points);
@@ -4656,7 +4636,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("gesture_lasso_vertices", impl_->gesture_lasso_vertices_max_used, limits::kGestureLassoVerticesMax);
     };
 
-    out.steps_used = impl_->steps;
     out.memory_bytes = impl_->memory.current_bytes;
     out.peak_memory_bytes = impl_->memory.peak_bytes;
     out.widgets_drawn = impl_->widgets_drawn;
@@ -4677,8 +4656,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
     }
     check_mask_bytes();
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
-        impl_->limits_exceeded) {
+    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
         if (impl_->scene_open) {
             backend.scene_abort();
             impl_->scene_open = false;
@@ -5067,7 +5045,6 @@ nlohmann::json ui_pick_data_to_json(const UiPickData& pick) {
 
 bool is_ui_runaway_guard_code(std::string_view code) {
     return code == caliper_codes::kProgramUiOverMemory ||
-           code == caliper_codes::kProgramUiOverSteps ||
            code == caliper_codes::kProgramUiOverLimits;
 }
 
@@ -5093,8 +5070,6 @@ bool UiVm::collect_garbage_and_recover() {
     lua_gc(impl_->T, LUA_GCCOLLECT, 0);
     impl_->memory.exceeded = false;
     impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
-    impl_->steps = 0;
-    impl_->steps_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->diagnostic = UiDiagnostic{};

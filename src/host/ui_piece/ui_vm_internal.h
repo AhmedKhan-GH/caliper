@@ -43,9 +43,7 @@ struct UiVm::Impl {
     bool ready = false;
 
     // Active frame execution state.
-    std::uint64_t steps = 0;
     std::chrono::steady_clock::time_point frame_start{};
-    bool steps_exceeded = false;
     bool limits_exceeded = false;
     std::string limits_error_msg;
 
@@ -256,7 +254,7 @@ struct UiVm::Impl {
 
     void reclaim_if_pressured(lua_State* state, std::size_t upcoming_bytes);
 
-    static void step_interrupt(lua_State* state, int gc);
+    static void guard_interrupt(lua_State* state, int gc);
     UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
 };
 

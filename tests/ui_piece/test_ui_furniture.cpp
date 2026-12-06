@@ -643,7 +643,6 @@ return {
         CHECK_FALSE(out.error_card);
         CHECK_MESSAGE(out.clipped_text.empty(), (out.clipped_text.empty() ? "" : out.clipped_text[0]));
         CHECK_MESSAGE(out.overlapping_text.empty(), (out.overlapping_text.empty() ? "" : out.overlapping_text[0]));
-        CHECK(out.steps_used < caliper_ui::limits::kStepsMax);
     }
 }
 

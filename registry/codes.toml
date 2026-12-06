@@ -4014,15 +4014,6 @@ copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverMemory\b' },
 ]
 
-[entries."program.ui_over_steps"]
-summary = "A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget."
-source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
-]
-
 [entries."program.unavailable"]
 summary = "The producer GPU program runtime is closed, unsupported on this platform, or not announced."
 source = "src/builder/include/caliper_builder/programs/sandbox.h"

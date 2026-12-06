@@ -99,7 +99,6 @@ inline constexpr const char* kPieceUiLintHeapGrowth = caliper_codes::kPieceUiLin
 inline constexpr const char* kPieceUiLintSlowFrame = caliper_codes::kPieceUiLintSlowFrame;      // rendered UI panel or control frame exceeded its 16 ms quality budget
 inline constexpr const char* kProgramUiError = caliper_codes::kProgramUiError;                 // runtime Luau error or missing draw export
 inline constexpr const char* kProgramUiOverMemory = caliper_codes::kProgramUiOverMemory;       // Luau VM heap allocation exceeded its memory limit
-inline constexpr const char* kProgramUiOverSteps = caliper_codes::kProgramUiOverSteps;         // UI piece frame exceeded its step limit
 inline constexpr const char* kProgramUiOverLimits = caliper_codes::kProgramUiOverLimits;       // UI piece frame exceeded widget, plot-point or command cap
 
 // ---- bind groups of a composed module (design/programmable-graphics.md, Generated Header)

@@ -8,7 +8,6 @@ namespace limits {
 
 inline constexpr std::size_t kSourceBytesMax = 262144;
 inline constexpr std::size_t kMemoryBytesMax = 67108864;
-inline constexpr std::uint64_t kStepsMax = 16000000;
 inline constexpr double kFrameMsDefault = 4.0;
 inline constexpr double kFrameMsMax = 16.0;
 inline constexpr double kQualityFrameMs = 16.0;

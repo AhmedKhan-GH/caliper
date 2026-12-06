@@ -422,7 +422,6 @@ export const CODES = {
   "program.ui_error": "program.ui_error",
   "program.ui_over_limits": "program.ui_over_limits",
   "program.ui_over_memory": "program.ui_over_memory",
-  "program.ui_over_steps": "program.ui_over_steps",
   "program.unavailable": "program.unavailable",
   "program.unknown_input": "program.unknown_input",
   "program.unknown_resource": "program.unknown_resource",
@@ -989,7 +988,6 @@ export const PROGRAM_TOO_LARGE = "program.too_large";
 export const PROGRAM_UI_ERROR = "program.ui_error";
 export const PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits";
 export const PROGRAM_UI_OVER_MEMORY = "program.ui_over_memory";
-export const PROGRAM_UI_OVER_STEPS = "program.ui_over_steps";
 export const PROGRAM_UNAVAILABLE = "program.unavailable";
 export const PROGRAM_UNKNOWN_INPUT = "program.unknown_input";
 export const PROGRAM_UNKNOWN_RESOURCE = "program.unknown_resource";

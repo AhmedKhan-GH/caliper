@@ -475,7 +475,6 @@ inline constexpr char kProgramTooLarge[] = "program.too_large";
 inline constexpr char kProgramUiError[] = "program.ui_error";
 inline constexpr char kProgramUiOverLimits[] = "program.ui_over_limits";
 inline constexpr char kProgramUiOverMemory[] = "program.ui_over_memory";
-inline constexpr char kProgramUiOverSteps[] = "program.ui_over_steps";
 inline constexpr char kProgramUnavailable[] = "program.unavailable";
 inline constexpr char kProgramUnknownInput[] = "program.unknown_input";
 inline constexpr char kProgramUnknownResource[] = "program.unknown_resource";

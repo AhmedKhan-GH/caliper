@@ -143,7 +143,6 @@ struct UiPanelDrawOutput {
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
     std::uint64_t frames = 0;
-    std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
