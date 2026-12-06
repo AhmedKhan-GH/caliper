@@ -418,6 +418,25 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK(p1["unchanged"] == false);
     CHECK(p1["version"] != p0["version"]);
     CHECK(p1["data"]["states"]["gain"] == 2.5);
+
+    // The run state of an attached script reaches the page, and a change of it invalidates the version.
+    CHECK_FALSE(p1["data"].contains("run_state"));
+    FakeRun run;
+    run.st.attached = true;
+    run.st.state = "paused";
+    ses->set_run_control(&run);
+    const json paused = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", p1["version"]}}, CommandOrigin::viewer);
+    CHECK(paused["unchanged"] == false);
+    CHECK(paused["data"]["run_state"] == "paused");
+    run.st.state = "running";
+    const json running = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused["version"]}}, CommandOrigin::viewer);
+    CHECK(running["unchanged"] == false);
+    CHECK(running["data"]["run_state"] == "running");
+    run.st.attached = false;
+    const json detached = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", running["version"]}}, CommandOrigin::viewer);
+    CHECK(detached["unchanged"] == false);
+    CHECK_FALSE(detached["data"].contains("run_state"));
+    ses->set_run_control(nullptr);
 }
 
 TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbed resources, and selections") {
