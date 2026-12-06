@@ -2,7 +2,8 @@
 // The command journal (design/command-layer.md, The journal): append-only
 // JSON Lines at <workspace>/journal/commands.jsonl, one event per line:
 //   {"seq", "ts", "origin", "name", "args", "ok", "group", "event"}
-// with "error" (the code) when ok is false, "seqs" (the seq of every do
+// with "client" ("browser") on a do event of the browser session (origin ui),
+// "error" (the code) when ok is false, "seqs" (the seq of every do
 // event of the step) on undo and redo events, and "allowed_by" on a do event
 // that ran without the person's card because the agent's mode or a rule
 // allowed what would otherwise have asked (permissions.h).
@@ -69,6 +70,8 @@ struct JournalEvent {
     // "accept_edits", "allow_all", "session_rule" or "saved_rule"; empty
     // otherwise.
     std::string allowed_by;
+    // "browser" for a do event of the browser session (origin ui); empty otherwise.
+    std::string client;
 };
 
 nlohmann::json journal_event_to_json(const JournalEvent& event);

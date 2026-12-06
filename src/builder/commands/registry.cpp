@@ -437,6 +437,9 @@ std::uint64_t CommandRegistry::journal_do(const CommandInvocation& inv, bool ok,
     e.group = inv.group;
     e.event = "do";
     e.error = error;
+    // The browser session's commands (origin ui, client browser) say so; an
+    // agent's client stays out of the journal, as before.
+    if (inv.origin == CommandOrigin::ui) e.client = inv.client;
     const auto appended = journal_->append(std::move(e));
     if (appended.error) journal_error_ = appended.error;
     return appended.seq;
