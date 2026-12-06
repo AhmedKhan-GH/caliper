@@ -19,13 +19,14 @@
 namespace caliper_builder {
 
 class ValueStore;   // values.h
-class StepHistory;  // history.h
+class StepHistory;        // history.h
+class StepHistorySource;  // history.h
 
 // What the hooks read. A null store gives each reference its default, and a
 // null history keeps no steps.
 struct ChainContext {
     const ValueStore* values = nullptr;
-    const StepHistory* history = nullptr;
+    const StepHistorySource* history = nullptr;
     std::int64_t cursor_step = 0;
     bool cursor_live = true;
 };

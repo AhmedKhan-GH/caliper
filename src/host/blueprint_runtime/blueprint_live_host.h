@@ -40,7 +40,7 @@ struct BlueprintLiveHost {
     // state, picks and the cursor, its kept steps, and the blueprint shown. Null
     // when the app has no session; references then read their defaults.
     caliper_builder::ValueStore* values = nullptr;
-    caliper_builder::StepHistory* history = nullptr;
+    caliper_builder::StepHistorySource* history = nullptr;
     const caliper_builder::blueprint::Blueprint* blueprint = nullptr;
 };
 

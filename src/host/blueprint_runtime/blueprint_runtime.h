@@ -72,7 +72,7 @@ class EventSink;
 class RunControl;
 struct Event;
 class ValueStore;
-class StepHistory;
+class StepHistorySource;
 class DrawStatusHost;
 class WorkspacePieces;
 }
@@ -378,7 +378,7 @@ public:
     // The session's values and kept steps (design/instrument-interface.md),
     // which the controls, the shortcuts, the transport and the annotations
     // read. Either may be null; neither is owned.
-    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history);
+    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history);
     // What references and kept steps read now (resolve.h): the values, the
     // kept steps and the cursor of set_instrument_state(); the defaults and
     // the newest values without them.
@@ -584,7 +584,7 @@ private:
     caliper_builder::EventSink* events_ = nullptr;
     caliper_builder::RunControl* run_ = nullptr;
     caliper_builder::ValueStore* values_ = nullptr;
-    caliper_builder::StepHistory* history_ = nullptr;
+    caliper_builder::StepHistorySource* history_ = nullptr;
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
@@ -624,7 +624,7 @@ public:
         const std::string& panel_id,
         const PreparedUi& ui_data,
         caliper_builder::ValueStore* values,
-        caliper_builder::StepHistory* history,
+        caliper_builder::StepHistorySource* history,
         void* native_device,
         void* native_queue,
         std::string workspace = {});

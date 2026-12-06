@@ -545,7 +545,7 @@ void read_resource_scalar(const std::uint8_t* p, char kind, nlohmann::json& out)
     }
 }
 
-caliper_draw::DrawHost::ResourceHistory draw_resource_history(caliper_builder::StepHistory* history) {
+caliper_draw::DrawHost::ResourceHistory draw_resource_history(caliper_builder::StepHistorySource* history) {
     if (!history) return {};
     return [history](const std::string& program, const std::string& resource) {
         std::vector<caliper_draw::ResourceVersion> out;
@@ -749,7 +749,7 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
 }
 
 nlohmann::json read_ui_ref(const blueprint::Reference& r, const caliper_builder::ValueStore* values,
-                           const caliper_builder::StepHistory* history) {
+                           const caliper_builder::StepHistorySource* history) {
     if (r.kind == blueprint::Reference::Kind::state && r.target == blueprint::kCursorState && history) {
         const caliper_builder::CursorState cur = history->cursor();
         const std::string f = r.field.value_or("step");
@@ -846,7 +846,7 @@ caliper_ui::UiFrameInput build_ui_frame_input(
     const blueprint::Program& prog, const ResolvedUiProgram& resolved,
     const ImRect& content, std::uint64_t frame, bool viewer_only,
     const caliper_builder::ValueStore* values,
-    const caliper_builder::StepHistory* history,
+    const caliper_builder::StepHistorySource* history,
     const PreparedUi& ui_data,
     const nlohmann::json* hovered = nullptr,
     const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* key_spaces = nullptr,
@@ -1819,7 +1819,7 @@ std::string current_program_workspace() {
 }
 
 // The cursor of the step history for the programs, before a panel draws them.
-void give_program_cursor(ProgramHost& p, const caliper_builder::StepHistory* history) {
+void give_program_cursor(ProgramHost& p, const caliper_builder::StepHistorySource* history) {
     if (!history) return;
     const caliper_builder::CursorState c = history->cursor();
     if (c.step != p.last_step && !c.live) ++p.moves;
@@ -1963,7 +1963,7 @@ bool apply_ui_pick_write(ProgramHost& ph, const std::string& panel_id, const cal
 }
 
 bool apply_ui_cursor_writes(ProgramHost& ph, const std::vector<caliper_ui::UiCursorWrite>& writes,
-                            caliper_builder::StepHistory* history,
+                            caliper_builder::StepHistorySource* history,
                             caliper_builder::ValueStore* values,
                             caliper_builder::EventSink* events) {
     if (!history || writes.empty()) return false;
@@ -2735,7 +2735,7 @@ void BlueprintRuntime::set_instruments(caliper_builder::EventSink* events, calip
     if (events && !ui_states_->isolated_host) ph.events_owner = this;
 }
 
-void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history) {
+void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history) {
     values_ = values;
     history_ = history;
     ProgramHost& ph = ui_states_->active_program_host();
@@ -3876,7 +3876,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     // Scene uniforms use private values until the complete frame is visible.
                     ui_states_->scene_host.set_key_spaces(&input.key_spaces);
                     std::unique_ptr<caliper_builder::ValueStore> preview_values;
-                    std::unique_ptr<caliper_builder::StepHistory> preview_history;
+                    std::unique_ptr<caliper_builder::StepHistorySource> preview_history;
                     ui_states_->scene_host.set_before_draw_hook([this, panel_id, &preview_values, &preview_history]() {
                         ProgramHost& ph = ui_states_->active_program_host();
                         give_program_cursor(ph, preview_history ? preview_history.get() : history_);
@@ -3893,7 +3893,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                 const std::vector<caliper_ui::UiCursorWrite>& cws) {
                                 ProgramHost& ph = ui_states_->active_program_host();
                                 preview_values = values_ ? values_->clone() : nullptr;
-                                preview_history = history_ ? history_->clone() : nullptr;
+                                preview_history = history_ ? history_->copy() : nullptr;
                                 if (preview_values) {
                                     apply_ui_state_writes(&shown, sws, preview_values.get(), nullptr);
                                     auto preview_spaces = ui_states_->key_spaces;
@@ -4249,7 +4249,7 @@ struct OffscreenUiSession::Impl {
     std::string panel_id;
     const PreparedUi& ui_data;
     caliper_builder::ValueStore* values = nullptr;
-    caliper_builder::StepHistory* history = nullptr;
+    caliper_builder::StepHistorySource* history = nullptr;
     const blueprint::Program* prog = nullptr;
     ResolvedUiProgram resolved;
     std::uint64_t frame_counter = 0;
@@ -4266,7 +4266,7 @@ struct OffscreenUiSession::Impl {
          std::string pid,
          const PreparedUi& data,
          caliper_builder::ValueStore* vals,
-         caliper_builder::StepHistory* hist,
+         caliper_builder::StepHistorySource* hist,
          void* native_device,
          void* native_queue,
          std::string workspace_override)
@@ -4370,7 +4370,7 @@ OffscreenUiSession::OffscreenUiSession(
     const std::string& panel_id,
     const PreparedUi& ui_data,
     caliper_builder::ValueStore* values,
-    caliper_builder::StepHistory* history,
+    caliper_builder::StepHistorySource* history,
     void* native_device,
     void* native_queue,
     std::string workspace)

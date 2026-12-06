@@ -42,7 +42,7 @@ enum class Act { back, play_hold, forward, first, live };
 
 bool act(BlueprintLiveHost& host, Act a) {
     if (!host.history) return false;
-    cb::StepHistory& h = *host.history;
+    cb::StepHistorySource& h = *host.history;
     const cb::CursorState now = h.cursor();
     const bool kept = !h.kept_steps().empty();
     switch (a) {
