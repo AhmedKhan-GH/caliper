@@ -658,6 +658,21 @@ TEST_CASE("cli demo: offline install, license gating, pin checks, update, and cl
         CHECK(r_inst.out.find("Accept license (MIT, Custom-Weights-1.0) for Fixture Demo? [y/N]: ") !=
               std::string::npos);
 
+        // The install compiled bytecode (uv does not by default). This check runs before any import below,
+        // because an import by python without PYTHONDONTWRITEBYTECODE would write the files itself.
+        {
+            std::error_code ec;
+            std::size_t pyc_count = 0;
+            for (const fs::path& pkg : {std::string("fixture_demo"), std::string("caliper")}) {
+                for (fs::recursive_directory_iterator it(demo_dir / "venv" / "lib", ec), end; !ec && it != end;
+                     it.increment(ec)) {
+                    if (it->path().extension() == ".pyc" && it->path().string().find("/site-packages/" + pkg.string() + "/") != std::string::npos)
+                        ++pyc_count;
+                }
+            }
+            CHECK_MESSAGE(pyc_count >= 2, "installed demo packages have no compiled bytecode");
+        }
+
         // Verify repo commit, venv imports, copied model file, env.sh, and demo.json.
         const std::string py_out = trim_copy(run_tool_checked(
             (demo_dir / "venv" / "bin" / "python").string(),

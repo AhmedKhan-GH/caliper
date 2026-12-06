@@ -68,7 +68,6 @@ CODES: dict[str, str] = {
     "blueprint.lint_broken_link": "blueprint.lint_broken_link",
     "blueprint.lint_empty_render": "blueprint.lint_empty_render",
     "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
-    "blueprint.lint_panel_wall": "blueprint.lint_panel_wall",
     "blueprint.missing_key": "blueprint.missing_key",
     "blueprint.missing_slot": "blueprint.missing_slot",
     "blueprint.no_history": "blueprint.no_history",
@@ -636,7 +635,6 @@ BLUEPRINT_LINT_PARTIAL_FRAME = "blueprint.lint_partial_frame"
 BLUEPRINT_LINT_BROKEN_LINK = "blueprint.lint_broken_link"
 BLUEPRINT_LINT_EMPTY_RENDER = "blueprint.lint_empty_render"
 BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link"
-BLUEPRINT_LINT_PANEL_WALL = "blueprint.lint_panel_wall"
 BLUEPRINT_MISSING_KEY = "blueprint.missing_key"
 BLUEPRINT_MISSING_SLOT = "blueprint.missing_slot"
 BLUEPRINT_NO_HISTORY = "blueprint.no_history"

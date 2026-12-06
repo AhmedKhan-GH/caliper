@@ -164,7 +164,6 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.lint_broken_link` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A replayed gesture changed linked state, pick, or cursor data, but no linked sibling panel updated its pixels in that frame. |
 | `blueprint.lint_empty_render` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Offscreen panel rendering produced a blank panel content area with no visible primitives or pixel contrast. |
 | `blueprint.lint_no_continuous_link` | `src/builder/session/ui_lint.cpp` | A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame. |
-| `blueprint.lint_panel_wall` | `src/builder/session/ui_lint.cpp` | A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view. |
 | `blueprint.missing_key` | `src/builder/blueprint/validate.cpp` | A blueprint table, transform, annotation, or piece pin omits a required key. |
 | `blueprint.missing_slot` | `src/builder/blueprint/validate.cpp` | A panel or scene entity omits a required data slot. |
 | `blueprint.no_history` | `src/builder/blueprint/validate_history.cpp` | A `window` transform reads a source that keeps no step history. |
@@ -452,7 +451,7 @@ Codes under `interpret.*` originate from `python/caliper/interp/_service.py`.
 | `interpret.result_limit` | `python/caliper/interp/_service.py` | The interpretability reply exceeds the maximum result size limit. |
 | `interpret.stopped` | `python/caliper/interp/_service.py` | The run or interpretability service stops before the request completes. |
 | `interpret.unknown_request` | `src/host/live/live_controls.cpp` | No retained interpretability request matches the polled request ID. |
-| `interpret.unsupported` | `src/builder/include/caliper_builder/session/run_control.h` | The attached run, connection, or hub does not support the `interpretation` wire capability. |
+| `interpret.unsupported` | `src/builder/session/run_control.cpp` | The attached run, connection, or hub does not support the `interpretation` wire capability. |
 | `interpret.watch_changed` | `python/caliper/_publish.py` | The watched model or layer layout changes after publication setup. |
 
 ### Model Interventions
