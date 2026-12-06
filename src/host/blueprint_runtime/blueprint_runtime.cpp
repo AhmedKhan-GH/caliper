@@ -33,7 +33,7 @@
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/programs/sandbox.h>
-#include <caliper_builder/session/blueprint_edit.h>
+#include <caliper_builder/blueprint/layout.h>   // effective_layout
 #include <caliper_builder/session/piece_commands.h>   // resolve_pin
 #include <caliper_builder/session/history.h>
 
