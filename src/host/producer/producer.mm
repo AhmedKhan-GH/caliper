@@ -599,7 +599,7 @@ sp::Program to_blueprint(const caliper_producer_program_desc* d, const std::vect
         p.output.panel = "script";   // the sandbox's declaration check wants a panel; a pixels output has none
     }
     for (size_t i = 0; i < d->param_count; ++i) p.params[d->params[i].name] = d->params[i].value;
-    p.limits.time_ms = d->time_limit_ms;
+    if (d->time_limit_ms > 0) p.limits.time_ms = d->time_limit_ms;   // 0: the program states none
     p.limits.memory_mb = uint32_t(std::max<uint64_t>(1, d->memory_limit_bytes >> 20));
     if (d->workgroups[0] || d->workgroups[1] || d->workgroups[2])
         p.workgroups = std::array<uint32_t, 3>{d->workgroups[0], d->workgroups[1], d->workgroups[2]};
@@ -1011,7 +1011,7 @@ sp::Piece piece_of(const caliper_producer_derive_desc* d) {
         for (size_t k = 0; k < d->passes[i].write_count; ++k) ps.writes.push_back(d->passes[i].writes[k]);
         dv.passes.push_back(std::move(ps));
     }
-    dv.time_ms = d->time_limit_ms;
+    if (d->time_limit_ms > 0) dv.time_ms = d->time_limit_ms;   // 0: the piece states none
     pc.derive = std::move(dv);
     return pc;
 }
