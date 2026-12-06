@@ -212,6 +212,14 @@ public:
     void set_open_in_browser(std::function<std::string(const std::string& instrument_id)> open);
     // The Save button offers a new ID for a bundled original.
     void set_save_copy(std::function<bool(const std::string&, std::function<void()>)> offer);
+    // New Instrument on the workspace page (JetBrains and Xcode make a new
+    // file inside the project window): F3, shown in the page bar, the "+" at
+    // the end of the instrument tabs, and the action of a project with no
+    // instrument, whose page says so in one sentence. Null leaves them out.
+    void set_new_instrument(std::function<void()> make);
+    // The open project's name, which the page bar and title() give while no
+    // instrument is open.
+    void set_project_name(std::string name);
     // Where Properties reads the names of a catalog source's dims, such as a
     // live view's (AppProviders::dim_names()); none without it.
     void set_dim_names(std::function<std::vector<std::string>(const std::string& catalog_id)> names);

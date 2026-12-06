@@ -522,61 +522,6 @@ bool ruled_input(const char* id, const char* hint, std::string* text, float widt
     return entered;
 }
 
-// The start screen's one bronze button, New Project: a solid plate in the
-// accent with the label in `deep` (the site's .btn-solid), as tall as a key
-// button and on the line's text baseline like one, so it sits level with the
-// key buttons beside it. Hover lifts it to the accent's hover role; pressed is
-// parchment with deep ink; keyboard focus is a caliper_teal outline 3 px out.
-// The size of bronze_button's plate for `label`.
-ImVec2 bronze_button_size(const char* label) {
-    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
-    const ImVec2 text = ImGui::CalcTextSize(label);
-    ImGui::PopFont();
-    return ImVec2(std::ceil(text.x + 2.0f * tokens::space::s3), metric::key_button);
-}
-
-bool bronze_button(const char* label) {
-    ImGuiWindow* window = ImGui::GetCurrentWindow();
-    if (window->SkipItems) return false;
-    ImGuiContext& g = *GImGui;
-    ImFont* ui = sternbild::fonts().ui;
-    ImGui::PushFont(ui, font_size::ui);
-    const ImGuiID id = window->GetID(label);
-    const ImVec2 text = ImGui::CalcTextSize(label);
-    const ImVec2 size = bronze_button_size(label);
-    const float text_y = std::floor((size.y - text.y) * 0.5f);
-    const float drop = std::max(0.0f, window->DC.CurrLineTextBaseOffset - text_y);
-    const ImVec2 pos(std::floor(window->DC.CursorPos.x), std::floor(window->DC.CursorPos.y + drop));
-    const ImRect bb(pos, ImVec2(pos.x + size.x, pos.y + size.y));
-    ImGui::ItemSize(ImVec2(size.x, size.y + drop), text_y + drop);
-    bool pressed = false;
-    if (ImGui::ItemAdd(bb, id)) {
-        bool hovered = false, held = false;
-        pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
-        const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
-        ImU32 fill = col::bronze;
-        ImU32 ink = col::deep;
-        if (disabled) {
-            fill = col::rule_faint;
-            ink = col::faint;
-        } else if (held && hovered) {
-            fill = col::parchment;
-        } else if (hovered) {
-            fill = tokens::role::accent_hover.imu32;
-        }
-        ImDrawList* dl = window->DrawList;
-        dl->AddRectFilled(bb.Min, bb.Max, fill);
-        if (!disabled && g.NavId == id && g.NavCursorVisible) {
-            const float d = tokens::app::focus_offset;
-            dl->AddRect(ImVec2(bb.Min.x - d, bb.Min.y - d), ImVec2(bb.Max.x + d, bb.Max.y + d), col::caliper_teal, 0.0f,
-                        0, tokens::rule::width);
-        }
-        dl->AddText(ImVec2(pos.x + std::floor((size.x - text.x) * 0.5f), pos.y + text_y), ink, label);
-    }
-    ImGui::PopFont();
-    return pressed;
-}
-
 // Text cut with an ellipsis at `max_w` from the cursor, in one face and colour.
 void clipped_text(const char* text, ImFont* face, float size, ImU32 colour, float max_w) {
     ImGui::PushFont(face, size);
@@ -1505,7 +1450,7 @@ void LandingScreen::draw_no_projects() {
     const char* sentence = "No recent projects.";
     ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
     const ImVec2 text = ImGui::CalcTextSize(sentence);
-    const ImVec2 button = bronze_button_size("New Project");
+    const ImVec2 button = sternbild::solid_button_size("New Project");
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float block_h = text.y + metric::gap + button.y;
@@ -1516,7 +1461,7 @@ void LandingScreen::draw_no_projects() {
     ImGui::PopStyleColor();
     remember_rect("empty:sentence");
     ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - button.x) * 0.5f), top + text.y + metric::gap));
-    if (bronze_button("New Project")) new_project_open_ = true;
+    if (sternbild::solid_button("New Project")) new_project_open_ = true;
     remember_rect("empty:new-project");
     ImGui::PopFont();
 }
@@ -1535,7 +1480,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
     const std::string count = recent_.size() == 1 ? std::string("1 project") : std::to_string(recent_.size()) + " projects";
     section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
     const float bx0 = ImGui::GetCursorScreenPos().x;
-    if (bronze_button("New Project")) new_project_open_ = true;
+    if (sternbild::solid_button("New Project")) new_project_open_ = true;
     remember_rect("button:new-project");
     ImGui::SameLine(0.0f, metric::pad);
     if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))

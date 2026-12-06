@@ -106,6 +106,10 @@
 //   page <name>          wait until the app shows that page (landing, blueprint,
 //                        live, instrument)
 //   tab <id>             wait for the selected project tab with this workspace ID
+//   tab marks <id> <marks>|none
+//                        wait until the project tab of that workspace ID shows
+//                        those marks ("Original", "unsaved", or both joined by
+//                        " · ", ProjectTabs::marks), or none
 //   browser note <text>|none
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
@@ -698,6 +702,22 @@ public:
             for (std::string p; words >> p;) paths.push_back(p);
             drop_(paths);
             next("dropped " + std::to_string(paths.size()) + " files");
+            return;
+        }
+        if (s.verb == "tab" && s.arg.rfind("marks ", 0) == 0) {
+            std::stringstream words(s.arg.substr(6));
+            std::string id, want;
+            words >> id;
+            std::getline(words >> std::ws, want);
+            if (want == "none") want.clear();
+#if CALIPER_WITH_BUILDER
+            const std::string now = save_prompt_ ? save_prompt_->instruments.tabs.marks(id) : std::string();
+#else
+            const std::string now;
+#endif
+            if (page_ != "blueprint" || now != want)
+                return patience("the tab " + id + " shows " + (now.empty() ? std::string("no marks") : now));
+            next("the tab " + id + " shows " + (want.empty() ? std::string("no marks") : want));
             return;
         }
         if (s.verb == "tab") {

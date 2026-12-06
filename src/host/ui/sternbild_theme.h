@@ -183,6 +183,16 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
 bool primary_button(const char* label, ImVec2 size = ImVec2(0, 0),
                     const char* key = nullptr);
 
+// A screen's one primary action (the site's .btn-solid): a solid plate in
+// bronze, the accent, with the label in `deep`, as tall as a key button and on
+// the line's text baseline like one, so it sits level with the key buttons
+// beside it. Hover lifts it to the accent's hover role; pressed is parchment
+// with deep ink; keyboard focus is an outline 3 px out in the focus role
+// (accent()); disabled is rule_faint with faint ink. Returns true when clicked.
+bool solid_button(const char* label);
+// The plate's size for `label`.
+ImVec2 solid_button_size(const char* label);
+
 // Secondary action: a bare word in parchment, 1 px underline on hover.
 bool word_button(const char* label);
 

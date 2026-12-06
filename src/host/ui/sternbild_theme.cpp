@@ -21,7 +21,9 @@
 
 #include <imgui_internal.h>   // ItemSize/ItemAdd/ButtonBehavior, ImGuiTable
 
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 
 namespace sternbild {
@@ -845,6 +847,55 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
 
     const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f), pos.y + text_y);
     draw_key_run(dl, text_pos, run, key, label, label_end, font_size::ui, key_ink, ink);
+    ImGui::PopFont();
+    return pressed;
+}
+
+ImVec2 solid_button_size(const char* label) {
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    ImGui::PopFont();
+    return ImVec2(std::ceil(text.x + 2.0f * tokens::space::s3), metric::key_button);
+}
+
+bool solid_button(const char* label) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems) return false;
+    ImGuiContext& g = *GImGui;
+    ImFont* ui = sternbild::fonts().ui;
+    ImGui::PushFont(ui, font_size::ui);
+    const ImGuiID id = window->GetID(label);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    const ImVec2 size = solid_button_size(label);
+    const float text_y = std::floor((size.y - text.y) * 0.5f);
+    const float drop = std::max(0.0f, window->DC.CurrLineTextBaseOffset - text_y);
+    const ImVec2 pos(std::floor(window->DC.CursorPos.x), std::floor(window->DC.CursorPos.y + drop));
+    const ImRect bb(pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    ImGui::ItemSize(ImVec2(size.x, size.y + drop), text_y + drop);
+    bool pressed = false;
+    if (ImGui::ItemAdd(bb, id)) {
+        bool hovered = false, held = false;
+        pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+        const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
+        ImU32 fill = col::bronze;
+        ImU32 ink = col::deep;
+        if (disabled) {
+            fill = col::rule_faint;
+            ink = col::faint;
+        } else if (held && hovered) {
+            fill = col::parchment;
+        } else if (hovered) {
+            fill = tokens::role::accent_hover.imu32;
+        }
+        ImDrawList* dl = window->DrawList;
+        dl->AddRectFilled(bb.Min, bb.Max, fill);
+        if (!disabled && g.NavId == id && g.NavCursorVisible) {
+            const float d = tokens::app::focus_offset;
+            dl->AddRect(ImVec2(bb.Min.x - d, bb.Min.y - d), ImVec2(bb.Max.x + d, bb.Max.y + d), accent().focus, 0.0f,
+                        0, tokens::rule::width);
+        }
+        dl->AddText(ImVec2(pos.x + std::floor((size.x - text.x) * 0.5f), pos.y + text_y), ink, label);
+    }
     ImGui::PopFont();
     return pressed;
 }

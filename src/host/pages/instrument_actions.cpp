@@ -85,13 +85,20 @@ void InstrumentActions::bind(LandingScreen::Context& ctx, AppSession& app, SaveP
         ctx.saved_error = scan_error_;
         if (scan_error_.empty()) ctx.saved = &rows_;
     }
-    ctx.file_action = [this, &prompt](Action action, const std::string& id) {
-        if (action == Action::open_copy) {
-            prompt.ask("open a copy of " + id, [this, id] { open_copy_ = id; });
-        } else {
-            begin(action, id);
-        }
-    };
+    ctx.file_action = [this, &prompt](Action action, const std::string& id) { act(action, id, prompt); };
+}
+
+void InstrumentActions::act(Action action, const std::string& id, SavePrompt& prompt) {
+    if (action == Action::open_copy) {
+        prompt.ask("open a copy of " + id, [this, id] { open_copy_ = id; });
+    } else {
+        begin(action, id);
+    }
+}
+
+const LandingScreen::SavedRows* InstrumentActions::saved_rows(AppSession& app) {
+    if (!refresh(app) || !scan_error_.empty()) return nullptr;
+    return &rows_;
 }
 
 std::optional<bool> InstrumentActions::original(AppSession& app, const std::string& id) {

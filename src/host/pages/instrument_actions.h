@@ -29,6 +29,13 @@ public:
     }
     ProjectTabs tabs;
     void bind(LandingScreen::Context& ctx, AppSession& app, SavePrompt& prompt);
+    // A file action on a saved instrument, from Instruments' Inspector or a
+    // project tab's menu: Open as Copy asks "Save changes to <name>?" first,
+    // the others open their dialog (draw()).
+    void act(LandingScreen::FileAction action, const std::string& id, SavePrompt& prompt);
+    // The workspace's saved instruments with their marks, read again after a
+    // command changed the workspace; null while they load or did not read.
+    const LandingScreen::SavedRows* saved_rows(AppSession& app);
     std::optional<bool> original(AppSession& app, const std::string& id);
     bool offer_save(AppSession& app, const std::string& id, std::function<void()> save);
     void save_original(const std::string& id, std::function<void(bool)> done = {});

@@ -1042,7 +1042,7 @@ public:
         set_host_status_note([this] {
             std::string note = api_.running() ? "api " + api_address() : std::string();
             if (page_ == AppPage::Instrument && !agent_blueprint_note_.empty())
-                note += (note.empty() ? "" : "  \xc2\xb7  ") + ("dashboard " + agent_blueprint_note_ + " open");
+                note += (note.empty() ? "" : "  \xc2\xb7  ") + ("instrument " + agent_blueprint_note_ + " open");
             return note;
         });
         jobs_tray_.set_next_strip([this] { approvals_->draw_strip(); });
@@ -1282,7 +1282,11 @@ public:
 #if CALIPER_WITH_BUILDER
         blueprint_page_->set_save_copy([this](const std::string& id, std::function<void()> save) { return save_prompt_.instruments.offer_save(*session_, id, std::move(save)); });
         blueprint_page_->set_agent_settings(&agent_settings_);
+        // New Instrument, and the project's name on its page while no
+        // instrument is open.
+        blueprint_page_->set_new_instrument([this] { request_new_instrument(); });
 #endif
+        blueprint_page_->set_project_name(project_name());
         if (api_.running()) api_.set_command_gateway(session_->command_gateway());
     }
 
@@ -1320,7 +1324,7 @@ public:
         return api_.running();
     }
 
-    // ⌘O Open in browser on the blueprint page: the saved dashboard `instrument`
+    // ⌘O Open in browser on the blueprint page: the saved instrument `instrument`
     // (its workspace id) in the person's default browser, at the blueprint page of
     // Caliper API with a single-use launch code, which the page exchanges for
     // the browser session (api_server.h, THE BROWSER SESSION). Without --api the API starts for
@@ -1506,9 +1510,13 @@ private:
 
     // Open Project, New Project and a recent row's Open: the folder becomes
     // the workspace after "Save changes to <name>?" has answered, as a demo
-    // launch does. The open project itself does nothing.
+    // launch does, and its workspace shows. The open project shows its
+    // workspace again (JetBrains brings the open project's window forward).
     void request_project(const std::string& folder, const char* from) {
-        if (caliper_host::same_project(folder, workspace_dir_)) return;
+        if (caliper_host::same_project(folder, workspace_dir_)) {
+            show_open_workspace();
+            return;
+        }
         const std::string name = std::filesystem::path(folder).filename().string();
         save_prompt_.ask("open " + name, [this, folder, from = std::string(from)] {
             pending_project_ = folder;
@@ -1516,8 +1524,9 @@ private:
         });
     }
 
-    // Opens `folder` as the workspace (VS Code: any folder opens) and puts it
-    // on the recent projects; a folder that is gone is said in the log.
+    // Opens `folder` as the workspace (VS Code: any folder opens), puts it on
+    // the recent projects and shows its workspace; a folder that is gone is
+    // said in the log, and the start screen stays.
     void open_project_now(const std::string& folder, const std::string& from) {
         std::error_code ec;
         if (!std::filesystem::is_directory(folder, ec)) {
@@ -1526,6 +1535,67 @@ private:
         }
         switch_workspace(folder, from);
         remember_project(workspace_dir_);
+        show_project_workspace();
+    }
+
+    // The open project's name: its demo's title for a demo's own workspace,
+    // else its folder's name.
+    std::string project_name() const {
+#if CALIPER_WITH_BUILDER
+        if (active_demo_ && demo_workspace(workspace_dir_)) return active_demo_->title;
+#endif
+        return std::filesystem::path(workspace_dir_).filename().string();
+    }
+
+    // Opening a project lands in its workspace, as JetBrains, VS Code and Xcode
+    // open a project in its window: the instrument that its session had open,
+    // as JetBrains reopens the editors that were open; else its first
+    // instrument tab; a project with no instrument shows its workspace page
+    // with New Instrument. Once the session is open: the save prompt waits for
+    // it, and nothing is unsaved in a workspace that has just opened.
+    void show_project_workspace() {
+        save_prompt_.ask("open " + project_name(), [this] { open_first_instrument(); }, {},
+                         [this] { resume_project_instrument(); }, /*resume_workspace=*/true);
+    }
+
+    // The open project's workspace again, from the start screen: the open
+    // instrument's page, else as show_project_workspace().
+    void show_open_workspace() {
+        session_->ensure_open();
+        if (session_->session() && caliper_host::BlueprintPage::has_open_blueprint(*session_)) open_blueprint_page();
+        else show_project_workspace();
+    }
+
+    // The session's instrument, unless an update removed or renamed it since:
+    // then the first tab, with no notice.
+    void resume_project_instrument() {
+        std::string id;
+        caliper_host::SavePrompt::state(*session_, &id);
+        if (!id.empty() && workspace_blueprint_entry(id) < 0) open_first_instrument();
+        else open_blueprint_page();
+    }
+
+    // The project's first instrument tab, or its workspace page with no
+    // instrument when it has none.
+    void open_first_instrument() {
+        std::string first;
+#if CALIPER_WITH_BUILDER
+        first = save_prompt_.instruments.tabs.first_available();
+#endif
+        if (first.empty()) {
+            open_blueprint_page();
+            return;
+        }
+        pending_blueprint_open_ = first;
+        pending_blueprint_source_ = {"ui"};
+    }
+
+    // New Instrument on the workspace page (F3, the "+" at the end of the
+    // instrument tabs, and the empty project's action): a new instrument in
+    // build mode, after "Save changes to <name>?" when the open one has
+    // unsaved changes.
+    void request_new_instrument() {
+        save_prompt_.ask("new instrument", [this] { new_blueprint({}); });
     }
 
     // Switches the active workspace cleanly between frames (never while an
@@ -1898,7 +1968,7 @@ private:
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         // The workspace's blueprint-based instrument that the page shows is ACTIVE,
-        // also when it already was (an agent's open of the dashboard on screen).
+        // also when it already was (an agent's open of the instrument on screen).
         mark_blueprint_entry(workspace_blueprint_entry(blueprint_page_->instrument_id()));
         agent_blueprint_note_.clear();
     }
@@ -1934,9 +2004,9 @@ private:
     }
 
     // A launch from the landing screen (a row, Enter, ⏎ Launch, the command
-    // line): a dashboard of the workspace replaces the open blueprint, so it asks
+    // line): an instrument of the workspace replaces the open blueprint, so it asks
     // "Save changes to <name>?" first when the open blueprint has unsaved changes,
-    // and the open blueprint's own dashboard shows its page, unsaved changes and
+    // and the open blueprint's own instrument shows its page, unsaved changes and
     // all, instead of reading its file again. Other instruments launch at
     // once. app.launch and the API's launch never come here: an agent's
     // request is not the person's.
@@ -2082,7 +2152,7 @@ private:
             if (page_ == AppPage::Instrument && blueprint_page_->opened_by_agent()) note_agent_blueprint();
             else open_blueprint_page();
         }
-        // A new blueprint (F3 New dashboard, or a drop with none open): the page in build mode.
+        // A new blueprint (New Instrument, or a drop with none open): the page in build mode.
         if (blueprint_page_->take_new()) {
             open_blueprint_page();
             blueprint_page_->set_build_mode(true);
@@ -2125,17 +2195,17 @@ private:
 
     // An agent's blueprint.new, blueprint.open or instrument.open while the person is on
     // a library instrument's page: the page stays, Activity and standard error
-    // say that a dashboard was opened and how to get to it, and the page's
+    // say that an instrument was opened and how to get to it, and the page's
     // status bar names it until the person leaves the page. The person's own
     // opens show the blueprint page as before.
     void note_agent_blueprint() {
         const std::string title = caliper_host::BlueprintPage::open_title(*session_);
-        agent_blueprint_note_ = title.empty() ? std::string("a dashboard") : title;
-        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Dashboard");
+        agent_blueprint_note_ = title.empty() ? std::string("an instrument") : title;
+        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Instrument");
         // The session worker writes its own lines to standard error, so this line goes through the shared
         // writer, with one write and one mutex for it.
         caliper_host::write_stderr_line("[blueprint] an agent opened " + agent_blueprint_note_ +
-                                        "; the instrument's page stays (esc Home, then F6 Dashboard)");
+                                        "; the instrument's page stays (esc Home, then F6 Instrument)");
     }
 
     // The entry of the workspace's blueprint-based instrument `id` (its folder's
@@ -2153,7 +2223,7 @@ private:
         return -1;
     }
 
-    // F3 New dashboard on the landing, or a drop with no open blueprint: blueprint.new
+    // New Instrument on the workspace page, or a drop with no open blueprint: blueprint.new
     // from the ui origin once the session is open, with an id derived from
     // the title; note_blueprint_instruments() shows the page in build mode when it
     // succeeds.
@@ -3107,10 +3177,10 @@ private:
     bool api_started_here_ = false;         // the app started the API without --api (api_for())
     bool api_for_chat_ = false;             // ... and the side chat's agent uses it
     bool api_for_browser_ = false;          // ... and Open in browser gave its link out
-    // The dashboard an agent opened while a library instrument's page showed,
+    // The instrument an agent opened while a library instrument's page showed,
     // which that page's status bar names (note_agent_blueprint()); "" for none.
     std::string agent_blueprint_note_;
-    // The open blueprint's title for the landing's F6 Dashboard, read again when
+    // The open blueprint's title for the landing's F6 Instrument, read again when
     // the journal moved (open_blueprint_title()).
     std::string open_blueprint_title_;
     uint64_t open_blueprint_read_ = ~uint64_t(0);
