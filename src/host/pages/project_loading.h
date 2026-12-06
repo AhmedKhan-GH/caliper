@@ -22,6 +22,9 @@ public:
                        const caliper_builder::blueprint::Blueprint* blueprint,
                        const std::optional<LoadSurface>& status = {});
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
+    // The app's note for a demo whose run was not started, such as a changed script; "" for none. While it is
+    // set and no run is attached, run_status() gives it as the page notice in the panels' place.
+    void set_notice(const std::string& notice) { notice_ = notice; }
     static void cover(const ImRect& area, const LoadSurface& surface);
     static void strip(ImRect& area, const LoadSurface& status);
 
@@ -32,6 +35,7 @@ private:
     bool record_selection_ = false;
     bool real_load_ = false;
     bool had_attachment_ = false;
+    std::string notice_;
     std::vector<caliper_builder::RunEntry> run_entries_;
     bool starting_ = false;
     bool scan_pending_ = false;

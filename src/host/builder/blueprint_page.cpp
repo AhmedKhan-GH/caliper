@@ -1516,7 +1516,10 @@ std::string BlueprintPage::source_frame_json() const {
 
 std::string BlueprintPage::browser_note() const { return impl_->browser_note(); }
 
-void BlueprintPage::set_status_note(const std::string& note) { impl_->status_note = note; }
+void BlueprintPage::set_status_note(const std::string& note) {
+    impl_->status_note = note;
+    impl_->load.set_notice(note);   // the page notice in the panels' place, as for a run that is not there
+}
 
 bool BlueprintPage::item_rect(const std::string& name, float rect[4]) const {
     const Impl& im = *impl_;
