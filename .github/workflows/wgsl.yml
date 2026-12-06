@@ -45,6 +45,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -89,6 +92,10 @@ jobs:
             wgsl-out/*.tar.gz
             wgsl-out/*.sha256
           if-no-files-found: error
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
 
   # On a manual run from main with publish set, the archives become the assets of the release
   # caliper-wgsl-<version>, with their hashes, which go into tools/shaders/caliper-wgsl/prebuilt.cmake.

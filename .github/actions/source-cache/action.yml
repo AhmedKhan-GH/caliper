@@ -1,0 +1,45 @@
+name: Source Cache
+description: >-
+  Keeps the downloaded dependency archives of one job in one folder, restored at the start of the job and saved at
+  the end. cmake/Dependencies.cmake reads the folder from CALIPER_SOURCE_CACHE_DIR, so every configure of the job
+  unpacks the same archives and, after one run has saved the cache, downloads nothing.
+inputs:
+  mode:
+    description: restore at the start of the job, save at the end of the job.
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: ${{ inputs.mode == 'restore' }}
+      shell: bash
+      run: |
+        dir="${RUNNER_TEMP//\\//}/caliper-sources"
+        mkdir -p "$dir"
+        echo "CALIPER_SOURCE_CACHE_DIR=$dir" >> "$GITHUB_ENV"
+    # A key names the pins, so a changed pin starts a new cache. restore-keys lets that run begin from the archives of
+    # the last cache, thus it downloads only the archives that changed.
+    - if: ${{ inputs.mode == 'restore' }}
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}/caliper-sources
+        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake') }}
+        restore-keys: sources-${{ runner.os }}-${{ runner.arch }}-
+    # An archive that a failed download left half written must not enter the cache. tar reads the whole archive, and
+    # a bad one is removed here, then CMake downloads it again next time.
+    - if: ${{ inputs.mode == 'save' && !cancelled() }}
+      id: check
+      shell: bash
+      run: |
+        dir="${RUNNER_TEMP//\\//}/caliper-sources"
+        found=false
+        for f in "$dir"/*; do
+          [ -f "$f" ] || continue
+          if tar -tf "$f" > /dev/null 2>&1; then found=true; else rm -f "$f"; fi
+        done
+        echo "found=$found" >> "$GITHUB_OUTPUT"
+    # A cache key is written once. When the exact key exists, the save finds it taken and uploads nothing.
+    - if: ${{ inputs.mode == 'save' && !cancelled() && steps.check.outputs.found == 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}/caliper-sources
+        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake') }}
