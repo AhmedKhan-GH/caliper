@@ -19,6 +19,7 @@
 #include <caliper_builder/loaders/tensor_ops.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/source_gate.h>
 
 #include "machine_budget.h"
 
@@ -621,7 +622,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         if (!impl_->instrument_id.empty()) {
             std::map<std::string, Impl::Ring> saved;
             for (auto& [id, ring] : impl_->rings)
-                if (!ring.raw_view && ring.bytes > 0 && ring.plan.catalog.rfind("live:eval.", 0) == 0)
+                if (!ring.raw_view && ring.bytes > 0 && caliper::is_on_demand_catalog(ring.plan.catalog))
                     saved.emplace(id, std::move(ring));
             if (!saved.empty()) {
                 const auto old = std::find_if(impl_->saved_instruments.begin(), impl_->saved_instruments.end(),
@@ -663,7 +664,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
                 ring.steps.push_back(t);
             }
             const auto raw = next.find(plan->catalog);
-            const bool evaluation = plan->catalog.rfind("live:eval.", 0) == 0;
+            const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
             if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
                 for (const auto& [step, value] : raw->second.values) {
                     TensorData kept = value;

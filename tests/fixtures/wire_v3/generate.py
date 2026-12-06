@@ -437,6 +437,25 @@ def eval_reply_cases():
         {"name": "affine past the row limit", "accepted": False, "request": req(
             reply="scores", expand={"affine": {**most_rows, "dx": list(range(64)), "dy": list(range(64))}})},
         {"name": "batch scores past the row limit", "accepted": False, "request": req((4097, 1), reply="scores")},
+        # The key of a scores request names its requester, and its reply is the view eval.reply.<key>: the key
+        # takes the view name grammar, and eval.reply.<key> holds at most the 63 bytes of a view name.
+        {"name": "key", "accepted": True, "request": req(reply="scores", key="scan")},
+        {"name": "key with tag and expand", "accepted": True, "request": req(
+            reply="scores", tag=9, key="landscape", expand={"affine": affine})},
+        {"name": "key of every name character", "accepted": True, "request": req(
+            reply="scores", key="_Az09.-_")},
+        {"name": "key at the view name limit", "accepted": True, "request": req(reply="scores", key="k" * 52)},
+        {"name": "key past the view name limit", "accepted": False, "request": req(reply="scores", key="k" * 53)},
+        {"name": "key without scores", "accepted": False, "request": req(key="scan")},
+        {"name": "key with full", "accepted": False, "request": req(reply="full", key="scan")},
+        {"name": "empty key", "accepted": False, "request": req(reply="scores", key="")},
+        {"name": "key starting with a dot", "accepted": False, "request": req(reply="scores", key=".scan")},
+        {"name": "key starting with a dash", "accepted": False, "request": req(reply="scores", key="-scan")},
+        {"name": "key with a space", "accepted": False, "request": req(reply="scores", key="a b")},
+        {"name": "key with a slash", "accepted": False, "request": req(reply="scores", key="a/b")},
+        {"name": "key with a letter outside ASCII", "accepted": False, "request": req(reply="scores", key="é")},
+        {"name": "key not text", "accepted": False, "request": req(reply="scores", key=1)},
+        {"name": "key null", "accepted": False, "request": req(reply="scores", key=None)},
     ]
 
 
