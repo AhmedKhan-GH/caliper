@@ -229,6 +229,7 @@ TEST_CASE("cli setup: build_feature_install_argv handles bundled wheels and raw 
     const auto with_wheel = build_feature_install_argv(state, {"torch", "interp"});
     CHECK(with_wheel ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "--reinstall-package", "caliper",
                                    "/runtime/wheels/caliper-0.1.0-py3-none-any.whl[torch,interp]"});
 
@@ -239,11 +240,13 @@ TEST_CASE("cli setup: build_feature_install_argv handles bundled wheels and raw 
     const auto without_wheel = build_feature_install_argv(state, {"torch", "examples"});
     CHECK(without_wheel ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "torch>=2.15.0", "torchvision"});
 
     const auto notebook_only = build_feature_install_argv(state, {"notebook"});
     CHECK(notebook_only ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "anywidget"});
 
     CHECK(build_feature_install_argv(state, {}).empty());
@@ -382,23 +385,27 @@ TEST_CASE("cli setup: --remove parsing and build_feature_remove_argv preserve sh
     // Removing examples keeps torch because torch is installed.
     CHECK(build_feature_remove_argv(state, {"examples"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "torchvision"});
 
     // Removing torch also removes all packages of torch-dependent features (examples and interp).
     CHECK(build_feature_remove_argv(state, {"torch"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "torch", "torchvision", "safetensors", "psutil", "datasets", "transformers",
                                    "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"});
 
     // Removing notebook only removes anywidget.
     CHECK(build_feature_remove_argv(state, {"notebook"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "anywidget"});
 
     // Removing interp while torch is installed keeps torch and removes interp's other packages.
     state.features[2].installed = true;
     CHECK(build_feature_remove_argv(state, {"interp"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "safetensors", "psutil", "datasets", "transformers", "transformer-lens",
                                    "sae-lens", "nnsight", "circuit-tracer"});
 
