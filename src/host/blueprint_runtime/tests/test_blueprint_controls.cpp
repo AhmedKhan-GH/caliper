@@ -474,3 +474,20 @@ TEST_CASE("blueprint controls: a slider row and a button row in the house look")
     CHECK(run.sent.empty());
 }
 }  // TEST_SUITE("gpu")
+
+TEST_CASE("blueprint controls: the run buttons are disabled with no run, and with a finished run") {
+    FakeRun run;
+    cb::RunState live = training();
+    // No run control, and a control that is not attached: nothing to act on.
+    BlueprintLiveHost none{nullptr, nullptr};
+    CHECK(caliper_host::blueprint_run_control_disabled_reason(none, live) == "No script is attached.");
+    BlueprintLiveHost host{nullptr, &run};
+    cb::RunState detached = live;
+    detached.attached = false;
+    CHECK(caliper_host::blueprint_run_control_disabled_reason(host, detached) == "No script is attached.");
+    // A live run can be acted on, a finished run cannot.
+    CHECK(caliper_host::blueprint_run_control_disabled_reason(host, live).empty());
+    cb::RunState finished = live;
+    finished.state = "finished";
+    CHECK(caliper_host::blueprint_run_control_disabled_reason(host, finished) == "The run finished. Start a new run.");
+}

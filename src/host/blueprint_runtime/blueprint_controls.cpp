@@ -411,6 +411,10 @@ bool draw_button_component(const blueprint::Control& c, const blueprint::Control
 
 }  // namespace
 
+std::string blueprint_run_control_disabled_reason(const BlueprintLiveHost& host, const caliper_builder::RunState& state) {
+    return why_disabled(host, state);
+}
+
 std::string blueprint_button_label(const caliper_builder::blueprint::Control& control, const caliper_builder::RunState& state) {
     const blueprint::ControlTarget t = target_of(control.bind);
     if (t.kind == blueprint::ControlTarget::Kind::run_pause) return state.state != "paused" ? "Pause" : "Resume";
