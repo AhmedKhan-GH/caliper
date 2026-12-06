@@ -1610,10 +1610,16 @@ private:
     }
 
     // The open project's workspace again, from the start screen: the open
-    // instrument's page, else as show_project_workspace().
+    // instrument's page, else as show_project_workspace(). It never asks to
+    // save (JetBrains brings an open project's window forward). While a long
+    // command or another process holds the workspace, the session cannot say
+    // what is open, and the page keeps its last complete frame, so the page
+    // shows.
     void show_open_workspace() {
         session_->ensure_open();
-        if (session_->session() && caliper_host::BlueprintPage::has_open_blueprint(*session_)) open_blueprint_page();
+        if (session_->session() &&
+            (session_->worker_busy() || caliper_host::BlueprintPage::has_open_blueprint(*session_)))
+            open_blueprint_page();
         else show_project_workspace();
     }
 
