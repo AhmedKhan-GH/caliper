@@ -769,7 +769,7 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
                                ";shot " + shot + ";save cancel;wait 10;touch " + t.str("a3") + ";wait-file " + t.str("a3go") +
                                ";key f3;save dont-save;wait-file " + t.str("n2") + ";" + name("Beta") + "touch " +
                                t.str("a4") + ";wait-file " + t.str("a4go") +
-                               ";key f3;save save;dialog Save;key enter;wait-file " + t.str("n3") + ";" +
+                               ";key f3;save save;dialog Save Instrument;key enter;wait-file " + t.str("n3") + ";" +
                                name("Gamma") + "touch " + t.str("a5");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;

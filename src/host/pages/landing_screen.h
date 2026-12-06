@@ -181,6 +181,9 @@ public:
         std::function<bool(const std::string& name, const std::string& location, std::string* why)> new_project;
         // Remove from Recent Projects (the folder stays on disk).
         std::function<void(const std::string& folder)> remove_recent;
+        // Show in Finder in a row's menu: the folder selected in the file
+        // manager (folder_picker.h, reveal_in_finder). Null leaves the item out.
+        std::function<void(const std::string& folder)> show_in_finder;
     };
 
     // Draws one frame of the landing page. Owns its windows; the caller has
@@ -276,7 +279,7 @@ private:
     void draw_rail(const Context& ctx, float x0, float y0, float x1, float y1);
     void draw_projects(const Context& ctx, float x0, float y0, float x1, float y1);
     void draw_recent(const Context& ctx);
-    void draw_no_projects();
+    void draw_no_projects(const Context& ctx);
     void draw_demos(const Context& ctx);
     void draw_sessions(const Context& ctx);
     // The session list's row of the attached live session.
@@ -360,6 +363,8 @@ private:
     std::string pending_install_feature_;  // missing Python feature id to install after frame
     std::string pending_open_project_;     // a folder to open as the workspace after the frame
     std::string pending_remove_recent_;    // a folder to take off the recent list after the frame
+    std::string pending_show_in_finder_;   // a folder to show in Finder after the frame
+    float empty_actions_w_ = 0.0f;         // the empty list's two buttons, measured last frame
     std::string inspector_requires_text_;
     struct Rect4 { float v[4] = {0, 0, 0, 0}; };
     std::map<std::string, Rect4> item_rects_;

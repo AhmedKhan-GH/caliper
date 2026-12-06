@@ -749,6 +749,14 @@ public:
                 // for the driver), else the in-app dialog.
                 if (!folder_chooser_) folder_chooser_ = caliper_host::native_folder_chooser(window_, hidden_);
                 ctx.choose_folder = folder_chooser_;
+#ifdef __APPLE__
+                // Show in Finder in a row's menu; a hidden app opens no Finder
+                // window and only says it in the Event Log.
+                ctx.show_in_finder = [this](const std::string& folder) {
+                    landing_.log("show in finder", home_relative(folder));
+                    if (!hidden_) caliper_host::reveal_in_finder(folder);
+                };
+#endif
 #if CALIPER_WITH_BUILDER
                 save_prompt_.instruments.bind(ctx, *session_, save_prompt_);
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };

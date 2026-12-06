@@ -325,7 +325,7 @@ TEST_CASE("landing screen: Remove from Recent Projects in a row's menu asks the 
     CHECK(fs::is_directory(f.t.str("beta")));
 }
 
-TEST_CASE("landing screen: with no recent projects Projects is one sentence and New Project") {
+TEST_CASE("landing screen: with no recent projects Projects is one sentence, New Project and Open Project") {
     HeadlessLandingUi ui;
     ProjectsFixture f;
     f.recent.clear();
@@ -336,14 +336,55 @@ TEST_CASE("landing screen: with no recent projects Projects is one sentence and 
     CHECK(f.landing.recent_rows().empty());
     float r[4] = {};
     CHECK(f.rect("empty:sentence", r));
-    // One action: New Project; no other button and no list.
+    // New Project and Open Project, as the empty JetBrains Welcome screen
+    // offers them; no heading buttons and no list.
     CHECK_FALSE(f.rect("button:new-project", r));
     CHECK_FALSE(f.rect("button:open-project", r));
     CHECK_FALSE(f.rect("button:attach-session", r));
+    REQUIRE(f.rect("empty:open-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    CHECK(f.rect("folder-dialog", r));   // no native chooser in this test: the in-app dialog
+    REQUIRE(f.landing.choose_folder(f.t.str("beta")));
+    ui.frame(draw);
+    ui.frame(draw);
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
     REQUIRE(f.rect("empty:new-project", r));
     ui.click_center(r, draw);
     ui.frame(draw);
     CHECK(f.rect("new-project", r));   // its form
+}
+
+TEST_CASE("landing screen: a row's menu opens the project, shows it in Finder and removes it from the list, and a "
+          "missing project's Open and Show in Finder do nothing") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    std::vector<std::string> shown;
+    f.ctx.show_in_finder = [&](const std::string& folder) { shown.push_back(folder); };
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    auto menu_item = [&](const std::string& row, const std::string& item) {
+        REQUIRE(f.rect("recent:" + row, r));
+        ui.right_click_center(r, draw);
+        ui.frame(draw);   // a popup is hidden on its first frame, while it sizes itself
+        REQUIRE(f.rect(item, r));
+        ui.click_center(r, draw);
+        ui.frame(draw);
+    };
+    menu_item("beta", "menu:open");
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+    menu_item("beta", "menu:show-in-finder");
+    CHECK(shown == std::vector<std::string>{f.t.str("beta")});
+    // A folder that is gone: both items are disabled.
+    menu_item("gone", "menu:open");
+    menu_item("gone", "menu:show-in-finder");
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+    CHECK(shown == std::vector<std::string>{f.t.str("beta")});
+    // Remove from Recent Projects takes the row off the list only.
+    menu_item("gone", "menu:remove-recent");
+    CHECK(f.removed == std::vector<std::string>{f.t.str("gone")});
+    CHECK(fs::is_directory(f.t.str("beta")));
 }
 
 TEST_CASE("landing screen: New Project's Create passes the name and the location, and a refusal keeps the form") {

@@ -42,4 +42,11 @@ FolderChooser native_folder_chooser(GLFWwindow* window, bool hidden) {
     };
 }
 
+void reveal_in_finder(const std::string& folder) {
+    @autoreleasepool {
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:folder.c_str()] isDirectory:YES];
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ url ]];
+    }
+}
+
 }  // namespace caliper_host

@@ -942,6 +942,11 @@ void LandingScreen::draw(const Context& ctx) {
         pending_remove_recent_.clear();
         if (ctx.remove_recent) ctx.remove_recent(folder);
     }
+    if (!pending_show_in_finder_.empty()) {
+        const std::string folder = std::move(pending_show_in_finder_);
+        pending_show_in_finder_.clear();
+        if (ctx.show_in_finder) ctx.show_in_finder(folder);
+    }
 }
 
 void LandingScreen::log(std::string event, std::string object,
@@ -1005,6 +1010,9 @@ void LandingScreen::draw_command_bar() {
     // so the hint names the line itself.
     static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
     ImGui::SetNextItemWidth(320.0f);
+    // One focus mark only: the teal rule under the line, not ImGui's nav
+    // rectangle that ⌘K's keyboard focus would draw around it.
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
     const bool entered = ImGui::InputTextWithHint(
         "##command", hints[(int)section_],
         command_.data(), command_.capacity() + 1,
@@ -1012,7 +1020,7 @@ void LandingScreen::draw_command_bar() {
         grow_string, &command_);
     command_active_ = ImGui::IsItemActive();
     ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();
@@ -1446,16 +1454,18 @@ void LandingScreen::draw_projects(const Context& ctx, float x0, float y0, float 
     ImGui::SetCursorScreenPos(ImVec2(x0 - inset, y0));
     if (ImGui::BeginChild("##projects", ImVec2(std::max(1.0f, x1 - x0 + 2.0f * inset), std::max(1.0f, y1 - y0)),
                           ImGuiChildFlags_AlwaysUseWindowPadding, flags)) {
-        if (recent_.empty()) draw_no_projects();
+        if (recent_.empty()) draw_no_projects(ctx);
         else draw_recent(ctx);
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
 }
 
-// The empty list (Xcode: "No Recent Projects"): one sentence and one action,
-// New Project, in the middle of the section.
-void LandingScreen::draw_no_projects() {
+// The empty list (Xcode: "No Recent Projects"): one sentence, then New Project
+// (the screen's one bronze button) and F2 Open Project beside it, as the empty
+// JetBrains Welcome screen offers New Project and Open, in the middle of the
+// section.
+void LandingScreen::draw_no_projects(const Context& ctx) {
     const char* sentence = "No recent projects.";
     ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
     const ImVec2 text = ImGui::CalcTextSize(sentence);
@@ -1469,24 +1479,40 @@ void LandingScreen::draw_no_projects() {
     ImGui::TextUnformatted(sentence);
     ImGui::PopStyleColor();
     remember_rect("empty:sentence");
-    ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - button.x) * 0.5f), top + text.y + metric::gap));
+    // The pair is centred by its width last frame (ImGui has no centred flow).
+    const float pair_w = empty_actions_w_ > 0.0f ? empty_actions_w_ : button.x;
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - pair_w) * 0.5f), top + text.y + metric::gap));
+    const float x0 = ImGui::GetCursorScreenPos().x;
     if (sternbild::solid_button("New Project")) new_project_open_ = true;
     remember_rect("empty:new-project");
+    ImGui::SameLine(0.0f, metric::pad);
+    if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
+        open_dialog_ = true;
+    remember_rect("empty:open-project");
+    empty_actions_w_ = ImGui::GetItemRectMax().x - x0;
     ImGui::PopFont();
 }
 
-// The recent projects, newest first: one row per project with its folder name
-// and, muted, its parent folder (VS Code Recent), the full path on hover.
-// OPEN marks the open project in teal light; a folder that is gone is faint,
-// NOT FOUND, and does not open. A click selects, a double click or Enter
-// opens the project in its workspace (the open project's too), and the row's
-// menu has Open and Remove from Recent Projects.
+// The recent projects, newest first (JetBrains Welcome list, Xcode's recent
+// list): one two-line row per project, the folder's name on the first line and
+// its full path, with the home folder written "~", in the muted colour and the
+// smaller size on the second. The selected row shows its key, ⏎ Open, at the
+// right; a folder that is gone is muted and says "Not found" there, and does
+// not open. A click selects, a double click or Enter opens the project in its
+// workspace (the open project's too). The row's menu has Open, Show in Finder
+// and Remove from Recent Projects (JetBrains' Welcome row menu).
 void LandingScreen::draw_recent(const Context& ctx) {
     ImFont* ui = sternbild::fonts().ui;
+    ImFont* mono = sternbild::fonts().mono;
     // The heading, with the section's three buttons at its right end, placed
-    // by their width last frame (ImGui has no right-to-left flow).
+    // by their width last frame (ImGui has no right-to-left flow). A search
+    // says how many projects it shows of all.
     const ImVec2 heading_at = ImGui::GetCursorScreenPos();
-    const std::string count = recent_.size() == 1 ? std::string("1 project") : std::to_string(recent_.size()) + " projects";
+    const std::string all = std::to_string(recent_.size());
+    const std::string count = split_filter_terms(command_).empty()
+                                  ? (recent_.size() == 1 ? std::string("1 project") : all + " projects")
+                                  : std::to_string(recent_shown_.size()) + " of " + all +
+                                        (recent_.size() == 1 ? " project" : " projects");
     section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
     const float bx0 = ImGui::GetCursorScreenPos().x;
     if (sternbild::solid_button("New Project")) new_project_open_ = true;
@@ -1503,60 +1529,104 @@ void LandingScreen::draw_recent(const Context& ctx) {
     project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
     heading_done(heading_at);
 
-    ImGui::PushFont(ui, font_size::ui);
-    const float status_w = ImGui::CalcTextSize("NOT FOUND").x;
-    ImGui::PopFont();
-    const float height = std::max(kEmptyTableSize.y, ImGui::GetContentRegionAvail().y);
-    if (!list_table("##recent", 2, ImVec2(0.0f, height),
-                                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
+    if (recent_shown_.empty()) {
+        faint_line(("No projects match \"" + command_ + "\".").c_str());
         return;
-    ImGui::TableSetupColumn("Project", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, status_w);
-    for (const size_t i : recent_shown_) {
-        const RecentRow& row = recent_[i];
-        const bool selected = row.path == selected_project_;
-        ImGui::PushID(row.path.c_str());
-        ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
-        ImGui::TableNextColumn();
-        const float cell_x = ImGui::GetCursorPosX();
-        const float cell_w = ImGui::GetContentRegionAvail().x;
-        bool double_clicked = false;
-        if (teal_row("##recent", selected, &double_clicked)) selected_project_ = row.path;
-        remember_item("recent:" + row.name);
-        ImGui::SetItemTooltip("%s", row.path.c_str());
-        if (ImGui::BeginPopupContextItem("##recent_menu")) {
-            selected_project_ = row.path;
-            if (ImGui::MenuItem("Open", nullptr, false, row.exists && ctx.open_project_folder)) open_project(row);
-            remember_item("menu:open");
-            if (ImGui::MenuItem("Remove from Recent Projects")) pending_remove_recent_ = row.path;
-            remember_item("menu:remove-recent");
-            ImGui::EndPopup();
-        }
-        if (double_clicked) open_project(row);
-        if (selected && scroll_to_selected_) {
-            const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
-            const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
-            if (ImGui::GetItemRectMin().y < clip_min.y || ImGui::GetItemRectMax().y > clip_max.y)
-                ImGui::SetScrollHereY(0.5f);
-        }
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(cell_x);
-        ImGui::PushFont(ui, font_size::ui);
-        const float name_w = std::min(ImGui::CalcTextSize(row.name.c_str()).x, cell_w);
-        ImGui::PopFont();
-        clipped_text(row.name.c_str(), ui, font_size::ui, row.exists ? col::parchment : col::faint, name_w);
-        if (name_w + metric::gap < cell_w) {
-            ImGui::SameLine(0.0f, metric::pad * 1.5f);
-            clipped_text(row.parent.c_str(), ui, font_size::ui, row.exists ? col::secondary : col::faint,
-                         cell_w - name_w - metric::pad * 1.5f);
-        }
-        ImGui::TableNextColumn();
-        if (row.open) cell_text("OPEN", ui, font_size::ui, col::caliper_teal_light);
-        else if (!row.exists) cell_text("NOT FOUND", ui, font_size::ui, col::faint);
-        ImGui::PopID();
     }
-    if (recent_shown_.empty()) empty_row(("No projects match \"" + command_ + "\".").c_str());
-    sternbild::end_table();
+    // A row: the name line and the path line with a space-s1 gap, and space-s2
+    // above and below, so the row reads as one object.
+    ImGui::PushFont(ui, font_size::ui);
+    const float name_h = ImGui::GetFontSize();
+    ImGui::PopFont();
+    ImGui::PushFont(ui, font_size::ui_small);
+    const float path_h = ImGui::GetFontSize();
+    ImGui::PopFont();
+    const float pad_y = tokens::space::s2;
+    const float row_h = std::ceil(pad_y + name_h + tokens::space::s1 + path_h + pad_y);
+    const float inset = ImGui::GetStyle().CellPadding.x;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoBackground;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
+    ImGui::SetCursorPosX(0.0f);
+    const bool open = ImGui::BeginChild("##recent_rows", ImVec2(ImGui::GetWindowWidth(), std::max(row_h, ImGui::GetContentRegionAvail().y)),
+                                        ImGuiChildFlags_None, flags);
+    ImGui::PopStyleVar(2);
+    if (open) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (const size_t i : recent_shown_) {
+            const RecentRow& row = recent_[i];
+            const bool selected = row.path == selected_project_;
+            ImGui::PushID(row.path.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+            if (ImGui::Selectable("##recent", selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, row_h)))
+                selected_project_ = row.path;
+            ImGui::PopStyleColor(3);
+            const bool double_clicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+            remember_item("recent:" + row.name);
+            ImGui::SetItemTooltip("%s", row.path.c_str());
+            const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+            if (ImGui::BeginPopupContextItem("##recent_menu")) {
+                selected_project_ = row.path;
+                if (ImGui::MenuItem("Open", nullptr, false, row.exists && ctx.open_project_folder)) open_project(row);
+                remember_item("menu:open");
+                if (ctx.show_in_finder) {
+                    if (ImGui::MenuItem("Show in Finder", nullptr, false, row.exists)) pending_show_in_finder_ = row.path;
+                    remember_item("menu:show-in-finder");
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Remove from Recent Projects")) pending_remove_recent_ = row.path;
+                remember_item("menu:remove-recent");
+                ImGui::EndPopup();
+            }
+            if (double_clicked) open_project(row);
+            if (selected && scroll_to_selected_) ImGui::SetScrollHereY(0.5f);
+            // The selected row's bar, as the other lists draw it.
+            if (selected) dl->AddRectFilled(ImVec2(std::floor(mn.x), std::floor(mn.y)), ImVec2(std::floor(mn.x) + 2.0f, std::floor(mx.y)),
+                                            col::caliper_teal);
+            // Right end: the selected row's key, or "Not found".
+            float right = mx.x - inset;
+            if (!row.exists || selected) {
+                const char* word = !row.exists ? "Not found" : "Open";
+                ImGui::PushFont(ui, font_size::ui_small);
+                const ImVec2 ws = ImGui::CalcTextSize(word);
+                ImGui::PopFont();
+                const float wy = std::floor(mn.y + (row_h - ws.y) * 0.5f);
+                right -= ws.x;
+                ImGui::PushFont(ui, font_size::ui_small);
+                dl->AddText(ImVec2(std::floor(right), wy), col::secondary, word);
+                ImGui::PopFont();
+                if (row.exists) {
+                    ImGui::PushFont(mono, font_size::ui_small);
+                    const char* k = key(kKeyEnter);
+                    const ImVec2 ks = ImGui::CalcTextSize(k);
+                    right -= metric::pad * 0.5f + ks.x;
+                    dl->AddText(ImVec2(std::floor(right), std::floor(mn.y + (row_h - ks.y) * 0.5f)), sternbild::accent().key, k);
+                    ImGui::PopFont();
+                }
+                right -= metric::gap;
+            }
+            // The two lines, cut with an ellipsis where the right end starts.
+            const float x = mn.x + inset;
+            const float w = std::max(1.0f, right - x);
+            ImGui::PushFont(ui, font_size::ui);
+            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::parchment : col::faint);
+            const float ny = std::floor(mn.y + pad_y);
+            ImGui::RenderTextEllipsis(dl, ImVec2(x, ny), ImVec2(x + w, ny + name_h), x + w, row.name.c_str(), nullptr, nullptr);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            const std::string shown = tilde(row.path);
+            ImGui::PushFont(ui, font_size::ui_small);
+            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::secondary : col::faint);
+            const float py = std::floor(ny + name_h + tokens::space::s1);
+            ImGui::RenderTextEllipsis(dl, ImVec2(x, py), ImVec2(x + w, py + path_h), x + w, shown.c_str(), nullptr, nullptr);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
     if (section_ == Section::projects) scroll_to_selected_ = false;
 }
 
@@ -1995,11 +2065,14 @@ void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
             if (ImGui::MenuItem(label)) ctx.file_action(action, row.id);
             remember_item(name);
         };
-        item("Open as Copy", "action:open-copy", FileAction::open_copy);
-        item("Duplicate", "action:duplicate", FileAction::duplicate);
+        // As a project tab's menu: an ellipsis on each item that opens a dialog
+        // or asks first, and Remove apart (macOS menus).
+        item("Open as Copy\xe2\x80\xa6", "action:open-copy", FileAction::open_copy);
+        item("Duplicate\xe2\x80\xa6", "action:duplicate", FileAction::duplicate);
         if (!row.read_only) {
-            item("Rename", "action:rename", FileAction::rename);
-            item("Remove", "action:remove", FileAction::remove);
+            item("Rename\xe2\x80\xa6", "action:rename", FileAction::rename);
+            ImGui::Separator();
+            item("Remove\xe2\x80\xa6", "action:remove", FileAction::remove);
         }
         ImGui::EndPopup();
     }

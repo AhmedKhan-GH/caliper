@@ -46,7 +46,13 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
     last_current_ = current;
     sternbild::control_bar_begin();
     if (ImGui::IsWindowAppearing()) sync_selection_ = true;
-    if (ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_TabListPopupButton)) {
+    // The active tab is marked in teal, the selection role, with its overline;
+    // bronze stays for a screen's one primary action. No tab list button: the
+    // strip scrolls its tabs when they overflow, and ⌘1–⌘9 reach the first nine.
+    ImGui::PushStyleColor(ImGuiCol_TabSelectedOverline, sternbild::col::caliper_teal);
+    const bool bar = ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll);
+    ImGui::PopStyleColor();
+    if (bar) {
         if (order_changed_) {
             // ImGui retains the old layout when a title change moves an existing tab.
             auto* bar = ImGui::GetCurrentContext()->CurrentTabBar;
@@ -66,7 +72,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (row && row->original) marks = "Original";
             if (row && row->dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
             marks_[tab.id] = marks;
-            ImGui::PushStyleColor(ImGuiCol_Text, sternbild::row_text(selected));
+            ImGui::PushStyleColor(ImGuiCol_Text, selected ? sternbild::col::caliper_teal_light : sternbild::col::parchment);
             ImGui::BeginDisabled(!enabled);
             ImGuiTabItemFlags flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
             if (row && row->dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
@@ -102,11 +108,14 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                     }
                     items[std::string("tab-menu:") + name] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 };
-                item("Open as Copy", "open-copy", LandingScreen::FileAction::open_copy);
-                item("Duplicate", "duplicate", LandingScreen::FileAction::duplicate);
+                // Each item opens a dialog or asks first, so each ends with an
+                // ellipsis, and Remove stands apart (macOS menus: Finder, Xcode).
+                item("Open as Copy\xe2\x80\xa6", "open-copy", LandingScreen::FileAction::open_copy);
+                item("Duplicate\xe2\x80\xa6", "duplicate", LandingScreen::FileAction::duplicate);
                 if (!row->read_only) {
-                    item("Rename", "rename", LandingScreen::FileAction::rename);
-                    item("Remove", "remove", LandingScreen::FileAction::remove);
+                    item("Rename\xe2\x80\xa6", "rename", LandingScreen::FileAction::rename);
+                    ImGui::Separator();
+                    item("Remove\xe2\x80\xa6", "remove", LandingScreen::FileAction::remove);
                 }
                 ImGui::EndPopup();
             }

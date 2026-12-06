@@ -37,6 +37,9 @@ using FolderChooser =
 // The chooser for the app's window (folder_picker_mac.mm): an NSOpenPanel sheet
 // on `window`, or with `hidden` a chooser that shows nothing.
 FolderChooser native_folder_chooser(GLFWwindow* window, bool hidden);
+// Show in Finder: a Finder window with the folder selected, as JetBrains' Show
+// in Finder and NSWorkspace's file viewer do. The app never calls it when hidden.
+void reveal_in_finder(const std::string& folder);
 #else
 inline FolderChooser native_folder_chooser(GLFWwindow*, bool) { return nullptr; }
 #endif

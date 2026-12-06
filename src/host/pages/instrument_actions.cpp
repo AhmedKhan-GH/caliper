@@ -10,6 +10,7 @@
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/loaders/loader.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <imgui.h>
@@ -34,7 +35,7 @@ const char* label(Action action) {
         case Action::rename:    return "Rename";
         case Action::remove:    return "Remove";
         case Action::save_copy: return "Save as Copy";
-        case Action::save:      return "Save";
+        case Action::save:      return "Save Instrument";
     }
     return "";
 }
@@ -271,15 +272,35 @@ void InstrumentActions::draw(AppSession& app) {
     }
     if (!action_) return;
     const char* title = label(*action_);
+    // Teal for focus, as on the start screen; bronze only on the dialog's one
+    // primary action.
+    const sternbild::AccentScope accent(sternbild::kCaliperAccent);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, sternbild::col::caliper_teal);
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
-    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::PopStyleColor();
+        return;
+    }
     if (!source_.empty()) ImGui::TextUnformatted(source_.c_str());
     if (published_) {
         ImGui::Text("Saved as %s", target_.data());
     } else if (*action_ != Action::remove) {
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (*action_ == Action::open_copy || *action_ == Action::duplicate || *action_ == Action::save) {
-            if (ImGui::InputText("Name", title_.data(), title_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
+        // The labels stand in one column at the left of their fields, as the
+        // macOS save sheet sets "Save As:" before its field.
+        const bool named = *action_ == Action::open_copy || *action_ == Action::duplicate || *action_ == Action::save;
+        const char* id_label = *action_ == Action::save ? "ID" : "New ID";
+        const float label_w = std::max(named ? ImGui::CalcTextSize("Name").x : 0.0f, ImGui::CalcTextSize(id_label).x);
+        const float field_x = ImGui::GetCursorPosX() + label_w + ImGui::GetStyle().ItemSpacing.x;
+        const bool appearing = ImGui::IsWindowAppearing();
+        auto label_cell = [&](const char* text) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(text);
+            ImGui::SameLine(field_x);
+        };
+        if (named) {
+            label_cell("Name");
+            if (appearing) ImGui::SetKeyboardFocusHere();
+            if (ImGui::InputText("##name", title_.data(), title_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
                 error_.clear();
                 if (!custom_id_) {
                     const auto id = *action_ == Action::save ? caliper_builder::session_detail::title_save_id(title_.data())
@@ -288,7 +309,9 @@ void InstrumentActions::draw(AppSession& app) {
                 }
             }
         }
-        if (ImGui::InputText("New ID", target_.data(), target_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
+        label_cell(id_label);
+        if (appearing && !named) ImGui::SetKeyboardFocusHere();
+        if (ImGui::InputText("##id", target_.data(), target_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
             error_.clear();
             custom_id_ = true;
         }
@@ -299,7 +322,9 @@ void InstrumentActions::draw(AppSession& app) {
     else if (!why.empty()) ImGui::TextWrapped("%s", why.c_str());
     const bool ready = scanned && why.empty() && !app.worker_busy();
     ImGui::BeginDisabled(!ready);
-    const bool submit = sternbild::primary_button(published_ ? "Open" : title) ||
+    // The default button, filled as the macOS save sheet fills it; Return presses it.
+    const char* submit_label = published_ ? "Open" : *action_ == Action::save ? "Save" : title;
+    const bool submit = sternbild::solid_button(submit_label) ||
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -312,6 +337,7 @@ void InstrumentActions::draw(AppSession& app) {
         if (done) done(applied);
     }
     ImGui::EndPopup();
+    ImGui::PopStyleColor();
 }
 
 }  // namespace caliper_host
