@@ -722,22 +722,19 @@ end }`;
     expect(scrubbed.heldMark).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
+    // The evaluation reply carries step 30, the step of the model that answered it. At the held cursor
+    // the host reads the source at step 10, where no reply is kept, so the piece reads nil (-1). The pull
+    // request that makes an evaluation source without a declared history window read its newest reply
+    // at any cursor changes this one line to the reply's value, 1.
+    const evaluationAtHeldCursor = -1;
     panel.data.bound_sources[0].step = 10;
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true };
-    delete panel.data.tensors.probs;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.has_evaluation).toBe(false);
+    expect(retained.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
+    expect(retained.stateValues.has_evaluation).toBe(evaluationAtHeldCursor !== -1);
     expect(retained.heldMark).toBe(false);
-    // The reply for step 10 arrives and replaces the nil; no older reply was carried into step 10.
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 10, on_demand: true };
-    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [10] };
-    panel.version = 'reply-10';
-    await page.waitForFunction(() =>
-      (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats?.stateValues?.evaluation_value === 10,
-      undefined, { timeout: WAIT_MS });
 
     panel.data.programs = [{ run_attached: true }];
     await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });

@@ -1508,23 +1508,46 @@ end }
             if (write.id == "shown_reply") return write.value.get<double>();
         return -2.0;
     };
-    // A scrub never carries an older reply into a frame of another step. The nil-gated piece
-    // requests again, and the reply for the new request replaces the nil.
-    for (const std::int64_t step : {30, 10, 1}) {
+    // What the host gives the evaluation slot. The run stands at step 30, and a reply carries the step
+    // of the model that answered it, so every reply here is stamped 30.
+    auto serve = [&](bool reply) {
+        if (reply) {
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, 30, true}};
+            input.tensors["eval_probs"] = {{1}, "f64", {30.0}};
+        } else {
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::unavailable, {}, true}};
+            input.tensors.erase("eval_probs");
+        }
+    };
+    // While the cursor follows the run, the nil-gated piece asks once, and the reply replaces the nil.
+    input.cursor.live = true;
+    input.cursor.step = 30;
+    serve(false);
+    const auto asked = draw();
+    CHECK(shown_reply(asked) == -1.0);
+    REQUIRE(asked.commands.size() == 1);
+    CHECK(asked.commands.front().name == "run.eval");
+    serve(true);
+    const auto answered = draw();
+    CHECK(shown_reply(answered) == 30.0);
+    CHECK(answered.commands.empty());
+    // At a held cursor before step 30, the host reads the evaluation source's step history at the
+    // cursor, which holds no reply there: the slot is nil, the piece asks again, and the reply to that
+    // request carries step 30 again, so the slot stays nil. The pull request that makes an evaluation
+    // source without a declared history window read its newest reply at any cursor changes this one
+    // line to true.
+    constexpr bool kNewestReplyAtHeldCursor = false;
+    for (const std::int64_t step : {10, 1}) {
         CAPTURE(step);
-        input.cursor.live = step == 30;
+        input.cursor.live = false;
         input.cursor.step = step;
-        input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::unavailable, {}, true}};
-        input.tensors.erase("eval_probs");
-        const auto asked = draw();
-        CHECK(shown_reply(asked) == -1.0);
-        REQUIRE(asked.commands.size() == 1);
-        CHECK(asked.commands.front().name == "run.eval");
-        input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, step, true}};
-        input.tensors["eval_probs"] = {{1}, "f64", {static_cast<double>(step)}};
-        const auto answered = draw();
-        CHECK(shown_reply(answered) == static_cast<double>(step));
-        CHECK(answered.commands.empty());
+        for (const char* when : {"after the scrub", "after the reply to this cursor's request"}) {
+            CAPTURE(when);
+            serve(kNewestReplyAtHeldCursor);
+            const auto held = draw();
+            CHECK(shown_reply(held) == (kNewestReplyAtHeldCursor ? 30.0 : -1.0));
+            CHECK(held.commands.size() == (kNewestReplyAtHeldCursor ? 0u : 1u));
+        }
     }
 }
 
