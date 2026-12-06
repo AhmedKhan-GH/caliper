@@ -17,6 +17,30 @@ namespace {
 
 std::string dump(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
+std::size_t spaced_json_chars(const json& v) {
+    if (v.is_object()) {
+        std::size_t total = 2;
+        bool first = true;
+        for (const auto& item : v.items()) {
+            if (!first) total += 2;
+            first = false;
+            total += json(item.key()).dump(-1, ' ', true, json::error_handler_t::replace).size();
+            total += 2;
+            total += spaced_json_chars(item.value());
+        }
+        return total;
+    }
+    if (v.is_array()) {
+        std::size_t total = 2;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            if (i > 0) total += 2;
+            total += spaced_json_chars(v[i]);
+        }
+        return total;
+    }
+    return v.dump(-1, ' ', true, json::error_handler_t::replace).size();
+}
+
 // Commands that do not mutate the workspace but change what the app shows, or
 // act on the running script (the effect run), so they are not read-only in
 // MCP's sense.
@@ -120,6 +144,25 @@ json tool_definition(const CommandDescriptor& d) {
     json out = tool_output_schema(d);
     if (!out.is_null()) tool["outputSchema"] = std::move(out);
     return tool;
+}
+
+std::size_t tool_declaration_bytes(const json& tool) {
+    if (!tool.is_object()) return 0;
+    std::size_t total = 0;
+    if (const auto d = tool.find("description"); d != tool.end() && d->is_string()) {
+        total += command_code_points(d->get_ref<const std::string&>());
+    }
+    if (const auto s = tool.find("inputSchema"); s != tool.end()) {
+        total += spaced_json_chars(*s);
+    }
+    return total;
+}
+
+std::size_t tool_declarations_bytes(const json& tools) {
+    if (!tools.is_array()) return 0;
+    std::size_t total = 0;
+    for (const auto& t : tools) total += tool_declaration_bytes(t);
+    return total;
 }
 
 const CommandDescriptor* ToolTable::find_tool(std::string_view tool_name) const {

@@ -60,6 +60,8 @@ enum class CommandEffect { unset, read, edit, change, run };
 const char* command_effect_name(CommandEffect effect);
 std::optional<CommandEffect> command_effect_from_name(std::string_view name);
 
+inline constexpr std::size_t kMaxCommandBriefChars = 90;
+
 struct CommandDescriptor {
     std::string name;     // group.verb
     std::string summary;  // what the command does, for an agent that has never seen Caliper

@@ -66,7 +66,14 @@ struct ToolTableBuild {
 
 struct ToolTableLimits {
     static constexpr std::size_t max_commands = 1024;
+    static constexpr std::size_t max_declarations_bytes = 27000;
+    static constexpr std::size_t max_description_chars = 4096;
 };
+
+// Measured prompt-budget size of one MCP Tool object (description code points
+// plus inputSchema serialized with ", " and ": " separators), and of a list.
+std::size_t tool_declaration_bytes(const nlohmann::json& tool);
+std::size_t tool_declarations_bytes(const nlohmann::json& tools);
 
 // Builds the tools of `descriptors`. A descriptor whose `agents` is false
 // (history.undo, history.redo: the person's own tools) is left out without a

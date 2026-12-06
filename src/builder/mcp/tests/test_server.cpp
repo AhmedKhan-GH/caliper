@@ -5,6 +5,7 @@
 #include <caliper_builder/mcp/server.h>
 
 #include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/commands/schema.h>
 #include <caliper_builder/mcp/resources.h>
 
 #include <doctest/doctest.h>
@@ -190,6 +191,7 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     CHECK(init["result"]["capabilities"].contains("resources"));
     CHECK(init["result"]["instructions"].is_string());
     const std::string instr = init["result"]["instructions"].get<std::string>();
+    CHECK(command_code_points(instr) <= ServerLimits::max_instructions_chars);
     CHECK(instr.find("caliper://docs/agents/instrument-design.md") != std::string::npos);
     CHECK(instr.find("piece.ui_lint_baked_data") != std::string::npos);
     CHECK(instr.find("max_pending = 8") != std::string::npos);
