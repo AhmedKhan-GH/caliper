@@ -16,6 +16,8 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <thread>
+#include <type_traits>
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -273,6 +275,51 @@ TEST_CASE("the panel's generation is predicted by panel_generation and changes w
     f.feed->put_table("feed:sys.cpu.util", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
                       json{{4, 400, 1.0}});
     CHECK(panel_generation(blueprint, "line", sources) != line.generation);
+}
+
+TEST_CASE("a frame keeps each read of a source without a set of copies, on its own thread") {
+    static_assert(!std::is_copy_constructible_v<DataSources::Frame>);
+    static_assert(!std::is_move_constructible_v<DataSources::Frame>);
+    Fixture f("served-frame-snapshot");
+    f.s->data_sources().set(CatalogKind::live, f.live);
+    DataSources& sources = f.s->data_sources();
+    std::vector<float> next = kAttention;
+    next[0] = 9;
+    CHECK_FALSE(sources.frame_open());
+    {
+        const DataSources::Frame frame(sources);
+        CHECK(sources.frame_open());
+        CHECK(sources.frame_keeps_reads("live:attn.weights"));
+        const TensorResult first = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+        REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        const auto kept = sources.generation("live:attn.weights");
+        f.live->put_tensor("live:attn.weights", {2, 2, 2, 3}, next);
+        const TensorResult second = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+        REQUIRE_MESSAGE(second.error.ok(), second.error.message);
+        CHECK(values_of(first.tensor) == values_of(second.tensor));
+        CHECK(second.tensor.element(0) == kAttention[0]);
+        CHECK(f.live->reads == 1);
+        // The frame's generation is the generation of the data it keeps, so a chain cached from the
+        // newer one stays out.
+        CHECK(sources.generation("live:attn.weights") == kept);
+        CHECK(kept != f.live->generation("live:attn.weights"));
+        // A reader on another thread, such as the session worker, never sees this thread's frame.
+        TensorResult worker;
+        bool worker_frame = true;
+        std::thread([&] {
+            worker_frame = sources.frame_open();
+            worker = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+        }).join();
+        CHECK_FALSE(worker_frame);
+        REQUIRE_MESSAGE(worker.error.ok(), worker.error.message);
+        CHECK(worker.tensor.element(0) == next[0]);
+        CHECK(resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources).tensor.element(0) == kAttention[0]);
+    }
+    CHECK_FALSE(sources.frame_open());
+    const TensorResult third = resolve_source_tensor(nullptr, "live:attn.weights", nullptr, {}, &sources);
+    REQUIRE_MESSAGE(third.error.ok(), third.error.message);
+    CHECK(third.tensor.element(0) == next[0]);
+    CHECK(f.live->reads == 3);
 }
 
 TEST_CASE("a served table gives columns like a catalog table") {

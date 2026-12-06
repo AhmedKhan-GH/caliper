@@ -3,8 +3,10 @@
 // states; the whole runtime over a blueprint with tabs, previews and overlays; and
 // the textures' lifetimes. Test suite "gpu": the ctest entry
 // caliper_blueprint_runtime_gpu. Without a GPU each case says it is skipped.
-#include "../../env_gen.h"
+#include "pages/load_progress.h"
+#include "../../../caliper_codes.gen.h"
 #include "pages/view_loading.h"
+#include "../../env_gen.h"
 #include "ui_piece/ui_imgui.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
@@ -67,6 +69,61 @@ Box content(const Drawn& d) {
 }
 
 }  // namespace
+
+TEST_CASE("load progress uses the last duration and keeps measured fill during an unknown wait") {
+    using caliper::LoadStageId;
+    using caliper::LoadUnits;
+    using caliper_host::LoadProgress;
+    LoadProgress::Durations last{};
+    // Example measurements in seconds. Both stages belong to the same instrument.
+    last[static_cast<size_t>(LoadStageId::sources)] = 3;
+    last[static_cast<size_t>(LoadStageId::upload)] = 1;
+    LoadProgress load(last);
+    const LoadProgress::Clock::time_point start{};
+    const auto before = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 4}}, start);
+    CHECK(before.fill == doctest::Approx(0.375));
+    const auto more_sources = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 5}}, start);
+    CHECK(more_sources.fill == before.fill);
+    auto upload = caliper::LoadStage{LoadStageId::upload, "Uploading to the GPU"};
+    load.report(upload, start);
+    const auto waiting = load.report(upload, start + std::chrono::seconds(2));
+    CHECK(waiting.activity);
+    CHECK(waiting.elapsed == 2);
+    CHECK(waiting.fill == before.fill);
+    const auto now = start + std::chrono::seconds(2);
+    const auto scan = load.report({LoadStageId::scan, "Scanning", LoadUnits{3, 4}}, now);
+    CHECK(scan.fill == 0.75);
+    const auto resumed = load.report({LoadStageId::sources, "Receiving sources", LoadUnits{2, 5}}, now);
+    CHECK(resumed.fill == scan.fill);
+    CHECK(resumed.activity);
+    CHECK(resumed.elapsed == 0);
+    LoadProgress cold;
+    cold.report({LoadStageId::sources, "Receiving sources", LoadUnits{0, 4}}, start);
+    const auto compiled = cold.report({LoadStageId::ui_compile, "Compiling interface", LoadUnits{1, 2}}, start);
+    CHECK(compiled.fill == 0.5);
+}
+
+TEST_CASE("view loading reports a kept frame, a wait, and Source Unavailable as an answer") {
+    caliper::SourceGate gate;
+    gate.total = 1;
+    gate.missing = "values";
+    gate.sources["values"] = caliper::SourceState::pending;
+    ViewLoading loading(true, true);
+    const ViewLoading::Reports start = ViewLoading::reports();
+    // A panel that keeps its frame while the source waits.
+    ViewLoading::observe(gate, true);
+    CHECK(ViewLoading::reports().holds == start.holds + 1);
+    CHECK(ViewLoading::reports().waits == start.waits);
+    // A panel with no frame to show, by its sources or by its stage.
+    ViewLoading::observe(gate);
+    ViewLoading::observe({caliper::LoadStageId::sources, "Receiving sources"});
+    CHECK(ViewLoading::reports().waits == start.waits + 2);
+    // Source Unavailable is an explicit state: an answer, not a wait.
+    gate.unavailable = true;
+    ViewLoading::observe(gate);
+    CHECK(ViewLoading::reports().waits == start.waits + 2);
+    CHECK(ViewLoading::reports().holds == start.holds + 1);
+}
 
 TEST_SUITE("gpu") {
 
@@ -301,10 +358,21 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
     // A source of known data for the three panels, counting its calls.
     struct Source : BlueprintPanelSource {
         int calls = 0;
+        int framed_calls = 0;
         uint64_t rev = 1;
+        bool busy = false;
+        caliper_builder::DataSources sources;
+        caliper_builder::DataSources* frame_sources() override { return &sources; }
         PanelData resolve(const blueprint::Blueprint&, std::string_view id) override {
             ++calls;
+            if (sources.frame_open()) ++framed_calls;
             const std::string p(id);
+            if (busy) {
+                PanelData d;
+                d.panel = p;
+                d.error = caliper_builder::Error(caliper_codes::kResolveBusy, "A loader is running.", "worker");
+                return d;
+            }
             if (p == "curves") {
                 std::vector<double> step, loss, acc;
                 for (int i = 0; i < 200; ++i) {
@@ -340,6 +408,8 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
         rt->draw(area, c->look());
     });
     CHECK(source.calls == 3);   // once each, not once a frame
+    CHECK(source.framed_calls == 3);
+    CHECK_FALSE(source.sources.frame_open());
     REQUIRE(rt->layout().panels.size() == 3);
     REQUIRE(frames.size() == 3);
     // Every panel draws something of its own in its rectangle.
@@ -385,6 +455,15 @@ TEST_CASE("draw: the runtime lays a blueprint out, draws every panel, tabs, prev
     rt->set_blueprint(changed);
     render(1440, 900, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
     CHECK(source.calls == 7);
+    // While a loader keeps the session busy, every panel keeps the data it shows (the hold rule).
+    source.busy = true;
+    source.rev = 3;
+    render(1440, 900, [&](const ImRect& area) { rt->draw(area, c->look()); }, 1);
+    for (const auto& lp : rt->layout().panels) {
+        CAPTURE(lp.id);
+        REQUIRE(rt->prepared(lp.id));
+        CHECK(rt->prepared(lp.id)->state.ready());
+    }
     c->with_context([&] { rt.reset(); });
 }
 
@@ -545,6 +624,32 @@ TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
             ViewLoading project(true);
             draw_blueprint_panel(view, area, c->look(), c->textures());
             CHECK_FALSE(project.gate());
+        });
+    }
+    // A standalone held gate observes the stage without drawing another card.
+    {
+        BlueprintPanelView view;
+        view.data.id = "held";
+        view.data.primitive = blueprint::Primitive::scene;
+        int loading_vertices = -1;
+        view.scene = [&loading_vertices](const ImRect& area) {
+            caliper::SourceGate gate;
+            gate.total = 1;
+            gate.missing = "next";
+            gate.sources["next"] = caliper::SourceState::pending;
+            auto* dl = ImGui::GetWindowDrawList();
+            const int before = dl->VtxBuffer.Size;
+            caliper_ui::draw_ui_loading_state(area.Min, area.Max, gate, caliper_ui::sternbild_ui_look(), nullptr, true);
+            loading_vertices = dl->VtxBuffer.Size - before;
+            return true;
+        };
+        render(640, 400, [&](const ImRect& area) {
+            ViewLoading loading(true);
+            const ViewLoading::Reports before = ViewLoading::reports();
+            draw_blueprint_panel(view, area, c->look(), c->textures());
+            CHECK(ViewLoading::reports().holds > before.holds);
+            CHECK(ViewLoading::reports().waits == before.waits);
+            CHECK(loading_vertices == 0);
         });
     }
     // Indeterminate bar animates a bronze segment even without counts.

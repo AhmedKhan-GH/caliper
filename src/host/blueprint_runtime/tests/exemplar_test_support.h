@@ -556,7 +556,7 @@ inline std::string render_blueprint_png(BlueprintOffscreen* c, caliper_builder::
     std::unique_ptr<BlueprintRuntime> rt;
     c->with_context([&] {
         rt = std::make_unique<BlueprintRuntime>(c->textures());
-        rt->set_isolated(workspace);
+        rt->set_isolated(workspace, bool(evaluate));
         rt->set_instrument_state(&s.values(), &s.history());
         rt->set_source(&src);
 #if defined(__APPLE__)

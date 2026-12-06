@@ -42,7 +42,7 @@ Choose `canvas` for custom geometry, `plot` for coordinates with axes, and `scen
 
 Use `ui.area` to place fractional regions and inset views. Use `anim.value` or `anim.vec2` to move between states, and use `anim.settled` to detect completion. Caliper owns motion across frames. Use `axis`, `colorbar`, `legend`, `class_bars`, and `tensor_view` for standard visual parts.
 
-Keep companion panels tied to the primary question. The current blueprint lint permits at most four panels. This design limit is a project policy, not a universal perceptual law. Use a separate instrument for a separate question.
+Keep companion panels tied to the primary question. Use a separate instrument for a separate question.
 
 ### Continuous Control
 
@@ -161,7 +161,6 @@ Token checks resolve immutable aliases and numeric colors in any notation. They 
 | `piece.ui_lint_raw_color` | Constant color in a draw or style position |
 | `piece.ui_lint_raw_spacing` | Pixel constant where a spacing token fits |
 | `piece.ui_lint_manual_drag` | Manual handle or region capture state |
-| `blueprint.lint_panel_wall` | Excess panel count or stock-panel stack |
 | `blueprint.lint_no_continuous_link` | No continuous control with a linked view |
 | `blueprint.lint_broken_link` | Linked pixels fail to update in the event frame |
 | `piece.ui_lint_text_clipped` | Text extends beyond its clip rectangle |

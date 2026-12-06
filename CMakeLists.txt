@@ -728,6 +728,7 @@ add_executable(caliper
     # The landing screen, drawn with ImGui on every renderer backend.
     src/host/pages/landing_screen.cpp
     src/host/pages/instrument_actions.cpp
+    src/host/pages/project_loading.cpp
     src/host/pages/workspace_restore.cpp
     src/host/pages/project_tabs.cpp
     # The instrument page (page bar, status bar, dock space, docking by role,
