@@ -109,7 +109,7 @@ Every other route and command is refused with 403, and the stream refuses all th
 - You open a new link with Open in browser.
 - You quit the app.
 - The page unloads for good, a reload included, and sends `DELETE /v0/session`. A page that the browser keeps in its back-forward cache keeps the session.
-- The code of its link comes to `POST /v0/session` a second time.
+- The code of its link comes to `POST /v0/session` a second time within the code's 60 seconds. After that time, the code is only refused, thus an old link in a browser history ends no session.
 
 A command that waited for the frame thread when the session ended is refused with 401. A page that vanishes without an unload keeps the session until one of the other cases, but its token was in that page's memory only. A reloaded page shows Access refused, and it says to open the page again with Open in browser. The app has no control yet that takes the page back from the browser.
 
@@ -309,7 +309,7 @@ An id must have 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, and
 {"asset_token":"<asset token>","origin":"ui","token":"<browser session token>"}
 ```
 
-A code that is used, older than 60 seconds or replaced by a newer link answers 401. A second exchange of the code that opened the live session also ends that session, as RFC 6749 (section 4.1.2) asks for a code used twice. The viewer token gets `{"origin":"viewer"}` and opens no session, thus the page of the read-only link learns that it reads as before. Any other token answers 403. The page keeps the session token in its memory and removes the code from its address. When the page unloads for good, it sends `DELETE /v0/session` with the session token. That request ends the session and answers `{"ended":true}`.
+A code that is used, older than 60 seconds or replaced by a newer link answers 401. A second exchange of the code that opened the live session, within the code's 60 seconds, also ends that session, as RFC 6749 (section 4.1.2) asks for a code used twice. After that time, the code is only refused, and the session continues. The viewer token gets `{"origin":"viewer"}` and opens no session, thus the page of the read-only link learns that it reads as before. Any other token answers 403. The page keeps the session token in its memory and removes the code from its address. When the page unloads for good, it sends `DELETE /v0/session` with the session token. That request ends the session and answers `{"ended":true}`.
 
 ### `GET /v0/blueprint`
 

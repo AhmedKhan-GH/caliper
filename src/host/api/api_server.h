@@ -67,8 +67,10 @@
 // POST /v0/session with the code in the Authorization header, which uses it up
 // and answers {"token", "asset_token", "origin": "ui"}. A used code, an expired
 // one (Options::launch_code_life_ms) and the code of an earlier link are 401;
-// a second exchange of the code that opened the live session also ends that
-// session (RFC 6749, section 4.1.2: a code used twice revokes what it gave).
+// a second exchange of the code that opened the live session, within that
+// code's life, also ends that session (RFC 6749, section 4.1.2: a code used
+// twice revokes what it gave). After the code's life it is only refused, so
+// that an old link in a browser's history or preload ends no session.
 // The read-only link's page asks with the viewer token, which gets
 // {"origin": "viewer"} and nothing else, so that it reads as before.
 // The session token has the origin ui of the app's own UI. It comes only in
@@ -460,6 +462,7 @@ private:
         uint64_t code_made_ms = 0;
         std::string token, asset_token;
         std::string used_code;   // the code the live session came from, for the revocation at its reuse
+        uint64_t used_code_made_ms = 0;   // when that code was made: the revocation holds within its life only
         uint64_t generation = 0;
     } browser_;
     std::shared_ptr<CommandGateway> gateway_;

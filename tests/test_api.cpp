@@ -1118,6 +1118,22 @@ TEST_CASE("api: an expired launch code is refused") {
     CHECK(exchange_code(port, fresh).status == 200);
 }
 
+TEST_CASE("api: a second exchange after the code's life is refused and leaves the session alive") {
+    std::atomic<uint64_t> clock{1000};
+    caliper_api::Options o = page_options();
+    o.now_ms = [&clock] { return clock.load(); };
+    FakeApp app(o);
+    const uint16_t port = app.port();
+    const std::string code = app.server->issue_launch_code();
+    const Exchanged s = exchange_code(port, code);
+    REQUIRE(s.status == 200);
+    // A history's link or a preload after the code's life: refused, and the session goes on.
+    clock.store(1000 + (uint64_t)o.launch_code_life_ms);
+    CHECK(exchange_code(port, code).status == 401);
+    CHECK(app.server->session_open());
+    CHECK(page_with(port, s.token) == 200);
+}
+
 TEST_CASE("api: the browser session ends at once when the page comes back to the app") {
     FakeApp app(page_options());
     auto gw = std::make_shared<FakeGateway>();

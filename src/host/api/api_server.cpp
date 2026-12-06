@@ -1038,9 +1038,12 @@ TokenTable Server::tokens() const {
         t.entries.push_back({browser_.token, "ui", "browser"});
         t.entries.push_back({browser_.asset_token, "asset"});
     }
-    // A second use of the code that opened the session ends it (RFC 6749,
-    // section 4.1.2): POST /v0/session takes it once more, only to revoke.
-    if (!browser_.used_code.empty()) t.entries.push_back({browser_.used_code, "used"});
+    // A second use of the code that opened the session, within the code's
+    // life, ends it (RFC 6749, section 4.1.2): POST /v0/session takes it once
+    // more, only to revoke. After that life the code is only a wrong token,
+    // so that a link that a history keeps or a browser preloads ends nothing.
+    if (!browser_.used_code.empty() && now - browser_.used_code_made_ms < (uint64_t)opt_.launch_code_life_ms)
+        t.entries.push_back({browser_.used_code, "used"});
     t.session_generation = browser_.generation;
     return t;
 }
@@ -1111,6 +1114,7 @@ bool Server::clear_session_locked() {
     const bool live = !browser_.code.empty() || !browser_.token.empty();
     browser_.code.clear();
     browser_.used_code.clear();
+    browser_.used_code_made_ms = 0;
     browser_.token.clear();
     browser_.asset_token.clear();
     browser_.code_made_ms = 0;
@@ -1144,6 +1148,7 @@ std::string Server::exchange_launch_code(const std::string& code) {
             now_ms() - browser_.code_made_ms >= (uint64_t)opt_.launch_code_life_ms)
             return {};
         browser_.used_code = browser_.code;
+        browser_.used_code_made_ms = browser_.code_made_ms;
         browser_.code.clear();
         browser_.code_made_ms = 0;
         browser_.token = token = fresh_token_locked();
@@ -1179,7 +1184,9 @@ void Server::end_session_of(const std::string& token, const std::string& why) {
 void Server::end_session_at_reuse(const std::string& code) {
     {
         std::lock_guard<std::mutex> g(issued_mu_);
-        if (browser_.used_code.empty() || !caliper_net::wire::token_equal(code, browser_.used_code)) return;
+        if (browser_.used_code.empty() || !caliper_net::wire::token_equal(code, browser_.used_code) ||
+            now_ms() - browser_.used_code_made_ms >= (uint64_t)opt_.launch_code_life_ms)
+            return;
         clear_session_locked();
     }
     if (opt_.log) opt_.log("browser session ended: its launch code came a second time");
