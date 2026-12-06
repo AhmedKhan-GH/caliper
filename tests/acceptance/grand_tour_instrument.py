@@ -395,7 +395,7 @@ def drive(args) -> dict:
             f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
             f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
             f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
-            f"click demo:mnist; click demo-launch:mnist; page blueprint; cards 1; touch {work / 'switched'}"
+            f"click demo:mnist; click demo-launch:mnist; page blueprint; touch {work / 'switched'}"
         ),
     })
 
@@ -633,7 +633,8 @@ def drive(args) -> dict:
             )
 
         # The ended stream still serves its last data until the workspace changes.
-        if not s.call("catalog_list", {"kind": "live"})["entries"]:
+        before_switch = s.call("catalog_list", {"kind": "live"})["entries"]
+        if not before_switch:
             raise Fail("the original workspace has no live catalog entries before the switch")
         s.call("instrument_open", {"id": "grand_tour"})
         (work / "switch").touch()
@@ -642,7 +643,16 @@ def drive(args) -> dict:
             if app.poll() is not None or time.monotonic() > deadline:
                 raise Fail("the app did not open the built-in MNIST workspace")
             time.sleep(0.05)
-        carried = s.call("catalog_list", {"kind": "live"})["entries"]
+        # The built-in demo starts its own run in the new workspace, so its entries are expected there. An entry is
+        # carried when it belongs to the live session of the old stream, or, without a session, repeats an old entry's
+        # id and origin.
+        def origin_of(entry):
+            return entry.get("origin") or {}
+        old_sessions = {origin_of(e).get("session") for e in before_switch} - {None}
+        old_keys = {(e["id"], json.dumps(origin_of(e), sort_keys=True)) for e in before_switch}
+        carried = [e for e in s.call("catalog_list", {"kind": "live"})["entries"]
+                   if (origin_of(e).get("session") in old_sessions if old_sessions
+                       else (e["id"], json.dumps(origin_of(e), sort_keys=True)) in old_keys)]
         if carried:
             raise Fail(f"the new workspace published the previous stream: {carried}")
 
