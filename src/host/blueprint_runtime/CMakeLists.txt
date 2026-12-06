@@ -129,9 +129,4 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     set_tests_properties(caliper_blueprint_runtime_gpu_nightly PROPERTIES
         LABELS "builder;blueprint_runtime;nightly" TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu_nightly")
-
-    add_executable(caliper_ui_gpu_bench EXCLUDE_FROM_ALL
-        ${CMAKE_SOURCE_DIR}/tests/ui_piece/bench_ui_gpu.cpp)
-    target_link_libraries(caliper_ui_gpu_bench PRIVATE caliper_blueprint_runtime)
-    set_target_properties(caliper_ui_gpu_bench PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 endif()
