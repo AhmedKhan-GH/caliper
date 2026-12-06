@@ -123,7 +123,7 @@ def render_index(entries: list[dict[str, Any]]) -> str:
         (
             "[MNIST](mnist.md) is the built-in PyTorch demo in Caliper App for live training, "
             "Caliper Web, notebook, and agent workflows. "
-            "It tracks edge detectors, digit clusters, filter ablation, and the Grand Tour of MNIST "
+            "It tracks edge detectors, digit clusters, filter ablation, and the Class Separation of MNIST "
             "over 10-D softmax probabilities across steps."
         ),
     ]

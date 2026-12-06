@@ -1,7 +1,7 @@
 caliper_blueprint = 4
 
 [instrument]
-title = "Grand Tour"
+title = "Class Separation"
 
 [[source]]
 id = "probe_logits"
@@ -76,8 +76,8 @@ min = 0.0
 max = 511.0
 
 [[state]]
-id = "grand_tour"
-title = "Grand Tour"
+id = "grand_tour_rotation"
+title = "Grand Tour Rotation"
 type = "boolean"
 default = false
 
@@ -158,7 +158,7 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:91bad77d4294808faa58b67fc1b2d89505e777eebbb5e0b4ce29123208f8744e", name = "mnist_class_axes", version = 3 }
+piece = { from = "workspace", hash = "sha256:a08fe14ca072a659521a9af31601bcbb26d4833369096bb59011cf70ee3fc323", name = "mnist_class_axes", version = 3 }
 panel = "class_projection"
 
 [[program]]

@@ -201,11 +201,11 @@ BuiltInDemo make_sample_demo() {
     d.id = "mnist";
     d.title = "MNIST";
     d.summary = "Handwritten digit training and live inspection on the published PyTorch MNIST network.";
-    d.default_instrument = "grand_tour";
+    d.default_instrument = "class_separation";
     d.python_features = {"examples"};
     d.run_script = "mnist.py";
     d.run_args = {"--mode", "app", "--steps", "400"};
-    d.part_names = {"Grand Tour"};
+    d.part_names = {"Class Separation"};
     return d;
 }
 
@@ -213,7 +213,7 @@ BuiltInDemo make_sample_demo() {
 
 TEST_CASE("demo workspace: is_valid_demo_id accepts safe ids and rejects unsafe ones") {
     CHECK(is_valid_demo_id("mnist"));
-    CHECK(is_valid_demo_id("grand_tour-2"));
+    CHECK(is_valid_demo_id("class_separation-2"));
     CHECK_FALSE(is_valid_demo_id(""));
     CHECK_FALSE(is_valid_demo_id("MNIST"));
     CHECK_FALSE(is_valid_demo_id("../escape"));
@@ -233,11 +233,11 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->title == "MNIST");
     CHECK_FALSE(it->summary.empty());
     CHECK(it->python_features == std::vector<std::string>{"examples"});
-    CHECK(it->default_instrument == "grand_tour");
+    CHECK(it->default_instrument == "class_separation");
     REQUIRE(it->part_names.size() == 4u);
-    CHECK(it->part_names.front() == "Grand Tour");
-    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_invariance"});
-    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Invariance"});
+    CHECK(it->part_names.front() == "Class Separation");
+    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "digit_occlusion", "draw", "spatial_invariance"});
+    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Digit Occlusion", "Draw", "Spatial Invariance"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -293,8 +293,8 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     CHECK(ws == (demos_root / "mnist" / "workspace").lexically_normal());
     require_regular_non_symlink(ws / "demo.toml");
     require_regular_non_symlink(ws / "mnist.py");
-    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.caliper.toml");
-    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.blueprint.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
 
@@ -331,7 +331,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     CHECK(workspace_str_2 == workspace_str);
     CHECK(skipped == std::vector<std::string>{"demo.toml"});
     CHECK(read_text_file(ws / "demo.toml") == "# local manifest\n");
-    check_bundled_digest(ws, "instruments/grand_tour/grand_tour.blueprint.toml");
+    check_bundled_digest(ws, "instruments/class_separation/class_separation.blueprint.toml");
     check_bundled_digest(ws, "mnist.py");
     CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
 }
@@ -451,6 +451,47 @@ TEST_CASE("demo update: an unchanged instrument that left the bundle is deleted,
     CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
     for (const auto& entry : fs::directory_iterator(f.ws / "instruments"))
         CHECK(entry.path().filename() != "morph");
+}
+
+namespace {
+
+// The rename of Grand Tour: the first bundle has `grand_tour`, the second one has `class_separation` instead.
+struct RenameFixture : RetireFixture {
+    explicit RenameFixture(const std::string& name) : RetireFixture(name) {
+        write_text_file(first / "instruments/grand_tour/grand_tour.caliper.toml", "[instrument]\nname = \"Grand Tour\"\n");
+        write_text_file(first / "instruments/grand_tour/grand_tour.blueprint.toml", "caliper_blueprint = 4\n# tour\n");
+        write_text_file(second / "instruments/class_separation/class_separation.caliper.toml",
+                        "[instrument]\nname = \"Class Separation\"\n");
+        write_text_file(second / "instruments/class_separation/class_separation.blueprint.toml",
+                        "caliper_blueprint = 4\n# separation\n");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo update: an unchanged grand_tour is deleted and class_separation is published") {
+    RenameFixture f("rename_unchanged");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/grand_tour"));
+    CHECK(read_text_file(f.ws / "instruments/class_separation/class_separation.blueprint.toml") ==
+          "caliper_blueprint = 4\n# separation\n");
+    CHECK(removed_ids(f.ws).count("grand_tour") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/grand_tour"));
+}
+
+TEST_CASE("demo update: an edited grand_tour stays as the person's own and class_separation is published") {
+    RenameFixture f("rename_edited");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml", "caliper_blueprint = 4\n# my tour\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(read_text_file(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml") == "caliper_blueprint = 4\n# my tour\n");
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/grand_tour"));
+    CHECK(removed_ids(f.ws).count("grand_tour") == 0);
+    CHECK(fs::exists(f.ws / "instruments/class_separation/class_separation.blueprint.toml"));
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
 }
 
 TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {

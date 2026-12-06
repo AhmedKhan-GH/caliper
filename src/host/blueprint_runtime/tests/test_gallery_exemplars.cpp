@@ -60,7 +60,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
         double x, y, x2, y2;
     };
     const Spec specs[] = {
-        {"grand_tour", "class_projection", .50, .41, .66, .56},
+        {"class_separation", "class_projection", .50, .41, .66, .56},
         {"draw", "conv_layers", .12, .32, .40, .48},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
         {"spatial_invariance", "probe_stage", .24, .52, .28, .56},
@@ -76,8 +76,8 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
         invoke_ok(s, "blueprint.set_text", {{"text", text}});
         const auto bp = s.open_blueprint();
         REQUIRE(bp.has_value());
-        if (std::string(spec.name) == "grand_tour") {
-            seed_grand_tour_history(s.history(), bp->blueprint);
+        if (std::string(spec.name) == "class_separation") {
+            seed_class_separation_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
         } else if (std::string(spec.panel) == "probe_stage") {
             // The gallery classifier evaluates the model at checkpoint 40.
@@ -91,7 +91,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                 {{"op", "drag"}, {"panel", spec.panel}, {"fx", spec.x}, {"fy", spec.y},
                  {"fx2", spec.x2}, {"fy2", spec.y2}, {"frames", 4}},
             });
-            if (std::string(spec.name) == "grand_tour") {
+            if (std::string(spec.name) == "class_separation") {
                 gestures[0]["fy"] = size.first == 960 ? .499 : .437;
                 gestures.push_back({{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}});
             } else {

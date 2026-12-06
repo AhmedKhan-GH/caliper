@@ -856,7 +856,7 @@ return {
 		local use_logits = space_idx == 2
 
 		local sel_idx = state_typed.int("selected_digit", 0, 0, 511)
-		local tour_on = state_typed.bool("grand_tour", false)
+		local tour_on = state_typed.bool("grand_tour_rotation", false)
 
 		local cur_info = cursor.get()
 
@@ -971,7 +971,7 @@ return {
 
 			local next_tour, tour_changed = ui.toggle(TOUR_LABEL, tour_on)
 			if tour_changed then
-				state.set("grand_tour", next_tour)
+				state.set("grand_tour_rotation", next_tour)
 				tour_on = next_tour
 			end
 
@@ -981,7 +981,7 @@ return {
 				view_extent[1] = 0.0
 				view_extent[2] = 0.0
 				-- The projection is the start basis in this frame, and the tour stops.
-				state.set("grand_tour", false)
+				state.set("grand_tour_rotation", false)
 				tour_on = false
 			end
 

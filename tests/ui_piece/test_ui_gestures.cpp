@@ -1445,7 +1445,7 @@ end }
 
 namespace {
 
-// A scene that counts what the piece stages, for the robust-behavior tests of the Grand Tour pieces.
+// A scene that counts what the piece stages, for the robust-behavior tests of the Class Separation pieces.
 class CountingScene final : public caliper_ui::UiSceneProvider {
 public:
     int points = 0;
@@ -1475,8 +1475,8 @@ public:
     void abort_viewport() override {}
 };
 
-// One piece of the Grand Tour instrument with its inputs, drawn frame by frame.
-struct GrandTourPiece {
+// One piece of the Class Separation instrument with its inputs, drawn frame by frame.
+struct ClassSeparationPiece {
     HeadlessImGui gui;
     caliper_ui::UiVm vm;
     CountingScene scene;
@@ -1491,7 +1491,7 @@ struct GrandTourPiece {
     float dt = 1.0f / 60.0f;
     bool live = false;
 
-    explicit GrandTourPiece(const std::string& relative) {
+    explicit ClassSeparationPiece(const std::string& relative) {
         namespace fs = std::filesystem;
         std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / relative, std::ios::binary);
         REQUIRE_MESSAGE(in.good(), relative);
@@ -1515,12 +1515,12 @@ struct GrandTourPiece {
             logits[static_cast<std::size_t>(i * 10 + (i + shift) % 10)] = 4.0;
         }
         caliper_ui::UiFrameInput input;
-        input.panel_id = "grand_tour_piece";
+        input.panel_id = "class_separation_piece";
         input.width = 900.0f;
         input.height = 600.0f;
         input.step = data_step;
         input.states["selected_digit"] = selected;
-        input.states["grand_tour"] = tour;
+        input.states["grand_tour_rotation"] = tour;
         input.dt = dt;
         input.states["projection_space"] = "probs";
         input.tensors["labels"] = tensor({512}, labels);
@@ -1540,10 +1540,10 @@ struct GrandTourPiece {
         gui.step_input(-50.0f, -50.0f, false);
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
-        ImGui::Begin("##grand_tour_piece", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        ImGui::Begin("##class_separation_piece", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
         caliper_ui::UiLookColors look;
         widgets.clear();
-        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(900.0f, 600.0f), widgets, "grand_tour_piece", &scene);
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(900.0f, 600.0f), widgets, "class_separation_piece", &scene);
         scene.points = 0;
         scene.lines = 0;
         const auto result = vm.frame(input, backend);
@@ -1561,8 +1561,8 @@ struct GrandTourPiece {
 
 }  // namespace
 
-TEST_CASE("ui_gestures: the Grand Tour projection takes a frame only when the step of its data equals the cursor step") {
-    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+TEST_CASE("ui_gestures: the Class-Axis Projection takes a frame only when the step of its data equals the cursor step") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
     piece.frame();
     REQUIRE(piece.scene.points > 0);
     const double first = piece.scene.points_sum;
@@ -1579,14 +1579,14 @@ TEST_CASE("ui_gestures: the Grand Tour projection takes a frame only when the st
 }
 
 TEST_CASE("ui_gestures: the Class-Axis Projection draws no trail by default") {
-    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
     piece.frame();
     piece.frame();
     CHECK(piece.scene.lines == 0);
 }
 
 TEST_CASE("ui_gestures: Grand Tour Rotation moves the class axes only while it is on") {
-    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
     piece.frame();
     piece.frame();
     const double still = piece.scene.points_sum;
@@ -1599,7 +1599,7 @@ TEST_CASE("ui_gestures: Grand Tour Rotation moves the class axes only while it i
 }
 
 TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new place in half a second") {
-    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
     piece.live = true;
     piece.frame();
     piece.frame();
@@ -1619,7 +1619,7 @@ TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new 
 }
 
 TEST_CASE("ui_gestures: the Test Digit Inspector drops the image of the old digit when another digit is selected") {
-    GrandTourPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
     piece.frame();
     piece.frame();
     CHECK(piece.has_widget("image", ""));
@@ -1630,7 +1630,7 @@ TEST_CASE("ui_gestures: the Test Digit Inspector drops the image of the old digi
 }
 
 TEST_CASE("ui_gestures: the Test Digit Inspector keeps its confusion matrix of the shown step while a late frame waits") {
-    GrandTourPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
     piece.frame();
     CHECK(piece.has_widget("plot", "step 10"));
     piece.cursor_step = 12;

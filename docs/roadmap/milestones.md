@@ -119,7 +119,7 @@ Fresh agents created the **Draw** part in `examples/mnist/` from user questions 
 
 ## Later Milestones
 
-M11 (Live Linked Views) delivered same-frame links from UI pieces to GPU views and the step cursor ([MNIST](../examples/mnist.md)). It made `clicked` a boolean on `CanvasInput` and `ImageInput`. It added a direct continuous channel for `state.set` and `cursor.*` to update GPU views and step history. It also added the `scene` module to place GPU views inside a UI piece panel in Caliper App and Caliper Web. A fresh agent built the Grand Tour of MNIST (`examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml`) to verify live linked views end to end.
+M11 (Live Linked Views) delivered same-frame links from UI pieces to GPU views and the step cursor ([MNIST](../examples/mnist.md)). It made `clicked` a boolean on `CanvasInput` and `ImageInput`. It added a direct continuous channel for `state.set` and `cursor.*` to update GPU views and step history. It also added the `scene` module to place GPU views inside a UI piece panel in Caliper App and Caliper Web. A fresh agent built the Grand Tour of MNIST (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`) to verify live linked views end to end.
 
 M13 (Caliper C++) delivered one CMake package (`Caliper`) with two components: `Caliper::Caliper` and `Caliper::Embed` ([Caliper C++](../cpp/index.md)). `Caliper::Caliper` sends tensors, series, and scenes over local shared memory and wire protocol v3 without a window. It also supplies run control, GPU programs through the producer runtime, and `caliper::watch` for LibTorch modules. `Caliper::Embed` shows live views inside a native window or offscreen through the C view library (`caliper-embed`). The C++ MNIST program (`examples/mnist/train.cpp`) verifies the package end to end with Caliper App, Caliper Web, and the unchanged Grand Tour instrument.
 
@@ -180,7 +180,7 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 
 | Feature | Demo | Part | Milestone | Status |
 |---|---|---|---|---|
-| Live linked views | MNIST | Grand Tour | M11 | Done |
+| Live linked views | MNIST | Class Separation | M11 | Done |
 | Free-form drawing and model input | MNIST | Draw | M12 | Done |
 | Caliper C++ | MNIST | The same run from C++ | M13 | Done |
 | Demo Manager | Stable Diffusion | Demo Manager | M16 | Done |

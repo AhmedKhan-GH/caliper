@@ -26,7 +26,7 @@ def prepare_workspace(ws: Path) -> None:
 
 def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     CARDS.add("instrument_open")
-    s.call("instrument_open", {"id": "grand_tour"})
+    s.call("instrument_open", {"id": "class_separation"})
     run = s.call("run_start", {
         "script": "mnist.py",
         "args": ["--mode", "app", "--lr", "0.1", "--probe-every", "2",
@@ -39,7 +39,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     s.until("initial pause", lambda: s.runs()[run]["state"] == "paused")
     results = {}
     specs = [
-        ("grand_tour", "class_projection", .50, .437, .66, .56),
+        ("class_separation", "class_projection", .50, .437, .66, .56),
         ("draw", "conv_layers", .12, .32, .40, .48),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
         ("spatial_invariance", "probe_stage", .24, .42, .28, .46),
@@ -47,7 +47,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     try:
         for name, panel, x, y, x2, y2 in specs:
             s.log_step(name)
-            if name != "grand_tour":
+            if name != "class_separation":
                 s.call("instrument_open", {"id": name})
             if name == "draw":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
@@ -55,23 +55,23 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             s.call("run_pause", {"op": "resume", "run": run})
             s.until("probe publications", lambda: s.run_step(run) >= before + 24)
             required = {
-                "grand_tour": ["labels", "logits", "trajectory"],
+                "class_separation": ["labels", "logits", "trajectory"],
                 "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
             }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
             def sources_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
                 ready = all(k in data.get("tensors", {}) for k in required)
-                if name == "grand_tour":
+                if name == "class_separation":
                     detail = s.call("panel_data", {"panel": "digit_inspector"}).get("data") or {}
                     ready = ready and all(k in detail.get("tensors", {}) for k in ["image_top", "image_bot"])
                 return ready
             s.until("compiled and streamed sources", sources_ready, 60)
-            if name == "grand_tour":
+            if name == "class_separation":
                 ready_step = s.run_step(run)
                 s.until("history after bridge startup", lambda: s.run_step(run) >= ready_step + 24)
             s.call("run_pause", {"op": "pause", "run": run})
             s.until("paused model", lambda: s.runs()[run]["state"] == "paused")
-            if name == "grand_tour":
+            if name == "class_separation":
                 def accuracy_curve():
                     data = s.call("panel_data", {"panel": "digit_inspector"})["data"]
                     series = data["series"]["accuracy"]
@@ -113,7 +113,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 s.until("last probe digit", scan_complete, 120)
             gestures = [{"op": "drag", "panel": panel, "fx": x, "fy": y,
                          "fx2": x2, "fy2": y2, "frames": 4, "expect_linked_change": True}]
-            if name == "grand_tour":
+            if name == "class_separation":
                 gestures[0].pop("expect_linked_change")
                 gestures.append({"op": "key", "key": "End", "expect_linked_change": True})
             elif name == "draw":
@@ -122,7 +122,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             checks = []
             for width, height in [(960, 600), (1440, 900)]:
                 replay = [dict(gesture) for gesture in gestures]
-                if name == "grand_tour":
+                if name == "class_separation":
                     replay[0]["fy"] = .499 if width == 960 else .437
                 elif panel == "probe_stage" and width == 960:
                     replay[0].update(fy=.48, fy2=.54)
@@ -130,7 +130,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 checks.append(check["ok"])
                 suffix = "" if width == 1440 else "-960x600"
                 (s.capture_dir / f"fix-pr9-{name}{suffix}-check.json").write_text(json.dumps(check, indent=2))
-            if name == "grand_tour":
+            if name == "class_separation":
                 s.call("cursor_set", {"live": True})
                 s.pace(1)
             elif panel == "probe_stage":
