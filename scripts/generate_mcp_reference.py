@@ -41,7 +41,7 @@ GROUP_INFO = {
     "annotation": ("Annotation Commands", "Annotation commands add, update, and remove labels, thresholds, bands, and markers on panels."),
     "cursor": ("Step Cursor Commands", "Step cursor commands read and move the step history cursor across recorded snapshots."),
     "camera": ("Camera Commands", "Camera commands read, set, and save scene panel camera poses and presets."),
-    "run": ("Run Control and Managed Run Commands", "Run commands inspect and steer attached scripts and start or stop managed workspace runs. Forking arrives with the Training Debugger, and run.fork refuses until then."),
+    "run": ("Run Control and Managed Run Commands", "Run commands inspect and steer attached scripts and start or stop managed workspace runs. The Training Debugger adds run forks. Until then, run.fork refuses."),
     "events": ("Event Stream Commands", "Event commands wait for live run, pick, and program events from the Caliper App event ring."),
     "program": ("GPU Program Commands", "Program commands attach, patch, remove, read, and inspect GPU programs and piece instances."),
     "piece": ("Piece Library Commands", "Piece commands validate, list, inspect, save, copy, update, and delete WGSL pieces."),

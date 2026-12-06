@@ -4365,7 +4365,7 @@ copies = [
 ]
 
 [entries."run.fork_unavailable"]
-summary = "Run forking arrives with the Training Debugger and is unavailable in this version."
+summary = "The Training Debugger adds run forks. Until then, run.fork refuses."
 source = "src/builder/include/caliper_builder/session/runner_commands.h"
 status = "active"
 copies = [

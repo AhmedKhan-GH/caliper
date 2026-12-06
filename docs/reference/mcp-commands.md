@@ -251,7 +251,7 @@ Camera commands read, set, and save scene panel camera poses and presets.
 
 ## Run Control and Managed Run Commands
 
-Run commands inspect and steer attached scripts and start or stop managed workspace runs. Forking arrives with the Training Debugger, and run.fork refuses until then.
+Run commands inspect and steer attached scripts and start or stop managed workspace runs. The Training Debugger adds run forks. Until then, run.fork refuses.
 
 | MCP Tool | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|---|
