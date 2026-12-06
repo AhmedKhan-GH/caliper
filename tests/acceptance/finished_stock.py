@@ -423,7 +423,8 @@ def main(args) -> dict:
         "setup until offered 30", "setup skip cli", "setup install python", "setup until done 300",
         "setup install feature examples", "setup until done 600", "setup dismiss",
         f"patience {args.limit_s:g}", "click demo:mnist", "click demo-launch:mnist",
-        "page blueprint", "tab grand_tour", f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
+        "page blueprint", "tab grand_tour", f"wait-file {work / 'started'}", "cards 0",
+        f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
     ])
     env = dict(os.environ, CALIPER_AGENT_OFFLINE="1", CALIPER_HIDDEN="1", CALIPER_TEST_NO_WINDOW="1",
                CALIPER_TEST_RUN="1", CALIPER_DATA_DIR=str(work / "data"), CALIPER_USER_INSTRUMENTS_DIR=str(work / "user"),
@@ -451,6 +452,7 @@ def main(args) -> dict:
         s = Session(mcp, approvals, captures, transcript)
         run = s.until("stock run started", lambda: next((r for r in s.runs().values() if r.get("attached")), None), 90)
         rid = run["id"]
+        (work / "started").touch()   # the UI script then checks that the direct start raised no approval card
         run_dir = work / "data/demos/mnist/workspace/runs" / rid
         if args.early_finish:
             results = {"early_finished": early_finish_drive(s, run, run_dir, captures)}
