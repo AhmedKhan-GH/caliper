@@ -99,6 +99,9 @@ export interface PageParts {
   lock?: HTMLButtonElement;
 }
 
+/** What a refused page says: its link was used or expired, or its session ended (a reload ends it too). */
+export const ENDED_DETAIL = 'This link or session has ended. Open the page again with Open in browser in Caliper App.';
+
 /** What the page says when the app does not have the instrument open: no live source, value or kept step reaches it. */
 export const NOT_OPEN_BANNER = 'The app does not have this instrument open. It shows data when the instrument is open in the app.';
 export const NOT_OPEN_STATE = { label: 'Instrument not open in the app', detail: 'shows data when it is open in the app' };
@@ -348,7 +351,7 @@ export class BlueprintPage {
       const code = env.error?.code ?? '';
       const label = code === INSTRUMENT_NOT_FOUND ? 'Missing instrument'
         : code === 'http.401' || code === 'http.403' ? 'Access refused' : code === 'http.404' ? 'No command layer' : 'No blueprint';
-      this.whole = { label, detail: code === INSTRUMENT_NOT_FOUND ? this.instrument : code };
+      this.whole = { label, detail: code === INSTRUMENT_NOT_FOUND ? this.instrument : code === 'http.401' ? ENDED_DETAIL : code };
       this.blueprint = null;
       this.blueprintText = '';
       this.layoutLocked = false;

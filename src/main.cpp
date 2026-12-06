@@ -1348,7 +1348,8 @@ public:
 
     // The page comes back from the browser to the app: the browser session
     // ends, and its tokens are refused at once on every endpoint.
-    // An unused link's launch code ends too.
+    // An unused link's launch code ends too. The app has no control for it
+    // yet; the hidden app's test driver (`browser back`) calls it.
     void take_back_from_browser() {
         const bool open = api_.browser_session_open();
         api_.end_browser_session("the page came back to the app");

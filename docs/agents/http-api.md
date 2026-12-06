@@ -69,7 +69,7 @@ http://127.0.0.1:<port>/v0/blueprint?token=<launch code>&instrument=<id>
 
 The link carries a single-use launch code, never your session token, the token from `api.json` or the viewer token. The page exchanges the code once for the [browser session](#browser-session), which acts as you do in the app. Before starting the HTTP interface, the app refuses in a build without Caliper Web or for an invalid workspace instrument id. A valid id starts with a lowercase letter followed by at most 63 lowercase letters, digits, `_`, or `-`. If the browser fails to launch, the code ends at once, and an HTTP interface started only for this request stops again.
 
-The code is dead after its exchange, after 60 seconds, and when a new link replaces it. A program on this machine that reads the link before the page uses it, for example from the process list while the browser starts, can exchange the code first. It then holds the browser session until you take the page back, open a new link or quit, and your page shows Access refused. After the exchange or the 60 seconds, the link opens nothing, also from a browser history.
+The code is dead after its exchange, after 60 seconds, and when a new link replaces it. The app hands the link to the browser in its own process through Launch Services, thus the code is on no command line that other programs can read. Open in browser runs on macOS only in this beta, because the other systems open a link from a command line. A program on this machine that reads the link before the page uses it, for example from a browser history, can exchange the code first. Your page then exchanges the same code a second time, which the app refuses, and that second exchange ends the session that the first one opened. Your page shows Access refused. After the exchange or the 60 seconds, the link opens nothing.
 
 An HTTP interface started for Open in browser stays active until the app quits, because an open browser page continues to read data.
 
@@ -90,7 +90,7 @@ Every request passes the same checks as the stream ([Upgrade Request](../referen
 
 A request sends its token in an `Authorization: Bearer <token>` header. A `GET` request may pass it as the query parameter `token` instead, which WebSocket clients and browser links use. A `POST` request accepts only the header, thus state-changing requests never place a token in the URL. The server compares the token in constant time against every active token. It refuses a missing, wrong, or revoked token with 401 and `WWW-Authenticate: Bearer`. On the stream it answers 403 as the wire protocol specifies, and the viewer token never opens the stream.
 
-The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app. Only you decide an approval: in the app, or in the page of your [browser session](#browser-session) with `approval.decide`. Every other token is refused `approval.decide`.
+The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app. Only you decide an approval: in the app, or in the page of your [browser session](#browser-session) with `approval.decide`, which decides only the run starts and forks that this page asked for. Every other token is refused `approval.decide`.
 
 Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal, and the server never logs a token. Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
 
@@ -104,7 +104,14 @@ The browser session has three tokens, and the app holds one browser session at m
 - The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, Runs panel, project tabs and review cards, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
 - The asset token opens only the three view files, in the query of their addresses.
 
-Every other route and command is refused with 403, and the stream refuses all three tokens. When a request with one of them carries an `Origin` header, it must be the server itself (`http://127.0.0.1:<port>` or `http://localhost:<port>`), not another loopback page. The session ends, and its tokens answer 401 on every route at once, when you take the page back to the app, when you open a new link, when you quit, and when the page closes and sends `DELETE /v0/session`. A command that waited for the frame thread when the session ended is refused with 401. A page that vanishes without closing keeps the session until one of the other events, but its token was in that page's memory only.
+Every other route and command is refused with 403, and the stream refuses all three tokens. When a request with one of them carries an `Origin` header, it must be the server itself (`http://127.0.0.1:<port>` or `http://localhost:<port>`), not another loopback page. The session ends, and its tokens answer 401 on every route at once, in these cases:
+
+- You open a new link with Open in browser.
+- You quit the app.
+- The page unloads for good, a reload included, and sends `DELETE /v0/session`. A page that the browser keeps in its back-forward cache keeps the session.
+- The code of its link comes to `POST /v0/session` a second time.
+
+A command that waited for the frame thread when the session ended is refused with 401. A page that vanishes without an unload keeps the session until one of the other cases, but its token was in that page's memory only. A reloaded page shows Access refused, and it says to open the page again with Open in browser. The app has no control yet that takes the page back from the browser.
 
 The browser session token runs these commands, which match what the app's own UI writes or reads:
 
@@ -118,7 +125,7 @@ The browser session token runs these commands, which match what the app's own UI
 | Project tabs | `instrument.list`, `instrument.open` |
 | Review cards | `approval.decide` |
 
-A start and a fork of a run still wait for a card, from the browser as from the app's Runs panel. No blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
+A start and a fork of a run still wait for a card, from the browser as from the app's Runs panel. The browser page can approve such a card only when it asked for that start or fork in the same session. Every other card, such as an agent's loader run, an instrument write or the review of an edit, waits for you in the app. Thus no blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
 
 ### Command Origin
 
@@ -272,9 +279,9 @@ A client must allow at least 130 seconds for such calls, as `caliper-mcp` does. 
 
 A held request blocks no other traffic, and the HTTP interface serves other requests concurrently. Blueprint edits from `mcp` and `agent` wait in the same way.
 
-The app displays each pending approval as a card above the jobs tray on every page. The card shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, or `API`), the command, its target, and the remaining wait time. For a blueprint edit, it shows changed keys with validator warnings and the full diff on demand. For a destructive command, it shows what the command would lose. Choose Approve or Deny, or for rule-eligible commands from the chat agent or `api.json`, choose Allow once, Allow always for this session, or Always allow `<command>`. On the blueprint page, affected panels show REVIEW, and stale cards replace automatically if the blueprint changes. Hidden app tests decide through `CALIPER_TEST_APPROVALS` ([Host Variables](../reference/folders-and-environment.md#host-variables)).
+The app displays each pending approval as a card above the jobs tray on every page. The card shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, `API`, `App` for your own panels, or `Caliper Web` for the page of your browser session), the command, its target, and the remaining wait time. For a blueprint edit, it shows changed keys with validator warnings and the full diff on demand. For a destructive command, it shows what the command would lose. Choose Approve or Deny, or for rule-eligible commands from the chat agent or `api.json`, choose Allow once, Allow always for this session, or Always allow `<command>`. On the blueprint page, affected panels show REVIEW, and stale cards replace automatically if the blueprint changes. Hidden app tests decide through `CALIPER_TEST_APPROVALS` ([Host Variables](../reference/folders-and-environment.md#host-variables)).
 
-**`approval.decide`.** The command approves or denies one pending card by its id, as the card's Approve and Deny buttons do: `{"approval": "ap-3", "decision": "approve"}` or `"deny"`. It answers at once, the decided command runs or is refused at the next frame, and `GET /v0/approvals/{id}` reads its outcome. An id that no card waits under answers `command.unknown_approval`. Only the app's own UI and the browser session token, both origin `ui`, run it. The command layer refuses it to every other origin with `command.not_allowed`, and the HTTP interface refuses it to the viewer token with 403.
+**`approval.decide`.** The command approves or denies one pending card by its id, as the card's Approve and Deny buttons do: `{"approval": "ap-3", "decision": "approve"}` or `"deny"`. It answers at once, the decided command runs or is refused at the next frame, and `GET /v0/approvals/{id}` reads its outcome. An id that no card waits under answers `command.unknown_approval`. Only the app's own UI and the browser session token, both origin `ui`, run it. The browser session token decides only the card of a `run.start` or `run.fork` that it sent itself, in the same session, and gets `command.not_allowed` for any other card. The command layer refuses `approval.decide` to every other origin with `command.not_allowed`, and the HTTP interface refuses it to the viewer token with 403. The journal records each command of the browser session with `"client": "browser"`.
 
 ### `GET /v0/approvals/{id}`
 
@@ -302,7 +309,7 @@ An id must have 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, and
 {"asset_token":"<asset token>","origin":"ui","token":"<browser session token>"}
 ```
 
-A code that is used, older than 60 seconds or replaced by a newer link answers 401. The viewer token gets `{"origin":"viewer"}` and opens no session, thus the page of the read-only link learns that it reads as before. Any other token answers 403. The page keeps the session token in its memory, removes the code from its address, and sends `DELETE /v0/session` with the session token when it closes. That request ends the session and answers `{"ended":true}`.
+A code that is used, older than 60 seconds or replaced by a newer link answers 401. A second exchange of the code that opened the live session also ends that session, as RFC 6749 (section 4.1.2) asks for a code used twice. The viewer token gets `{"origin":"viewer"}` and opens no session, thus the page of the read-only link learns that it reads as before. Any other token answers 403. The page keeps the session token in its memory and removes the code from its address. When the page unloads for good, it sends `DELETE /v0/session` with the session token. That request ends the session and answers `{"ended":true}`.
 
 ### `GET /v0/blueprint`
 

@@ -35,15 +35,17 @@ export async function exchangeLinkToken(base: URL, link: string): Promise<PageCr
 
 /**
  * After the exchange: the used code leaves the page's address, and the
- * session ends when the page closes. A page that vanishes without closing
- * keeps the app's session until the app takes the page back, opens a new
- * link or quits.
+ * session ends when the page unloads for good, a reload included (a page that
+ * the browser keeps in its back-forward cache keeps it). A page that vanishes
+ * without that keeps the app's session until the app opens a new link, takes
+ * the page back or quits.
  */
 export function holdSession(base: URL, credentials: PageCredentials): void {
   const address = new URL(location.href);
   address.searchParams.delete('token');
   history.replaceState(history.state, '', address.href);
-  addEventListener('pagehide', () => {
+  addEventListener('pagehide', (event: PageTransitionEvent) => {
+    if (event.persisted) return;
     void fetch(sessionUrl(base), {
       method: 'DELETE', keepalive: true, headers: { 'Authorization': `Bearer ${credentials.token}` },
     }).catch(() => undefined);
