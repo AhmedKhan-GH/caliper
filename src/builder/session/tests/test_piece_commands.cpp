@@ -955,19 +955,28 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     };
 
     // 1. All Grand Tour and Draw pieces pass piece.check with ok == true and zero warnings.
-    const char* kGoodPieces[] = {
-        "mnist_class_axes",
-        "mnist_digit_inspector",
-        "digit_draw_pad",
-        "conv_layer_maps",
-        "pool_and_channel_detail",
-        "dense_layer_response",
-        "mnist_transform_probe",
-        "mnist_probe_scores",
+    struct GoodPiece {
+        const char* name;
+        int version;
     };
-    for (const char* name : kGoodPieces) {
-        CAPTURE(name);
-        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / "1"), false, nullptr);
+    const GoodPiece kGoodPieces[] = {
+        {"mnist_class_axes", 1},
+        {"mnist_digit_inspector", 1},
+        {"digit_draw_pad", 1},
+        {"conv_layer_maps", 1},
+        {"pool_and_channel_detail", 1},
+        {"dense_layer_response", 1},
+        {"mnist_transform_probe", 4},
+        {"mnist_probe_scores", 1},
+        {"mnist_probe_scores", 2},
+        {"spatial_robustness", 1},
+        {"robustness_chart", 1},
+    };
+    for (const GoodPiece& piece : kGoodPieces) {
+        CAPTURE(piece.name);
+        CAPTURE(piece.version);
+        const json r = check_piece_json(
+            load_piece_json(mnist_ws / "pieces" / piece.name / std::to_string(piece.version)), false, nullptr);
         CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
         CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
     }
