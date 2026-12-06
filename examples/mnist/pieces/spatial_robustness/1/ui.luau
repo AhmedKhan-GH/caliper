@@ -35,6 +35,21 @@ local TAG_MAX = 16777215
 local MAX_DIGITS = 512
 local PAGE_DIGITS = 64
 local COLOR_ITEMS: { string } = { "Loss", "True-Class P", "Top Class" }
+-- The hint of the sketch and the key of the landscape's marks, under the digit. Each mark has one color, and the
+-- colors tie the marks to the chart: the shown transform is the only bronze (accent) mark, a wrong random draw of
+-- worst-of-10 takes the teal of the chart's Random series, and the worst grid point the color of its Grid series.
+local HINT = "drag: shift   ring: rotate"
+local KEY: { string } = {
+	"random draw, right",
+	"random draw, wrong",
+	"kept draw",
+	"worst grid point",
+	"boundary of wrong cells",
+	"one-pixel shift",
+	"shown transform",
+}
+local DRAW_WRONG_SERIES = 2 -- theme.series_color index of the chart's Random series
+local GRID_SERIES = 4 -- theme.series_color index of the chart's Grid mark
 local DRAW_COUNT = 10 -- worst-of-10 of the paper: ten uniform draws for each digit
 local DRAW_COLS = 5 -- dx, dy, angle, loss and the wrong flag for each draw, as the demo script publishes them
 local DRAWS_WIDTH = DRAW_COUNT * DRAW_COLS
@@ -645,12 +660,18 @@ return {
 		local head_h = th * 2 + gap
 		local top = head_h + gap
 		-- No part has a minimum size: in a small panel every part shrinks, and nothing is drawn outside the panel.
+		-- The left column holds the ring and the digit, then the hint and the key, which take their rows first; the
+		-- digit takes the rest. Only a column too short for the text and a digit of one pixel for each of its
+		-- 28 pixels drops the text.
 		local body_h = math.max(0, ah - top)
 		local lw = math.floor(aw * 0.36)
-		local ring_r = math.max(0, math.min(lw, body_h) / 2 - pad)
+		local text_h = (#KEY + 1) * th + gap
+		local show_text = body_h - text_h >= 28 + 2 * pad
+		local digit_h = if show_text then body_h - text_h else body_h
+		local ring_r = math.max(0, math.min(lw, digit_h) / 2 - pad)
 		local img_s = math.max(0, math.floor((ring_r - 8) * 1.4142))
 		local img_cx = lw / 2
-		local img_cy = top + body_h / 2
+		local img_cy = top + digit_h / 2
 		local cell_px = img_s / 28
 
 		local axis_w = canvas.text_size("-30", true) + 6
@@ -773,12 +794,31 @@ return {
 		end
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
-		-- The hints of the sketch under the digit, where the panel has room for them.
-		local hints: { string } = { "drag: shift   ring: rotate", "circles: worst-of-10 draws", "cross: worst grid point", "contour: wrong class", "boxes: one-pixel shifts" }
-		local hint_y = img_cy + img_s / 2 + gap
-		if hint_y + #hints * th <= ah and img_s >= 28 then
-			for k, hint in hints do
-				canvas.text(math.max(0, img_cx - img_s / 2), hint_y + (k - 1) * th, hint, theme.secondary, true)
+		-- The hint and the key of the marks under the digit, each mark drawn as it is on the landscape.
+		if show_text then
+			local text_y = top + digit_h + gap
+			canvas.text(pad, text_y, HINT, theme.secondary, true)
+			for k, name in KEY do
+				local y = text_y + k * th
+				local sx, sy = pad + 6, y + th / 2
+				if k == 1 then
+					canvas.circle(sx, sy, 5, theme.text, 1.2)
+				elseif k == 2 then
+					canvas.circle(sx, sy, 5, theme.series_color(DRAW_WRONG_SERIES), 1.2)
+				elseif k == 3 then
+					canvas.circle(sx, sy, 5, theme.text, 2.5)
+				elseif k == 4 then
+					canvas.line(sx - 5, sy - 5, sx + 5, sy + 5, theme.series_color(GRID_SERIES), 2.0)
+					canvas.line(sx + 5, sy - 5, sx - 5, sy + 5, theme.series_color(GRID_SERIES), 2.0)
+				elseif k == 5 then
+					canvas.line(sx - 6, sy - 5, sx - 6, sy + 5, theme.text, 1.5)
+					canvas.line(sx - 6, sy + 5, sx + 6, sy + 5, theme.text, 1.5)
+				elseif k == 6 then
+					canvas.rect(sx - 6, sy - 3, 12, 6, theme.secondary, 2.0)
+				else
+					canvas.rect(sx - 6, sy - 3, 12, 6, theme.accent, 2.5)
+				end
+				canvas.text(pad + 20, y, name, theme.secondary, true)
 			end
 		end
 
@@ -863,8 +903,8 @@ return {
 			if worst_dy == dy_index then
 				local wx = map_x + worst_dx * cell_w
 				local wy = map_y + (ANGLE_COUNT - 1 - worst_a) * cell_h
-				canvas.line(wx, wy, wx + cell_w, wy + cell_h, theme.warning, 2.0)
-				canvas.line(wx + cell_w, wy, wx, wy + cell_h, theme.warning, 2.0)
+				canvas.line(wx, wy, wx + cell_w, wy + cell_h, theme.series_color(GRID_SERIES), 2.0)
+				canvas.line(wx + cell_w, wy, wx, wy + cell_h, theme.series_color(GRID_SERIES), 2.0)
 			end
 			-- The marker: the cell of the transform that the digit shows.
 			canvas.rect(map_x + dx_index * cell_w, map_y + (ANGLE_COUNT - 1 - angle_index_now) * cell_h, cell_w, cell_h, theme.accent, 2.5)
@@ -900,11 +940,11 @@ return {
 
 			-- The ten random transforms of worst-of-10 for this digit, from the demo script, at their left-right
 			-- shift and angle. The worst of the ten, which worst-of-10 keeps, has the thicker outline, and a wrong
-			-- draw has the warning color. The circles show why random draws miss the worst point.
+			-- draw has the teal of the Random series. The circles show why random draws miss the worst point.
 			for k, draw in draws_shown do
 				local cx = map_x + ((draw.dx + 3.0) / SHIFT_STEP + 0.5) * cell_w
 				local cy = map_y + (ANGLE_COUNT - 0.5 - (draw.angle + ANGLE_MAX) / ANGLE_STEP) * cell_h
-				canvas.circle(cx, cy, math.max(3, cell_w * 0.3), if draw.wrong then theme.warning else theme.text, if k == draws_worst then 2.5 else 1.2)
+				canvas.circle(cx, cy, math.max(3, cell_w * 0.3), if draw.wrong then theme.series_color(DRAW_WRONG_SERIES) else theme.text, if k == draws_worst then 2.5 else 1.2)
 			end
 		end
 		if frame ~= nil then
