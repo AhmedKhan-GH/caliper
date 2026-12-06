@@ -297,6 +297,9 @@ TEST_CASE("landscape: a new model step keeps the shown frame whole while the nex
     CHECK(h.backend.shows("wrong 55 of 775 grid points"));
     CHECK(h.backend.digit_images == 1);
     CHECK_FALSE(h.backend.covers_panel());
+    // The waiting state belongs to a new input, never to the time between two complete frames of one input.
+    CHECK_FALSE(h.backend.shows("Waiting for scores"));
+    CHECK_FALSE(h.backend.shows("View Loading"));
 }
 
 TEST_CASE("landscape: the frames after a complete job cost a fraction of the frame that took it") {
