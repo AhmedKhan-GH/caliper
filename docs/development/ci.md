@@ -125,7 +125,7 @@ The second step runs the `canvas2d` project with WebGPU off on two workers acros
 
 **LibTorch.** `actions/cache` stores `~/.cache/caliper/libtorch` under a key with `LIBTORCH_VERSION` from `build.yml`. Both `LIBTORCH_VERSION` and `PYTORCH_VERSION` in `cmake/Dependencies.cmake` track the `libtorch` entry in `registry/versions.toml`, and `scripts/registry.py` checks both copies.
 
-**Dependency archives.** `.github/actions/source-cache` stores the folder in `CALIPER_SOURCE_CACHE_DIR` under a key with the hash of `cmake/Dependencies.cmake` and `cmake/SternbildTokens.cmake`. See Run Failures for what a cold cache does.
+**Dependency archives.** `.github/actions/source-cache` stores the folder in `CALIPER_SOURCE_CACHE_DIR` under a key with the hash of the three files that pin the archives. See Run Failures for what a cold cache does.
 
 **Submodules.** `.github/actions/submodule-cache` stores `.git/modules` under a key with the hash of the pinned submodule commits and sets `CALIPER_KEEP_SUBMODULE_GIT=1`. Then `init-submodules.sh` keeps that folder, checks out each pinned commit from it, and fetches only a commit that it lacks. The script ends with a line for each submodule that is not at its pinned commit.
 
@@ -163,9 +163,10 @@ An object with a cache write error misses once on the next run and then caches n
 
 - Release archives of `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
 - Archives of the tags of `tomlplusplus`, `doctest`, `nlohmann_json`, and `luau`.
+- The Apache Arrow release source archive from the Apache archive server (`src/host/instrument_process/arrow.cmake`), checked with the SHA-512 that Apache publishes. It is 17.8 MB, vendors flatbuffers, and has no other download.
 - The archive of the pinned commit of the Sternbild design token repository, for jobs that configure Caliper App, Caliper JS, the wheel, or the WGSL library.
 
-The build jobs keep these archives in one folder for the whole job. The local action `.github/actions/source-cache` sets `CALIPER_SOURCE_CACHE_DIR` to that folder, and `cmake/Dependencies.cmake` passes it to `FetchContent` as `DOWNLOAD_DIR`. The action restores the folder with `actions/cache` at the start of the job. Its key holds the hash of `cmake/Dependencies.cmake` and `cmake/SternbildTokens.cmake`, thus a changed pin makes a new key. At the end of the job, the action saves the folder if the exact key did not exist, also when a later step failed.
+The build jobs keep these archives in one folder for the whole job. The local action `.github/actions/source-cache` sets `CALIPER_SOURCE_CACHE_DIR` to that folder, and `cmake/Dependencies.cmake` passes it to `FetchContent` as `DOWNLOAD_DIR`. The action restores the folder with `actions/cache` at the start of the job. Its key holds the hash of `cmake/Dependencies.cmake`, `cmake/SternbildTokens.cmake` and `src/host/instrument_process/arrow.cmake`, thus a changed pin makes a new key. At the end of the job, the action saves the folder if the exact key did not exist, also when a later step failed.
 
 After one run has saved the cache, a job downloads no dependency source. Every configure in the job unpacks the same archives, including the second build folder, the Python extensions, the WebAssembly build, and the wheel. On a cold cache, the first configure downloads the archives. If GitHub fails at that time, the job fails once. The next run downloads again until a run saves the cache. A cache that no job read for seven days is deleted by GitHub, and the next run is cold again.
 

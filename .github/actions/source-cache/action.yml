@@ -22,7 +22,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/caliper-sources
-        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake') }}
+        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake', 'src/host/instrument_process/arrow.cmake') }}
         restore-keys: sources-${{ runner.os }}-${{ runner.arch }}-
     # An archive that a failed download left half written must not enter the cache. tar reads the whole archive, and
     # a bad one is removed here, then CMake downloads it again next time.
@@ -42,4 +42,4 @@ runs:
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/caliper-sources
-        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake') }}
+        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/SternbildTokens.cmake', 'src/host/instrument_process/arrow.cmake') }}
