@@ -5,15 +5,6 @@ title = "Spatial Robustness"
 description = "Measure prediction changes and classification consistency under one-pixel shifts, and see the loss landscape of rotation and shift."
 
 [[source]]
-id = "labels"
-catalog = "live:program.probe_labels"
-history = 0
-
-[[source]]
-id = "eval_result"
-catalog = "live:eval.classification"
-
-[[source]]
 id = "eval_reply_scan"
 catalog = "live:eval.reply.scan"
 
@@ -42,9 +33,9 @@ catalog = "live:robust.worst10"
 history = 1024
 
 [[source]]
-id = "loss"
-catalog = "live:loss"
-history = 64
+id = "labels"
+catalog = "live:program.probe_labels"
+history = 0
 
 [[source]]
 id = "images_0"
@@ -87,139 +78,12 @@ catalog = "live:program.probe_images_7"
 history = 0
 
 [[state]]
-id = "probe_method"
-type = "text"
-default = "shift"
-
-[[state]]
 id = "probe_digit"
+title = "Test Digit"
 type = "integer"
 default = 0
-
-[[state]]
-id = "cover_index"
-type = "integer"
-default = 3
-
-[[state]]
-id = "probe_x"
-type = "integer"
-default = 0
-
-[[state]]
-id = "probe_y"
-type = "integer"
-default = 0
-
-[[state]]
-id = "true_class"
-type = "integer"
-default = 0
-
-[[state]]
-id = "probe_count"
-type = "integer"
-default = 0
-
-[[state]]
-id = "scan_step"
-type = "integer"
-default = 0
-
-[[state]]
-id = "score_case"
-type = "integer"
-default = -1
-
-[[state]]
-id = "score_step"
-type = "integer"
-default = -1
-
-[[state]]
-id = "score_label"
-type = "integer"
-default = 0
-
-[[state]]
-id = "score_origin"
-type = "text"
-default = ""
-
-[[state]]
-id = "retained"
-type = "boolean"
-default = false
-
-[[state]]
-id = "completed"
-type = "integer"
-default = 0
-
-[[state]]
-id = "complete_digits"
-type = "integer"
-default = 0
-
-[[state]]
-id = "top1_change"
-type = "number"
-default = -1
-
-[[state]]
-id = "consistency"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_0"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_1"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_2"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_3"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_4"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_5"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_6"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_7"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_8"
-type = "number"
-default = -1
-
-[[state]]
-id = "score_9"
-type = "number"
-default = -1
+min = 0.0
+max = 511.0
 
 [[state]]
 id = "sr_dx"
@@ -392,27 +256,6 @@ type = "integer"
 default = -1
 
 [[panel]]
-id = "probe_stage"
-primitive = "ui"
-title = "Digit Probe"
-bind = { eval_reply = "eval_reply_scan", loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_result = "eval_result" }
-
-[[program]]
-id = "probe_stage_ui"
-panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 4, hash = "sha256:dbe113ce0e55c8a49f9225bbc94bc457aca6ba2cbd305e551289cdb0a066a4b7" }
-
-[[panel]]
-id = "probe_scores"
-primitive = "ui"
-title = "Scores And Measures"
-
-[[program]]
-id = "probe_scores_ui"
-panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "sha256:158d7db1e62647eca2a6c619d65760605e3c7d618ec2771751a0db6508d42967" }
-
-[[panel]]
 id = "landscape"
 primitive = "ui"
 title = "Spatial Robustness"
@@ -423,6 +266,17 @@ id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
 piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:8bb447cb8ededf38077aaf4cd859e60a72de33640a53deb416021cb62f6ba7cb" }
+
+[[panel]]
+id = "probe_scores"
+primitive = "ui"
+title = "Scores And Measures"
+bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_scan" }
+
+[[program]]
+id = "probe_scores_ui"
+panel = "probe_scores"
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:1fb0b0b1c8c568875cf28fcdf697c9341debee614b356763fb39d069eab8189a" }
 
 [[panel]]
 id = "robustness_chart"
@@ -628,4 +482,4 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 [layout]
 split = "vertical"
 shares = [70.0, 30.0]
-children = [{ split = "horizontal", shares = [38.0, 18.0, 44.0], children = [{ panel = "probe_stage", min = [42, 25] }, { panel = "probe_scores", min = [24, 25] }, { panel = "landscape", min = [60, 40] }] }, { panel = "robustness_chart", min = [60, 40] }]
+children = [{ split = "horizontal", shares = [66.0, 34.0], children = [{ panel = "landscape", min = [60, 40] }, { panel = "probe_scores", min = [24, 25] }] }, { panel = "robustness_chart", min = [60, 40] }]
