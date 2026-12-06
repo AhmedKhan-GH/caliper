@@ -185,7 +185,69 @@ Settle remove_unchanged(const fs::path& root, const fs::path& workspace, const s
         return Settle::stuck;
     return settle_staged(root, workspace, id, listed, error);
 }
+
+struct StagedOutcome {
+    Settle result;
+    std::map<std::string, std::string> listed;
+    std::error_code error;
+};
+
+// Resolves every folder that waits in the staging folder, so that none stays behind. A folder with listed files
+// that still match their digests is deleted, even if instruments/<id> exists again, because it is only a copy of
+// bundled files. Any other folder, and a folder that the list does not name, moves back to instruments/<id> as
+// the person's instrument. If instruments/<id> exists already, a folder that is not a copy stays whole in staging,
+// because nothing may be overwritten and nothing may be lost.
+std::map<std::string, StagedOutcome> resolve_staging(const fs::path& root, const fs::path& workspace,
+                                                     const std::map<std::string, std::string>& previous) {
+    std::map<std::string, StagedOutcome> outcomes;
+    std::vector<std::string> ids;
+    std::error_code ec;
+    const std::string prefix = kRemovalPrefix;
+    for (fs::directory_iterator it(root / workspace / "instruments" / ".staging", ec), end; !ec && it != end;
+         it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        std::error_code entry_ec;
+        if (name.compare(0, prefix.size(), prefix) != 0 || !fs::is_directory(it->symlink_status(entry_ec))) continue;
+        const auto id = name.substr(prefix.size());
+        if (instrument_id(fs::path("instruments") / utf8_path(id)) == id) ids.push_back(id);
+    }
+    for (const auto& id : ids) {
+        StagedOutcome outcome{Settle::stuck, {}, {}};
+        const auto folder = "instruments/" + id + "/";
+        for (const auto& [name, digest] : previous)
+            if (name.compare(0, folder.size(), folder) == 0) outcome.listed.emplace(name, digest);
+        if (outcome.listed.empty()) {
+            outcome.error = caliper_workspace::move_directory(root, workspace / waiting_folder(id),
+                                                              workspace / "instruments" / utf8_path(id));
+            outcome.result = outcome.error ? Settle::stuck : Settle::returned;
+        } else {
+            outcome.result = settle_staged(root, workspace, id, outcome.listed, outcome.error);
+        }
+        outcomes.emplace(id, std::move(outcome));
+    }
+    return outcomes;
+}
 }  // namespace
+
+void resolve_demo_removals(const fs::path& root, const fs::path& workspace, const DemoFileNote& on_note) {
+    std::error_code ec;
+    if (fs::symlink_status(root / workspace / "instruments" / ".staging", ec).type() == fs::file_type::not_found) return;
+    caliper_workspace::WorkspaceLock lock(root, ec, workspace);
+    if (ec) return;
+    std::map<std::string, std::string> previous;
+    std::set<std::string> removed;
+    if (previous_digests(root, workspace, previous, removed)) previous.clear();
+    for (const auto& [id, outcome] : resolve_staging(root, workspace, previous)) {
+        const auto folder = "instruments/" + id;
+        if (!on_note) continue;
+        switch (outcome.result) {
+            case Settle::done: on_note("demo instrument deleted", folder); break;
+            case Settle::returned: on_note("demo instrument kept", folder); break;
+            case Settle::partial: on_note("demo delete incomplete", folder + ": " + outcome.error.message()); break;
+            case Settle::stuck: on_note("demo delete failed", folder + ": " + outcome.error.message()); break;
+        }
+    }
+}
 
 bool publish_demo_files(const fs::path& source, const fs::path& demos_root, const fs::path& workspace,
                         const std::set<fs::path>& files, const std::set<fs::path>& folders, std::string* error,
@@ -207,6 +269,9 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     const auto list_error = previous_digests(demos_root, workspace, previous, removed);
     const bool missing_list = list_error == std::errc::no_such_file_or_directory;
     if (list_error && !missing_list) return fail(kBundledFiles, list_error);
+    // Folders that wait in staging from an update that stopped are resolved first, at every publish, before
+    // any file is copied, so that a copy cannot take the place that a folder moves back to.
+    const auto staged = resolve_staging(demos_root, workspace, previous);
     std::set<fs::path> skipped, groups;
     for (const auto& rel : files) {
         if (*rel.begin() == ".caliper-files.lock" || *rel.begin() == kBundledFiles ||
@@ -269,39 +334,10 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
         if (text.size() > kBundledFilesBytes) return std::make_error_code(std::errc::file_too_large);
         return write_regular(demos_root, workspace / kBundledFiles, text);
     };
-    // First pass: find the folders that are certainly unchanged, and the ones that wait from an earlier update.
-    std::map<std::string, std::map<std::string, std::string>> unchanged, waiting;
-    for (const auto& [id, listed] : leaving) {
-        const auto folder = fs::path("instruments") / utf8_path(id);
-        const auto state = check_leftover(demos_root, workspace, folder, folder, listed);
-        if (state == Leftover::gone) {  // deleted by an earlier update, deleted by the person, or waiting to be deleted
-            std::error_code waiting_error;
-            if (fs::symlink_status(demos_root / workspace / waiting_folder(id), waiting_error).type() != fs::file_type::not_found)
-                waiting.emplace(id, listed);
-            continue;
-        }
-        if (state == Leftover::changed) {
-            note("demo instrument kept", relative_name(folder));
-            continue;
-        }
-        unchanged.emplace(id, listed);
-    }
-    // The list names the ids and keeps every entry before any delete starts, so that an update that stops
-    // after a rename still tells a saved session about the deletion, and still has the digests to check with.
     const auto old_removed = removed;
-    if (!unchanged.empty()) {
-        auto before = entries;
-        for (const auto& [id, listed] : leaving)
-            for (const auto& [name, digest] : listed) before.emplace_back(name, digest);
-        for (const auto& item : unchanged) removed.insert(item.first);
-        if (auto list_ec = write_list(std::move(before))) return fail(kBundledFiles, list_ec);
-    }
-    // Second pass: delete them. The entries of an instrument stay in the list until its delete has finished.
-    auto settle = [&](const std::string& id, const std::map<std::string, std::string>& listed, bool rename) {
+    auto apply = [&](const std::string& id, Settle result, const std::map<std::string, std::string>& listed,
+                     const std::error_code& settle_error) {
         const auto folder = fs::path("instruments") / utf8_path(id);
-        std::error_code settle_error;
-        const auto result = rename ? remove_unchanged(demos_root, workspace, id, listed, settle_error)
-                                   : settle_staged(demos_root, workspace, id, listed, settle_error);
         switch (result) {
             case Settle::done:
                 removed.insert(id);
@@ -323,8 +359,39 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
                 break;
         }
     };
-    for (const auto& [id, listed] : unchanged) settle(id, listed, true);
-    for (const auto& [id, listed] : waiting) settle(id, listed, false);
+    std::set<std::string> resolved;
+    for (const auto& [id, outcome] : staged) {
+        apply(id, outcome.result, outcome.listed, outcome.error);
+        resolved.insert(id);
+    }
+    // First pass: find the folders that are certainly unchanged.
+    std::map<std::string, std::map<std::string, std::string>> unchanged;
+    for (const auto& [id, listed] : leaving) {
+        if (resolved.count(id)) continue;
+        const auto folder = fs::path("instruments") / utf8_path(id);
+        const auto state = check_leftover(demos_root, workspace, folder, folder, listed);
+        if (state == Leftover::gone) continue;  // deleted by an earlier update or by the person
+        if (state == Leftover::changed) {
+            note("demo instrument kept", relative_name(folder));
+            continue;
+        }
+        unchanged.emplace(id, listed);
+    }
+    // The list names the ids and keeps every entry before any delete starts, so that an update that stops
+    // after a rename still tells a saved session about the deletion, and still has the digests to check with.
+    if (!unchanged.empty()) {
+        auto before = entries;
+        for (const auto& [id, listed] : leaving)
+            for (const auto& [name, digest] : listed) before.emplace_back(name, digest);
+        for (const auto& item : unchanged) removed.insert(item.first);
+        if (auto list_ec = write_list(std::move(before))) return fail(kBundledFiles, list_ec);
+    }
+    // Second pass: delete them. The entries of an instrument stay in the list until its delete has finished.
+    for (const auto& [id, listed] : unchanged) {
+        std::error_code settle_error;
+        const auto result = remove_unchanged(demos_root, workspace, id, listed, settle_error);
+        apply(id, result, listed, settle_error);
+    }
     ec = write_list(std::move(entries));
     return !ec || fail(kBundledFiles, ec);
 }

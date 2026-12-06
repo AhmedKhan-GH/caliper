@@ -16,6 +16,7 @@
 #include "host/instrument_loader.h"
 #include "host/instrument_process/launch.h"
 #include "host/demo_workspace.h"
+#include "host/builder/demo_files.h"
 #include "host/host_cli.h"
 #include "host/login_shell_env.h"
 #include "caliper_codes.gen.h"
@@ -1406,6 +1407,13 @@ private:
         caliper_surface::configure(*loader_, *renderer_, [this] {
             return agent_settings_open() || save_prompt_.is_open();
         }, [this](const std::string& id) { session_->request_instrument_stop(id); });
+#if CALIPER_WITH_BUILDER
+        if (!workspace_dir_.empty())
+            caliper_host::resolve_demo_removals(workspace_dir_, {}, [&](const std::string& event, const std::string& detail) {
+                std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                landing_.log(event, "demo", detail);
+            });
+#endif
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),

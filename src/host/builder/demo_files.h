@@ -16,6 +16,13 @@ using DemoFileNote = std::function<void(const std::string& event, const std::str
 // already (left by an update that stopped early); any other content skips its group. An instrument that
 // the old list names and the new bundle does not have is deleted when its folder is unchanged, and stays in
 // place as the person's instrument when it is not. Without a list, nothing is deleted.
+// Resolves each instrument folder that waits in the staging folder of the workspace after an update stopped in
+// the middle of a delete, so that none stays behind. A folder that matches its listed digests is deleted. Any
+// other folder moves back to instruments/<id>. It runs at every publish and at every start of an app that opens the
+// workspace. Pass the workspace folder as `root` and an empty `workspace` for a folder outside the demos folder.
+void resolve_demo_removals(const std::filesystem::path& root, const std::filesystem::path& workspace,
+                           const DemoFileNote& on_note = {});
+
 bool publish_demo_files(const std::filesystem::path& source, const std::filesystem::path& demos_root,
                         const std::filesystem::path& workspace, const std::set<std::filesystem::path>& files,
                         const std::set<std::filesystem::path>& folders, std::string* error,

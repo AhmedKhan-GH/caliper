@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include "app_paths.h"
+#include "builder/demo_files.h"
 #include "demo_workspace.h"
 #include "instrument_loader.h"
 #include "net/json.h"
@@ -657,6 +658,73 @@ TEST_CASE("demo update: an unchanged folder that waits in staging is deleted at 
     CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
+}
+
+bool staging_clear(const RetireFixture& f) {
+    const auto staging = f.ws / "instruments/.staging";
+    if (!fs::exists(staging)) return true;
+    return std::none_of(fs::directory_iterator(staging), fs::directory_iterator(), [](const auto& entry) {
+        return entry.path().filename().string().rfind("caliper-removing-", 0) == 0;
+    });
+}
+
+TEST_CASE("app start: a leftover in staging with matching digests is deleted") {
+    RetireFixture f("start_matching");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    caliper_host::resolve_demo_removals(f.ws, {}, [&](const std::string& event, const std::string& detail) { f.notes.emplace_back(event, detail); });
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK(staging_clear(f));
+    CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
+}
+
+TEST_CASE("app start: a leftover in staging with a changed file moves back byte for byte") {
+    RetireFixture f("start_changed");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto edited = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(folder_bytes(f.ws / "instruments/morph") == edited);
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a leftover in staging that the list does not name moves back") {
+    RetireFixture f("start_no_list");
+    REQUIRE(f.publish(f.first));
+    const auto bytes = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);
+    fs::remove(f.ws / ".caliper-bundled-files.json");
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(folder_bytes(f.ws / "instruments/morph") == bytes);
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a changed leftover stays whole in staging when instruments/<id> exists, and a matching one is deleted") {
+    for (const bool changed : {true, false}) {
+        RetireFixture f(changed ? "start_blocked_changed" : "start_blocked_matching");
+        REQUIRE(f.publish(f.first));
+        if (changed) write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+        const auto staged_bytes = folder_bytes(f.ws / "instruments/morph");
+        stage_morph(f);
+        write_text_file(f.ws / "instruments/morph/morph.caliper.toml", "[instrument]\nname = \"New\"\n");
+        const auto new_bytes = folder_bytes(f.ws / "instruments/morph");
+        caliper_host::resolve_demo_removals(f.ws, {});
+        CHECK(folder_bytes(f.ws / "instruments/morph") == new_bytes);
+        if (changed) CHECK(folder_bytes(f.ws / "instruments/.staging/caliper-removing-morph") == staged_bytes);
+        else CHECK(staging_clear(f));
+    }
+}
+
+TEST_CASE("demo update: a publish resolves a leftover in staging before it does anything else") {
+    RetireFixture f("start_publish");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto edited = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);
+    REQUIRE(f.publish(f.first));  // the same bundle, so nothing leaves
+    CHECK(folder_bytes(f.ws / "instruments/morph") == edited);
+    CHECK(staging_clear(f));
 }
 
 #ifndef _WIN32
