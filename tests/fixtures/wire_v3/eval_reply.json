@@ -2130,5 +2130,337 @@
         "reply": "scores"
       }
     }
+  },
+  {
+    "name": "key",
+    "accepted": true,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "scan"
+      }
+    }
+  },
+  {
+    "name": "key with tag and expand",
+    "accepted": true,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "tag": 9,
+        "key": "landscape",
+        "expand": {
+          "affine": {
+            "dx": [
+              -1.5,
+              0,
+              1.5
+            ],
+            "dy": [
+              0
+            ],
+            "angles": [
+              -90,
+              90
+            ],
+            "fill": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "key of every name character",
+    "accepted": true,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "_Az09.-_"
+      }
+    }
+  },
+  {
+    "name": "key at the view name limit",
+    "accepted": true,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      }
+    }
+  },
+  {
+    "name": "key past the view name limit",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      }
+    }
+  },
+  {
+    "name": "key without scores",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "key": "scan"
+      }
+    }
+  },
+  {
+    "name": "key with full",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "full",
+        "key": "scan"
+      }
+    }
+  },
+  {
+    "name": "empty key",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": ""
+      }
+    }
+  },
+  {
+    "name": "key starting with a dot",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": ".scan"
+      }
+    }
+  },
+  {
+    "name": "key starting with a dash",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "-scan"
+      }
+    }
+  },
+  {
+    "name": "key with a space",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "a b"
+      }
+    }
+  },
+  {
+    "name": "key with a slash",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "a/b"
+      }
+    }
+  },
+  {
+    "name": "key with a letter outside ASCII",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": "é"
+      }
+    }
+  },
+  {
+    "name": "key not text",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": 1
+      }
+    }
+  },
+  {
+    "name": "key null",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "scores",
+        "key": null
+      }
+    }
   }
 ]
