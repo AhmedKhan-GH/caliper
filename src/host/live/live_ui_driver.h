@@ -23,6 +23,8 @@
 //   leave                 the pointer leaves the window (no hover is left behind)
 //   wait <frames>         nothing for that many frames
 //   state <run state>     wait until the run state is <run state> (paused, running, ...)
+//   selected <space>      wait until the linked selection in <space> arrived with items (the echo of a
+//                         select step), then 3 more frames, which print the page's log line for it
 //   bar [<text>]          wait until the run state the bar wrote in the last frame starts
 //                         with <text> (any text without one), and log it: bar shows '<text>'
 // Three steps act on the blueprint page instead, through the hooks the app gives
@@ -165,6 +167,17 @@ public:
         if (s.verb == "state") {
             if (rc && rc->have() && rc->state().run_state == s.a) next("run state " + s.a);
             else if (frames_ > kPatience) fail("the run state never became " + s.a);
+            return;
+        }
+        if (s.verb == "selected") {
+            bool arrived = phase_ > 0;
+            if (!arrived && rc)
+                for (const LinkedSelection& sel : rc->selections())
+                    if (sel.space == s.a && !sel.items.empty()) arrived = true;
+            // phase_ counts the frames since the selection arrived: the controls log its line in the frame
+            // that takes it, and the app prints that log, thus the step ends 3 frames later.
+            if (arrived && ++phase_ > 3) next("selection in " + s.a + " arrived");
+            else if (!arrived && frames_ > kPatience) fail("no selection in " + s.a + " ever arrived");
             return;
         }
         if (s.verb == "bar") {

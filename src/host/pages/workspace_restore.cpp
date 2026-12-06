@@ -1,4 +1,5 @@
 #include "pages/workspace_restore.h"
+#include "stderr_line.h"
 
 #include "builder/app_hooks.h"
 
@@ -35,7 +36,7 @@ std::string landing_workspace(const CommandLine& cl) {
 #if CALIPER_WITH_BUILDER
 void remember_demo_workspace(const std::string& id) {
     if (auto ec = caliper_workspace::write_regular(caliper::demo_workspaces_root(), "last-demo", id))
-        std::cerr << "[session] Could not remember the demo workspace: " << ec.message() << '\n';
+        caliper_host::StderrLine() << "[session] Could not remember the demo workspace: " << ec.message();
 }
 
 // On a switch, check the document in each workspace before leaving or replacing it.
