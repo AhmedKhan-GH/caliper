@@ -79,7 +79,7 @@ def test_robustness_is_repeatable_for_a_seed_and_a_step_and_names_its_draws():
     assert 0.0 <= natural <= 1.0 and 0.0 <= random_accuracy <= 1.0 and 0.0 <= worst_accuracy <= 1.0
 
 
-def test_worst_of_ten_accuracy_equals_the_share_of_digits_whose_worst_draw_is_right():
+def test_worst_of_ten_accuracy_equals_the_share_of_digits_whose_ten_draws_are_all_right():
     import torch
     from caliper.examples import mnist
 
@@ -88,11 +88,28 @@ def test_worst_of_ten_accuracy_equals_the_share_of_digits_whose_worst_draw_is_ri
     x = torch.randn(16, 1, 28, 28)
     y = torch.randint(0, 10, (16,))
     natural, random_accuracy, worst_accuracy, draws = mnist.robustness(model, x, y, seed=3, step=1)
-    losses, wrong = draws[:, 3::5], draws[:, 4::5]
-    worst = losses.argmax(dim=1)
-    right = 1.0 - wrong[torch.arange(16), worst]
-    assert worst_accuracy == pytest.approx(right.mean().item())
+    wrong = draws[:, 4::5]
+    # The reference keeps a wrong transform whenever one exists, thus a digit is right only when all ten are right.
+    assert worst_accuracy == pytest.approx((wrong.sum(dim=1) == 0).float().mean().item())
     assert random_accuracy == pytest.approx((1.0 - wrong[:, 0]).mean().item())
+
+
+def test_the_kept_transform_follows_the_update_rule_of_the_reference_attack():
+    import torch
+    from caliper.examples import mnist
+
+    loss = torch.tensor([
+        [1.0, 3.0, 2.0],  # all right: the highest loss is kept
+        [2.0, 1.5, 1.8],  # the first wrong transform is kept, and a later wrong one with a lower loss than the
+                          # right one before it does not replace it (spatial_attack.py, perturb_grid)
+        [0.5, 0.7, 2.5],  # wrong, then a wrong one with a loss above every loss so far replaces it
+    ])
+    correct = torch.tensor([
+        [True, True, True],
+        [True, False, False],
+        [False, True, False],
+    ])
+    assert mnist.kept_transform(loss, correct).tolist() == [1, 1, 2]
 
 
 def test_grid_accuracy_counts_a_digit_only_when_every_grid_point_is_right():

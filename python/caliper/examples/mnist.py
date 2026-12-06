@@ -160,11 +160,34 @@ def wait_for_app(timeout: float) -> bool:
 # Attack space of Engstrom, Tran, Tsipras, Schmidt and Madry, "Exploring the Landscape of Spatial Robustness"
 # (ICML 2019), Section 5, for MNIST: rotations of at most 30 degrees and translations of 3 pixels in each
 # direction, with zero (black) fill. Worst-of-k takes k = 10 uniform draws for each digit (spatial_attack.py of
-# the authors) and keeps the one with the highest loss. The reference code draws unseeded; here the generator is
-# seeded by the run seed and the step, so that a replay shows the same values.
+# the authors) and keeps one of them by the rule of ``kept_transform``. The reference code draws unseeded; here the
+# generator is seeded by the run seed and the step, so that a replay shows the same values.
 ROBUST_ANGLE_MAX = 30.0
 ROBUST_SHIFT_MAX = 3.0
 ROBUST_DRAWS = 10
+
+
+def kept_transform(loss: torch.Tensor, correct: torch.Tensor) -> torch.Tensor:
+    """The transform that the attack keeps for each digit, by the update rule of ``perturb_grid`` in
+    ``spatial_attack.py`` of the authors.
+
+    Both tensors are ``[digits, k]`` in the order of the transforms. In that order, a transform replaces the kept
+    one when it is wrong and every transform before it was right, or when its loss is above every loss so far and it
+    is as right as all transforms so far. A wrong transform thus wins over a right one. The result is the index of
+    the kept transform for each digit, or -1 when none replaced the start, which is the natural image (the reference
+    starts from a zero transform and a zero loss).
+    """
+    digits, k = loss.shape
+    kept = torch.full((digits,), -1, dtype=torch.long)
+    max_loss = torch.zeros(digits, dtype=loss.dtype)
+    all_correct = torch.ones(digits, dtype=torch.bool)
+    for i in range(k):
+        cur_loss, cur_correct = loss[:, i], correct[:, i]
+        take = ((cur_loss > max_loss) & (cur_correct == all_correct)) | (~cur_correct & all_correct)
+        kept = torch.where(take, torch.full_like(kept, i), kept)
+        max_loss = torch.maximum(cur_loss, max_loss)
+        all_correct = cur_correct & all_correct
+    return kept
 
 
 def robustness(
@@ -179,7 +202,8 @@ def robustness(
     The transform is the code of the scores reply (``caliper._eval_expand.affine_rows``), not a second
     implementation. The draws are ``[digits, 5 * ROBUST_DRAWS]``: for draw k, the columns 5k to 5k + 4 hold the
     shift dx, the shift dy, the angle in degrees, the cross-entropy loss and 1 when the prediction is wrong (0
-    when it is right). Draw 0 is the random transform.
+    when it is right). Draw 0 is the random transform. Worst-of-10 accuracy counts a digit as right when the
+    transform that ``kept_transform`` keeps is right, as the reference evaluates the kept image.
     """
     from caliper._eval_expand import affine_rows
     digits = probe_x.size(0)
@@ -206,12 +230,14 @@ def robustness(
     finally:
         if was_training:
             model.train()
-    worst = loss.argmax(dim=1)
+    loss, correct, natural = loss.cpu(), correct.cpu(), natural.cpu()
+    kept = kept_transform(loss, correct)
     rows = torch.arange(digits)
+    worst_correct = torch.where(kept >= 0, correct[rows, kept.clamp(min=0)], natural)
     random_accuracy = correct[:, 0].float().mean().item()
-    worst_accuracy = correct[rows, worst].float().mean().item()
-    wrong = (~correct).float().cpu().unsqueeze(-1)
-    table = torch.cat((draws.cpu(), loss.cpu().unsqueeze(-1), wrong), dim=-1).reshape(digits, 5 * ROBUST_DRAWS)
+    worst_accuracy = worst_correct.float().mean().item()
+    wrong = (~correct).float().unsqueeze(-1)
+    table = torch.cat((draws, loss.unsqueeze(-1), wrong), dim=-1).reshape(digits, 5 * ROBUST_DRAWS)
     return natural.float().mean().item(), random_accuracy, worst_accuracy, table.contiguous()
 
 
@@ -278,6 +304,13 @@ def train(
     h_conv1 = model.conv1.register_forward_hook(save_conv1)
     h_fc1 = model.fc1.register_forward_hook(save_hidden)
 
+    def publish_robustness() -> None:
+        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, step)
+        caliper.series(natural, "robust.natural")
+        caliper.series(random_accuracy, "robust.random")
+        caliper.series(worst_accuracy, "robust.worst10")
+        publish_tensor("robust.draws", draws)
+
     def publish_probe() -> None:
         nonlocal capturing
         was_training = model.training
@@ -293,11 +326,7 @@ def train(
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
         publish_tensor("probe.logits", probe_out.detach().contiguous())
-        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, step)
-        caliper.series(natural, "robust.natural")
-        caliper.series(random_accuracy, "robust.random")
-        caliper.series(worst_accuracy, "robust.worst10")
-        publish_tensor("robust.draws", draws)
+        publish_robustness()
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -306,6 +335,11 @@ def train(
                     caliper.series((preds[mask] == d).float().mean(), f"probe.digit_{d}")
 
     step = 0
+    # The untrained model at step 0, before the first checkpoint: the three accuracy series and the draws exist from
+    # the start of the run, while the app still waits for the run's first views. The grid accuracy has no value until
+    # the end of the run; NaN marks that, and the app draws no point for it.
+    publish_robustness()
+    caliper.series(float("nan"), "robust.grid")
     last_loss = float("nan")
     last_lr: float | None = None
     t0 = time.perf_counter()
