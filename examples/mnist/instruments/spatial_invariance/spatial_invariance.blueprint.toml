@@ -22,6 +22,11 @@ id = "eval_reply_landscape"
 catalog = "live:eval.reply.landscape"
 
 [[source]]
+id = "robust_draws"
+catalog = "live:robust.draws"
+history = 1024
+
+[[source]]
 id = "robust_natural"
 catalog = "live:robust.natural"
 history = 1024
@@ -272,6 +277,120 @@ title = "Accuracy Step"
 type = "number"
 default = -1.0
 
+[[state]]
+id = "sr_score_0"
+title = "Class 0 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_1"
+title = "Class 1 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_2"
+title = "Class 2 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_3"
+title = "Class 3 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_4"
+title = "Class 4 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_5"
+title = "Class 5 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_6"
+title = "Class 6 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_7"
+title = "Class 7 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_8"
+title = "Class 8 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_9"
+title = "Class 9 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_true"
+title = "True Class"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_pred"
+title = "Predicted Class"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_loss"
+title = "Loss At Transform"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_wrong"
+title = "Wrong Grid Points"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_worst_dx"
+title = "Worst Horizontal Shift"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_worst_dy"
+title = "Worst Vertical Shift"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_worst_angle"
+title = "Worst Rotation"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_step_lo"
+title = "Landscape First Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_step_hi"
+title = "Landscape Last Step"
+type = "integer"
+default = -1
+
 [[panel]]
 id = "probe_stage"
 primitive = "ui"
@@ -297,13 +416,13 @@ piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "
 id = "landscape"
 primitive = "ui"
 title = "Spatial Robustness"
-bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_landscape" }
+bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_landscape", draws = "robust_draws" }
 
 [[program]]
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:5b07fd8cd0dc51208704bbdc06d182a36f5cdb435d0ed379e042c00fee893f13" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:8bb447cb8ededf38077aaf4cd859e60a72de33640a53deb416021cb62f6ba7cb" }
 
 [[panel]]
 id = "robustness_chart"

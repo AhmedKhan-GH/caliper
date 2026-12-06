@@ -40,6 +40,9 @@ local HANG_GUARD_SECONDS = 10.0
 local MAX_DIGITS = 512
 local PAGE_DIGITS = 64
 local COLOR_ITEMS: { string } = { "Loss", "True-Class P", "Top Class" }
+local DRAW_COUNT = 10 -- worst-of-10 of the paper: ten uniform draws for each digit
+local DRAW_COLS = 5 -- dx, dy, angle, loss and the wrong flag for each draw, as the demo script publishes them
+local DRAWS_WIDTH = DRAW_COUNT * DRAW_COLS
 
 local SHIFTS: { number } = {}
 for k = 0, SHIFT_COUNT - 1 do
@@ -63,6 +66,7 @@ type Job = {
 	delay: number,
 	loss: { number },
 	ptrue: { number },
+	probs: { number }, -- all ten class probabilities for each cell, cell * 10 + class + 1
 	pred: { number },
 	step_lo: number,
 	step_hi: number,
@@ -73,6 +77,7 @@ type Frame = {
 	image: { number },
 	loss: { number },
 	ptrue: { number },
+	probs: { number },
 	pred: { number },
 	loss_max: number,
 	wrong_total: number, -- the wrong grid points of the 775 of the paper
@@ -98,6 +103,11 @@ local shown_values: { number } = table.create(784, 0.0)
 local shown_tensor: TensorData = { shape = { 28, 28 }, dtype = "f32", values = shown_values }
 
 local grab = ""
+
+type Draw = { dx: number, dy: number, angle: number, loss: number, wrong: boolean }
+local draws_key = ""
+local draws_shown: { Draw } = {}
+local draws_worst = 0
 
 local function clamp(v: number, lo: number, hi: number): number
 	return math.max(lo, math.min(hi, v))
@@ -297,6 +307,9 @@ local function receive_chunk(current: Job): ()
 				current.pred[index] = best
 				current.loss[index] = -v[base + current.label + 1]
 				current.ptrue[index] = math.exp(v[base + current.label + 1])
+				for c = 0, CLASSES - 1 do
+					current.probs[(index - 1) * CLASSES + c + 1] = math.exp(v[base + c + 1])
+				end
 			end
 		end
 	end
@@ -342,6 +355,7 @@ local function finish_job(current: Job): Frame
 		image = current.image,
 		loss = current.loss,
 		ptrue = current.ptrue,
+		probs = current.probs,
 		pred = current.pred,
 		loss_max = math.max(loss_max, 1e-6),
 		wrong_total = wrong_total,
@@ -369,6 +383,7 @@ local function new_job(digit: number, label: number): Job
 		delay = HANG_GUARD_SECONDS,
 		loss = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0.0),
 		ptrue = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0.0),
+		probs = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT * CLASSES, 0.0),
 		pred = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0),
 		step_lo = math.huge,
 		step_hi = -1,
@@ -390,6 +405,55 @@ local function step_label(frame: Frame): string
 	return string.format("steps %d to %d", frame.step_lo, frame.step_hi)
 end
 
+-- The ten draws of the script for the digit at the step: read when the digit or the step changes, not every frame.
+local function load_draws(sel: number, step: number): ()
+	local key = string.format("%d:%d", sel, step)
+	if key == draws_key then
+		return
+	end
+	draws_key = key
+	draws_shown = {}
+	draws_worst = 0
+	local t = sources.tensor("draws")
+	if t == nil or #t.shape ~= 2 or t.shape[2] ~= DRAWS_WIDTH or #t.values < (sel + 1) * DRAWS_WIDTH then
+		return
+	end
+	local worst_loss = -1.0
+	for k = 0, DRAW_COUNT - 1 do
+		local base = sel * DRAWS_WIDTH + k * DRAW_COLS
+		local draw: Draw = { dx = t.values[base + 1], dy = t.values[base + 2], angle = t.values[base + 3], loss = t.values[base + 4], wrong = t.values[base + 5] > 0.5 }
+		table.insert(draws_shown, draw)
+		if draw.loss > worst_loss then
+			worst_loss = draw.loss
+			draws_worst = k + 1
+		end
+	end
+end
+
+-- The next digit after this one whose worst of ten draws is wrong, or nil when there is none.
+local function next_fragile(sel: number): number?
+	local t = sources.tensor("draws")
+	if t == nil or #t.shape ~= 2 or t.shape[2] ~= DRAWS_WIDTH then
+		return nil
+	end
+	local digits = t.shape[1]
+	for offset = 1, digits - 1 do
+		local digit = (sel + offset) % digits
+		local worst_loss, wrong = -1.0, false
+		for k = 0, DRAW_COUNT - 1 do
+			local base = digit * DRAWS_WIDTH + k * DRAW_COLS
+			if t.values[base + 4] > worst_loss then
+				worst_loss = t.values[base + 4]
+				wrong = t.values[base + 5] > 0.5
+			end
+		end
+		if wrong then
+			return digit
+		end
+	end
+	return nil
+end
+
 local function draw_loading(): ()
 	ui.text_muted("View Loading")
 end
@@ -400,6 +464,7 @@ return {
 		local cur = cursor.get()
 
 		load_image(sel)
+		load_draws(sel, ctx.step or cur.step)
 		-- Another test digit replaces the input: the result of the old digit goes in this frame, and the job
 		-- of the old digit ends, so that its reply is refused by its tag.
 		local held: Frame? = frame_shown
@@ -462,11 +527,21 @@ return {
 		local dx_index, dy_index, angle_index_now = state_dx, state_dy, state_angle
 		local color_mode = state_typed.int("sr_color", 1, 1, #COLOR_ITEMS)
 
+		local next_sel, sel_changed = ui.slider_int("Test Digit", sel, 0, MAX_DIGITS - 1)
+		if sel_changed then
+			state.set("probe_digit", next_sel)
+		end
 		ui.row(function()
 			local next_color, color_changed = ui.segmented("##sr_color", color_mode, COLOR_ITEMS)
 			if color_changed then
 				state.set("sr_color", next_color)
 				color_mode = next_color
+			end
+			if ui.small_button("Next Fragile") then
+				local found = next_fragile(sel)
+				if found ~= nil then
+					state.set("probe_digit", found)
+				end
 			end
 			if frame ~= nil and ui.small_button("Worst") then
 				local wx, wy, wa = parts(frame.worst)
@@ -681,6 +756,30 @@ return {
 				end
 			end
 			canvas.text(rx, strip_y + 2, "dy", theme.secondary, true)
+
+			-- The ten random transforms of worst-of-10 for this digit, from the demo script, at their left-right
+			-- shift and angle. The worst of the ten, which worst-of-10 keeps, has the thicker outline, and a wrong
+			-- draw has the warning color. The circles show why random draws miss the worst point.
+			for k, draw in draws_shown do
+				local cx = map_x + ((draw.dx + 3.0) / SHIFT_STEP + 0.5) * cell_w
+				local cy = map_y + (ANGLE_COUNT - 0.5 - (draw.angle + ANGLE_MAX) / ANGLE_STEP) * cell_h
+				canvas.circle(cx, cy, math.max(3, cell_w * 0.3), if draw.wrong then theme.warning else theme.text, if k == draws_worst then 2.5 else 1.2)
+			end
+
+			-- The values that the measures panel shows for the transform on screen.
+			for c = 0, CLASSES - 1 do
+				state.set("sr_score_" .. c, frame.probs[(here - 1) * CLASSES + c + 1])
+			end
+			state.set("sr_true", frame.label)
+			state.set("sr_pred", frame.pred[here])
+			state.set("sr_loss", frame.loss[here])
+			state.set("sr_wrong", frame.wrong_total)
+			local wdx, wdy, wa = parts(frame.worst)
+			state.set("sr_worst_dx", SHIFTS[wdx + 1])
+			state.set("sr_worst_dy", SHIFTS[wdy + 1])
+			state.set("sr_worst_angle", ANGLES[wa + 1])
+			state.set("sr_step_lo", frame.step_lo)
+			state.set("sr_step_hi", frame.step_hi)
 		end
 		canvas.finish()
 	end,
