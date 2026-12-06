@@ -33,8 +33,6 @@ struct Backend final : caliper_ui::UiBackend {
     void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
     void plot_finish() override {}
     void progress_bar(float, std::optional<std::string_view>) override { ++progress_bars; }
-    // The panel of a real window, not the 320 by 240 of the base class.
-    std::pair<float, float> avail_size() override { return {960.0f, 600.0f}; }
     bool shows(const std::string& part) const {
         return std::any_of(texts.begin(), texts.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
     }
