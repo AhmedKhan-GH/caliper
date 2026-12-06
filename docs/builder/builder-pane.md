@@ -132,7 +132,7 @@ With nothing focused, Properties shows the blueprint's title, description, Lock 
 
 The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved dashboard". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 
-If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the dashboard data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
+The link carries a single-use launch code, which the page exchanges for a browser session that acts as you do in the app. A new link ends the browser session of the last one. If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the dashboard data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
 
 ## Keys
 

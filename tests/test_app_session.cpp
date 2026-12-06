@@ -1473,8 +1473,9 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
           json{{"approval", "ap-9"}, {"state", "unknown"}, {"result", nullptr}});
 
     // A refused request answers at once; after the session closes, commands
-    // answer command.shutdown.
-    r.origin = "ui";
+    // answer command.shutdown. The server never sends the origin builder (the
+    // browser session's token sends ui, so ui is no longer refused).
+    r.origin = "builder";
     std::unique_ptr<caliper_api::PendingCommand> bad = gateway->submit(r);
     REQUIRE(bad->ready());
     CHECK(json::parse(bad->envelope())["error"]["code"] == "command.invalid_invocation");

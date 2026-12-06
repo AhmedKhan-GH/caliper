@@ -5,10 +5,11 @@
 //
 // Only a link of this machine's loopback API is opened:
 // http://127.0.0.1:<port>/v0/blueprint?..., of the characters a link of the
-// viewer holds, so nothing else can reach the browser through it. The
-// browser is started as the system starts it for a link (`open` on macOS,
-// ShellExecute on Windows, `xdg-open` elsewhere), from an argument vector and
-// never through a shell, and the call does not wait for the browser.
+// viewer holds, so nothing else can reach the browser through it. The link
+// carries a single-use launch code, thus it never goes on a command line,
+// where every local user can read it: macOS opens it in this process through
+// Launch Services (LSOpenCFURLRef), with no child process, and the other
+// platforms refuse in this beta. The call does not wait for the browser.
 // ============================================================================
 #include <string>
 #include <vector>
@@ -34,7 +35,14 @@ bool viewer_instrument_id(const std::string& id);
 bool spawn_detached(const std::vector<std::string>& argv, std::string* why);
 
 // Opens `url` in the default browser; false, with the reason, when the link
-// is not one viewer_link_openable() takes or the browser cannot be started.
+// is not one viewer_link_openable() takes, the browser cannot be started, or
+// the platform is not macOS.
 bool open_in_default_browser(const std::string& url, std::string* why);
+
+// What open_in_default_browser() hands a checked link to. A test sets its own,
+// since the system's would open the person's browser; nullptr goes back to
+// the system's.
+using UrlOpener = bool (*)(const std::string& url, std::string* why);
+void set_url_opener(UrlOpener opener);
 
 }  // namespace caliper_host

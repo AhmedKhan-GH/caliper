@@ -155,7 +155,8 @@ export class ProgramViews {
   private blueprint: Blueprint | null = null;
   private cursor: { step: number; live: boolean } | null = null;
 
-  constructor(private readonly area: HTMLElement, private readonly base: URL, private readonly token: string,
+  /** `assetToken` gives the token for the views' files, which goes in their addresses. */
+  constructor(private readonly area: HTMLElement, private readonly base: URL, private readonly assetToken: () => string,
               private readonly onChange: () => void) {}
 
   setCursor(step: number, live: boolean): void {
@@ -199,7 +200,7 @@ export class ProgramViews {
 
   private load(): Promise<Loader> {
     if (!this.loader) {
-      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.token)}`, this.base).href;
+      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.assetToken())}`, this.base).href;
       this.loader = import(/* @vite-ignore */ url) as Promise<Loader>;
       this.loader.catch(() => { this.loader = null; });
     }
@@ -242,7 +243,7 @@ export class ProgramViews {
       if (!('gpu' in navigator)) throw new Error('This browser has no WebGPU.');
       const loader = await this.load();
       const assetBase = new URL(`/${HTTP_API_PREFIX}/blueprint/`, this.base).href;
-      const assetQuery = `?token=${encodeURIComponent(this.token)}`;
+      const assetQuery = `?token=${encodeURIComponent(this.assetToken())}`;
       m.stage = 'wasm';
       m.stageLabel = 'Loading WebAssembly module';
       m.stageDone = 2;

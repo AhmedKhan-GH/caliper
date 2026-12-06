@@ -99,7 +99,9 @@ std::string approval_who(const cb::CommandInvocation& inv) {
             return inv.preview.empty() ? std::string("Side chat") : std::string(caliper_names::kProductAgentTitle);
         case cb::CommandOrigin::api: return std::string(caliper_names::kProductHttpApiTitle);
         case cb::CommandOrigin::builder: return "Builder";
-        case cb::CommandOrigin::ui: return "App";
+        case cb::CommandOrigin::ui:
+            // The browser page of the browser session (Caliper API's session token).
+            return inv.client == "browser" ? std::string(caliper_names::kProductWebTitle) : std::string("App");
         case cb::CommandOrigin::viewer: return "Viewer";
     }
     return "Agent";
