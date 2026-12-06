@@ -711,6 +711,9 @@ TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held c
     };
     StoreOpen opened = LoaderStore::open(fresh_dir("resolve-keyed-reply"));
     REQUIRE(opened.error.ok());
+    // The panel states of each view, before and after its reply: the bound source and its state in the gate.
+    using States = std::vector<std::pair<caliper::SourceState, caliper::SourceState>>;
+    std::map<std::string, States> states;
     for (const char* catalog : {"live:eval.reply", "live:eval.reply.scan", "live:eval.reply.a.b-c_1"}) {
         INFO(catalog);
         CHECK(caliper::is_on_demand_catalog(catalog));
@@ -736,7 +739,9 @@ TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held c
         REQUIRE(empty.error.ok());
         REQUIRE(empty.sources.size() == 1);
         CHECK(empty.sources[0].on_demand);
-        CHECK(caliper::source_gate(empty.sources, 20).complete());
+        const caliper::SourceGate empty_gate = caliper::source_gate(empty.sources, 20);
+        CHECK(empty_gate.complete());
+        states[catalog].emplace_back(empty.sources[0].state, empty_gate.sources.at("reply"));
 
         // A reply stamped after the held cursor answers the present model and is in range (host rule H1).
         ServedData value;
@@ -750,6 +755,11 @@ TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held c
         REQUIRE(replied.sources.size() == 1);
         CHECK(replied.sources[0].on_demand);
         CHECK(replied.sources[0].step == 30);
-        CHECK(caliper::source_gate(replied.sources, 20).complete());
+        const caliper::SourceGate replied_gate = caliper::source_gate(replied.sources, 20);
+        CHECK(replied_gate.complete());
+        states[catalog].emplace_back(replied.sources[0].state, replied_gate.sources.at("reply"));
     }
+    // A keyed reply view gets the panel states of eval.reply.
+    CHECK(states.at("live:eval.reply.scan") == states.at("live:eval.reply"));
+    CHECK(states.at("live:eval.reply.a.b-c_1") == states.at("live:eval.reply"));
 }
