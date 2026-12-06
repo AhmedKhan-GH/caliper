@@ -68,7 +68,7 @@ namespace {
 // open blueprint has unsaved changes.
 constexpr const char* kBrowserLabel = "Open in browser";
 constexpr const char* kNewInstrumentLabel = "New Instrument";
-constexpr const char* kBrowserNote = "the browser shows the saved dashboard";
+constexpr const char* kBrowserNote = "the browser shows the saved instrument";
 
 // The data of the open blueprint's panels through the session, kept off the
 // session while its worker runs a long command (AppSession::worker_busy()):
@@ -298,7 +298,7 @@ struct BlueprintPage::Impl {
     // ⌘O Open in browser (set_open_in_browser()), and its last refusal.
     std::function<std::string(const std::string&)> open_in_browser;
     std::string browser_why;
-    std::string browser_given;   // the saved dashboard whose link went out
+    std::string browser_given;   // the saved instrument whose link went out
     // The names of a catalog source's dims, for the builder's Properties.
     std::function<std::vector<std::string>(const std::string&)> dim_names;
     ApiFiles api_files;         // the sidecar's own API file
@@ -784,8 +784,8 @@ struct BlueprintPage::Impl {
     // ⌘O Open in browser: disabled, with the reason, while there is nothing
     // the browser's page can show.
     std::string browser_disabled() const {
-        if (from_file) return "the browser shows the workspace's saved dashboards";
-        if (saved_id.empty()) return "save the dashboard first";
+        if (from_file) return "the browser shows the workspace's saved instruments";
+        if (saved_id.empty()) return "save the instrument first";
         return {};
     }
     void open_browser() {
@@ -887,7 +887,7 @@ struct BlueprintPage::Impl {
                 const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
                 browser_rect[0] = a.x, browser_rect[1] = a.y, browser_rect[2] = b.x - a.x, browser_rect[3] = b.y - a.y;
                 // Why the last try did not reach the browser, or, with unsaved
-                // changes, that the browser shows the saved dashboard.
+                // changes, that the browser shows the saved instrument.
                 if (off.empty() && ImGui::IsItemHovered()) {
                     if (!browser_why.empty()) ImGui::SetTooltip("%s", browser_why.c_str());
                     else if (dirty) ImGui::SetTooltip("%s", kBrowserNote);
@@ -1413,7 +1413,7 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     // its Escape (a drag, the text editor, a source's focus) before the
     // page's (a panel's focus, then Home).
     if (im.builder && im.has_blueprint && !im.from_file && !im.widget_open() && im.builder->keys(escape)) escape = false;
-    // ⌫ or Delete on the focused panel of the dashboard page (in build mode
+    // ⌫ or Delete on the focused panel of the instrument page (in build mode
     // the pane's keys take it), unless a text field, the command input or
     // the inline prompt has the keyboard.
     if (!im.building() && !im.focused.empty() && !im.command_open && !ImGui::GetIO().WantTextInput &&

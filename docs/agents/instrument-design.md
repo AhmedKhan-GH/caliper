@@ -93,7 +93,7 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 
 The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Grand Tour uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
 
-## Dashboard Patterns to Avoid
+## Chart Grid Patterns to Avoid { #dashboard-patterns-to-avoid }
 
 Avoid separate charts that force the reader to assemble one answer across unrelated scales. Put related values in one geometry or use tabs for secondary detail. A table can support a geometric view, but discrete filters alone do not make an instrument.
 

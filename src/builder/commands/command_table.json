@@ -10232,7 +10232,7 @@
         "additionalProperties": false,
         "properties": {
           "id": {
-            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled).",
+            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled).",
             "maxLength": 64,
             "minLength": 1,
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -10287,7 +10287,7 @@
         ],
         "type": "object"
       },
-      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
+      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (the id dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
     },
     {
       "agents": true,

@@ -276,7 +276,7 @@ The builder session in the app has its own entries. The entries that start the h
 | Entry | Coverage |
 |---|---|
 | `caliper_app_session`, `caliper_app_session_hidden` | The session in `src/host/builder/app_session.h`. The first uses a fake frame loop. The second runs a command script ([Workspace](../reference/cli.md#workspace)) that imports a CSV file, builds and saves a blueprint-based instrument and renders a panel, then checks the workspace and its journal. |
-| `caliper_app_route` | The route of an outside agent against the real app, started with `--hidden --api --api-port 0 --workspace`. It imports a Parquet file and a safetensors file, builds, saves and opens the three-panel dashboard, and captures a non-blank frame through Caliper API. Then it runs `caliper-mcp` and `caliper shot --launch` against the app. |
+| `caliper_app_route` | The route of an outside agent against the real app, started with `--hidden --api --api-port 0 --workspace`. It imports a Parquet file and a safetensors file, builds, saves and opens the three-panel instrument, and captures a non-blank frame through Caliper API. Then it runs `caliper-mcp` and `caliper shot --launch` against the app. |
 | `caliper_app_live_entropy` and four `caliper_app_live_*` entries | The case "plot attention entropy per layer while it trains" (`tests/test_app_live.cpp`, macOS), and the landing screen and live page of the hidden app. `caliper-attention-producer` is a test tool with its own hub and no torch. The entries cover stream attach and detach, a second stream, Home from the live page, and dropped files. |
 | `caliper_app_save_new`, `caliper_app_save_open`, `caliper_app_save_close` | The "Save changes to <name>?" question, through the `save` and `close` steps of the input driver. `app.launch` never asks. |
 | `caliper_app_launch_mcp`, `caliper_app_launch_agent`, `caliper_app_launch_reply` | A launch from the origin `mcp` or `agent`, through `POST /v0/instruments/{id}/launch` and `app.launch`. Over unsaved changes it waits on an approval card and answers `PENDING_APPROVAL` until the person decides. |
@@ -351,7 +351,7 @@ The driver writes three captures, `empty`, `drawn` and `picked`, into `piece-pat
 
 ### Programmable Graphics Acceptance
 
-The ctest entry `caliper_programmable_graphics_acceptance` (`tests/programmable_graphics/driver.py`) is the acceptance test of programmable graphics. It starts the hidden app with no script and `caliper-mcp` as a child, and the model runner starts `python/caliper/examples/mnist.py` as a managed run. The driver sends the tool calls of an agent that has only Caliper MCP tools, builds the MNIST probe dashboard from the pieces of `tests/programmable_graphics/pieces`, and writes the calls it sent as `transcript.jsonl` into its work folder.
+The ctest entry `caliper_programmable_graphics_acceptance` (`tests/programmable_graphics/driver.py`) is the acceptance test of programmable graphics. It starts the hidden app with no script and `caliper-mcp` as a child, and the model runner starts `python/caliper/examples/mnist.py` as a managed run. The driver sends the tool calls of an agent that has only Caliper MCP tools, builds the MNIST probe instrument from the pieces of `tests/programmable_graphics/pieces`, and writes the calls it sent as `transcript.jsonl` into its work folder.
 
 1. It hashes the app, `caliper-mcp`, and Caliper Py.
 2. It opens a blueprint file of a foreign colleague with an inline piece. The program of that piece has the state `review`.
@@ -362,7 +362,7 @@ The ctest entry `caliper_programmable_graphics_acceptance` (`tests/programmable_
 7. As training progresses, probe accuracy rises well above uniform chance while the loss falls, and `cursor_set` scrubs between the first kept step and the live step.
 8. `selection_set` on a digit column gives the event `pick` with `digit`, `total`, `correct`, `errors` and `accuracy`. The state `digit` equals the picked digit, and the capture of `matrix` changes.
 9. After accuracy settles, the driver pauses the run and ablates `fc1` with `intervene_set`. Advancing single steps drops probe accuracy near random chance, and clearing the intervention restores accuracy.
-10. `run_fork` from an early step with `fc1` ablated produces a child run whose accuracy remains unlearned while the parent stays trained, and the two dashboards differ.
+10. `run_fork` from an early step with `fc1` ablated produces a child run whose accuracy remains unlearned while the parent stays trained, and the two instruments differ.
 11. A slow copy of `confusion_grid` whose fragment pass loops (`burn_fs`) is written as a piece and placed in a panel of its own. The event `warned` names the program, `program.draw_over_time` and a draw pass. Both programs keep drawing, and the step of the run still rises.
 12. The `overhead_share` of each derive half is printed with its target of 0.02. A share above 0.02 gives a warning, and a share above 0.04 fails.
 13. After both runs stop, no process that the test started is alive, and the SHA-256 of the files has not changed.
@@ -391,7 +391,7 @@ Each test records its figures in the file `parity-metrics-<test>-<project>.json`
 
 The test runs in the nightly macOS lane with the browser on SwiftShader. It waits on a written frame and never on a fixed time.
 
-A second pixel test compares the whole MNIST probe dashboard, the app against the browser, on one recorded run in `tests/draw_parity/dashboard` with workspace pieces in `tests/draw_parity/pieces`. The folder holds the blueprint and the `panel.data` answer of every leaf, recorded once from a short seeded run of `python/caliper/examples/mnist.py`, thus nothing trains in the test. The app's side is the tool `caliper_dashboard_parity_app` (`tests/draw_parity/dashboard_parity_app.cpp`), which ctest runs as `caliper_draw_parity_dashboard_app`. It draws the recording with the blueprint runtime of the app offscreen on Metal, and it exits with 77 without a Metal device. It also writes the rectangle of each scene panel and the labels that the panel drew over its programs, with their boxes. The browser side is `web/test/draw_parity_dashboard.spec.ts`.
+A second pixel test compares the whole MNIST probe instrument, the app against the browser, on one recorded run in `tests/draw_parity/dashboard` with workspace pieces in `tests/draw_parity/pieces`. The folder holds the blueprint and the `panel.data` answer of every leaf, recorded once from a short seeded run of `python/caliper/examples/mnist.py`, thus nothing trains in the test. The app's side is the tool `caliper_dashboard_parity_app` (`tests/draw_parity/dashboard_parity_app.cpp`), which ctest runs as `caliper_draw_parity_dashboard_app`. It draws the recording with the blueprint runtime of the app offscreen on Metal, and it exits with 77 without a Metal device. It also writes the rectangle of each scene panel and the labels that the panel drew over its programs, with their boxes. The browser side is `web/test/draw_parity_dashboard.spec.ts`.
 
 The browser side copies each module canvas in the same task as a module frame that the programs of the module drew. The module publishes its counters every 15 frames or 250 ms. For each program, the counters give the state, step, `frames`, `draws` and `instances` of its runtime at the publish. The `draws` count is the number of draw records that the last encode call of the program gave. The `instances` count is the sum of their instance counts. The app writes the same two counts of each program into `report.json`.
 
@@ -411,9 +411,9 @@ The test applies the rules to each panel, control and tab strip on the rectangle
 
 The text is compared apart. The box of every string that the page draws is masked in both pictures, and so is the box of every label over a scene, from either side. Every leaf is on the rectangle of the app, and the tab labels are the same. Each panel title is at the place of the app exactly, because both sides compute the place with the same rounding. The page draws the legend names and the toggle text. Each scene is on the rectangle of the app, with the same label strings in the same boxes, exactly.
 
-`web/test/blueprint-dashboard.spec.ts` checks the layout, the line names and colors and the control row of the MNIST probe dashboard against a mock of the app. `web/test/blueprint-programs.spec.ts` clicks a digit column in the page. It checks the fields of the pick, the state that the `select` option of the panel writes in the page, the params that the linked program gets, the highlight of the picked column and that nothing goes to the app. It also checks that the programs give their labels, and that a `view_camera` of the panel starts the camera of the scene.
+`web/test/blueprint-dashboard.spec.ts` checks the layout, the line names and colors and the control row of the MNIST probe instrument against a mock of the app. `web/test/blueprint-programs.spec.ts` clicks a digit column in the page. It checks the fields of the pick, the state that the `select` option of the panel writes in the page, the params that the linked program gets, the highlight of the picked column and that nothing goes to the app. It also checks that the programs give their labels, and that a `view_camera` of the panel starts the camera of the scene.
 
-The test `caliper_dashboard_viewer_acceptance` (`tests/programmable_graphics/viewer_driver.py`) runs the Caliper JS dashboard page end to end. The hidden app runs a live run of `python/caliper/examples/mnist.py`, with `digit_ring` as a workspace piece in one scene panel and `confusion_grid` as an inline piece in another. The real blueprint page opens by the viewer link of the app in headless Chromium, with WebGPU and with SwiftShader. In the page, in the same task as each frame of the module, the test counts the pixels of each program panel, and both programs must be running. Then the app opens another blueprint, and the page must say that the app does not have the dashboard open. The test exits with 77 without Metal, torch, torchvision, Node or the WebAssembly views.
+The test `caliper_dashboard_viewer_acceptance` (`tests/programmable_graphics/viewer_driver.py`) runs the Caliper JS instrument page end to end. The hidden app runs a live run of `python/caliper/examples/mnist.py`, with `digit_ring` as a workspace piece in one scene panel and `confusion_grid` as an inline piece in another. The real blueprint page opens by the viewer link of the app in headless Chromium, with WebGPU and with SwiftShader. In the page, in the same task as each frame of the module, the test counts the pixels of each program panel, and both programs must be running. Then the app opens another blueprint, and the page must say that the app does not have the instrument open. The test exits with 77 without Metal, torch, torchvision, Node or the WebAssembly views.
 
 ## Instrument Building Acceptance
 
@@ -541,14 +541,14 @@ For example, `ctest --test-dir cmake-build-release -L gfx` runs only the graphic
 
 ## Chat Captures
 
-`caliper-chat-shot` is a development tool, and the install does not include it. It draws a dashboard with the blueprint runtime beside the side chat on the offscreen canvas. It writes a PNG at each state of a scripted conversation with a stub agent.
+`caliper-chat-shot` is a development tool, and the install does not include it. It draws an instrument with the blueprint runtime beside the side chat on the offscreen canvas. It writes a PNG at each state of a scripted conversation with a stub agent.
 
 ```bash
 caliper-chat-shot --workspace <dir> --agent <stub agent> --out-dir <dir> [--size WxH] [--prefix NAME]
                   [--frames N] [--review on|off] [--mcp PATH] [--inputs DIR]
 ```
 
-The tool builds the dashboard in an empty workspace from the files of `--inputs`, or from small files that it writes itself: `run42_metrics.parquet` and `attn.safetensors`. It starts Caliper API on `127.0.0.1` and runs the agent as a custom command with the name "Stub agent".
+The tool builds the instrument in an empty workspace from the files of `--inputs`, or from small files that it writes itself: `run42_metrics.parquet` and `attn.safetensors`. It starts Caliper API on `127.0.0.1` and runs the agent as a custom command with the name "Stub agent".
 
 The states are `1-empty`, `2-turn`, `3-permission` (`3-approval` with `--review on`), `4-done`, `5-exited` and `6-no-agent`. Each state goes to `<prefix>-<state>-<W>x<H>.png`. The tool prints one JSON object with the files, the conversation items, the panels of the open blueprint and the result of a check for the agent's `panel.create` in the journal.
 

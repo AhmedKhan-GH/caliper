@@ -61,7 +61,7 @@ The interpretability runtime in `python/caliper/interp/` connects live instrumen
 
 ### Caliper JS and WebAssembly Views
 
-Caliper JS spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone browser page, and the `/v0/blueprint` dashboard page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
+Caliper JS spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone browser page, and the `/v0/blueprint` instrument page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
 
 ## Library Boundaries
 
