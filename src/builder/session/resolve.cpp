@@ -370,7 +370,7 @@ public:
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable,
-                data.snapshot_step, on_demand});
+                gate_step(c, data), on_demand});
             if (err) {
                 if (absent) {
                     if (!optional_unavailable && !out.error) out.error = err;
@@ -484,7 +484,8 @@ private:
             Error err = fill(panel, data, &slot_served);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
-                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step});
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable,
+                gate_step(chain_of(data.source), data)});
             if (err) {
                 errors[i] = err;
                 continue;
@@ -565,6 +566,15 @@ private:
             }
             total += bytes;
         }
+    }
+
+    // The step that a slot gives the source gate: its snapshot's step, but
+    // none for the newest reply of an evaluation at a held cursor, which has
+    // no time axis, so that the panel shows the cursor's step.
+    std::optional<std::int64_t> gate_step(const Chain& c, const SlotData& data) const {
+        if (!chain_.cursor_live && !c.error && !c.path.empty() && reads_newest_evaluation(blueprint_, *c.path.back()))
+            return std::nullopt;
+        return data.snapshot_step;
     }
 
     Error fill(const blueprint::Panel& panel, SlotData& data, bool* served) {

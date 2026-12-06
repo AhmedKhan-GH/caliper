@@ -728,6 +728,12 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     REQUIRE(recorded);
     CHECK(values_of(recorded->tensor).front() == 1);
     CHECK(recorded->step == 20);
+    // The newest reply gives the gate no step, so the panel shows the
+    // cursor's step, also to the browser, which drops a frame after the cursor.
+    for (const caliper::BoundSource& b : d.sources)
+        if (b.slot == "eval_reply" || b.slot == "eval_probs") CHECK_FALSE(b.step.has_value());
+    CHECK(caliper::source_gate(d.sources).step == 20);
+    CHECK(panel_data_result(bp, d, 1)["source_gate"]["step"] == 20);
     // Only the source that states history keeps steps.
     std::vector<std::string> kept;
     for (const KeptSource& k : history.kept()) kept.push_back(k.id);
@@ -745,6 +751,15 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     // The recorded source has no reply at or before step 10 to show.
     CHECK_FALSE(slot_named(e, "eval_recorded"));
     CHECK(caliper::source_gate(e.sources, early.cursor_step).complete());
+
+    // A live cursor reads the same reply, with its step.
+    const ChainContext live_cursor{nullptr, &history, 48, true};
+    const PanelData l = resolve_panel(bp, "scores", *opened.store, {}, &sources, &live_cursor);
+    REQUIRE(l.error.ok());
+    reply = slot_named(l, "eval_reply");
+    REQUIRE(reply);
+    CHECK(values_of(reply->tensor).front() == 2);
+    CHECK(caliper::source_gate(l.sources).step == 48);
 }
 
 // A window whose steps read a state stops with resolve.out_of_range for a
