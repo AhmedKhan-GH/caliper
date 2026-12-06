@@ -431,23 +431,24 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             self._held_announced = False         # each held state announces itself after its data
         from . import _programs
 
-        programs = _programs.PausedPrograms(self.n, preserve_published=finished_run is not None)
-        if finished_run is not None:
-            self._finish_data(programs)
-        elif _programs.ACTIVE:
-            # Rule G2 at a pause: the programs of the held step run before the paused state is
-            # announced, so that a reader that sees the paused state reads the held step's output.
-            programs.service(self)
-        for hook in list(self.wait_hooks):
-            try:
-                hook()
-            except Exception:
-                _log.debug("a wait hook failed", exc_info=True)
-        with self.lock:
-            self._held_announced = True
-        self._publish(after_data=True)
         absent_since = None
         try:
+            # A program that already ran at the held step keeps its output: a pause in the hold of a
+            # paced run comes after the step's programs ran.
+            programs = _programs.PausedPrograms(self.n, preserve_published=True)
+            if finished_run is not None:
+                self._finish_data(programs)
+            # Rule G2 at a held state: the programs of the held step run before the state is
+            # announced, so that a reader that sees the paused state reads the held step's output.
+            self._held_programs(programs, held_state, finished_run)
+            for hook in list(self.wait_hooks):
+                try:
+                    hook()
+                except Exception:
+                    _log.debug("a wait hook failed", exc_info=True)
+            with self.lock:
+                self._held_announced = True
+            self._publish(after_data=True)
             while True:
                 self._service()
                 if finished_run is not None and finished_run.stopping:
@@ -483,18 +484,37 @@ class Controls(_SelectionMixin, _InterventionsMixin):
 
     def _finish_data(self, programs) -> None:
         """Rule G2, at the end of a run that finishes: the offered sources and watch's weights that a
-        viewer does not hold at their step are read once and sent (``caliper._send_final_reads``),
-        and the programs of the held step take their pass, before the finished state is announced.
+        viewer does not hold at their step are read once and sent (``caliper._send_final_reads``)
+        before the programs of the held step take their pass and the finished state is announced.
         Until then the run state reads running, so that the finished state follows the data of the
         last step on every connection (the wait hooks and ``after_data`` hold it until that data
         has gone out)."""
-        from . import _programs, _send_final_reads
+        from . import _send_final_reads
         try:
             _send_final_reads()
         except Exception:
             _log.debug("the reads at the finish failed", exc_info=True)
-        if _programs.ACTIVE:
+
+    def _held_programs(self, programs, held_state, finished_run=None) -> None:
+        """Serve the requests, then run the programs of the held step, until every program due there
+        ran, the run leaves the held state, or no viewer can run them. One call can return early,
+        while another thread drains program output or while a request waits at the fence, and the
+        wait loop repeats it in the same way."""
+        from . import _programs
+
+        while _programs.ACTIVE:
             programs.service(self)
+            if programs.complete() or not self.can_run_paused():
+                return
+            self._service()
+            with self.lock:
+                if self.state != held_state or (finished_run is not None and finished_run.stopping):
+                    return
+                if (not self.queue and not self._npending
+                        and not (self.interpretation_service is not None
+                                 and self.interpretation_service.pending)
+                        and not (self.eval_service is not None and self.eval_service.pending)):
+                    self.cond.wait(WAIT_POLL_S)
 
     def can_run_paused(self) -> bool:
         with self.lock:

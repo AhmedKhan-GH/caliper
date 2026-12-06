@@ -326,6 +326,19 @@ class PausedPrograms:
         self.subscriptions = set()
         self.delivered = {}
 
+    def _due(self, p) -> bool:
+        """Whether program ``p`` still has to run at the held step (under the programs lock)."""
+        return (p not in self.ran and (not self.preserve_published or p.last_step != self.step) and
+                (p.state != "waiting" or _inference_work(p, ())))
+
+    def complete(self) -> bool:
+        """Whether every live program due at the held step ran."""
+        from . import _programs as _mod
+
+        with _mod._LOCK:
+            return not any(self._due(p) for p in _mod._PROGS.values()
+                           if p.state in ("waiting", "compiled", "running"))
+
     def service(self, controls):
         from . import _programs as _mod
 
@@ -348,9 +361,7 @@ class PausedPrograms:
                     if p.last_step == self.step:
                         self.ran.add(p)
                         self.delivered.setdefault(p, set())
-            due = {p for p in live if p not in self.ran and
-                   (not self.preserve_published or p.last_step != self.step) and
-                   (p.state != "waiting" or _inference_work(p, ()))}
+            due = {p for p in live if self._due(p)}
         self.ran.intersection_update(live)
         self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
         if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):

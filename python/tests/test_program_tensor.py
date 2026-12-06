@@ -148,10 +148,12 @@ def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monk
     assert not thread.is_alive()
 
 
-def _held_state_announcements(run, monkeypatch, start):
+def _held_state_announcements(run, monkeypatch, start, *, last_step=None, before=None):
     """Run ``start()`` (which leaves the run pausing) and the wait of the pause on a thread, with a
-    program that did not run at the held step; returns the number of outputs published before,
-    the outputs published when the paused state was first announced, and the program's runs."""
+    program whose last run is at ``last_step`` (default: before the held step 5); ``before()``
+    runs first. Returns the outputs published before, the outputs published when the paused state
+    was first announced, and the program's new runs. Only can_run_paused is stubbed, because no
+    viewer is attached here; the fence and the output drain are the library's own."""
     import threading
     import time
     from caliper import _controls
@@ -161,12 +163,15 @@ def _held_state_announcements(run, monkeypatch, start):
     _train(net, opt, 1)
     ran = P.status()[0]["runs"]
     ctl = caliper._CTL
-    ctl.n = 5                                     # the held step, at which the program did not run
+    ctl.n = 5                                     # the held step
+    if last_step is not None:
+        P._PROGS["t"].last_step = last_step
     announced = []
     monkeypatch.setattr(ctl, "_publish", lambda after_data=False: announced.append(
         (ctl._run_obj()["state"], len(shown))))
     monkeypatch.setattr(ctl, "can_run_paused", lambda: True)
-    monkeypatch.setattr(ctl, "wait_paused_fence", lambda fence: True)
+    if before is not None:
+        before()
     published = len(shown)
     thread = threading.Thread(target=start)
     try:
@@ -184,21 +189,21 @@ def _held_state_announcements(run, monkeypatch, start):
         assert not thread.is_alive()
 
 
+def _pause():
+    from caliper import _controls
+
+    ctl = caliper._CTL
+    with ctl.lock:
+        ctl.state = _controls.RUN_PAUSING
+    ctl._wait()
+
+
 def test_a_pause_announces_its_state_after_the_held_steps_programs(run, monkeypatch):
     """A paused run announces its state only after the programs of the held step ran, so a reader
     that sees the paused state reads the held step's output, as a debugger reports stopped only
     when the state of the stop is complete (rule G2 at a pause)."""
-    from caliper import _controls
-
-    ctl = caliper._CTL
-
-    def pause():
-        with ctl.lock:
-            ctl.state = _controls.RUN_PAUSING
-        ctl._wait()
-
-    published, first, runs = _held_state_announcements(run, monkeypatch, pause)
-    assert first == published + 1 and runs >= 1     # the held step's output came first
+    published, first, runs = _held_state_announcements(run, monkeypatch, _pause)
+    assert runs == 1 and first == published + 1   # the held step's output came first
 
 
 def test_a_single_step_announces_its_pause_after_the_held_steps_programs(run, monkeypatch):
@@ -215,7 +220,54 @@ def test_a_single_step_announces_its_pause_after_the_held_steps_programs(run, mo
         ctl.checkpoint()
 
     published, first, runs = _held_state_announcements(run, monkeypatch, single_step)
-    assert first == published + 1 and runs >= 1
+    assert runs == 1 and first == published + 1
+
+
+def test_a_pause_waits_for_an_output_drain_on_another_thread(run, monkeypatch):
+    """When another thread drains program output at the moment the run pauses, the first try to
+    run the held step's programs returns early; the pause tries again, as its wait loop does, and
+    still announces its state after their output."""
+    import threading
+
+    def drain_for_a_while():
+        P._OUTPUT_DRAINING = True
+        threading.Timer(0.2, lambda: setattr(P, "_OUTPUT_DRAINING", False)).start()
+
+    try:
+        published, first, runs = _held_state_announcements(run, monkeypatch, _pause,
+                                                           before=drain_for_a_while)
+    finally:
+        P._OUTPUT_DRAINING = False
+    assert runs == 1 and first == published + 1
+
+
+def test_a_pause_after_the_held_steps_programs_ran_runs_them_not_again(run, monkeypatch):
+    """A pause that comes in the hold of a paced run, after the programs of the step ran, keeps
+    their output and runs them not again, as a finish does."""
+    published, first, runs = _held_state_announcements(run, monkeypatch, _pause, last_step=5)
+    assert runs == 0 and first == published
+
+
+def test_an_interrupt_before_the_paused_state_releases_the_run(run, monkeypatch):
+    """An interrupt while the held step's programs run, before the paused state is announced,
+    releases the run, so it does not read pausing while the training goes on."""
+    import pytest as _pytest
+    from caliper import _controls, _programs_step
+
+    net, opt, _, _shown = run
+    P.install("t", DECL, AFFINE, sha256="ab")
+    _train(net, opt, 1)
+    ctl = caliper._CTL
+    ctl.n = 5
+    monkeypatch.setattr(ctl, "can_run_paused", lambda: True)
+
+    def interrupted(self, controls):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_programs_step.PausedPrograms, "service", interrupted)
+    with _pytest.raises(KeyboardInterrupt):
+        _pause()
+    assert ctl.state == _controls.RUN_RUNNING
 
 
 def test_a_tensor_program_supports_more_than_four_axes(run):
