@@ -1531,22 +1531,24 @@ end }
     const auto answered = draw();
     CHECK(shown_reply(answered) == 30.0);
     CHECK(answered.commands.empty());
-    // At a held cursor before step 30 the host gives the slot no reply, because the resolver reads the
-    // evaluation source's step history at the cursor; test_resolve.cpp checks that rule ("the loading
-    // gate accepts mixed cadences ...": the reply at step 30 gives no slot at a held cursor of 20).
-    // This test checks the piece side: with no reply in its slot at a held cursor, the piece reads nil
-    // and asks again in each frame, and no earlier reply shows.
+    // At a held cursor before step 30 the host gives the slot the newest reply, because an evaluation
+    // source that states no history reads its newest reply at any cursor; at a held cursor the reply
+    // gives the gate no step (test_resolve.cpp, "a held cursor reads the newest evaluation reply ...").
+    // This test checks the piece side: the piece shows that reply, asks nothing, and its frame is
+    // neither loading nor marked as held.
     for (const std::int64_t step : {10, 1}) {
         CAPTURE(step);
         input.cursor.live = false;
         input.cursor.step = step;
         for (int frame = 0; frame < 2; ++frame) {
             CAPTURE(frame);
-            serve(false);
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, {}, true}};
+            input.tensors["eval_probs"] = {{1}, "f64", {30.0}};
             const auto held = draw();
-            CHECK(shown_reply(held) == -1.0);
-            REQUIRE(held.commands.size() == 1);
-            CHECK(held.commands.front().name == "run.eval");
+            CHECK(shown_reply(held) == 30.0);
+            CHECK(held.commands.empty());
+            CHECK_FALSE(held.loading);
+            CHECK_FALSE(held.held_mark);
         }
     }
 }
