@@ -408,19 +408,28 @@ class WatchEvalService:
             self._has_pending = True
         return "queued", None
 
+    def _wire_rings(self):
+        """The rings of the wire routes with their views (``caliper._net_ring.NetRing``), which a session
+        advertises at most ``MAX_VIEWS`` of. A session or window route keeps a snapshot ring without them."""
+        for route in self._pkg._routes:
+            ring = getattr(route, "ring", None)
+            views = getattr(ring, "views", None)
+            if views is not None and hasattr(ring, "lock") and hasattr(ring, "immediate_publish"):
+                yield ring, views
+
     def _check_view_name(self, view: str) -> None:
         """Refuse a key whose reply view is already another view of the run: the activation of a module of the
-        model, or a view that something else shows under that name (under ``_lock``)."""
+        model, or a view that something else shows under that name (under ``_lock``). A reply view that an
+        evaluation service showed carries the mark ``eval_reply`` on the ring, which outlives this service, so
+        that a key keeps its view across watches until the ring forgets the view. This service's own replies
+        count before the mark is set, as their views appear while they are shown."""
         owner = next((f"the activation of the module {label}" for label, _mod, act_name in self._modules
                       if act_name == view), None)
         if owner is None and view not in self._last_replies:
-            for route in self._pkg._routes:
-                ring = getattr(route, "ring", None)
-                views = getattr(ring, "views", None)
-                if views is None:
-                    continue
+            for ring, views in self._wire_rings():
                 with ring.lock:
-                    if view in views:
+                    shown = views.get(view)
+                    if shown is not None and not getattr(shown, "eval_reply", False):
                         owner = "a view that the run shows"
                         break
         if owner is not None:
@@ -434,11 +443,7 @@ class WatchEvalService:
         key stays for the run, and a session advertises at most ``MAX_VIEWS`` views, so a later view would never
         reach a viewer. The views in ``coming``, which other keys add first, count too."""
         new = set(coming) | {view}
-        for route in self._pkg._routes:
-            ring = getattr(route, "ring", None)
-            views = getattr(ring, "views", None)
-            if views is None:
-                continue
+        for ring, views in self._wire_rings():
             with ring.lock:
                 count = len(views) + len(new - set(views))
             if count > MAX_VIEWS:
@@ -628,11 +633,22 @@ class WatchEvalService:
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
         not_shown = self._show_views(show_items + list(cached))
+        self._mark_reply_views([items[0][0] for items, _, reply in publications
+                                if reply and items[0][0] not in not_shown])
         for publication in publications:
             for name, _, _ in publication[0]:
                 if name in not_shown:
                     failed.setdefault(id(publication), not_shown[name])
         return failed
+
+    def _mark_reply_views(self, names) -> None:
+        """Mark the reply views on each ring as views of run.eval, which a later key of that name may use."""
+        for ring, views in self._wire_rings():
+            with ring.lock:
+                for name in names:
+                    shown = views.get(name)
+                    if shown is not None and hasattr(shown, "eval_reply"):
+                        shown.eval_reply = True
 
     def _evaluate(self, params: dict, step_num, section=None) -> tuple[dict, tuple]:
         """Evaluate one request; returns its result and its publication ``(show_items, pub_tensors, reply)``,
