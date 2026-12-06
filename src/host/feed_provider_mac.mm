@@ -121,7 +121,8 @@ Provider g_prov;
 // --- samplers: each returns false on a read failure (skip the tick) ---
 
 // Aggregate CPU busy/total ticks over all cores.
-bool read_cpu_ticks(uint64_t* busy, uint64_t* total) {
+// Not inlined, so that race:read_cpu_ticks (tsan.txt) matches. TSan misses vm_deallocate.
+__attribute__((noinline)) bool read_cpu_ticks(uint64_t* busy, uint64_t* total) {
     natural_t ncpu = 0;
     processor_info_array_t info = nullptr;
     mach_msg_type_number_t cnt = 0;
