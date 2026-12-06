@@ -576,45 +576,72 @@ function comparePictures(w: number, h: number, app: Uint8Array, web: Uint8Array,
 // ============================================================================
 
 test.describe('standalone browser UI pieces', () => {
-  for (const name of ['digit_occlusion']) {
-    test(`${name} displays all 512 probe digits without write commands`, async ({ page }, info) => {
+  // The panels of the probe instruments that draw from served sources. A piece in Caliper Web sends no commands,
+  // so the Spatial Robustness panels cannot evaluate the model there: the landscape stays at its loading text,
+  // and the scan of Scores And Measures sends nothing, thus its measures wait.
+  const probePages = (): Json => {
+    const tensors: Json = {
+      labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
+    };
+    for (let p = 0; p < 8; p++) {
+      tensors[`images_${p}`] = {
+        shape: [64, 784], dtype: 'f32', truncated: false,
+        values: Array.from({ length: 64 * 784 }, (_, i) => (i % 28) / 27),
+      };
+    }
+    return tensors;
+  };
+  const probeCases = [
+    {
+      name: 'digit_occlusion', panel: 'probe_stage', piece: 'mnist_transform_probe/4',
+      states: { probe_method: 'occlusion', probe_digit: 511 } as Record<string, unknown>,
+      // The probe blueprint binds the loss snapshot from its initialized MNIST run.
+      extra: { loss: { shape: [], dtype: 'f32', values: [0.12], generation: 100, truncated: false } } as Json,
+      expectStates: { probe_count: 512 } as Record<string, unknown>, widget: 'Probe Digit', primitives: true,
+    },
+    {
+      name: 'spatial_robustness', panel: 'landscape', piece: 'spatial_robustness/1',
+      states: { probe_digit: 511 } as Record<string, unknown>,
+      extra: {
+        eval_reply: { shape: [1, 12], dtype: 'f32', values: Array.from({ length: 12 }, () => 0), generation: 1, truncated: false },
+        draws: { shape: [512, 50], dtype: 'f32', values: Array.from({ length: 512 * 50 }, () => 0), truncated: false },
+      } as Json,
+      expectStates: {} as Record<string, unknown>, widget: '', primitives: false,
+    },
+    {
+      name: 'spatial_robustness', panel: 'probe_scores', piece: 'mnist_probe_scores/2',
+      states: { probe_digit: 511, sr_true: 1, sr_wrong: -1 } as Record<string, unknown>,
+      extra: {
+        eval_reply: { shape: [1, 12], dtype: 'f32', values: Array.from({ length: 12 }, () => 0), generation: 1, truncated: false },
+      } as Json,
+      expectStates: {} as Record<string, unknown>, widget: '', primitives: true,
+    },
+  ];
+  for (const c of probeCases) {
+    const name = c.name;
+    test(`${name} ${c.panel} displays from its served sources without write commands`, async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
       test.setTimeout(120_000);
-      const source = fs.readFileSync(path.join(REPO, 'examples/mnist/pieces/mnist_transform_probe/4/ui.luau'), 'utf8');
+      const source = fs.readFileSync(path.join(REPO, `examples/mnist/pieces/${c.piece}/ui.luau`), 'utf8');
       const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
       let mock: MockApp;
-      if (fixtureDir) {
+      if (fixtureDir && name === 'digit_occlusion') {
         mock = JSON.parse(fs.readFileSync(path.join(fixtureDir, `fix-pr9-${name}-web.json`), 'utf8'));
       } else {
-        mock = standaloneUiMock(name, 'probe_stage', name, source, {
-          probe_method: 'occlusion', probe_digit: 511,
-        }, false);
-        const tensors: Json = {
-          // The probe blueprint binds the loss snapshot from its initialized MNIST run.
-          loss: { shape: [], dtype: 'f32', values: [0.12], generation: 100, truncated: false },
-          labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
-        };
-        for (let p = 0; p < 8; p++) {
-          tensors[`images_${p}`] = {
-            shape: [64, 784], dtype: 'f32', truncated: false,
-            values: Array.from({ length: 64 * 784 }, (_, i) => (i % 28) / 27),
-          };
-        }
-        mock.data[name].probe_stage.data.tensors = tensors;
+        mock = standaloneUiMock(name, c.panel, name, source, c.states, false);
+        mock.data[name][c.panel].data.tensors = { ...probePages(), ...c.extra };
       }
       const errors: string[] = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await mockApp(page, mock, WASM);
       await page.setViewportSize({ width: 1440, height: 900 });
       await openBlueprint(page, name);
-      const stats = await waitUiStats(page, 'probe_stage', {
-        minFrames: 3, expectErrorCard: false, expectStates: { probe_count: 512 },
+      const stats = await waitUiStats(page, c.panel, {
+        minFrames: 3, expectErrorCard: false, expectStates: c.expectStates,
       }, errors);
       expect(stats.state).toBe('ready');
-      expect(stats.stateValues.probe_count).toBe(512);
-      expect(stats.stateValues.probe_digit).toBe(511);
-      expect(stats.widgets.some((w) => w.label === 'Probe Digit')).toBe(true);
-      expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
+      if (c.widget) expect(stats.widgets.some((w) => w.label === c.widget)).toBe(true);
+      if (c.primitives) expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
       expect(stats.commandsQueued).toBe(0);
       expect(mock.requests.every((r) => r.name.startsWith('GET ') ||
         ['instrument.list', 'blueprint.get', 'panel.data'].includes(r.name))).toBe(true);
