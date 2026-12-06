@@ -948,7 +948,7 @@ void end_table() {
                col::faint);
 }
 
-void table_header_row() {
+void table_header_row(bool top_rule) {
     ImGuiTable* table = ImGui::GetCurrentTable();
     IM_ASSERT(table != nullptr && "table_header_row() outside begin_table()");
     if (!table)
@@ -1042,7 +1042,7 @@ void table_header_row() {
     // on its last, across the data width. They go in the table's background
     // channel, which spans every column and sits above the cell fills.
     ImGui::TablePushBackgroundChannel();
-    rule_h(dl, table->BorderX1, table->BorderX2, row_y1, col::faint);
+    if (top_rule) rule_h(dl, table->BorderX1, table->BorderX2, row_y1, col::faint);
     rule_h(dl, table->BorderX1, table->BorderX2, row_y2 - 1.0f, col::rule);
     ImGui::TablePopBackgroundChannel();
 }

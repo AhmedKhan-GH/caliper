@@ -170,8 +170,10 @@ void end_table();
 // After the TableSetupColumn calls: emits the header row in label style
 // (uppercase, tracked, secondary; sort arrows in bronze when sortable). A
 // column whose name begins with '>' is a numeric column: its head is
-// right-aligned like its figures, and the marker is not drawn.
-void table_header_row();
+// right-aligned like its figures, and the marker is not drawn. `top_rule`
+// false leaves the toprule out, for a table that sits right under a heading
+// whose own rule stands in for it.
+void table_header_row(bool top_rule = true);
 
 // Whole-row hit target for the current row (call first, in column 0, then
 // ImGui::SameLine() and draw the cell). Hover = plate_hover fill, selected =

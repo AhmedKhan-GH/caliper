@@ -379,10 +379,11 @@ constexpr size_t kLogCap = 500;   // the log keeps the latest lines only
 constexpr const char* kSectionNames[4] = {"Projects", "Demos", "Instruments", "Sessions"};
 constexpr const char* kSectionIds[4] = {"projects", "demos", "instruments", "sessions"};
 
-// The rail: the icon at 64 px, as the direction draws it, and a rail wide
-// enough for the icon, the wordmark and the longest section with its key.
+// The rail: the icon at 96 px, so its teal rim reads at a glance, with half
+// its size clear around it (the rail is that wide), then the wordmark.
 constexpr float kRailWidth = 200.0f;
-constexpr float kIconSize = 64.0f;
+constexpr float kIconSize = 96.0f;
+constexpr float kIconClear = kIconSize * 0.5f;
 constexpr float kRailRow = metric::row + metric::pad;   // a section's row
 // The share of a section's width that its list takes beside its inspector:
 // the old landing's split (0.62), and halves for Projects, whose detail holds
@@ -1054,9 +1055,13 @@ void LandingScreen::draw_command_bar() {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
+    // The hint names what the line filters in the section that shows. In
+    // Sessions it filters nothing there; it still filters the other sections
+    // and takes "new <title>", so the hint names the line itself.
+    static const char* const hints[4] = {"Filter Dashboards", "Filter Demos", "Filter Instruments", "Command"};
     ImGui::SetNextItemWidth(320.0f);
     const bool entered = ImGui::InputTextWithHint(
-        "##command", "Filter instruments",
+        "##command", hints[(int)section_],
         command_.data(), command_.capacity() + 1,
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
         grow_string, &command_);
@@ -1432,20 +1437,21 @@ void LandingScreen::draw_body(const Context& ctx) {
 }
 
 // The rail (JetBrains Welcome screen): the Caliper icon in full colour at
-// 64 px, CALIPER in Caliper Display under it and the version in faint, then
-// the four sections. A flat ground one step deeper than the content, parted
-// from it by a caliper_teal_rule line. The selected section has a 2 px
-// caliper_teal bar at its left edge and parchment text, and its key in
+// 96 px with half its size clear around it, CALIPER in Caliper Display under
+// it and the version in faint, then the four sections. A flat ground one step
+// deeper than the content, parted from it by a caliper_teal_rule line. The
+// selected section has the selected rows' caliper_teal_faint ground with a
+// 2 px caliper_teal bar at its left edge, parchment text and its key in
 // bronze; the others are muted. ⌘1–⌘4 select them as a click does.
 void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, float y1) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col::deep);
     sternbild::rule_v(dl, x1, y0, y1, col::caliper_teal_rule);
     const float cx = std::floor((x0 + x1) * 0.5f);
-    float y = y0 + tokens::space::s6;
+    float y = y0 + kIconClear;
     if (ImTextureData* icon = caliper_host::app_icon_texture())
         dl->AddImage(icon->GetTexRef(), ImVec2(cx - kIconSize * 0.5f, y), ImVec2(cx + kIconSize * 0.5f, y + kIconSize));
-    y += kIconSize + tokens::space::s2;
+    y += kIconSize + kIconClear;
     y += sternbild::wordmark_centred(dl, ImVec2(cx, y), col::parchment);
     if (ctx.version && *ctx.version) {
         ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
@@ -1468,7 +1474,7 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
         remember_rect(std::string("section:") + kSectionIds[i]);
-        if (hovered && !selected) dl->AddRectFilled(mn, mx, col::caliper_teal_faint);
+        if (hovered || selected) dl->AddRectFilled(mn, mx, col::caliper_teal_faint);
         if (selected) dl->AddRectFilled(mn, ImVec2(mn.x + 2.0f, mx.y), col::caliper_teal);
         ImGui::PushFont(ui, font_size::ui);
         const float th = ImGui::GetFontSize();
@@ -1690,7 +1696,7 @@ void LandingScreen::draw_demos(const Context& ctx) {
     ImGui::TableSetupColumn("Demo", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 96.0f);
     ImGui::TableSetupColumn("Parts", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.25f);
-    sternbild::table_header_row();
+    sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
     for (const size_t idx : demo_rows_) {
         const DemoEntry& entry = ctx.demos[idx];
         const BuiltInDemo& d = entry.demo;
@@ -1745,7 +1751,7 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
     ImGui::TableSetupColumn("Dashboard", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 150.0f);
     ImGui::TableSetupColumn("Id", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    sternbild::table_header_row();
+    sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
     for (const int idx : project_rows_) {
         const InstrumentEntry& e = loader.at(idx);
         const auto* saved = saved_row(ctx, idx);
@@ -1862,7 +1868,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
         ImGui::TableSetupColumn("Started", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableSetupColumn("Views", ImGuiTableColumnFlags_WidthStretch);
-        sternbild::table_header_row();
+        sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
 
         for (int i = 0; i < (int)rows.size(); ++i) {
             const caliper_live::SessionEntry& e = rows[(size_t)i];
@@ -2061,7 +2067,7 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             }
             specs->SpecsDirty = false;
         }
-        sternbild::table_header_row();
+        sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
 
         for (const int idx : shown) {
             const InstrumentEntry& e = loader->at(idx);
