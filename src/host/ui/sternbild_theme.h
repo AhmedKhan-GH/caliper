@@ -193,6 +193,12 @@ bool solid_button(const char* label);
 // The plate's size for `label`.
 ImVec2 solid_button_size(const char* label);
 
+// After a menu's last item, before EndPopup: the space that puts the ink of
+// the last item as far from the menu's bottom edge as the first item's ink is
+// from its top edge. A line box holds more room above the capitals than below
+// the descenders, so equal padding alone leaves the last item on the edge.
+void menu_end();
+
 // Secondary action: a bare word in parchment, 1 px underline on hover.
 bool word_button(const char* label);
 

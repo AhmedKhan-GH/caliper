@@ -1580,6 +1580,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
                 ImGui::Separator();
                 if (ImGui::MenuItem("Remove from Recent Projects")) pending_remove_recent_ = row.path;
                 remember_item("menu:remove-recent");
+                sternbild::menu_end();
                 ImGui::EndPopup();
             }
             if (double_clicked) open_project(row);
@@ -2066,6 +2067,7 @@ void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
             ImGui::Separator();
             item("Remove\xe2\x80\xa6", "action:remove", FileAction::remove);
         }
+        sternbild::menu_end();
         ImGui::EndPopup();
     }
 }

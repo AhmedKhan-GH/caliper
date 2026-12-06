@@ -900,6 +900,19 @@ bool solid_button(const char* label) {
     return pressed;
 }
 
+void menu_end() {
+    ImFontBaked* font = ImGui::GetFontBaked();
+    const ImFontGlyph* cap = font->FindGlyph('H');
+    const ImFontGlyph* descender = font->FindGlyph('p');
+    if (!cap || !descender) return;
+    const float above = cap->Y0;                                 // line top to the capitals' top
+    const float below = ImGui::GetFontSize() - descender->Y1;    // descenders' bottom to the line bottom
+    const float lacking = above - below;
+    if (lacking <= 0.0f) return;
+    // A Dummy comes after the item spacing, which already adds that much.
+    ImGui::Dummy(ImVec2(0.0f, std::max(0.0f, std::round(lacking - ImGui::GetStyle().ItemSpacing.y))));
+}
+
 bool word_button(const char* label) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems)

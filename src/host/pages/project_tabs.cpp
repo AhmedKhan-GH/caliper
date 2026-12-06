@@ -119,6 +119,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                     ImGui::Separator();
                     item("Remove\xe2\x80\xa6", "remove", LandingScreen::FileAction::remove);
                 }
+                sternbild::menu_end();
                 ImGui::EndPopup();
             }
             ImGui::PopID();
