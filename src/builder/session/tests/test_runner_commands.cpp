@@ -747,3 +747,47 @@ TEST_CASE("runner commands: explicit script kind preserves script arguments and 
     CHECK(err(*f.s, "run.start", unknown) == "command.invalid_args");
     CHECK(f.runner.starts.size() == 1);
 }
+
+TEST_CASE("runner commands: run.fork refuses in the beta from builder, mcp, api, ui, and agent origins without a card") {
+    constexpr const char* kExpectedCode = "run.fork_unavailable";
+    constexpr const char* kExpectedMessage =
+        "Forking a run arrives with the Training Debugger. This version cannot fork a run.";
+
+    Fixture f("runner_fork_beta_refusal");
+    f.runner.runs.push_back(running("train-1"));
+    const json args{{"run", "train-1"}, {"params", json::array({{{"name", "lr"}, {"value", 0.001}}})}};
+
+    for (const auto& [origin, client] : std::vector<std::pair<CommandOrigin, std::string>>{
+             {CommandOrigin::builder, ""},
+             {CommandOrigin::mcp, ""},
+             {CommandOrigin::api, ""},
+             {CommandOrigin::ui, ""},
+             {CommandOrigin::agent, "chat"},
+         }) {
+        CAPTURE(command_origin_name(origin));
+        const CommandResult r = send(*f.s, "run.fork", args, origin, client);
+        CHECK_FALSE(r.ok);
+        CHECK(r.error.code == kExpectedCode);
+        CHECK(r.error.message == kExpectedMessage);
+        CHECK(r.approval.empty());
+        CHECK(f.s->registry().pending_approvals().empty());
+        CHECK(f.runner.starts.empty());
+        CHECK(f.runner.forks.empty());
+    }
+
+    // Even in Allow all mode, run.fork refuses without raising a card or starting a run.
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::chat, AgentMode::allow_all).ok());
+    for (const auto& [origin, client] : std::vector<std::pair<CommandOrigin, std::string>>{
+             {CommandOrigin::mcp, ""},
+             {CommandOrigin::agent, "chat"},
+         }) {
+        const CommandResult r = send(*f.s, "run.fork", args, origin, client);
+        CHECK_FALSE(r.ok);
+        CHECK(r.error.code == kExpectedCode);
+        CHECK(r.error.message == kExpectedMessage);
+        CHECK(f.s->registry().pending_approvals().empty());
+        CHECK(f.runner.starts.empty());
+        CHECK(f.runner.forks.empty());
+    }
+}
