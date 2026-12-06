@@ -22284,6 +22284,66 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "approval": {
+            "description": "The card's approval id, as command.needs_approval gives it.",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+            "type": "string"
+          },
+          "decision": {
+            "description": "approve runs the command; deny refuses it with command.denied.",
+            "enum": [
+              "approve",
+              "deny"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "destructive": false,
+      "effect": "change",
+      "examples": [
+        {
+          "approval": "ap-1",
+          "decision": "approve"
+        }
+      ],
+      "frame_thread": false,
+      "mutates": false,
+      "name": "approval.decide",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "description": "The approval id decided.",
+            "type": "string"
+          },
+          "decision": {
+            "description": "The decision handed to the command layer.",
+            "enum": [
+              "approve",
+              "deny"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval",
+          "decision"
+        ],
+        "type": "object"
+      },
+      "summary": "Approves or denies one command that waits for the person's approval on a review card, as the card's Approve and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next frame, and GET /v0/approvals/{id} reads its outcome. Only the person's own UI sends it."
+    },
+    {
+      "agents": false,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
           "steps": {
             "default": 1,
             "description": "How many steps to move, from 1 to 100; 1 when absent.",

@@ -728,6 +728,7 @@ add_executable(caliper
     # The landing screen, drawn with ImGui on every renderer backend.
     src/host/pages/landing_screen.cpp
     src/host/pages/instrument_actions.cpp
+    src/host/pages/project_loading.cpp
     src/host/pages/workspace_restore.cpp
     src/host/pages/project_tabs.cpp
     # The instrument page (page bar, status bar, dock space, docking by role,
@@ -775,6 +776,10 @@ sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/asset
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
 target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+if(APPLE)
+    # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
+    target_link_libraries(caliper PRIVATE "-framework CoreServices")
+endif()
 
 if(USE_CUDA)
     target_compile_definitions(caliper PRIVATE USE_CUDA)

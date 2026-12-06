@@ -504,7 +504,7 @@ TEST_CASE("api: Host and Origin are refused on every path, the stream included")
     FakeApp app;
     const uint16_t port = app.port();
     for (const char* target : {"/v0/info", "/v0/instruments", "/v0/capture.png", "/v3/stream?token=api_test_token-0123456789abcdef",
-                               "/v0/stream?token=api_test_token-0123456789abcdef"}) {
+                               "/v0/stream?token=api_test_token-0123456789abcdef", "/v0/session"}) {
         CAPTURE(target);
         CHECK(http(port, "GET", target, bearer(), "evil.example:" + std::to_string(port)).status == 403);
         CHECK(http(port, "GET", target, bearer(), "127.0.0.1:1").status == 403);
@@ -872,6 +872,373 @@ TEST_CASE("api: the viewer token passes only the blueprint page and the page's r
         CHECK_FALSE(server.start(&err));
         CHECK(err.find("viewer token") != std::string::npos);
     }
+}
+
+// ---- the browser session (api_server.h, THE BROWSER SESSION) -------------------------------
+
+namespace {
+
+const std::string kLaunch = "api_launch_code-0123456789abcdefgh";    // the link's launch code
+const std::string kSession = "api_session_token-0123456789abcdef";   // the browser session token
+const std::string kAsset = "api_asset_token-0123456789abcdefghi";     // its asset token
+
+// The commands of the app's own instrument page, Runs panel, project tabs and
+// review cards, which the browser session runs as the person does in the app.
+const std::vector<std::string> kPersonUiCommands = {
+    "cursor.get", "cursor.set", "cursor.step", "run.state", "run.pause", "run.set_param", "run.action",
+    "state.get", "state.set", "control.set", "selection.get", "selection.set", "blueprint.get", "panel.data",
+    "run.eval", "run.list", "run.start", "run.fork", "run.stop", "instrument.list", "instrument.open",
+    "approval.decide"};
+
+const std::string kUsed = "api_used_launch_code-0123456789abcd";  // the code the live session came from
+
+caliper_api::TokenTable browser_tokens(uint16_t port = 7341) {
+    caliper_api::TokenTable t;
+    t.entries = {{kToken, "api"}, {kLaunch, "launch"}, {kSession, "ui", "browser"}, {kAsset, "asset"}, {kUsed, "used"}};
+    t.port = port;
+    return t;
+}
+
+// The page's exchange: POST /v0/session with the launch code.
+struct Exchanged {
+    int status = 0;
+    std::string token, asset_token, origin;
+};
+Exchanged exchange_code(uint16_t port, const std::string& code, const std::string& extra = {}, const std::string& host = {}) {
+    const Response r = http(port, "POST", "/v0/session", "Authorization: Bearer " + code + "\r\nContent-Length: 0\r\n" + extra, host);
+    Exchanged e;
+    e.status = r.status;
+    if (r.status != 200) return e;
+    const Json j = parse_json(r.body);
+    e.token = j.find("token")->as_string();
+    e.asset_token = j.find("asset_token")->as_string();
+    e.origin = j.find("origin")->as_string();
+    return e;
+}
+
+// The page itself with the session token in the Authorization header: 200
+// while the session lives, 401 once it ended.
+int page_with(uint16_t port, const std::string& token) {
+    return http(port, "GET", "/v0/blueprint", "Authorization: Bearer " + token + "\r\n").status;
+}
+
+caliper_api::Options page_options() {
+    caliper_api::Options o;
+    o.blueprint_page_html = "<html>page</html>";
+    return o;
+}
+
+}  // namespace
+
+TEST_CASE("api: the launch code opens only the page and its exchange") {
+    using caliper_api::check;
+    const caliper_api::TokenTable t = browser_tokens();
+    CHECK(caliper_api::route("POST", "/v0/session").route == Route::Session);
+    CHECK(caliper_api::route("DELETE", "/v0/session").method_ok);
+    CHECK_FALSE(caliper_api::route("GET", "/v0/session").method_ok);
+    CHECK(std::string(caliper_api::route("GET", "/v0/session").allow) == "POST, DELETE");
+    CHECK(check(req("GET", "/v0/blueprint?token=" + kLaunch), t).status == 0);
+    const caliper_api::Verdict ex = check(req("POST", "/v0/session", {{"authorization", "Bearer " + kLaunch}}), t);
+    CHECK(ex.status == 0);
+    CHECK(ex.session_credential == kLaunch);
+    // A POST takes it in the header only, as every POST does.
+    CHECK(check(req("POST", "/v0/session?token=" + kLaunch), t).status == 401);
+    const auto as_code = std::make_pair(std::string("authorization"), "Bearer " + kLaunch);
+    CHECK(check(req("DELETE", "/v0/session", {as_code}), t).status == 403);
+    CHECK(check(req("POST", "/v0/commands/panel.data", {as_code, {"content-type", "application/json"},
+                                                        {"content-length", "2"}}), t, true).status == 403);
+    for (const char* path : {"/v0/info", "/v0/instruments", "/v0/approvals/ap-1", "/v0/blueprint/caliper-views.js"}) {
+        CAPTURE(path);
+        CHECK(check(req("GET", std::string(path) + "?token=" + kLaunch), t, true).status == 403);
+    }
+    // The used code reaches only the exchange, which revokes its session.
+    const caliper_api::Verdict reuse = check(req("POST", "/v0/session", {{"authorization", "Bearer " + kUsed}}), t);
+    CHECK(reuse.status == 0);
+    CHECK(reuse.session_credential == kUsed);
+    CHECK(check(req("GET", "/v0/blueprint?token=" + kUsed), t).status == 401);
+    CHECK(check(req("DELETE", "/v0/session", {{"authorization", "Bearer " + kUsed}}), t).status == 401);
+    CHECK(check(req("POST", "/v0/commands/panel.data", {{"authorization", "Bearer " + kUsed},
+                                                        {"content-type", "application/json"}, {"content-length", "2"}}),
+                t, true).status == 401);
+    // /v0/session takes no other token, but tells the read-only link's page
+    // that its viewer token reads as the viewer (on_request answers it).
+    for (const std::string& other : {kToken, kAsset}) {
+        CAPTURE(other);
+        CHECK(check(req("POST", "/v0/session", {{"authorization", "Bearer " + other}}), t).status == 403);
+    }
+    caliper_api::TokenTable with_viewer = t;
+    with_viewer.entries.push_back({"api_viewer_token-0123456789abcdefgh", "viewer"});
+    const caliper_api::Verdict asks =
+        check(req("POST", "/v0/session", {{"authorization", "Bearer api_viewer_token-0123456789abcdefgh"}}), with_viewer);
+    CHECK(asks.status == 0);
+    CHECK(asks.viewer);
+    CHECK(check(req("DELETE", "/v0/session", {{"authorization", "Bearer api_viewer_token-0123456789abcdefgh"}}),
+                with_viewer).status == 403);
+}
+
+TEST_CASE("api: the browser session token runs only the commands of the person's own instrument page, Runs panel, tabs and cards") {
+    using caliper_api::check;
+    const caliper_api::TokenTable t = browser_tokens();
+    const auto as_session = std::make_pair(std::string("authorization"), "Bearer " + kSession);
+    const auto json = std::make_pair(std::string("content-type"), std::string("application/json"));
+    const auto len = std::make_pair(std::string("content-length"), std::string("2"));
+    for (const std::string& name : kPersonUiCommands) {
+        CAPTURE(name);
+        const caliper_api::Verdict v = check(req("POST", "/v0/commands/" + name, {as_session, json, len}), t, true);
+        CHECK(v.status == 0);
+        CHECK(v.origin == "ui");
+        CHECK(v.client == "browser");
+    }
+    // Builder and agent commands, file and workspace writes, and what only a
+    // piece or an agent sends.
+    for (const char* name : {"blueprint.set_text", "blueprint.new", "panel.create", "layout.lock", "camera.save",
+                             "instrument.save", "instrument.remove", "loader.run", "data.import", "data.query",
+                             "catalog.sample", "piece.save", "history.undo", "history.list", "intervene.set",
+                             "trace.run", "patch.sweep", "capture.frame", "app.launch", "app.stop_instrument",
+                             "events.wait", "review.status", "camera.set", "provenance.approve"}) {
+        CAPTURE(name);
+        CHECK(check(req("POST", std::string("/v0/commands/") + name, {as_session, json, len}), t, true).status == 403);
+    }
+    // It reads a card's outcome and the page, and ends its session.
+    CHECK(check(req("GET", "/v0/approvals/ap-1", {as_session}), t, true).status == 0);
+    CHECK(check(req("GET", "/v0/blueprint", {as_session}), t, true).status == 0);
+    const caliper_api::Verdict end = check(req("DELETE", "/v0/session", {as_session}), t, true);
+    CHECK(end.status == 0);
+    CHECK(end.session_credential == kSession);
+    CHECK(check(req("POST", "/v0/session", {as_session}), t, true).status == 403);
+    for (const char* path : {"/v0/info", "/v0/instruments", "/v0/capture.png", "/v0/commands", "/v0/blueprint/caliper-views.js"}) {
+        CAPTURE(path);
+        CHECK(check(req("GET", path, {as_session}), t, true).status == 403);
+    }
+    CHECK(check(req("POST", "/v0/instruments/x/launch", {as_session}), t, true).status == 403);
+    // It never travels in an address.
+    for (const char* path : {"/v0/blueprint", "/v0/approvals/ap-1", "/v0/blueprint/caliper-views.js"}) {
+        CAPTURE(path);
+        CHECK(check(req("GET", std::string(path) + "?token=" + kSession), t, true).status == 401);
+    }
+    // The asset token opens the views' files only, in their addresses.
+    for (const char* name : caliper_api::kBlueprintAssets) {
+        CAPTURE(name);
+        CHECK(check(req("GET", std::string("/v0/blueprint/") + name + "?token=" + kAsset), t, true).status == 0);
+    }
+    CHECK(check(req("GET", "/v0/blueprint?token=" + kAsset), t, true).status == 403);
+    CHECK(check(req("POST", "/v0/commands/panel.data", {{"authorization", "Bearer " + kAsset}, json, len}), t, true).status == 403);
+}
+
+TEST_CASE("api: the browser session's tokens are refused with the Origin of any page but the server's own") {
+    using caliper_api::check;
+    const caliper_api::TokenTable t = browser_tokens(7341);
+    const auto as_session = std::make_pair(std::string("authorization"), "Bearer " + kSession);
+    const auto as_code = std::make_pair(std::string("authorization"), "Bearer " + kLaunch);
+    for (const char* own : {"http://127.0.0.1:7341", "http://localhost:7341"}) {
+        CAPTURE(own);
+        CHECK(check(req("POST", "/v0/session", {as_code, {"origin", own}}), t).status == 0);
+        CHECK(check(req("GET", "/v0/approvals/ap-1", {as_session, {"origin", own}}), t, true).status == 0);
+    }
+    for (const char* other : {"http://127.0.0.1:8888", "http://localhost:8888", "http://127.0.0.1", "https://127.0.0.1:7341", "null"}) {
+        CAPTURE(other);
+        CHECK(check(req("POST", "/v0/session", {as_code, {"origin", other}}), t).status == 403);
+        CHECK(check(req("GET", "/v0/approvals/ap-1", {as_session, {"origin", other}}), t, true).status == 403);
+        CHECK(check(req("GET", "/v0/blueprint/caliper-views.js?token=" + kAsset, {{"origin", other}}), t).status == 403);
+    }
+    CHECK(check(req("POST", "/v0/session", {as_code, {"origin", "https://evil.example"}}), t).status == 403);
+    // Without the server's port no Origin header passes with them.
+    CHECK(check(req("POST", "/v0/session", {as_code, {"origin", "http://127.0.0.1:7341"}}), browser_tokens(0)).status == 403);
+}
+
+TEST_CASE("api: the page exchanges its launch code once, and a second exchange ends the session it opened") {
+    FakeApp app(page_options());
+    const uint16_t port = app.port();
+    const std::string code = app.server->issue_launch_code();
+    CHECK(code.size() == 32);   // caliper_net::random_token(): 24 random bytes in base64url
+    CHECK_FALSE(app.server->session_open());
+    // The page loads with the code in its address, which does not use it up.
+    CHECK(http(port, "GET", "/v0/blueprint?token=" + code).status == 200);
+    CHECK(http(port, "GET", "/v0/blueprint?token=" + code).status == 200);
+    const Exchanged first = exchange_code(port, code, "Origin: http://127.0.0.1:" + std::to_string(port) + "\r\n");
+    REQUIRE(first.status == 200);
+    CHECK(first.origin == "ui");
+    CHECK(first.token.size() == 32);
+    CHECK(first.asset_token.size() == 32);
+    CHECK(first.token != first.asset_token);
+    CHECK(app.server->session_open());
+    CHECK(page_with(port, first.token) == 200);
+    // A page that replays the link is refused, and leaves the session alone.
+    CHECK(http(port, "GET", "/v0/blueprint?token=" + code).status == 401);
+    CHECK(page_with(port, first.token) == 200);
+    // A second exchange is refused, and it ends the session that the code
+    // opened (RFC 6749, section 4.1.2), whoever made the first.
+    CHECK(exchange_code(port, code).status == 401);
+    CHECK_FALSE(app.server->session_open());
+    CHECK(page_with(port, first.token) == 401);
+    CHECK(http(port, "GET", "/v0/blueprint/caliper-views.js?token=" + first.asset_token).status == 401);
+    // Once it ended, the code is only a wrong token.
+    CHECK(exchange_code(port, code).status == 401);
+}
+
+TEST_CASE("api: an exchange with a wrong Host or another page's Origin is refused and leaves the code unused") {
+    FakeApp app(page_options());
+    const uint16_t port = app.port();
+    const std::string code = app.server->issue_launch_code();
+    CHECK(exchange_code(port, code, {}, "evil.example:" + std::to_string(port)).status == 403);
+    CHECK(exchange_code(port, code, {}, "127.0.0.1:1").status == 403);
+    CHECK(exchange_code(port, code, "Origin: https://evil.example\r\n").status == 403);
+    CHECK(exchange_code(port, code, "Origin: http://127.0.0.1:8888\r\n").status == 403);
+    CHECK(http(port, "GET", "/v0/blueprint?token=" + code, {}, "evil.example:" + std::to_string(port)).status == 403);
+    CHECK_FALSE(app.server->session_open());
+    CHECK(exchange_code(port, code, "Origin: http://localhost:" + std::to_string(port) + "\r\n").status == 200);
+}
+
+TEST_CASE("api: the read-only link's page learns at /v0/session that its viewer token reads as the viewer") {
+    caliper_api::Options o = page_options();
+    o.viewer_token = "api_viewer_token-0123456789abcdefgh";
+    FakeApp app(o);
+    const Response r = http(app.port(), "POST", "/v0/session",
+                            "Authorization: Bearer " + o.viewer_token + "\r\nContent-Length: 0\r\n");
+    CHECK(r.status == 200);
+    CHECK(r.body == "{\"origin\":\"viewer\"}");
+    CHECK_FALSE(app.server->session_open());
+    CHECK(http(app.port(), "DELETE", "/v0/session", "Authorization: Bearer " + o.viewer_token + "\r\n").status == 403);
+}
+
+TEST_CASE("api: an expired launch code is refused") {
+    std::atomic<uint64_t> clock{1000};
+    caliper_api::Options o = page_options();
+    o.now_ms = [&clock] { return clock.load(); };
+    FakeApp app(o);
+    const uint16_t port = app.port();
+    const std::string code = app.server->issue_launch_code();
+    clock.store(1000 + (uint64_t)o.launch_code_life_ms);
+    CHECK(http(port, "GET", "/v0/blueprint?token=" + code).status == 401);
+    CHECK(exchange_code(port, code).status == 401);
+    CHECK_FALSE(app.server->session_open());
+    // A code one millisecond inside its life is exchanged.
+    const std::string fresh = app.server->issue_launch_code();
+    clock.store(clock.load() + (uint64_t)o.launch_code_life_ms - 1);
+    CHECK(exchange_code(port, fresh).status == 200);
+}
+
+TEST_CASE("api: a second exchange after the code's life is refused and leaves the session alive") {
+    std::atomic<uint64_t> clock{1000};
+    caliper_api::Options o = page_options();
+    o.now_ms = [&clock] { return clock.load(); };
+    FakeApp app(o);
+    const uint16_t port = app.port();
+    const std::string code = app.server->issue_launch_code();
+    const Exchanged s = exchange_code(port, code);
+    REQUIRE(s.status == 200);
+    // A history's link or a preload after the code's life: refused, and the session goes on.
+    clock.store(1000 + (uint64_t)o.launch_code_life_ms);
+    CHECK(exchange_code(port, code).status == 401);
+    CHECK(app.server->session_open());
+    CHECK(page_with(port, s.token) == 200);
+}
+
+TEST_CASE("api: the browser session ends at once when the page comes back to the app") {
+    FakeApp app(page_options());
+    auto gw = std::make_shared<FakeGateway>();
+    app.server->set_command_gateway(gw);
+    const uint16_t port = app.port();
+    const std::string code = app.server->issue_launch_code();
+    const Exchanged s = exchange_code(port, code);
+    REQUIRE(s.status == 200);
+    app.server->end_session("the page came back to the app");
+    CHECK_FALSE(app.server->session_open());
+    CHECK(page_with(port, s.token) == 401);
+    CHECK(http(port, "GET", "/v0/approvals/ap-1", "Authorization: Bearer " + s.token + "\r\n").status == 401);
+    CHECK(http(port, "DELETE", "/v0/session", "Authorization: Bearer " + s.token + "\r\n").status == 401);
+    CHECK(http(port, "GET", "/v0/blueprint/caliper-views.js?token=" + s.asset_token).status == 401);
+    CHECK(gw->lookups.empty());
+    // An unused code ends with it.
+    const std::string unused = app.server->issue_launch_code();
+    app.server->end_session("the page came back to the app");
+    CHECK(exchange_code(port, unused).status == 401);
+    app.server->set_command_gateway(nullptr);
+}
+
+TEST_CASE("api: the page's DELETE /v0/session ends the browser session as the page closes") {
+    FakeApp app(page_options());
+    const uint16_t port = app.port();
+    const Exchanged s = exchange_code(port, app.server->issue_launch_code());
+    REQUIRE(s.status == 200);
+    const Response bye = http(port, "DELETE", "/v0/session", "Authorization: Bearer " + s.token + "\r\n");
+    CHECK(bye.status == 200);
+    CHECK_FALSE(app.server->session_open());
+    CHECK(page_with(port, s.token) == 401);
+}
+
+TEST_CASE("api: a new browser link replaces the session it finds, whose tokens are then refused") {
+    FakeApp app(page_options());
+    const uint16_t port = app.port();
+    const std::string first_code = app.server->issue_launch_code();
+    const Exchanged first = exchange_code(port, first_code);
+    REQUIRE(first.status == 200);
+    const std::string second_code = app.server->issue_launch_code();
+    CHECK_FALSE(app.server->session_open());
+    CHECK(page_with(port, first.token) == 401);
+    const Exchanged second = exchange_code(port, second_code);
+    REQUIRE(second.status == 200);
+    CHECK(page_with(port, second.token) == 200);
+    CHECK(page_with(port, first.token) == 401);
+    // A link replaced before its page opened is dead too.
+    const std::string unused = app.server->issue_launch_code();
+    const std::string newest = app.server->issue_launch_code();
+    CHECK(exchange_code(port, unused).status == 401);
+    CHECK(exchange_code(port, newest).status == 200);
+}
+
+TEST_CASE("api: the browser session ends when the server stops, as the app quits") {
+    caliper_api::Options o = page_options();
+    o.port = 0;
+    o.token = kToken;
+    caliper_api::Server server(o);
+    std::string err;
+    REQUIRE_MESSAGE(server.start(&err), err);
+    const Exchanged s = exchange_code(server.port(), server.issue_launch_code());
+    REQUIRE(s.status == 200);
+    server.stop();
+    CHECK_FALSE(server.session_open());
+    REQUIRE_MESSAGE(server.start(&err), err);
+    CHECK(page_with(server.port(), s.token) == 401);
+    server.stop();
+}
+
+TEST_CASE("api: a command of a browser session that ended while it waited for the frame thread never runs") {
+    FakeApp app(page_options());
+    auto gw = std::make_shared<FakeGateway>();
+    app.server->set_command_gateway(gw);
+    const uint16_t port = app.port();
+    const Exchanged s = exchange_code(port, app.server->issue_launch_code());
+    REQUIRE(s.status == 200);
+    app.frames_on.store(false);
+    const std::string body = "{}";
+    const api_sock fd = open_socket(port);
+    const std::string r = "POST /v0/commands/run.pause HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) +
+                          "\r\nAuthorization: Bearer " + s.token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                          std::to_string(body.size()) + "\r\n\r\n" + body;
+    ::send(fd, r.data(), (int)r.size(), 0);
+    REQUIRE(wait_for([&] { return app.server->stats().pending == 1; }, 10000));
+    app.server->end_session("the page came back to the app");
+    app.frames_on.store(true);
+    const Response late = parse_response(read_all(fd));
+    api_close(fd);
+    CHECK(late.status == 401);
+    CHECK(gw->submitted() == 0);
+    app.server->set_command_gateway(nullptr);
+}
+
+TEST_CASE("api: the stream refuses the browser session's tokens") {
+    FakeApp app(page_options());
+    const Exchanged s = exchange_code(app.port(), app.server->issue_launch_code());
+    REQUIRE(s.status == 200);
+    const auto refused = [&](const std::string& t) {
+        std::string role, why;
+        const bool opened = viewer_handshake(app.server->stream_url() + "?token=" + t, &role, &why);
+        return !opened && why.find("403") != std::string::npos;
+    };
+    CHECK(refused(s.token));
+    CHECK(refused(s.asset_token));
+    CHECK(refused(app.server->issue_launch_code()));
 }
 
 TEST_CASE("api: a command's body is a JSON object, checked without building it") {

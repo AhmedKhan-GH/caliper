@@ -294,6 +294,35 @@ TEST_CASE("unbound view history shares the total byte budget") {
     CHECK_FALSE(history.window("bound", 0, 20).empty());
 }
 
+TEST_CASE("live catalog: another run serves no view of the old run") {
+    StepHistory history(512);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    history.select_run("run-a");
+    catalog.apply(true, "run-a-session", {frame("act", 1, {7}, 5)});
+    const ServedData old_run = catalog.read("live:act", {});
+    REQUIRE_MESSAGE(!old_run.error, old_run.error.message);
+    CHECK(old_run.tensor.element(0) == 7);
+    // A new run attaches (AppProviders::connect selects it) and has published nothing yet.
+    history.select_run("run-b");
+    catalog.apply(true, "run-b-session", {});
+    const ServedData new_run = catalog.read("live:act", {});
+    CHECK((new_run.error || !new_run.tensor.valid() || new_run.tensor.element(0) != 7));
+    // A switch back to the first run (AppProviders::restore) serves that run's own view again.
+    history.select_run("run-a");
+    catalog.restore();
+    const ServedData restored = catalog.read("live:act", {});
+    REQUIRE_MESSAGE(!restored.error, restored.error.message);
+    CHECK(restored.tensor.element(0) == 7);
+    CHECK(restored.step == 5);
+    // And a switch to the second run again serves no view of the first.
+    history.select_run("run-b");
+    catalog.restore();
+    const ServedData second = catalog.read("live:act", {});
+    CHECK((second.error || !second.tensor.valid() || second.tensor.element(0) != 7));
+}
+
 TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens it") {
     StepHistory history(512);
     LiveCatalog::Options options;

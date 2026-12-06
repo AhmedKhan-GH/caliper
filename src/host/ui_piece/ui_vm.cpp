@@ -2039,6 +2039,8 @@ int call_draw_protected(lua_State* state) {
     lua_setfield(state, -2, "step");
     lua_pushboolean(state, in.viewer_only ? 1 : 0);
     lua_setfield(state, -2, "viewer_only");
+    lua_pushboolean(state, in.can_evaluate && !in.viewer_only);
+    lua_setfield(state, -2, "can_evaluate");
     if (!in.props.is_null()) {
         push_json_value(state, in.props, 0, /*freeze=*/true);
     } else {
@@ -4587,6 +4589,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->pending_hover_pick.reset();
     impl_->pending_hover_writes.clear();
     impl_->pending_commands.clear();
+    impl_->pending_scan.reset();
     impl_->missing_sources.clear();
     impl_->empty_sources.clear();
     impl_->nan_sources.clear();
@@ -4865,6 +4868,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
+    out.scan = std::move(impl_->pending_scan);
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;

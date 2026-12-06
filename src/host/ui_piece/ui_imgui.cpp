@@ -1430,12 +1430,56 @@ UiLookColors sternbild_ui_look() {
     return l;
 }
 
+void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, float scale) {
+    const float width = end.x - start.x;
+    const float phase = static_cast<float>(0.5 - 0.5 * std::cos(ImGui::GetTime() * 2.4));
+    const float segment = std::min(width, std::max(28.0f * scale, std::round(width * 0.30f)));
+    const float x = start.x + phase * (width - segment);
+    dl->AddRectFilled(ImVec2(x, start.y), ImVec2(x + segment, end.y), color);
+}
+
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
-                           bool include_run_state) {
+                           const caliper::LoadStage* work, bool held) {
+    if (work) caliper_host::ViewLoading::observe(*work, held);
+    caliper_host::ViewLoading::observe(gate, held);
+    if (held && !gate.unavailable) return;
+    if (!gate.unavailable && caliper_host::ViewLoading::project()) return;
+    if (!caliper_host::ViewLoading::project()) {
+        if (const auto action = caliper_host::run_action(caliper_host::LoadingRun::state())) {
+            draw_load_surface(rect_min, rect_max, *action, look);
+            return;
+        }
+    }
+    if (gate.unavailable) {
+        draw_load_surface(rect_min, rect_max,
+                          {caliper::source_gate_title(gate), caliper::source_gate_detail(gate), 0, 0, false, true}, look);
+        return;
+    }
+    // Standalone gates (including WebAssembly mounts) live in their panel's ImGui window.
+    ImGuiStorage* store = ImGui::GetStateStorage();
+    const auto frame_id = ImGui::GetID("##loading-frame");
+    const auto stage_id = ImGui::GetID("##loading-stage");
+    const auto since_id = ImGui::GetID("##loading-since");
+    const auto fill_id = ImGui::GetID("##loading-fill");
+    const int frame = ImGui::GetFrameCount();
+    const auto stage = work ? *work : caliper::source_load_stage(gate);
+    const int previous = store->GetInt(frame_id, -1);
+    const bool fresh = previous < frame - 1;
+    if (fresh || store->GetInt(stage_id, -1) != static_cast<int>(stage.id))
+        store->SetFloat(since_id, static_cast<float>(ImGui::GetTime()));
+    store->SetInt(frame_id, frame);
+    store->SetInt(stage_id, static_cast<int>(stage.id));
+    const auto fraction = stage.fraction();
+    const float fill = std::max(fresh ? 0.f : store->GetFloat(fill_id), static_cast<float>(fraction.value_or(0)));
+    store->SetFloat(fill_id, fill);
+    draw_load_surface(rect_min, rect_max, {caliper::source_gate_title(gate), stage.description(), fill,
+                      ImGui::GetTime() - store->GetFloat(since_id), !fraction || *fraction == 0}, look);
+}
+
+void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
+                       const caliper_host::LoadSurface& surface, const UiLookColors& look) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (!dl) return;
-    caliper_host::ViewLoading::observe(gate);
     const float width = std::max(1.0f, std::min(360.0f, rect_max.x - rect_min.x - 32.0f));
     const float x = rect_min.x + (rect_max.x - rect_min.x - width) * 0.5f;
     const float y = rect_min.y + (rect_max.y - rect_min.y) * 0.5f - 36.0f;
@@ -1446,26 +1490,51 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     const ImU32 secondary = look.secondary ? look.secondary : sternbild::col::secondary;
     dl->PushClipRect(rect_min, rect_max, true);
     dl->AddRectFilled(rect_min, rect_max, ground);
-    const std::string_view state = include_run_state ? caliper_host::LoadingRun::state() : "";
-    const bool paused = state == "paused", finished = state == "finished";
-    const bool held = !gate.unavailable && (paused || finished);
-    const char* state_title = paused ? "Run Paused" : "Run Finished";
-    const char* title = held ? state_title : caliper::source_gate_title(gate);
-    dl->AddText(font, size, ImVec2(x, y), text, title);
-    if (gate.unavailable && (paused || finished))
-        dl->AddText(font, look.small_size, ImVec2(x, y + 30), secondary, state_title);
-    const std::string detail = paused && held ? "Resume the run for more steps." :
-                               finished && held ? "Scrub the retained steps, start a new run, or fork this run." :
-                               gate.complete() && gate.total == 0 ? "Waiting for the first frame." :
-                               caliper::source_gate_detail(gate);
-    if (!held && !gate.unavailable) {
-        const float ratio = gate.total ? static_cast<float>(gate.ready) / gate.total : 0.0f;
-        dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width, y + 36),
-                          look.rule ? look.rule : sternbild::col::rule);
-        dl->AddRectFilled(ImVec2(x, y + 30), ImVec2(x + width * ratio, y + 36),
-                          look.accent ? look.accent : sternbild::col::bronze);
+    dl->AddText(font, size, ImVec2(x, y), text, surface.title.c_str());
+    std::string detail = surface.detail;
+    if (!surface.stopped) {
+        const ImVec2 start{x, y + 30}, end{x + width, y + 36};
+        const ImU32 accent = look.accent ? look.accent : sternbild::col::bronze;
+        dl->AddRectFilled(start, end, look.rule ? look.rule : sternbild::col::rule);
+        const float filled = x + width * static_cast<float>(surface.fill);
+        if (filled > x) dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
+        if (surface.activity) {
+            // Keep the measured fill visible while the activity mark travels on its own track.
+            const float offset = filled > x ? end.y - start.y : 0.0f;
+            draw_activity_mark(dl, ImVec2(x, start.y + offset), ImVec2(end.x, end.y + offset),
+                               accent, look.text_scale);
+            char elapsed[48];
+            std::snprintf(elapsed, sizeof elapsed, "  (%.1f s)", surface.elapsed);
+            detail += elapsed;
+        }
     }
     dl->AddText(font, look.small_size, ImVec2(x, y + 48), secondary, detail.c_str(), nullptr, width);
+    dl->PopClipRect();
+}
+
+void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step,
+                       const caliper::LoadStage& stage, const UiLookColors& look, ImDrawList* dl) {
+    if (!dl) dl = ImGui::GetWindowDrawList();
+    if (!dl || rect_max.x - rect_min.x < 24.0f || rect_max.y - rect_min.y < 16.0f) return;
+    ImFont* font = font_or_current(look.ui_font);
+    const float size = look.small_size;
+    const float s = look.text_scale;
+    const std::string text = "Step " + std::to_string(shown_step) + "  \xC2\xB7  " + stage.description();
+    const float pad_x = std::round(8.0f * s), pad_y = std::round(4.0f * s), dot = std::round(3.0f * s);
+    const float inset = std::round(6.0f * s);
+    const float max_text = std::max(0.0f, rect_max.x - rect_min.x - 2.0f * inset - 3.0f * pad_x - 2.0f * dot);
+    const ImVec2 ts = font->CalcTextSizeA(size, max_text, 0.0f, text.c_str());
+    const float w = std::min(ts.x, max_text) + 3.0f * pad_x + 2.0f * dot;
+    const float h = ts.y + 2.0f * pad_y;
+    const ImVec2 a(std::round(rect_max.x - inset - w), std::round(rect_max.y - inset - h));
+    const ImVec2 b(std::round(rect_max.x - inset), std::round(rect_max.y - inset));
+    dl->PushClipRect(rect_min, rect_max, true);
+    dl->AddRectFilled(a, b, look.plate ? look.plate : sternbild::col::plate);
+    dl->AddRect(a, b, look.rule ? look.rule : sternbild::col::rule);
+    dl->AddCircleFilled(ImVec2(a.x + pad_x + dot, (a.y + b.y) * 0.5f), dot, sternbild::col::status_wait);
+    const ImVec4 clip(a.x, a.y, b.x - pad_x, b.y);
+    dl->AddText(font, size, ImVec2(a.x + 2.0f * pad_x + 2.0f * dot, a.y + pad_y),
+                look.secondary ? look.secondary : sternbild::col::secondary, text.c_str(), nullptr, 0.0f, &clip);
     dl->PopClipRect();
 }
 
@@ -2176,6 +2245,7 @@ struct UiPanelHost::Impl {
     std::uint64_t shown_revision = 0;
     std::uint64_t pending_revision = 0;
     bool holding_last_good_frame = false;
+    nlohmann::json scan_writes = nlohmann::json::object();
     std::string program_id;
     std::string piece_hash;
     std::string source;
@@ -2228,6 +2298,7 @@ void UiPanelHost::set_piece(
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
+    impl_->scan_writes.clear();
     impl_->vm.load(impl_->source, impl_->limits, impl_->program_id);
 }
 
@@ -2246,6 +2317,7 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
+    impl_->scan_writes.clear();
     impl_->refusal = std::move(refusal);
     if (impl_->refusal.code.empty())
         impl_->refusal.code = caliper_codes::kProgramUiError;
@@ -2265,6 +2337,7 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->shown_step.reset();
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
+    impl_->scan_writes.clear();
     impl_->refusal = UiDiagnostic{};
     impl_->refusal.code = caliper_codes::kProgramNeedsReview;
     impl_->refusal.message = info.piece_pin.empty()
@@ -2414,12 +2487,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     const auto after_cursor = [&](std::optional<std::int64_t> step) {
         return held_step && step && *step > *held_step;
     };
-    if (after_cursor(impl_->shown_step)) {
-        impl_->last_good_frame.clear();
-        impl_->shown_input.reset();
-        impl_->shown_scene_sources.reset();
-        impl_->shown_step.reset();
-    }
     auto bound_sources = input.bound_sources;
     bool has_external_sources = false;
     if (impl_->scene_provider) {
@@ -2437,11 +2504,24 @@ UiPanelDrawOutput UiPanelHost::draw(
     };
     out.source_gate = check_sources();
     out.shown_step = impl_->shown_step;
-    auto hold_frame = [&]() {
+    // A retained frame of another step is marked from its first held frame when a placed cursor asks
+    // for another step. While a live run is followed the frame stays unmarked: a newer step that is
+    // still arriving is the normal flow, and sources of mixed cadence would toggle a mark per step.
+    auto held_on_other_step = [&](const caliper::SourceGate&, std::int64_t shown) {
+        return held_step && *held_step != shown;
+    };
+    auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
             replay_cached_draw_list(child_dl, impl_->last_good_frame, content_min, content_max);
         out.loading = !out.source_gate.unavailable;
         out.empty_state = out.source_gate.unavailable;
+        if (out.source_gate.unavailable) {
+            impl_->scan_writes.clear();
+            impl_->last_good_frame.clear();
+            impl_->shown_input.reset();
+            impl_->shown_scene_sources.reset();
+            impl_->shown_step.reset();
+        }
         out.widgets.clear();
         out.state_writes.clear();
         out.pick_write.reset();
@@ -2452,8 +2532,16 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.commands.clear();
         out.commands_queued = 0;
         finish_child_scope();
-        if (!out.kept_last_good_frame)
-            draw_ui_loading_state(content_min, content_max, out.source_gate, look);
+        if (scan || !out.kept_last_good_frame)
+            draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan, out.kept_last_good_frame);
+        else
+            caliper_host::ViewLoading::observe(out.source_gate, true);
+        if (!scan && out.kept_last_good_frame && impl_->shown_step &&
+            (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
+            out.held_stage = caliper::source_load_stage(out.source_gate);
+            if (!input.held_mark_in_chrome)
+                draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look);
+        }
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
@@ -2510,6 +2598,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
+    if (!impl_->scan_writes.empty()) {
+        for (const auto& [id, value] : impl_->scan_writes.items())
+            adjusted_input->states[id] = value;
+        active_input = &*adjusted_input;
+    }
     if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
     std::map<std::string, UiRawSource> retained_sources;
     bool retainable = true;
@@ -2681,7 +2774,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
-    out.plots3d = std::move(backend->plots3d);
     if (impl_->scene_provider) {
         auto sources = impl_->scene_provider->frame_sources();
         bound_sources.insert(bound_sources.end(), sources.begin(), sources.end());
@@ -2706,6 +2798,20 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    if (res.scan) {
+        for (const auto& write : res.state_writes)
+            impl_->scan_writes[write.id] = write.value;
+        backend->finish_key_mask_frame(false);
+        unwind_attempt(*backend);
+        impl_->image_pool.end_frame(true, false);
+        hold_frame(&*res.scan);
+        // Evaluations supply the next batch. Hold all other output until the scan is complete.
+        for (auto& command : res.commands)
+            if (command.name == "run.eval") out.commands.push_back(std::move(command));
+        out.commands_queued = out.commands.size();
+        return out;
+    }
+    out.plots3d = std::move(backend->plots3d);
     backend->commit_key_mask_frame();
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);
@@ -2722,6 +2828,15 @@ UiPanelDrawOutput UiPanelHost::draw(
         retained->source_read = {};
         return retained;
     };
+    auto flush_scan_writes = [&]() {
+        for (const auto& [id, value] : impl_->scan_writes.items()) {
+            const std::string write_id = id;
+            auto current = std::find_if(out.state_writes.begin(), out.state_writes.end(),
+                                        [&](const auto& write) { return write.id == write_id; });
+            if (current == out.state_writes.end()) out.state_writes.push_back({write_id, value});
+        }
+        impl_->scan_writes.clear();
+    };
     // GPU queue order is the barrier for source textures and scene buffers.
     // ImGui textures also wait for the renderer to acknowledge their upload.
     if (out.source_gate.total > 0 && (!impl_->last_good_frame.valid ||
@@ -2737,6 +2852,7 @@ UiPanelDrawOutput UiPanelHost::draw(
                 if (caliper_load::file) impl_->upload_start = caliper_load::now();
                 impl_->uploads_done = std::move(done);
                 out.state_writes = std::move(res.state_writes);
+                flush_scan_writes();
                 out.pick_write = std::move(res.pick_write);
                 out.pick_writes = std::move(res.pick_writes);
                 out.hover_pick = std::move(res.hover_pick);
@@ -2777,12 +2893,23 @@ UiPanelDrawOutput UiPanelHost::draw(
         overlay->PopClipRect();
     }
 
+    if (waiting_gate && impl_->shown_step && held_on_other_step(*waiting_gate, *impl_->shown_step)) {
+        out.held_mark = true;
+        out.held_stage = caliper::source_load_stage(*waiting_gate);
+        if (!input.held_mark_in_chrome) {
+            ImDrawList* overlay = panel_overlay_draw_list(child_win);
+            draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look,
+                              overlay ? overlay : child_dl);
+        }
+    }
+
     finish_child_scope();
     impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/impl_->last_good_frame.valid);
 
     ++impl_->frames;
     out.frames = impl_->frames;
     out.state_writes = std::move(res.state_writes);
+    flush_scan_writes();
     out.pick_write = std::move(res.pick_write);
     out.pick_writes = std::move(res.pick_writes);
     out.hover_pick = std::move(res.hover_pick);
@@ -2794,8 +2921,24 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate = *waiting_gate;
         out.loading = true;
         out.kept_last_good_frame = true;
+        caliper_host::ViewLoading::observe(out.source_gate, true);
     }
     return out;
+}
+
+void UiPanelHost::reset_frames() {
+    impl_->last_good_frame.clear();
+    impl_->pending_frame.clear();
+    impl_->image_pool.discard_pending();
+    impl_->shown_input.reset();
+    impl_->pending_input.reset();
+    impl_->shown_scene_sources.reset();
+    impl_->pending_scene_sources.reset();
+    impl_->pending_output = {};
+    impl_->uploads_done = {};
+    impl_->shown_step.reset();
+    impl_->holding_last_good_frame = false;
+    impl_->scan_writes = nlohmann::json::object();
 }
 
 const UiDiagnostic& UiPanelHost::diagnostic() const {

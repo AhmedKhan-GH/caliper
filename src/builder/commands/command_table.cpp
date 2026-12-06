@@ -2572,6 +2572,7 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"history.undo", E::change},
     {"history.redo", E::change},
     {"history.list", E::read},
+    {"approval.decide", E::change},  // runs or refuses the command a card holds
 };
 
 struct Table {
@@ -2583,6 +2584,32 @@ json parse_or_note(const char* text, const std::string& where, std::vector<std::
     json v = json::parse(text, nullptr, false);
     if (v.is_discarded()) errors.push_back(where + " is not valid JSON.");
     return v;
+}
+
+// The person's decision on one review card, from the app's own UI and its
+// browser session (origin ui); the registry refuses every other origin, and
+// agents are not shown it.
+CommandDescriptor approval_decide_descriptor() {
+    CommandDescriptor d;
+    d.name = "approval.decide";
+    d.summary =
+        "Approves or denies one command that waits for the person's approval on a review card, as the card's Approve "
+        "and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next "
+        "frame, and GET /v0/approvals/{id} reads its outcome. Only the person's own UI sends it.";
+    d.args = json::parse(R"json({"type": "object", "additionalProperties": false, "required": ["approval", "decision"],
+      "properties": {
+        "approval": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "description": "The card's approval id, as command.needs_approval gives it."},
+        "decision": {"type": "string", "enum": ["approve", "deny"], "description": "approve runs the command; deny refuses it with command.denied."}}})json");
+    d.result = json::parse(R"json({"type": "object", "additionalProperties": false, "required": ["approval", "decision"],
+      "properties": {
+        "approval": {"type": "string", "description": "The approval id decided."},
+        "decision": {"type": "string", "enum": ["approve", "deny"], "description": "The decision handed to the command layer."}}})json");
+    d.examples = {json{{"approval", "ap-1"}, {"decision", "approve"}}};
+    d.mutates = false;
+    d.destructive = false;
+    d.frame_thread = false;
+    d.agents = false;
+    return d;
 }
 
 Table build() {
@@ -2602,6 +2629,7 @@ Table build() {
             d.examples.push_back(parse_or_note(row.example, d.name + " example", t.errors));
             t.commands.push_back(std::move(d));
         }
+        t.commands.push_back(approval_decide_descriptor());
         for (auto& d : history_command_descriptors()) t.commands.push_back(std::move(d));
         for (auto& d : t.commands) {
             const auto* e = std::find_if(std::begin(kEffects), std::end(kEffects),

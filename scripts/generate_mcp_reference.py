@@ -162,7 +162,7 @@ def render_markdown(commands: list[dict]) -> str:
         "",
         "## Group Summary",
         "",
-        "The command table defines %d commands across %d groups: %d MCP tools for agents and %d session-only undo commands."
+        "The command table defines %d commands across %d groups: %d MCP tools for agents and %d session-only commands."
         % (len(commands), len(group_order), len(agent_cmds), len(session_only)),
         "",
         "| Group | Prefix | MCP Tools | Effects |",
@@ -209,7 +209,7 @@ def render_markdown(commands: list[dict]) -> str:
             [
                 "## Session-Only Commands",
                 "",
-                "Commands with `agents: false` belong to interactive user history in the desktop application.",
+                "Commands with `agents: false` belong to the person: the history moves of the desktop application and the decision on a review card, which the browser session of Caliper Web also sends.",
                 "The `caliper-mcp` server omits them from `tools/list` and refuses them for `mcp` and `agent` origins.",
                 "",
                 "| Command | Effect | Flags | Arguments | Summary |",

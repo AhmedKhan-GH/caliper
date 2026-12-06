@@ -212,7 +212,7 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     REQUIRE(list.contains("result"));
     CHECK_FALSE(list["result"].contains("resultType"));
     CHECK_FALSE(list["result"].contains("ttlMs"));
-    CHECK(list["result"]["tools"].size() == command_table().size() - 2);  // not undo, redo
+    CHECK(list["result"]["tools"].size() == command_table().size() - 3);  // not undo, redo, approval.decide
 
     const json missing = h.request(7, "resources/read", {{"uri", "caliper://docs/none.md"}});
     const json seven = 7;
@@ -259,7 +259,7 @@ TEST_CASE("modern requests carry their revision and get the revision's result fi
     CHECK(list["result"]["resultType"] == "complete");
     CHECK(list["result"]["ttlMs"] == 0);
     CHECK(list["result"]["cacheScope"] == "public");
-    CHECK(list["result"]["tools"].size() == command_table().size() - 2);  // not undo, redo
+    CHECK(list["result"]["tools"].size() == command_table().size() - 3);  // not undo, redo, approval.decide
     const json cursor = h.request(11, "tools/list", modern({{"cursor", "abc"}}));
     const json eleven = 11;
     check_error(cursor, -32602, &eleven);
