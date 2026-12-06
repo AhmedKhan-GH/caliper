@@ -10,14 +10,17 @@
 # web/build.mjs. Update both files together when bumping the release.
 #
 # STERNBILD_TOKENS_TAG names the release and is the line that a bump tool
-# rewrites, and STERNBILD_TOKENS_COMMIT is the commit that the download checks
-# out. A tag can be moved and the package runs CMake code at configure time, so
-# the build takes the commit, and caliper_fetch_sternbild_tokens() stops a
-# configure when the tag on the repository no longer points to that commit.
+# rewrites, and STERNBILD_TOKENS_COMMIT is the commit whose archive the download
+# takes. A tag can be moved and the package runs CMake code at configure time,
+# so the build takes the commit, and STERNBILD_TOKENS_SHA256 in
+# cmake/Dependencies.cmake is the hash of that archive. A bump changes all
+# three lines.
 #
-# The first configure of a build folder downloads the package with git; later
-# configures use that copy and need no network. A configure without network can
-# use a local checkout of the organization repository at the same commit instead:
+# The first configure of a build folder downloads the archive and later
+# configures use the unpacked copy. With CALIPER_SOURCE_CACHE_DIR set, the
+# archive stays in that folder and every build folder unpacks it from there. A
+# configure without network can use a local checkout of the organization
+# repository at the same commit instead:
 #   -DFETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS=<checkout>
 #
 # After include(), the INTERFACE target sternbild::tokens carries the header,
@@ -27,7 +30,7 @@
 
 include_guard(GLOBAL)
 
-set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization.git)
+set(STERNBILD_TOKENS_REPOSITORY https://github.com/AhmedKhan-GH/organization)
 set(STERNBILD_TOKENS_TAG design-v2.1.0)
 set(STERNBILD_TOKENS_COMMIT 2ee7639ff8fb3cd0e0d7a846826f92e58e90fb99)
 

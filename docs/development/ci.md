@@ -153,19 +153,17 @@ An object with a cache write error misses once on the next run and then caches n
 
 ## Run Failures
 
-**Downloads.** Configure steps fetch unauthenticated sources from GitHub:
+**Downloads.** Configure steps fetch unauthenticated sources from GitHub. Each one is a source archive with a SHA-256 hash in `cmake/Dependencies.cmake`:
 
-- Release tarballs for `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
-- Git clones of `tomlplusplus` and `doctest` on both lanes.
-- A Git clone of the Sternbild design token repository pinned in `cmake/SternbildTokens.cmake` for jobs that configure Caliper App, Caliper JS, the wheel, or the WGSL library.
+- Release archives of `zlib`, `curl`, Vulkan-Headers, `volk`, and `glslang` on Windows.
+- Archives of the tags of `tomlplusplus`, `doctest`, `nlohmann_json`, and `luau`.
+- The archive of the pinned commit of the Sternbild design token repository, for jobs that configure Caliper App, Caliper JS, the wheel, or the WGSL library.
 
-`cmake/SternbildTokens.cmake` pins both `STERNBILD_TOKENS_TAG` and `STERNBILD_TOKENS_COMMIT`. Configure queries the remote tag with `git ls-remote` and stops if the network is unreachable or if the tag moved. Set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout at the pinned commit for offline configures. Existing build directories that hold the pinned commit skip network checks.
+The build jobs keep these archives in one folder for the whole job. The local action `.github/actions/source-cache` sets `CALIPER_SOURCE_CACHE_DIR` to that folder, and `cmake/Dependencies.cmake` passes it to `FetchContent` as `DOWNLOAD_DIR`. The action restores the folder with `actions/cache` at the start of the job. Its key holds the hash of `cmake/Dependencies.cmake` and `cmake/SternbildTokens.cmake`, thus a changed pin makes a new key. At the end of the job, the action saves the folder if the exact key did not exist, also when a later step failed.
 
-During transient GitHub download errors or 504 timeouts, rerun only the failed jobs:
+After one run has saved the cache, a job downloads no dependency source. Every configure in the job unpacks the same archives, including the second build folder, the Python extensions, the WebAssembly build, and the wheel. On a cold cache, the first configure downloads the archives. If GitHub fails at that time, the job fails once. The next run downloads again until a run saves the cache. A cache that no job read for seven days is deleted by GitHub, and the next run is cold again.
 
-```sh
-gh run rerun <run-id> --failed
-```
+`cmake/SternbildTokens.cmake` pins `STERNBILD_TOKENS_TAG` and `STERNBILD_TOKENS_COMMIT`, and `cmake/Dependencies.cmake` holds the hash of the archive of that commit. Set `FETCHCONTENT_SOURCE_DIR_STERNBILD_TOKENS` to a local checkout at the pinned commit for offline configures. A local build that sets no `CALIPER_SOURCE_CACHE_DIR` downloads into its own build folder, as before.
 
 **Windows test timeouts at 600 s.** A hang usually indicates a missing DLL that opened a desktop loader dialog on the runner. Run the executable directly in bash to observe exit code `0xC0000135` immediately.
 
