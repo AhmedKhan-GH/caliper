@@ -100,9 +100,12 @@ void InstrumentActions::act(Action action, const std::string& id, SavePrompt& pr
 }
 
 const LandingScreen::SavedRows* InstrumentActions::saved_rows(AppSession& app) {
-    // While a new list loads, the last one stands, so a tab's marks do not
-    // blink at every command.
-    refresh(app);
+    // The tab strip reads the last list, and starts one only while none was
+    // ever read: a list per change of the workspace would keep the session's
+    // worker busy and delay the tab that the person opens. The other readers
+    // (the start screen, the dialogs) keep the list fresh; the open
+    // instrument's unsaved mark comes from the page.
+    if (!journal_) refresh(app);
     if (!journal_ || !scan_error_.empty()) return nullptr;
     return &rows_;
 }

@@ -33,9 +33,9 @@ public:
     // project tab's menu: Open as Copy asks "Save changes to <name>?" first,
     // the others open their dialog (draw()).
     void act(LandingScreen::FileAction action, const std::string& id, SavePrompt& prompt);
-    // The workspace's saved instruments with their marks, read again after a
-    // command changed the workspace (the last list while a new one loads);
-    // null before the first list or when it did not read.
+    // The workspace's saved instruments with their marks, as last read (one
+    // list is started when none was read yet); null before the first list or
+    // when it did not read.
     const LandingScreen::SavedRows* saved_rows(AppSession& app);
     std::optional<bool> original(AppSession& app, const std::string& id);
     bool offer_save(AppSession& app, const std::string& id, std::function<void()> save);

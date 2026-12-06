@@ -1372,7 +1372,8 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         const bool busy =
             prompt->waiting() || prompt->instruments.active() || im.request.valid() || im.tab_navigation.valid();
         const ProjectTabs::Request tabs = prompt->instruments.tabs.draw(
-            im.instrument_id, busy, im.items, prompt->instruments.saved_rows(session), (bool)im.new_instrument);
+            im.instrument_id, busy, im.items, prompt->instruments.saved_rows(session), im.has_blueprint && im.dirty,
+            (bool)im.new_instrument);
         im.clicked_tab = tabs.open;
         // A tab menu's file action goes through the same actions, dialogs and
         // confirmations as the start screen's Inspector had them.

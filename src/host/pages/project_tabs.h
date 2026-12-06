@@ -39,10 +39,11 @@ public:
     void refresh(const InstrumentLoader& loader, const BuiltInDemo* demo);
     std::string shortcut(const std::string& current) const;
     // The strip, when the project has an instrument: `rows` are the saved
-    // instruments' marks (unsaved, original, read-only), null while they load;
-    // `new_instrument` shows the "+".
+    // instruments' marks (original, read-only), null while they load;
+    // `current_dirty` says that the open instrument has unsaved changes, the
+    // only one that can; `new_instrument` shows the "+".
     Request draw(const std::string& current, bool busy, std::map<std::string, ImRect>& items,
-                 const LandingScreen::SavedRows* rows, bool new_instrument);
+                 const LandingScreen::SavedRows* rows, bool current_dirty, bool new_instrument);
     // Whether the project has no saved instrument, so its page says so.
     bool empty() const { return tabs_.empty(); }
     // The first tab that opens, "" for none: the one a project opens on when

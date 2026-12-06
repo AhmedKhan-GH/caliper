@@ -30,7 +30,7 @@ void ProjectTabs::refresh(const InstrumentLoader& loader, const BuiltInDemo* dem
 }
 
 ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, std::map<std::string, ImRect>& items,
-                                       const LandingScreen::SavedRows* rows, bool new_instrument) {
+                                       const LandingScreen::SavedRows* rows, bool current_dirty, bool new_instrument) {
     marks_.clear();
     // A project with one instrument shows its tab too, as JetBrains, VS Code
     // and Xcode show a single editor tab, so the "+" is always at hand.
@@ -68,14 +68,16 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 const auto it = rows->find(tab.id);
                 if (it != rows->end()) row = &it->second;
             }
+            const bool dirty = selected && current_dirty;
+            const bool read_only = row && row->read_only;
             std::string marks;
             if (row && row->original) marks = "Original";
-            if (row && row->dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
+            if (dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
             marks_[tab.id] = marks;
             ImGui::PushStyleColor(ImGuiCol_Text, selected ? sternbild::col::caliper_teal_light : sternbild::col::parchment);
             ImGui::BeginDisabled(!enabled);
             ImGuiTabItemFlags flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-            if (row && row->dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
+            if (dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
             if (ImGui::BeginTabItem(label.c_str(), nullptr, flags)) {
                 visible = tab.id;
                 ImGui::EndTabItem();
@@ -97,10 +99,10 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 ImGui::SetItemTooltip("%s", kOriginalNote);
             // The tab's menu: the instrument's file actions, as the start
             // screen's Inspector offered them, with their own dialogs and
-            // confirmations (instrument_actions.h). Only a saved instrument
-            // has them.
+            // confirmations (instrument_actions.h); a tab not yet in the last
+            // list has them too, and the dialog refuses what its files do not allow.
             ImGui::PushID(tab.id.c_str());
-            if (row && enabled && ImGui::BeginPopupContextItem("##tab_menu")) {
+            if (enabled && ImGui::BeginPopupContextItem("##tab_menu")) {
                 auto item = [&](const char* text, const char* name, LandingScreen::FileAction action) {
                     if (ImGui::MenuItem(text)) {
                         request.action = action;
@@ -112,7 +114,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 // ellipsis, and Remove stands apart (macOS menus: Finder, Xcode).
                 item("Open as Copy\xe2\x80\xa6", "open-copy", LandingScreen::FileAction::open_copy);
                 item("Duplicate\xe2\x80\xa6", "duplicate", LandingScreen::FileAction::duplicate);
-                if (!row->read_only) {
+                if (!read_only) {
                     item("Rename\xe2\x80\xa6", "rename", LandingScreen::FileAction::rename);
                     ImGui::Separator();
                     item("Remove\xe2\x80\xa6", "remove", LandingScreen::FileAction::remove);
