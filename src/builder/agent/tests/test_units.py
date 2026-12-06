@@ -54,10 +54,12 @@ def test_commands_not_for_agents_are_offered_in_no_session_and_never_sent(calipe
 
     commands = load_command_table(COMMAND_TABLE)
     by_name = {c.name: c for c in commands}
-    # The table's `agents` flag: today false for undo and redo, the person's own.
+    # The table's `agents` flag: today false for undo, redo and the decision on a
+    # review card, the person's own.
     closed = not_for_agents(commands)
-    assert closed == {"history.undo", "history.redo"}
+    assert closed == {"history.undo", "history.redo", "approval.decide"}
     assert not offered_to_the_model(by_name["history.undo"]) and offered_to_the_model(by_name["history.list"])
+    assert not offered_to_the_model(by_name["approval.decide"])
     # A general session, one narrowed to the history group, and a widget whose
     # scope names every command: none offers a command closed to agents.
     rule = ScopeRule.load(COMMAND_TABLE.parent / "widget_scopes.json")

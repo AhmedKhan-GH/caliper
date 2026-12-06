@@ -62,11 +62,20 @@ function pruneClosed(node: LayoutNode | null, closed: Set<string>): LayoutNode |
   };
 }
 
-/** POST /v0/commands/<name> from the viewer origin. */
-export async function command(base: URL, token: string, name: string, args: Record<string, unknown>): Promise<CommandEnvelope> {
+/**
+ * The page's credentials: the viewer token of the read-only preview, which
+ * also opens the views' files, or the browser session's token, which stays in
+ * this page's memory, with its asset token for the files' addresses
+ * (session.ts). main.ts fills them before start().
+ */
+export interface PageCredentials { token: string; assetToken: string; origin: 'viewer' | 'ui' }
+
+/** POST /v0/commands/<name> with the page's token; the server takes the origin from the token. */
+export async function command(base: URL, token: string, name: string, args: Record<string, unknown>,
+                              origin: 'viewer' | 'ui' = 'viewer'): Promise<CommandEnvelope> {
   const res = await fetch(new URL(`/${HTTP_API_PREFIX}/commands/${name}`, base), {
     method: 'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Caliper-Origin': 'viewer' },
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Caliper-Origin': origin },
     body: JSON.stringify(args),
     cache: 'no-store',
   });
@@ -89,6 +98,9 @@ export interface PageParts {
   /** The Lock Layout toggle in the page bar. */
   lock?: HTMLButtonElement;
 }
+
+/** What a refused page says: its link was used or expired, or its session ended (a reload ends it too). */
+export const ENDED_DETAIL = 'This link or session has ended. Open the page again with Open in browser in Caliper App.';
 
 /** What the page says when the app does not have the instrument open: no live source, value or kept step reaches it. */
 export const NOT_OPEN_BANNER = 'The app does not have this instrument open. It shows data when the instrument is open in the app.';
@@ -157,16 +169,16 @@ export class BlueprintPage {
   readonly programs: ProgramViews;
   readonly uiPieces: UiPieceViews;
 
-  constructor(private readonly parts: PageParts, private readonly base: URL, private readonly token: string,
+  constructor(private readonly parts: PageParts, private readonly base: URL, private readonly credentials: PageCredentials,
               private readonly instrument: string, private readonly period = 1000) {
-    this.programs = new ProgramViews(parts.area, base, token, () => {
+    this.programs = new ProgramViews(parts.area, base, () => credentials.assetToken, () => {
       this.uiPieces.syncStates();
       this.redraw();
     });
     this.uiPieces = new UiPieceViews(
       parts.area,
       base,
-      token,
+      () => credentials.assetToken,
       this.programs.localState,
       () => {
         this.syncProgramParams();
@@ -296,7 +308,7 @@ export class BlueprintPage {
     this.parts.canvas.hidden = true;
     let env: CommandEnvelope;
     try {
-      env = await command(this.base, this.token, 'instrument.list', {});
+      env = await command(this.base, this.credentials.token, 'instrument.list', {}, this.credentials.origin);
     } catch {
       this.setStatus('offline');
       return;
@@ -330,7 +342,7 @@ export class BlueprintPage {
     let env: CommandEnvelope;
     try {
       this.requests++;
-      env = await command(this.base, this.token, 'blueprint.get', { instrument: this.instrument });
+      env = await command(this.base, this.credentials.token, 'blueprint.get', { instrument: this.instrument }, this.credentials.origin);
     } catch {
       this.setStatus('offline');
       return;
@@ -339,7 +351,7 @@ export class BlueprintPage {
       const code = env.error?.code ?? '';
       const label = code === INSTRUMENT_NOT_FOUND ? 'Missing instrument'
         : code === 'http.401' || code === 'http.403' ? 'Access refused' : code === 'http.404' ? 'No command layer' : 'No blueprint';
-      this.whole = { label, detail: code === INSTRUMENT_NOT_FOUND ? this.instrument : code };
+      this.whole = { label, detail: code === INSTRUMENT_NOT_FOUND ? this.instrument : code === 'http.401' ? ENDED_DETAIL : code };
       this.blueprint = null;
       this.blueprintText = '';
       this.layoutLocked = false;
@@ -465,7 +477,8 @@ export class BlueprintPage {
     e.busy = true;
     try {
       this.requests++;
-      const env = await command(this.base, this.token, 'panel.data', { instrument: this.instrument, panel: id, known: e.version, cursor_step: cursorStep });
+      const env = await command(this.base, this.credentials.token, 'panel.data',
+        { instrument: this.instrument, panel: id, known: e.version, cursor_step: cursorStep }, this.credentials.origin);
       if (this.blueprint !== blueprint || requestedStep() !== cursorStep) return;
       if (control) {
         if (env.ok && !env.result.unchanged && env.result.data) {

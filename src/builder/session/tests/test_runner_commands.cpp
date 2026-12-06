@@ -6,6 +6,7 @@
 // its schema (open_session checks results).
 #include "helpers.h"
 
+#include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/permissions.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/runner_commands.h>
@@ -272,6 +273,101 @@ TEST_CASE("runner commands: a start and a fork show a card in every mode but All
     // The reads run at once.
     CHECK(send(*f.s, "run.list", json::object(), CommandOrigin::mcp, "").ok);
     CHECK(send(*f.s, "run.logs", {{"run", "train-1"}}, CommandOrigin::mcp, "").ok);
+}
+
+// approval.decide is the card's Approve and Deny as a command: from the
+// person's own UI only (origin ui, the app and its browser session), through
+// the queue as the buttons go, so the decided start runs at the next drain.
+TEST_CASE("runner commands: approval.decide approves or denies a start's card, from origin ui only") {
+    Fixture f("runner_decide");
+    const json start{{"script", "scripts/train.py"}};
+    const CommandResult parked = send(*f.s, "run.start", start, CommandOrigin::ui, "");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const json approve{{"approval", parked.approval}, {"decision", "approve"}};
+    for (const CommandOrigin o : {CommandOrigin::api, CommandOrigin::builder, CommandOrigin::agent, CommandOrigin::mcp,
+                                  CommandOrigin::viewer}) {
+        CAPTURE(command_origin_name(o));
+        CHECK(send(*f.s, "approval.decide", approve, o, o == CommandOrigin::agent ? "chat" : "").error.code ==
+              "command.not_allowed");
+    }
+    f.s->queue().drain();
+    CHECK(f.runner.starts.empty());
+    REQUIRE(f.s->registry().pending_approvals().size() == 1);
+
+    const CommandResult decided = send(*f.s, "approval.decide", approve, CommandOrigin::ui, "");
+    REQUIRE(decided.ok);
+    CHECK(decided.result == approve);
+    f.s->queue().drain();
+    CHECK(f.runner.starts.size() == 1);
+    const std::optional<CommandResult> outcome = f.s->queue().approval_outcome(parked.approval);
+    REQUIRE(outcome);
+    CHECK(outcome->ok);
+
+    const CommandResult again = send(*f.s, "run.start", start, CommandOrigin::ui, "");
+    REQUIRE(again.error.code == "command.needs_approval");
+    REQUIRE(send(*f.s, "approval.decide", {{"approval", again.approval}, {"decision", "deny"}}, CommandOrigin::ui, "").ok);
+    f.s->queue().drain();
+    CHECK(f.runner.starts.size() == 1);
+    const std::optional<CommandResult> denied = f.s->queue().approval_outcome(again.approval);
+    REQUIRE(denied);
+    CHECK(denied->error.code == "command.denied");
+    // A card already decided, or none, is not decided again.
+    CHECK(send(*f.s, "approval.decide", approve, CommandOrigin::ui, "").error.code == "command.unknown_approval");
+}
+
+// The browser page (origin ui, client browser) decides only the card of a run
+// start or fork that it asked for in its own session: an agent's card, the
+// app's own, another session's and a review of its own edit stay the app's.
+TEST_CASE("runner commands: the browser page's approval.decide decides only its own session's start or fork") {
+    Fixture f("runner_decide_browser");
+    f.runner.runs.push_back(running("train-1"));
+    auto browser = [&](const std::string& name, json args, const std::string& session) {
+        CommandInvocation inv;
+        inv.name = name;
+        inv.args = std::move(args);
+        inv.origin = CommandOrigin::ui;
+        inv.client = "browser";
+        inv.session = session;
+        return f.s->invoke(std::move(inv));
+    };
+    auto decide = [&](const std::string& approval, const std::string& session) {
+        return browser("approval.decide", {{"approval", approval}, {"decision", "approve"}}, session);
+    };
+    const json start{{"script", "scripts/train.py"}};
+    const CommandResult agents = send(*f.s, "run.start", start, CommandOrigin::mcp, "");
+    const CommandResult apps = send(*f.s, "run.start", start, CommandOrigin::ui, "");
+    const CommandResult others = browser("run.start", start, "7");
+    const CommandResult own = browser("run.start", start, "8");
+    const CommandResult fork = browser("run.fork", {{"run", "train-1"}}, "8");
+    for (const CommandResult* r : {&agents, &apps, &others, &own, &fork}) REQUIRE(r->error.code == "command.needs_approval");
+    // A review of its own edit asks too when the person reviews the UI's edits.
+    REQUIRE(browser("blueprint.new", {{"title", "Dash"}}, "8").ok);
+    f.s->set_review(CommandOrigin::ui, true);
+    const CommandResult edit = browser("layout.lock", {{"locked", true}}, "8");
+    REQUIRE(edit.error.code == "command.needs_approval");
+    for (const CommandResult* r : {&agents, &apps, &others, &edit}) {
+        CAPTURE(r->approval);
+        CHECK(decide(r->approval, "8").error.code == "command.not_allowed");
+    }
+    CHECK(decide(own.approval, "").error.code == "command.not_allowed");
+    REQUIRE(decide(own.approval, "8").ok);
+    REQUIRE(decide(fork.approval, "8").ok);
+    f.s->queue().drain();
+    CHECK(f.runner.starts.size() == 1);
+    CHECK(f.runner.forks.size() == 1);
+    // The app decides any card, as its buttons do.
+    REQUIRE(send(*f.s, "approval.decide", {{"approval", agents.approval}, {"decision", "deny"}}, CommandOrigin::ui, "").ok);
+    f.s->queue().drain();
+    CHECK(f.s->registry().pending_approvals().size() == 3);
+    f.s->registry().cancel_pending();
+    // The journal names the browser page as the client of its commands.
+    const auto journal = read_journal(f.ws + "/journal/commands.jsonl");
+    const auto made = std::find_if(journal.events.begin(), journal.events.end(),
+                                   [](const JournalEvent& e) { return e.name == "blueprint.new" && e.event == "do"; });
+    REQUIRE(made != journal.events.end());
+    CHECK(made->origin == CommandOrigin::ui);
+    CHECK(made->client == "browser");
+    CHECK(journal_event_to_json(*made)["client"] == "browser");
 }
 
 TEST_CASE("runner commands: run.fork, run.stop and run.logs need a managed run and pass their arguments") {
