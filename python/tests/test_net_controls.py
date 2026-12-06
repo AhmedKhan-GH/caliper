@@ -854,8 +854,8 @@ def test_an_offered_buffer_goes_out_with_the_step_of_its_last_update(server, ctl
 def test_an_untaken_copy_is_freed_on_each_path(server, ctl, monkeypatch):
     """Rule G2 holds at most one copy for each subscribed view and none for a view without a
     subscriber. The copy goes when a later call of the view passes, when a later value cannot be
-    copied (with one warning), when the view loses its subscriber and when the route closes; the
-    finish frees it in the case above."""
+    copied (with one warning), when the view loses its subscriber, when an error leaves the watch
+    and when the route closes, as a stop does; the finish frees it in the tests above."""
     import numpy as np
     from caliper import _programs
 
@@ -893,6 +893,12 @@ def test_an_untaken_copy_is_freed_on_each_path(server, ctl, monkeypatch):
             await until(lambda: not held())
             await v.send(w.Subscribe(2, "h", 2))
             await until(lambda: bool(server.ring.views["h"].groups))
+            gated("h")
+            assert held()
+            with pytest.raises(ZeroDivisionError):
+                with caliper.watch(torch.nn.Linear(2, 2), scene=False):
+                    1 / 0                                    # the run ends with an error
+            assert not held()
             gated("h")
             assert held()
         server.close()                                       # the route closes, as a stop does

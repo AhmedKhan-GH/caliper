@@ -120,6 +120,9 @@ class WatchHandle:
         return self
 
     def __exit__(self, *exc):
+        if exc and exc[0] is not None:   # the run ends with an error: free the copies of rule G2
+            from . import _drop_untaken
+            _drop_untaken()
         self.remove()
 
     def __repr__(self) -> str:

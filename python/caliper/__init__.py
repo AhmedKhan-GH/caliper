@@ -317,6 +317,16 @@ def _untaken_all(name: str, replay) -> None:
         copied = _untaken(r, name, None, replay, copied)
 
 
+def _drop_untaken() -> None:
+    """A run that ends with an error gets no finish to send its copies (rule G2): every route frees
+    them."""
+    for r in list(_routes):
+        untaken = getattr(r.ring, "untaken", None)
+        if untaken:
+            with LOCK:
+                untaken.clear()
+
+
 def _took(r, name: str, source) -> None:
     untaken = getattr(r.ring, "untaken", None)
     if untaken:
