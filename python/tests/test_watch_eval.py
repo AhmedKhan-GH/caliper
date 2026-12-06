@@ -2083,3 +2083,40 @@ def test_a_key_whose_view_name_is_taken_is_refused(eval_env):
         run(go())
     finally:
         handle.remove()
+
+
+def test_a_new_watch_keeps_the_reply_views_of_the_keys_that_answered_before(eval_env):
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.ones(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            for watch_number in (1, 2):                  # a notebook runs caliper.watch again
+                handle = caliper.watch(nn.Sequential(nn.Linear(4, 3)), activations=False, groups=False)
+                try:
+                    svc = eval_env.eval_service
+                    replies = []
+                    svc.submit(_keyed(x, "a", watch_number), lambda *r: replies.append(r))
+                    assert svc.step(watch_number) == 1
+                    assert replies[0][0] == "ok", (watch_number, replies[0])
+                    assert replies[0][1]["sources"] == ["eval.reply.a"] and replies[0][1]["tag"] == watch_number
+                finally:
+                    handle.remove()
+            assert "eval.reply.a" in caliper._routes[0].ring.views
+
+    run(go())
+
+
+def test_a_keyed_request_on_a_route_without_wire_views_is_served(eval_env):
+    # A session or window route keeps its own snapshot ring, which the wire's view limit does not bound.
+    route = caliper._attach_transport(FakeTransport(), rate=0)
+    handle = caliper.watch(nn.Sequential(nn.Linear(4, 3)), activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        replies = []
+        svc.submit(_keyed(torch.ones(1, 4), "scan", 7), lambda *r: replies.append(r))
+        assert svc.step(1) == 1
+        assert replies[0][0] == "ok" and replies[0][1]["sources"] == ["eval.reply.scan"]
+    finally:
+        handle.remove()
+        route.close()
