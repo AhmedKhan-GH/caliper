@@ -82,6 +82,8 @@ To reproduce a lane locally, run the same configure, build, and test commands. [
 
 `tools/sanitizer-expectations.txt` lists the failures that are known on `main`. Each line names the sanitizers, the CTest test, the file and line of the failed assertion, and the reason. After each suite, `scripts/sanitizer_expectations.py` reads the JUnit file of the run. A failed test that is not in the list fails the job. A listed test also fails the job when it fails at another location, crashes or times out. The job summary shows each listed failure of the run with its reason. Each line of the list is a debt, and the fix of the test or the code removes the line.
 
+The sanitizer jobs run on every pull request, and a failure outside the list fails the job. Before a merge, the lead reads each red sanitizer job. A failure that the change of the pull request can cause blocks the merge. A failure of a kind that also occurs on `main` does not block the merge. The lead records it with the link to the run, and an entry or a fix pull request follows on the same day. No job retries a test, extends a timeout or continues after an error.
+
 A sanitizer report alone does not fail the job. An ASan or TSan report fails the test that made it, and a UBSan report only writes a file. The job summary lists each distinct report with its first Caliper frame (`tools/sanitize-summary.py`). The artifact `sanitizer-asan` or `sanitizer-tsan` keeps the reports, the logs and the JUnit files.
 
 To run a suite on a Mac, give the script the worktree, the sanitizer and the step, and then the configure arguments of the machine. The configure arguments apply to the first configure of the build folder only:
