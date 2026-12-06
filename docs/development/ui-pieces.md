@@ -831,6 +831,37 @@ return {
 }
 ```
 
+#### Scores Reply
+
+A panel that needs only the class scores of a batch sends `reply = "scores"`. The run then evaluates the batch without module hooks and publishes one source, `live:eval.reply`. It does not publish `eval.input`, `eval.output`, `eval.probs`, `eval.classification`, or any `eval.<module>.act` source. Thus a batch of 530 MNIST rows sends 25,440 bytes of scores instead of every module activation of every row.
+
+`live:eval.reply` is a `float32` tensor of shape `[R, 2 + K]`, with one row for each evaluated row. Column 0 holds the tag of the request. Column 1 holds the model step, or `-1` before the first step. The last `K` columns hold the log-probabilities from `log_softmax` of the model output. When the output already holds probabilities, these columns hold their logarithm, and a zero probability becomes the logarithm of `1.17549435e-38`, the smallest normal `float32`. The reply result adds `tag` to the summary, and its `sources` list is `["eval.reply"]`.
+
+`tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
+
+`expand` builds the batch from one input of shape `[1, C, H, W]` on the model device. Row 0 is always the input. A scores reply holds at most `4,096` rows (`eval_reply_rows_max`), the largest heatmap extent of the wire, so that `eval.reply` keeps every row, and the run refuses a longer request. The batch also holds at most `4,194,304` values (`eval_input_elements_max`). `fill` is in model input space. Thus `0` is the dataset mean of a normalized model, a gray square as in the occlusion of Zeiler and Fergus, and an empty pixel of the normalized MNIST model is `(0 - 0.1307) / 0.3081`.
+
+| Expansion | Keys | Rows After Row 0 |
+|---|---|---|
+| `occlude` | `size`, `stride`, `fill` | One row for each square origin, `oy` outer and `ox` inner, from `0` to `H - size` and `W - size` in steps of `stride`, with the square set to `fill` on every channel |
+| `affine` | `dx`, `dy`, `angles`, `fill` | One row for each grid point, `dx` outer, `dy` middle, and `angles` inner |
+
+Row 0 of an `affine` batch is the natural input, and it is not a grid point. Each next row rotates the input about its center by the angle in degrees, then translates it by `dx` and `dy` pixels, with two bilinear resamples. Engstrom and others, "Exploring the Landscape of Spatial Robustness" (ICML 2019), Section 5, give the MNIST grid: translations of at most 3 pixels and rotations of at most 30 degrees, with 5, 5 and 31 equally spaced values (775 grid points), and zero fill. The paper does not give the resampling. Thus the resampling follows the authors' reference code, `MadryLab/adversarial_spatial` at commit `a1c9e36` (`resnet.py`, lines 40 to 49). The image is padded by half its size on each side (14 pixels for MNIST, as the code pads 16 for 32), rotated about its center, translated with a separate bilinear resample, and cropped back to its center. Thus content that the rotation moves out of the frame can come back with the translation. A positive angle turns the image counterclockwise as displayed, and a positive `dx` or `dy` moves it right or down, as in that code. Samples outside the padded image take `fill` in both resamples.
+
+The run serves a request at its next checkpoint, and at once while it is paused or finished. A script that calls `caliper.watch(model, optimizer, pace=seconds)` also serves requests while each checkpoint holds. A reply that is stamped after a held cursor does not stall the panel, because an evaluation answers the present model.
+
+This call occludes the digit with a gray square of the dataset mean (`fill = 0`), as the occlusion of Zeiler and Fergus does:
+
+```luau
+cmd.run("run.eval", {
+    shape = { 1, 1, 28, 28 },
+    values = normalized,
+    reply = "scores",
+    tag = request_tag,
+    expand = { occlude = { size = 6, stride = 1, fill = 0 } },
+})
+```
+
 ### Example Instruments
 
 The built-in MNIST workspace (`examples/mnist/`) ships four blueprint instruments in `examples/mnist/instruments/` backed by versioned pieces in `examples/mnist/pieces/`:
@@ -1104,10 +1135,10 @@ M9 (UI Piece Runtime) delivered the runtime in two phases. Later milestones exte
 2. **M9 Phase 2 (Full Interface and Builder Integration):** Done in [#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), and [#128](https://github.com/AhmedKhan-GH/caliper/pull/128). Phase 2 completed the v1 `ui`, `plot`, `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. It added `plot.heatmap`, interactive plot handles, canvas input, small-tensor images, Builder `bind` schemas, foreign-piece review cards (`SPC-53`), Caliper MCP tools, and test fixtures.
 3. **M11 (Live Linked Views):** Done in [#130](https://github.com/AhmedKhan-GH/caliper/pull/130), [#132](https://github.com/AhmedKhan-GH/caliper/pull/132), [#142](https://github.com/AhmedKhan-GH/caliper/pull/142), [#149](https://github.com/AhmedKhan-GH/caliper/pull/149), and [#169](https://github.com/AhmedKhan-GH/caliper/pull/169). M11 fixed the `clicked` boolean and added a same-frame continuous channel from UI pieces to GPU views and the step cursor. It also embedded GPU scene views inside `ui` panels.
 4. **M15 (Custom Interface Layer):** In progress. Pull request [#204](https://github.com/AhmedKhan-GH/caliper/pull/204) delivered the initial foundation and slider component. M15 unifies vector drawing across `canvas`, `plot`, and `scene`, and it adds host gestures, same-frame linked keys, `anim` motion, and `ui.area` layout. It also adds host-loaded furniture modules, gesture replay and a gallery in `blueprint.check`, exemplar rebuilds, and blueprint format cleanup. M22 verifies browser gallery parity, and native app chrome and C++ instruments stay native.
-5. **M17 (Saved Instruments):** Planned. M17 adds saved and editable blueprint-based instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`).
+5. **M17 (Saved Instruments):** In progress. M17 adds saved and editable blueprint-based instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`).
 6. **M19 (Node Editor):** Planned. M19 adds a node editor for building and wiring instruments. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
 7. **M20 (Compiled WebAssembly Modules):** Planned. M20 adds sandboxed Rust, C, or C++ modules compiled to WebAssembly for irregular CPU-heavy work in Caliper App and Caliper Web, with a managed `caliper setup` toolchain and cached builds (`SPC-21`).
-8. **M22 (Browser Parity):** Planned. M22 brings M11 through M21 to Caliper Web with parity per component.
+8. **M22 (Browser Parity):** In progress. M22 brings M11 through M21 to Caliper Web with parity per component.
 
 Between M11 and M17, M12 delivered a 2-D vector surface on the GPU and a command for custom model input, M13 delivered Caliper C++, and M14 delivered on-the-spot generation checks. M16 runs the Stable Diffusion demo in Caliper App, M18 adds recordings and timelines, and M21 adds the World-Model Playground.
 

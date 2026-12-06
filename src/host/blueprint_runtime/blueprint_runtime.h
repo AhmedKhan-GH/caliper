@@ -38,6 +38,7 @@
 #include "blueprint_runtime/blueprint_prepare.h"
 #include "ui_piece/ui_imgui.h"
 
+#include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
@@ -157,6 +158,7 @@ struct BlueprintPanelFrame {
     ImRect band;       // under the strip, the band set_reserve() kept free (empty: none)
     ImRect content;    // under the band, inside the padding
     bool preview = false;
+    std::string notice;   // the notice that the strip showed, as drawn; empty when none
 };
 
 // The height of a panel's title strip: 0 for a tab, whose tab carries the
@@ -244,6 +246,9 @@ struct BlueprintPanelView {
     caliper::SourceGate source_gate;
     bool held_sources = false;
     PreparedPanel data;
+    // The refusal of the last command that a piece of this panel sent, which the title strip shows
+    // when the data has no notice of its own; ready when there is none (note_command_result).
+    PanelState command_notice;
     std::optional<PanelProgress> progress;
     BlueprintColorKey* key = nullptr;    // the blueprint's colour key; null: colours by position
     bool show_title = true;         // false for a tab, whose label carries it
@@ -452,6 +457,8 @@ public:
     const PreparedPanel* prepared(const std::string& panel_id) const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    // The notice that the panel's title strip showed at its last draw, as drawn; empty when none.
+    std::string panel_notice(const std::string& panel_id) const;
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 
@@ -476,6 +483,14 @@ public:
     std::vector<UiPanelPickWrite> take_ui_pick_writes();
     // Drains outbound cmd.run calls emitted by UI piece scripts during the last draw().
     std::vector<UiPanelCommand> take_ui_commands();
+    // The generation of the open blueprint, which grows when it closes; a command result of an
+    // earlier generation is ignored.
+    std::uint64_t blueprint_generation() const;
+    // The result of a command that a piece of `panel_id` sent, on the frame thread: a refusal shows
+    // as the panel's notice until a later command of that panel succeeds, the blueprint closes or
+    // the run changes; command.needs_approval changes nothing.
+    void note_command_result(const std::string& panel_id, const std::string& command,
+                             const caliper_builder::CommandResult& result, std::uint64_t generation);
     // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
     // Bounding rectangles of "Approve piece" buttons drawn on foreign review cards, by panel id.

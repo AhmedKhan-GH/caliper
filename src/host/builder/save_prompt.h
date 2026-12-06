@@ -33,6 +33,7 @@
 // blueprint.new, an instrument.open, the window's close) never runs inside one.
 // ============================================================================
 #include "builder/app_session.h"
+#include "stderr_line.h"
 #include "pages/instrument_actions.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -322,7 +323,7 @@ private:
     }
 
     void say(const char* event, const std::string& line) {
-        std::cerr << "[save] " << line << std::endl;
+        caliper_host::StderrLine() << "[save] " << line;
         if (log_) log_(event, name_, what_);
     }
 

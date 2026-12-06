@@ -3,6 +3,8 @@
 #include <doctest/doctest.h>
 
 #include "app_paths.h"
+#include "../builder/workspace_files.h"
+#include "builder/demo_files.h"
 #include "demo_workspace.h"
 #include "instrument_loader.h"
 #include "net/json.h"
@@ -16,6 +18,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -393,7 +397,6 @@ struct RetireFixture {
         return done;
     }
 
-    fs::path retired(const std::string& name) const { return ws / ".caliper-retired" / "instruments" / name; }
 };
 
 std::map<std::string, std::string> folder_bytes(const fs::path& folder) {
@@ -418,20 +421,36 @@ bool lists_folder(const std::map<std::string, std::string>& list, const std::str
     return std::any_of(list.begin(), list.end(), [&](const auto& item) { return item.first.rfind(folder + "/", 0) == 0; });
 }
 
+std::set<std::string> removed_ids(const fs::path& workspace) {
+    const auto text = read_text_file(workspace / ".caliper-bundled-files.json");
+    caliper_net::Json list;
+    REQUIRE(caliper_net::Json::parse(text.data(), text.size(), &list, nullptr));
+    std::set<std::string> ids;
+    for (const auto& [name, value] : list.members())
+        if (name.rfind(".caliper-removed/", 0) == 0) {
+            CHECK(value.as_string() == caliper_host::sha256_hex(name.data() + 17, name.size() - 17));
+            ids.insert(name.substr(17));
+        }
+    return ids;
+}
+
 using Notes = std::vector<std::pair<std::string, std::string>>;
 
 }  // namespace
 
-TEST_CASE("demo update: an unchanged instrument that left the bundle moves to the retired folder byte for byte") {
-    RetireFixture f("retire_unchanged");
+TEST_CASE("demo update: an unchanged instrument that left the bundle is deleted, and nothing else is added") {
+    RetireFixture f("delete_unchanged");
     REQUIRE(f.publish(f.first));
-    const auto before = folder_bytes(f.ws / "instruments/morph");
+    const auto keep = folder_bytes(f.ws / "instruments/keep");
     REQUIRE(f.publish(f.second));
     CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
-    CHECK(folder_bytes(f.retired("morph")) == before);
-    CHECK(fs::is_regular_file(f.ws / ".caliper-retired/instruments/morph.json"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK(folder_bytes(f.ws / "instruments/keep") == keep);
+    CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
-    CHECK(f.notes == Notes{{"demo instrument retired", ".caliper-retired/instruments/morph"}});
+    CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
+    for (const auto& entry : fs::directory_iterator(f.ws / "instruments"))
+        CHECK(entry.path().filename() != "morph");
 }
 
 TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {
@@ -441,8 +460,9 @@ TEST_CASE("demo update: an instrument with one edited file stays in place as the
     const auto before = folder_bytes(f.ws / "instruments/morph");
     REQUIRE(f.publish(f.second));
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
-    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired"));
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK(removed_ids(f.ws).empty());
     CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
 }
 
@@ -453,11 +473,12 @@ TEST_CASE("demo update: an instrument with one extra file stays in place") {
     const auto before = folder_bytes(f.ws / "instruments/morph");
     REQUIRE(f.publish(f.second));
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
-    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK(removed_ids(f.ws).empty());
     CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
 }
 
-TEST_CASE("demo update: a folder with only a file browser's system files added still retires, with those files") {
+TEST_CASE("demo update: a folder with only a file browser's system files added is still deleted") {
     RetireFixture f("retire_system_files");
     REQUIRE(f.publish(f.first));
     for (const char* name : {".DS_Store", "Thumbs.db", "desktop.ini"})
@@ -465,8 +486,7 @@ TEST_CASE("demo update: a folder with only a file browser's system files added s
     const auto before = folder_bytes(f.ws / "instruments/morph");
     REQUIRE(f.publish(f.second));
     CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
-    CHECK(folder_bytes(f.retired("morph")) == before);
-    CHECK(f.notes == Notes{{"demo instrument retired", ".caliper-retired/instruments/morph"}});
+    CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
 }
 
 TEST_CASE("demo update: a saved copy of an instrument that left the bundle stays in place") {
@@ -478,7 +498,7 @@ TEST_CASE("demo update: a saved copy of an instrument that left the bundle stays
     const auto before = folder_bytes(f.ws / "instruments/my_morph");
     REQUIRE(f.publish(f.second));
     CHECK(folder_bytes(f.ws / "instruments/my_morph") == before);
-    CHECK_FALSE(fs::exists(f.retired("my_morph")));
+    CHECK_FALSE(removed_ids(f.ws).count("my_morph"));
 }
 
 TEST_CASE("demo update: a piece version that left the bundle stays in place") {
@@ -487,7 +507,7 @@ TEST_CASE("demo update: a piece version that left the bundle stays in place") {
     const auto before = folder_bytes(f.ws / "pieces");
     REQUIRE(f.publish(f.second));
     CHECK(folder_bytes(f.ws / "pieces") == before);
-    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired/pieces"));
+    CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
 }
 
 TEST_CASE("demo update: a second publish of the same bundle changes nothing more") {
@@ -502,50 +522,323 @@ TEST_CASE("demo update: a second publish of the same bundle changes nothing more
     CHECK(f.skipped.empty());
 }
 
-TEST_CASE("demo update: a workspace without a bundled file list retires nothing") {
+TEST_CASE("demo update: a workspace without a bundled file list deletes nothing") {
     RetireFixture f("retire_legacy");
     REQUIRE(f.publish(f.first));
     fs::remove(f.ws / ".caliper-bundled-files.json");
     const auto before = folder_bytes(f.ws / "instruments/morph");
     REQUIRE(f.publish(f.second));
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
-    CHECK_FALSE(fs::exists(f.ws / ".caliper-retired"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
     CHECK(f.notes.empty());
 }
 
 #ifndef _WIN32
-TEST_CASE("demo update: a move that fails leaves the instrument in place and its entries in the list for a retry") {
-    RetireFixture f("retire_failed_move");
+TEST_CASE("demo update: a move that fails leaves the instrument whole in place and its entries in the list for a retry") {
+    RetireFixture f("delete_failed_move");
     REQUIRE(f.publish(f.first));
     const auto listed = bundled_list(f.ws);
     const auto before = folder_bytes(f.ws / "instruments/morph");
-    const auto place = f.ws / ".caliper-retired/instruments";
-    fs::create_directories(place);
-    fs::permissions(place, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+    const auto staging = f.ws / "instruments/.staging";
+    fs::create_directories(staging);
+    fs::permissions(staging, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
     REQUIRE(f.publish(f.second));
-    fs::permissions(place, fs::perms::owner_all, fs::perm_options::replace);
+    fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     REQUIRE(f.notes.size() == 1);
-    CHECK(f.notes[0].first == "demo retire failed");
+    CHECK(f.notes[0].first == "demo delete failed");
+    CHECK(removed_ids(f.ws).empty());
     const auto after = bundled_list(f.ws);
     for (const auto& [name, digest] : listed)
         if (name.rfind("instruments/morph/", 0) == 0) CHECK(after.at(name) == digest);
     f.notes.clear();
     REQUIRE(f.publish(f.second));
-    CHECK(folder_bytes(f.retired("morph")) == before);
-    CHECK(f.notes == Notes{{"demo instrument retired", ".caliper-retired/instruments/morph"}});
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
+}
+
+TEST_CASE("demo update: a delete that stops early leaves no instrument folder, and the next update removes the rest") {
+    RetireFixture f("delete_partial");
+    write_text_file(f.first / "instruments/morph/data/rows.txt", "rows\n");
+    REQUIRE(f.publish(f.first));
+    const auto data = f.ws / "instruments/morph/data";
+    fs::permissions(data, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+    REQUIRE(f.publish(f.second));
+    fs::permissions(f.ws / "instruments/.staging/caliper-removing-morph/data", fs::perms::owner_all, fs::perm_options::replace);
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK(f.notes.size() == 1);
+    CHECK(f.notes[0].first == "demo delete incomplete");
+    CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/morph"));  // the entries stay until the delete has finished
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+    CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
+}
+
+TEST_CASE("demo update: a link or an unreadable file inside the folder keeps the whole instrument") {
+    for (const bool link : {true, false}) {
+        RetireFixture f(link ? "delete_link" : "delete_unreadable");
+        REQUIRE(f.publish(f.first));
+        const auto file = f.ws / "instruments/morph/morph.blueprint.toml";
+        const auto bytes = read_text_file(file);
+        if (link) {
+            fs::remove(file);
+            fs::create_symlink(f.tmp.path / "elsewhere.toml", file);
+        } else {
+            fs::permissions(file, fs::perms::none, fs::perm_options::replace);
+        }
+        REQUIRE(f.publish(f.second));
+        if (!link) fs::permissions(file, fs::perms::owner_all, fs::perm_options::replace);
+        CHECK(fs::is_directory(f.ws / "instruments/morph"));
+        CHECK(fs::is_symlink(file) == link);
+        if (!link) CHECK(read_text_file(file) == bytes);
+        CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
+        CHECK(removed_ids(f.ws).empty());
+    }
 }
 #endif
 
-TEST_CASE("demo update: an earlier retired folder of the same instrument stays, and the new one takes the next name") {
-    RetireFixture f("retire_twice");
-    write_text_file(f.retired("morph") / "morph.blueprint.toml", "caliper_blueprint = 4\n# older morph\n");
-    const auto older = folder_bytes(f.retired("morph"));
+namespace {
+// The list rule of every build before the removed-instrument members: each member is a relative path with a
+// 64 digit hex digest, and an instrument that the list names comes from a member below instruments/.
+bool old_reader_accepts(const std::string& text, std::set<std::string>& instruments) {
+    caliper_net::Json list;
+    if (!caliper_net::Json::parse(text.data(), text.size(), &list, nullptr) || !list.is_object()) return false;
+    for (const auto& [name, value] : list.members()) {
+        if (!value.is_string()) return false;
+        const auto& digest = value.as_string();
+        if (digest.size() != 64 || digest.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+        if (name.empty() || name.find('\\') != std::string::npos) return false;
+        const fs::path rel(name);
+        if (rel.has_root_path()) return false;
+        for (const auto& part : rel)
+            if (part.empty() || part == "." || part == "..") return false;
+        auto part = rel.begin();
+        if (*part == "instruments" && ++part != rel.end()) instruments.insert(part->string());
+    }
+    return true;
+}
+
+// Puts the Morph folder of a published first bundle into the staging folder, as a crashed update leaves it.
+void stage_morph(RetireFixture& f) {
+    fs::create_directories(f.ws / "instruments/.staging");
+    fs::rename(f.ws / "instruments/morph", f.ws / "instruments/.staging/caliper-removing-morph");
+}
+}  // namespace
+
+TEST_CASE("demo update: a list with a removed instrument is accepted by the rule of the older readers, which see no instrument in it") {
+    RetireFixture f("delete_old_reader");
     REQUIRE(f.publish(f.first));
-    const auto before = folder_bytes(f.ws / "instruments/morph");
     REQUIRE(f.publish(f.second));
-    CHECK(folder_bytes(f.retired("morph")) == older);
-    CHECK(folder_bytes(f.retired("morph.2")) == before);
+    REQUIRE(removed_ids(f.ws) == std::set<std::string>{"morph"});
+    std::set<std::string> instruments;
+    CHECK(old_reader_accepts(read_text_file(f.ws / ".caliper-bundled-files.json"), instruments));
+    CHECK(instruments == std::set<std::string>{"keep"});
+}
+
+TEST_CASE("demo update: a changed folder that waits in staging moves back and is not deleted") {
+    RetireFixture f("delete_staged_changed");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto edited = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);  // the crash fell between the rename and the second check
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/morph") == edited);
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK(removed_ids(f.ws).empty());
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+    CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
+}
+
+TEST_CASE("demo update: an unchanged folder that waits in staging is deleted at the next update") {
+    RetireFixture f("delete_staged_unchanged");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
+}
+
+bool staging_clear(const RetireFixture& f) {
+    const auto staging = f.ws / "instruments/.staging";
+    if (!fs::exists(staging)) return true;
+    return std::none_of(fs::directory_iterator(staging), fs::directory_iterator(), [](const auto& entry) {
+        return entry.path().filename().string().rfind("caliper-removing-", 0) == 0;
+    });
+}
+
+TEST_CASE("app start: a leftover in staging with matching digests is deleted") {
+    RetireFixture f("start_matching");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    caliper_host::resolve_demo_removals(f.ws, {}, [&](const std::string& event, const std::string& detail) { f.notes.emplace_back(event, detail); });
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK(staging_clear(f));
+    CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
+}
+
+TEST_CASE("app start: a leftover in staging with a changed file moves back byte for byte") {
+    RetireFixture f("start_changed");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto edited = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(folder_bytes(f.ws / "instruments/morph") == edited);
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a leftover in staging that the list does not name moves back") {
+    RetireFixture f("start_no_list");
+    REQUIRE(f.publish(f.first));
+    const auto bytes = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);
+    fs::remove(f.ws / ".caliper-bundled-files.json");
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(folder_bytes(f.ws / "instruments/morph") == bytes);
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a changed leftover stays whole in staging when instruments/<id> exists, and a matching one is deleted") {
+    for (const bool changed : {true, false}) {
+        RetireFixture f(changed ? "start_blocked_changed" : "start_blocked_matching");
+        REQUIRE(f.publish(f.first));
+        if (changed) write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+        const auto staged_bytes = folder_bytes(f.ws / "instruments/morph");
+        stage_morph(f);
+        write_text_file(f.ws / "instruments/morph/morph.caliper.toml", "[instrument]\nname = \"New\"\n");
+        const auto new_bytes = folder_bytes(f.ws / "instruments/morph");
+        caliper_host::resolve_demo_removals(f.ws, {});
+        CHECK(folder_bytes(f.ws / "instruments/morph") == new_bytes);
+        if (changed) CHECK(folder_bytes(f.ws / "instruments/.staging/caliper-removing-morph") == staged_bytes);
+        else CHECK(staging_clear(f));
+    }
+}
+
+namespace {
+std::map<std::string, std::string> listed_morph(const RetireFixture& f) {
+    std::map<std::string, std::string> listed;
+    for (const auto& [name, digest] : bundled_list(f.ws))
+        if (name.rfind("instruments/morph/", 0) == 0) listed.emplace(name, digest);
+    return listed;
+}
+}  // namespace
+
+TEST_CASE("app start: a file added to a staged folder after the check survives, and the folder moves back as the person's") {
+    RetireFixture f("start_added_after_check");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    const auto listed = listed_morph(f);
+    REQUIRE(caliper_host::staged_unchanged(f.ws, {}, "morph", listed));
+    write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/notes.txt", "my notes\n");
+    std::error_code ec;
+    CHECK(caliper_host::delete_staged(f.ws, {}, "morph", listed, ec) == caliper_host::Settle::returned);
+    CHECK(folder_bytes(f.ws / "instruments/morph") == std::map<std::string, std::string>{{"notes.txt", "my notes\n"}});
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a listed file changed after the check survives, and the folder moves back as the person's") {
+    RetireFixture f("start_changed_after_check");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    const auto listed = listed_morph(f);
+    REQUIRE(caliper_host::staged_unchanged(f.ws, {}, "morph", listed));
+    write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n");
+    std::error_code ec;
+    CHECK(caliper_host::delete_staged(f.ws, {}, "morph", listed, ec) == caliper_host::Settle::returned);
+    CHECK(folder_bytes(f.ws / "instruments/morph") ==
+          std::map<std::string, std::string>{{"morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n"}});
+    CHECK(staging_clear(f));
+}
+
+TEST_CASE("app start: a busy workspace lock makes the resolver return at once, and a later round resolves the leftover") {
+    RetireFixture f("start_lock_busy");
+    REQUIRE(f.publish(f.first));
+    stage_morph(f);
+    CHECK(caliper_host::has_staged_removals(f.ws, {}));
+    std::future<void> round;  // declared first, so that it is joined after the lock is released
+    {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock held(f.ws, ec);
+        REQUIRE_FALSE(ec);
+        round = std::async(std::launch::async, [&] { caliper_host::resolve_demo_removals(f.ws, {}); });
+        REQUIRE(round.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+        CHECK(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    }
+    caliper_host::resolve_demo_removals(f.ws, {});
+    CHECK(staging_clear(f));
+    CHECK_FALSE(caliper_host::has_staged_removals(f.ws, {}));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+}
+
+TEST_CASE("demo update: a publish resolves a leftover in staging before it does anything else") {
+    RetireFixture f("start_publish");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto edited = folder_bytes(f.ws / "instruments/morph");
+    stage_morph(f);
+    REQUIRE(f.publish(f.first));  // the same bundle, so nothing leaves
+    CHECK(folder_bytes(f.ws / "instruments/morph") == edited);
+    CHECK(staging_clear(f));
+}
+
+#ifndef _WIN32
+TEST_CASE("demo update: a changed folder that cannot move back stays whole in staging, with its entries, and is never deleted") {
+    RetireFixture f("delete_staged_stuck");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    stage_morph(f);
+    const auto staged = f.ws / "instruments/.staging/caliper-removing-morph";
+    const auto edited = folder_bytes(staged);
+    const auto listed = bundled_list(f.ws);
+    for (int round = 0; round < 2; ++round) {
+        f.notes.clear();
+        fs::permissions(f.ws / "instruments", fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+        const bool published = f.publish(f.second);
+        fs::permissions(f.ws / "instruments", fs::perms::owner_all, fs::perm_options::replace);
+        REQUIRE(published);
+        CHECK(folder_bytes(staged) == edited);
+        CHECK(removed_ids(f.ws).empty());
+        REQUIRE(f.notes.size() == 1);
+        CHECK(f.notes[0].first == "demo delete failed");
+        const auto after = bundled_list(f.ws);
+        for (const auto& [name, digest] : listed)
+            if (name.rfind("instruments/morph/", 0) == 0) CHECK(after.at(name) == digest);
+    }
+}
+
+TEST_CASE("demo update: a link in the staging path cannot redirect the delete") {
+    RetireFixture f("delete_staged_link");
+    REQUIRE(f.publish(f.first));
+    const auto elsewhere = f.tmp.path / "elsewhere";
+    fs::create_directories(elsewhere);
+    fs::rename(f.ws / "instruments/morph", elsewhere / "caliper-removing-morph");
+    const auto outside = folder_bytes(elsewhere);
+    fs::create_directory_symlink(elsewhere, f.ws / "instruments/.staging");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(elsewhere) == outside);
+}
+#endif
+
+TEST_CASE("demo update: the removed list drops an id when its folder exists again or the bundle has it again") {
+    RetireFixture f("delete_self_clean");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(f.publish(f.second));
+    REQUIRE(removed_ids(f.ws) == std::set<std::string>{"morph"});
+    // The person creates an instrument of that id again.
+    write_text_file(f.ws / "instruments/morph/morph.caliper.toml", "[instrument]\nname = \"Mine\"\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(removed_ids(f.ws).empty());
+    CHECK(fs::exists(f.ws / "instruments/morph/morph.caliper.toml"));
+    // The bundle gets it back after another deletion.
+    fs::remove_all(f.ws / "instruments/morph");
+    f.notes.clear();
+    REQUIRE(f.publish(f.first));
+    CHECK(removed_ids(f.ws).empty());
+    REQUIRE(f.publish(f.second));
+    CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
 }
 
 TEST_CASE("demo update: an instrument skipped for an edit keeps its list entries and updates again once the edit is undone") {

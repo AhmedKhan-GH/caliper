@@ -39,6 +39,46 @@ using nlohmann::json;
 constexpr std::size_t kEvalInputElementsMax = 4194304;
 constexpr std::size_t kEvalB64ElementsMax = 16384;
 constexpr std::size_t kEvalInputRankMax = 8;
+constexpr std::int64_t kEvalReplyTagMax = 16777215;
+// A scores reply keeps every row in its view only up to the largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT.
+constexpr std::uint64_t kEvalReplyRowsMax = 4096;
+
+// A count with a comma between each group of three digits, as people read it: 4,096.
+std::string grouped(std::uint64_t n) {
+    std::string digits = std::to_string(n), out;
+    for (std::size_t i = 0; i < digits.size(); ++i) {
+        if (i > 0 && (digits.size() - i) % 3 == 0) out += ',';
+        out += digits[i];
+    }
+    return out;
+}
+
+// The rows of a scores evaluation: the batch of the input, or 1 + the points of its expansion. None when the
+// expansion is malformed, which the wire check of the request then refuses.
+std::optional<std::uint64_t> scores_rows(const json& options, const std::vector<std::int64_t>& dims) {
+    const auto expand = options.find("expand");
+    if (expand == options.end()) return dims.empty() ? std::nullopt : std::optional<std::uint64_t>(dims.front());
+    if (dims.size() != 4 || !expand->is_object()) return std::nullopt;
+    if (const auto occlude = expand->find("occlude"); occlude != expand->end() && occlude->is_object()) {
+        const auto size = occlude->find("size"), stride = occlude->find("stride");
+        if (size == occlude->end() || stride == occlude->end() || !size->is_number_integer() ||
+            !stride->is_number_integer())
+            return std::nullopt;
+        const std::int64_t side = size->get<std::int64_t>(), step = stride->get<std::int64_t>();
+        if (side < 1 || step < 1 || side > dims[2] || side > dims[3]) return std::nullopt;
+        return 1 + std::uint64_t((dims[2] - side) / step + 1) * std::uint64_t((dims[3] - side) / step + 1);
+    }
+    if (const auto affine = expand->find("affine"); affine != expand->end() && affine->is_object()) {
+        std::uint64_t points = 1;
+        for (const char* key : {"dx", "dy", "angles"}) {
+            const auto values = affine->find(key);
+            if (values == affine->end() || !values->is_array()) return std::nullopt;
+            points *= values->size();
+        }
+        return 1 + points;
+    }
+    return std::nullopt;
+}
 
 Error fail(std::string code, std::string message, std::string where = {}) {
     return Error(std::move(code), std::move(message), std::move(where));
@@ -523,11 +563,38 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             return CommandOutput::fail(
                 fail(caliper_codes::kCommandInvalidArgs, "The metric token IDs must differ."));
     }
+    json reply_options = json::object();
     if (!request && name == "run.eval") {
         for (auto it = params.begin(); it != params.end(); ++it) {
-            if (it.key() != "values" && it.key() != "shape" && it.key() != "source")
+            if (it.key() != "values" && it.key() != "shape" && it.key() != "source" && it.key() != "reply" &&
+                it.key() != "tag" && it.key() != "expand")
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
+        }
+        // The scores reply: the wire check bounds the expansion against the input shape.
+        const auto reply_it = params.find("reply");
+        const bool scores = reply_it != params.end() && reply_it->is_string() && *reply_it == "scores";
+        if (reply_it != params.end() && !scores && !(reply_it->is_string() && *reply_it == "full"))
+            return fail_with_recorded(
+                fail(caliper_codes::kCommandInvalidArgs, "reply must be \"full\" or \"scores\".", "args.reply"));
+        for (const char* key : {"tag", "expand"}) {
+            if (params.contains(key) && !scores)
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               std::string(key) + " needs reply \"scores\".", std::string("args.") + key));
+        }
+        if (const auto tag_it = params.find("tag"); tag_it != params.end() &&
+            (!tag_it->is_number_integer() || *tag_it < 0 || *tag_it > kEvalReplyTagMax))
+            return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                           "tag must be an integer from 0 to " + std::to_string(kEvalReplyTagMax) + ".",
+                                           "args.tag"));
+        if (const auto expand_it = params.find("expand"); expand_it != params.end() &&
+            (!expand_it->is_object() || expand_it->size() != 1 ||
+             (!expand_it->contains("occlude") && !expand_it->contains("affine"))))
+            return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                           "expand must be {\"occlude\": {...}} or {\"affine\": {...}}.",
+                                           "args.expand"));
+        for (const char* key : {"reply", "tag", "expand"}) {
+            if (const auto it = params.find(key); it != params.end()) reply_options[key] = *it;
         }
         for (const auto& [bkey, _] : context.invocation.buffers) {
             if (bkey != "buffer" && bkey != "values") {
@@ -723,6 +790,17 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
 
         if (recorded_args.is_object()) {
             recorded_args["shape"] = resolved_shape;
+            recorded_args.update(reply_options);
+        }
+        if (reply_options.value("reply", "") == "scores") {
+            if (const auto rows = scores_rows(reply_options, resolved_dims); rows && *rows > kEvalReplyRowsMax) {
+                return fail_with_recorded(
+                    fail(caliper_codes::kCommandInvalidArgs,
+                         "This evaluation asks for " + grouped(*rows) + " rows. The limit is " +
+                             grouped(kEvalReplyRowsMax) + ".",
+                         "args"),
+                    recorded_args);
+            }
         }
 
         if (numel > kEvalB64ElementsMax) {
@@ -738,6 +816,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             }
             params = json{{"shape", std::move(resolved_shape)}, {"data_b64", std::move(chunks)}};
         }
+        params.update(reply_options);
     }
     for (const auto* key : {"prompt", "clean_prompt", "corrupted_prompt"}) {
         const auto it = params.find(key);
