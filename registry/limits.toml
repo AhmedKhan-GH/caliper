@@ -1089,6 +1089,7 @@ value = 63
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_NAME_MAX\s+(?P<value>\d+)u' },
     { file = "python/caliper/_wire_frame.py", pattern = '^NAME_MAX = (?P<value>\d+)$' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^VIEW_NAME_MAX = (?P<value>\d+)$' },
     { file = "src/builder/include/caliper_builder/blueprint/control.h", pattern = 'kTargetNameBytes = (?P<value>\d+);' },
     { file = "src/host/scene/scene.h", pattern = 'kMaxLabelBytes = (?P<value>\d+);' },
 ]
