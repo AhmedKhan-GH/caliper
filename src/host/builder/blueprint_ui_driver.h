@@ -112,6 +112,10 @@
 //                        both joined by " · ", ProjectTabs::marks), or none
 //   tabs <id>,...|none   wait until the project tabs are exactly those
 //                        workspace IDs, in their order, or none
+//   hold <a> until <b>   wait until the page shows the item <b>, and fail on
+//                        any frame before it that shows neither <a> nor <b>
+//                        (a page that goes from one complete frame to the
+//                        next, never through a blank one)
 //   browser note <text>|none
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
@@ -724,6 +728,20 @@ public:
                 return patience("the tab " + id + " shows " + (now.empty() ? std::string("no marks") : now));
             next("the tab " + id + " shows " + (want.empty() ? std::string("no marks") : want));
             return;
+        }
+        if (s.verb == "hold") {
+            std::stringstream words(s.arg);
+            std::string held, until, target;
+            words >> held >> until >> target;
+            if (until != "until" || target.empty()) return void(error_ = "hold takes <item> until <item>");
+            float x = 0, y = 0;
+            if (item_point(page, target, 0.5f, 0.5f, &x, &y)) {
+                next("held " + held + " until " + target);
+                return;
+            }
+            if (!item_point(page, held, 0.5f, 0.5f, &x, &y))
+                return void(error_ = "hold: a frame showed neither " + held + " nor " + target);
+            return patience("the page holds " + held);
         }
         if (s.verb == "tabs") {
 #if CALIPER_WITH_BUILDER

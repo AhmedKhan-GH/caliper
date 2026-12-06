@@ -764,7 +764,9 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     };
     auto title = [&](SaveApp& app) { return app.blueprint()["json"]["instrument"]["title"]; };
     // The project opens on its empty workspace; F3 makes each new instrument there.
-    const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;wait-file " + t.str("n1") + ";" +
+    // From F3 to the builder, every frame holds the empty state or the builder, never a blank area.
+    const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;"
+                               "hold empty:new-instrument until prop:blueprint.title;wait-file " + t.str("n1") + ";" +
                                name("Alpha") + "touch " + t.str("a1") + ";key f3;save until;touch " + t.str("a2") +
                                ";shot " + shot + ";save cancel;wait 10;touch " + t.str("a3") + ";wait-file " + t.str("a3go") +
                                ";key f3;save dont-save;wait-file " + t.str("n2") + ";" + name("Beta") + "touch " +
