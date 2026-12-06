@@ -40,15 +40,54 @@ set(STERNBILD_TOKENS_SHA256 d5eb534ce05b51178cee3ce6028e08f768832d2e85e551a27eaf
 set(CALIPER_SOURCE_CACHE_DIR "$ENV{CALIPER_SOURCE_CACHE_DIR}" CACHE PATH
     "Shared folder for downloaded dependency archives (default: none, each build folder downloads its own)")
 
-# Sets <out> to the FetchContent_Declare arguments that put the archive of <name> in the
-# shared folder under the file name <name>-<archive>, or to nothing when no folder is set.
-function(_caliper_download_cache out name archive)
-    set(_args)
-    if(CALIPER_SOURCE_CACHE_DIR)
-        file(MAKE_DIRECTORY "${CALIPER_SOURCE_CACHE_DIR}")
-        set(_args DOWNLOAD_DIR "${CALIPER_SOURCE_CACHE_DIR}" DOWNLOAD_NAME "${name}-${archive}")
+# FetchContent_Declare for a hashed archive. Without CALIPER_SOURCE_CACHE_DIR it is the plain call.
+# With the folder set, the archive goes into the folder once, as <name>-<digest start>-<file>, and
+# FetchContent unpacks it from there, so no build folder downloads it again. FetchContent does not
+# do this by itself: since CMake 3.30 (policy CMP0168) it downloads into the build folder, and it
+# ignores DOWNLOAD_DIR there. A file in the folder with another hash is removed and downloaded
+# again. The download retries three times on the error codes that ExternalProject retries.
+# Arguments: <name> URL <url> URL_HASH <ALGO=digest> [other FetchContent_Declare arguments].
+function(caliper_declare_archive name)
+    cmake_parse_arguments(PARSE_ARGV 1 _a "" "URL;URL_HASH" "")
+    set(_url "${_a_URL}")
+    if(CALIPER_SOURCE_CACHE_DIR AND _a_URL_HASH MATCHES "^([A-Za-z0-9]+)=([0-9a-fA-F]+)$")
+        set(_algo "${CMAKE_MATCH_1}")
+        string(TOLOWER "${CMAKE_MATCH_2}" _digest)
+        get_filename_component(_base "${_a_URL}" NAME)
+        string(SUBSTRING "${_digest}" 0 12 _short)
+        set(_dest "${CALIPER_SOURCE_CACHE_DIR}/${name}-${_short}-${_base}")
+        if(EXISTS "${_dest}")
+            file(${_algo} "${_dest}" _have)
+            if(NOT _have STREQUAL _digest)
+                file(REMOVE "${_dest}")
+            endif()
+        endif()
+        if(NOT EXISTS "${_dest}")
+            file(MAKE_DIRECTORY "${CALIPER_SOURCE_CACHE_DIR}")
+            set(_code 1)
+            foreach(_try RANGE 1 3)
+                file(DOWNLOAD "${_a_URL}" "${_dest}.part" EXPECTED_HASH ${_a_URL_HASH}
+                     STATUS _status TLS_VERIFY ON)
+                list(GET _status 0 _code)
+                if(_code EQUAL 0)
+                    break()
+                endif()
+                file(REMOVE "${_dest}.part")
+                if(_code IN_LIST "7;6;8;15;28;35" AND _try LESS 3)
+                    execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 5)
+                else()
+                    break()
+                endif()
+            endforeach()
+            if(NOT _code EQUAL 0)
+                message(FATAL_ERROR "Download of ${name} failed: ${_a_URL}\n  ${_status}")
+            endif()
+            file(RENAME "${_dest}.part" "${_dest}")
+        endif()
+        set(_url "${_dest}")
     endif()
-    set(${out} ${_args} PARENT_SCOPE)
+    include(FetchContent)
+    FetchContent_Declare(${name} URL "${_url}" URL_HASH ${_a_URL_HASH} ${_a_UNPARSED_ARGUMENTS})
 endfunction()
 
 function(caliper_fetch_tomlplusplus)
@@ -56,12 +95,10 @@ function(caliper_fetch_tomlplusplus)
         return()
     endif()
     include(FetchContent)
-    _caliper_download_cache(_cache tomlplusplus ${CALIPER_TOMLPLUSPLUS_TAG}.tar.gz)
-    FetchContent_Declare(tomlplusplus
+    caliper_declare_archive(tomlplusplus
         URL https://github.com/marzer/tomlplusplus/archive/refs/tags/${CALIPER_TOMLPLUSPLUS_TAG}.tar.gz
         URL_HASH SHA256=${CALIPER_TOMLPLUSPLUS_SHA256}
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache})
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(tomlplusplus)
 endfunction()
 
@@ -71,11 +108,9 @@ function(caliper_fetch_nlohmann_json)
     endif()
     include(FetchContent)
     set(JSON_BuildTests OFF CACHE INTERNAL "")
-    _caliper_download_cache(_cache nlohmann_json ${CALIPER_NLOHMANN_JSON_VERSION}.tar.xz)
-    FetchContent_Declare(nlohmann_json
+    caliper_declare_archive(nlohmann_json
         URL https://github.com/nlohmann/json/releases/download/v${CALIPER_NLOHMANN_JSON_VERSION}/json.tar.xz
-        URL_HASH SHA256=${CALIPER_NLOHMANN_JSON_SHA256}
-        ${_cache})
+        URL_HASH SHA256=${CALIPER_NLOHMANN_JSON_SHA256})
     FetchContent_MakeAvailable(nlohmann_json)
 endfunction()
 
@@ -84,12 +119,10 @@ function(caliper_fetch_doctest)
     if(NOT TARGET doctest::doctest)
         # doctest v2.4.11 declares cmake_minimum_required 2.8, which CMake >= 4.0 rejects.
         set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-        _caliper_download_cache(_cache doctest ${CALIPER_DOCTEST_TAG}.tar.gz)
-        FetchContent_Declare(doctest
+        caliper_declare_archive(doctest
             URL https://github.com/doctest/doctest/archive/refs/tags/${CALIPER_DOCTEST_TAG}.tar.gz
             URL_HASH SHA256=${CALIPER_DOCTEST_SHA256}
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-            ${_cache})
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
         FetchContent_MakeAvailable(doctest)
     endif()
     FetchContent_GetProperties(doctest SOURCE_DIR _doctest_src BINARY_DIR _doctest_bin)
@@ -108,13 +141,11 @@ function(caliper_fetch_sternbild_tokens)
     include(FetchContent)
     # The archive of the pinned commit, not a clone. GitHub guarantees that the files in the
     # archive of a commit never change, and the hash catches a change of the compressed bytes.
-    _caliper_download_cache(_cache sternbild_tokens ${STERNBILD_TOKENS_COMMIT}.tar.gz)
-    FetchContent_Declare(sternbild_tokens
+    caliper_declare_archive(sternbild_tokens
         URL ${STERNBILD_TOKENS_REPOSITORY}/archive/${STERNBILD_TOKENS_COMMIT}.tar.gz
         URL_HASH SHA256=${STERNBILD_TOKENS_SHA256}
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        SOURCE_SUBDIR packages/sternbild-tokens-c
-        ${_cache})
+        SOURCE_SUBDIR packages/sternbild-tokens-c)
     FetchContent_MakeAvailable(sternbild_tokens)
 endfunction()
 
@@ -134,12 +165,10 @@ function(caliper_fetch_luau)
     if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
         set(_caliper_luau_exclude EXCLUDE_FROM_ALL)
     endif()
-    _caliper_download_cache(_cache luau ${CALIPER_LUAU_VERSION}.tar.gz)
-    FetchContent_Declare(luau
+    caliper_declare_archive(luau
         URL https://github.com/luau-lang/luau/archive/refs/tags/${CALIPER_LUAU_VERSION}.tar.gz
         URL_HASH SHA256=${CALIPER_LUAU_SHA256}
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache}
         ${_caliper_luau_exclude})
     FetchContent_MakeAvailable(luau)
     foreach(_caliper_luau_target
@@ -449,12 +478,10 @@ if(WIN32)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
     set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    _caliper_download_cache(_cache zlib 1.3.1.tar.gz)
-    FetchContent_Declare(zlib
+    caliper_declare_archive(zlib
         URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
         URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache})
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(zlib)
     # zlib's CMake predates usage requirements: attach include dirs (zconf.h is
     # generated into the build dir) and provide the standard imported name.
@@ -478,12 +505,10 @@ if(WIN32)
     set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
     set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
     set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
-    _caliper_download_cache(_cache curl 8.11.1.tar.gz)
-    FetchContent_Declare(curl
+    caliper_declare_archive(curl
         URL https://github.com/curl/curl/releases/download/curl-8_11_1/curl-8.11.1.tar.gz
         URL_HASH SHA256=a889ac9dbba3644271bd9d1302b5c22a088893719b72be3487bc3d401e5c4e80
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache})
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     FetchContent_MakeAvailable(curl)
 
     unset(CMAKE_POLICY_VERSION_MINIMUM)
@@ -496,31 +521,25 @@ if(WIN32)
     # header at build time. One consistent vulkan-sdk tag for all three.
     message(STATUS "  Configuring Vulkan headers + volk + glslang...")
     set(_VK_TAG "vulkan-sdk-1.3.290.0")
-    _caliper_download_cache(_cache vulkan-headers ${_VK_TAG}.tar.gz)
-    FetchContent_Declare(vulkan-headers
+    caliper_declare_archive(vulkan-headers
         URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/${_VK_TAG}.tar.gz
         URL_HASH SHA256=5b186e1492d97c44102fe858fb9f222b55524a8b6da940a8795c9e326ae6d722
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache})
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_WIN32_KHR)   # win32 entry points
-    _caliper_download_cache(_cache volk ${_VK_TAG}.tar.gz)
-    FetchContent_Declare(volk
+    caliper_declare_archive(volk
         URL https://github.com/zeux/volk/archive/refs/tags/${_VK_TAG}.tar.gz
         URL_HASH SHA256=bb6a6d616c0f2bbd5d180da982a6d92a0948581cec937de69f17883980c6ca06
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache})
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     set(ENABLE_OPT OFF CACHE BOOL "" FORCE)              # no SPIRV-Tools dep
     set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
     set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
     set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)  # the compiler exe
     set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
     set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-    _caliper_download_cache(_cache glslang ${_VK_TAG}.tar.gz)
-    FetchContent_Declare(glslang
+    caliper_declare_archive(glslang
         URL https://github.com/KhronosGroup/glslang/archive/refs/tags/${_VK_TAG}.tar.gz
         URL_HASH SHA256=77eddfa8d6d4015a7257efa991246524ab189c7dabb86980bfef93d9599ab1bd
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        ${_cache})
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
     # volk at this tag locates headers via VULKAN_HEADERS_INSTALL_DIR (a path
     # it appends /include to), not the Vulkan::Headers target — populate the
     # headers first and point volk at their source dir.

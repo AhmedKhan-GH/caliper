@@ -18,13 +18,21 @@ runs:
       shell: bash
       run: echo "CALIPER_KEEP_SUBMODULE_GIT=1" >> "$GITHUB_ENV"
     - if: ${{ inputs.mode == 'restore' }}
+      id: restore
       uses: actions/cache/restore@v6
       with:
         path: .git/modules
         key: submodules-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.hash }}
         restore-keys: submodules-${{ runner.os }}-${{ runner.arch }}-
-    # When the exact key exists, the save finds it taken and uploads nothing.
-    - if: ${{ inputs.mode == 'save' && success() }}
+    # An exact hit leaves nothing to save: the key exists and is never rewritten.
+    - if: ${{ inputs.mode == 'restore' && steps.restore.outputs.cache-hit == 'true' }}
+      shell: bash
+      run: touch "$RUNNER_TEMP/submodule-cache-hit"
+    - id: hit
+      if: ${{ inputs.mode == 'save' }}
+      shell: bash
+      run: echo "hit=$([ -e "$RUNNER_TEMP/submodule-cache-hit" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - if: ${{ inputs.mode == 'save' && success() && steps.hit.outputs.hit != 'true' }}
       uses: actions/cache/save@v6
       with:
         path: .git/modules

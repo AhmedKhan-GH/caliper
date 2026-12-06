@@ -49,7 +49,7 @@ CMAKE_SET_RE = re.compile(
     r'^\s*set\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([^\s()"]+))(?:\s+CACHE\b.*)?\s*\)\s*$',
     re.IGNORECASE,
 )
-FETCH_START_RE = re.compile(r"\bFetchContent_Declare\s*\(", re.IGNORECASE)
+FETCH_START_RE = re.compile(r"(?<!function\()\b(?:FetchContent_Declare|caliper_declare_archive)\s*\(", re.IGNORECASE)
 TOKEN_RE = re.compile(r'"([^"]*)"|([^\s()]+)')
 
 PEP508_URL_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*@\s*(\S.*)$")
@@ -738,6 +738,8 @@ def parse_cmake_dependencies(root: pathlib.Path) -> tuple[dict, list[str]]:
         if not tokens:
             continue
         name = tokens[0]
+        if name.startswith("$"):
+            continue  # the declaration inside caliper_declare_archive, which takes its name as an argument
         kv: dict[str, str] = {}
         idx = 1
         while idx < len(tokens):
