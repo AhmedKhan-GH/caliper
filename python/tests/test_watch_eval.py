@@ -2024,3 +2024,62 @@ def test_a_failure_of_the_publish_step_is_the_error_reply_of_every_key(eval_env,
         handle.remove()
     assert sorted(name for name, *_ in replies) == ["a", "b"]
     assert all(status == "error" and err["code"] == "interpret.bad_request" for _, status, _, err in replies)
+
+
+def test_waiting_keys_keep_the_bound_of_the_host(eval_env):
+    model = nn.Sequential(nn.Linear(4, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        x = torch.ones(1, 4)
+        replies = []
+        # RunControls keeps at most this many keys in flight; the library lets no more keys wait.
+        for i in range(WE.EVAL_KEYS_MAX):
+            svc.submit(_keyed(x, f"k{i}", i), lambda *r: replies.append(r))
+        for request in (_keyed(x, "late", 0), _eval_request(x)):     # a new key, and the key without a name
+            with pytest.raises(WE.Refused) as refused:
+                svc.submit(request, lambda *r: replies.append(r))
+            assert refused.value.code == "interpret.busy"
+            assert str(WE.EVAL_KEYS_MAX) in str(refused.value)
+        svc.submit(_keyed(x, "k0", 99), lambda *r: replies.append(r))  # a waiting key still takes its newest
+        assert svc.step(3) == WE.EVAL_KEYS_MAX
+        assert len(replies) == WE.EVAL_KEYS_MAX + 1 and all(r[0] == "ok" for r in replies)
+    finally:
+        handle.remove()
+
+
+def test_a_key_whose_view_name_is_taken_is_refused(eval_env):
+    class Named(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.reply = nn.Linear(4, 3)                 # its activation view is eval.reply.act
+
+        def forward(self, x):
+            return self.reply(x)
+
+    handle = caliper.watch(Named(), activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.ones(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            svc = eval_env.eval_service
+            caliper.show(torch.zeros(2), "eval.reply.other", rate=0)
+            assert "eval.reply.other" in ring.views
+            for key, owner in (("act", "eval.reply.act"), ("other", "eval.reply.other")):
+                with pytest.raises(WE.Refused) as refused:
+                    svc.submit(_keyed(x, key, 1), lambda *r: None)
+                assert refused.value.code == "interpret.refused"
+                assert owner in str(refused.value) and "already" in str(refused.value)
+            # The reply view of a key is its own: the next request of that key is not a collision.
+            replies = []
+            svc.submit(_keyed(x, "mine", 2), lambda *r: replies.append(r))
+            assert svc.step(1) == 1 and replies[-1][0] == "ok"
+            svc.submit(_keyed(x, "mine", 3), lambda *r: replies.append(r))
+            assert svc.step(2) == 1 and replies[-1][0] == "ok" and replies[-1][1]["tag"] == 3
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
