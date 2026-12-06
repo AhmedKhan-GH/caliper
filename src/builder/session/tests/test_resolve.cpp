@@ -933,7 +933,7 @@ TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held c
         REQUIRE(replied.error.ok());
         REQUIRE(replied.sources.size() == 1);
         CHECK(replied.sources[0].on_demand);
-        CHECK(replied.sources[0].step == 30);
+        CHECK_FALSE(replied.sources[0].step.has_value());
         const caliper::SourceGate replied_gate = caliper::source_gate(replied.sources, 20);
         CHECK(replied_gate.complete());
         states[catalog].emplace_back(replied.sources[0].state, replied_gate.sources.at("reply"));
