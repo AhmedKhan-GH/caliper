@@ -118,6 +118,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 changed.extend(_mod._clear_over_budget_warnings())
         if _mod._ABANDONED:
             _mod._reap()
+        # Under a library pace, the pace is the base step time and each pass is timed by itself.
+        paced = cad.pace > 0 and not interp
         now = _mod._clock()
         marks = None if interp else _mod._marks()
         ring = _mod._VIEWS["ring"]
@@ -133,6 +135,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
             cad.repass(state["pass"], step)
             state["pass"] = step
         is_pass = capture or state["pass"] == step   # capture retains every evaluation
+        if is_pass:
+            cad.seen(step)                           # a source whose placed pass saw no update stops
         if control_work and not interp:
             # Pauses, actions and interpretation requests inside c.step() are not program work:
             # drop the open cadence cycle so their wall time is not attributed to pass cost D.
@@ -169,7 +173,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 state["long"] = 0 if empty else state["long"] + 1
             else:
                 _mod._torch_adapter().framework_done()
-            if interp:
+            if interp or paced:
                 prog_t0 = _mod._clock()
             ran, published = _run_programs(due, step, now, capture, changed)
     _mod._publish_pass(published)
@@ -188,20 +192,28 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                 state["view_s"].append(ring.gate_cost)
                 if is_pass:
                     cad.view_cost[step] = ring.gate_cost
-        if interp and (ran or taken):
+        # A floor pass (views alone, outside the budget) is not a pass of the cadence: no D.
+        if (interp or (paced and budget)) and (ran or taken):
             prog_s = (max(0.0, _mod._clock() - prog_t0) if prog_t0 is not None else 0.0) + work + cad.extra
             cad.extra = 0.0
-            cad.record_pass_cost(prog_s)
+            if paced:
+                cad.paced_pass(step, prog_s)
+            else:
+                cad.record_pass_cost(prog_s)
         if is_pass and budget and not ran and not taken:        # nothing was due after all
             cad.unpass(step)
         ring = _mod._VIEWS["ring"]
         state["pass"] = None
         nxt = step + 1
-        if cad.due(nxt):                             # the decision for the next step
+        # Under a library pace, the next step's view calls come after the hold of this checkpoint,
+        # thus a view's rate is judged at that time.
+        calls_t = now + cad.pace if paced else now
+        # Under a pace with N above 1, a due pass runs at the step that the window rule places.
+        if cad.due(nxt) and cad.place(nxt):          # the decision for the next step
             if any(_mod._every_ok(p, nxt) and
                    (not inference or p.kind != "piece" or _inference_work(p, links, ready=True))
                    for p in live) or \
-                    (ring is not None and ring.wants_pass(now)):
+                    (ring is not None and ring.wants_pass(calls_t)):
                 cad.passed(nxt)
                 state["pass"] = nxt
                 state["pass_budget"] = True
@@ -209,7 +221,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
                     ring.cadence = _mod._views_status(ring, False)
                     ring.open_pass(nxt)
         elif ring is not None and (_mod._floor_due(ring, now) or _mod._last_single_step()) and \
-                ring.wants_pass(now):
+                ring.wants_pass(calls_t):
             # The floor: a pass of the views alone, which the cadence does not count, because
             # their own work is cheap, or because the run pauses after the next step; the
             # programs keep to N.
@@ -221,14 +233,17 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         if not interp:
             if not state["dense"]:                   # the loop waits by itself: the clock times it
                 done = [(step, now, now)]
-            for k, _lo, hi in done:
-                cad.completed(k, hi)
+            if not paced:                            # a paced run times its passes, not cycles
+                for k, _lo, hi in done:
+                    cad.completed(k, hi)
             changed.extend(_mod._update_over_budget())
         else:
             changed.extend(_mod._clear_over_budget_warnings())
         _mod._set_active()
         if _mod._load_log.enabled:
             _mod._load_log.checkpoint(_mod._PROGS, step)
+            _mod._load_log.cadence(step, cad.n or cad.n_min(), cad.cost_s(), is_pass, taken,
+                                   state["pass"] == nxt)
         items = [p.item() for p in dict.fromkeys(changed)]
     _mod._notify(items)
 
@@ -308,8 +323,25 @@ class PausedPrograms:
         self.step = step
         self.preserve_published = preserve_published
         self.ran = set()
+        self.tried = set()           # due programs tried with the fence and the output drain free
         self.subscriptions = set()
         self.delivered = {}
+
+    def _due(self, p) -> bool:
+        """Whether program ``p`` still has to run at the held step (under the programs lock)."""
+        return (p not in self.ran and (not self.preserve_published or p.last_step != self.step) and
+                (p.state != "waiting" or _inference_work(p, ())))
+
+    def complete(self) -> bool:
+        """Whether every live program due at the held step ran or was tried. A program tried with
+        the fence and the output drain free that did not run cannot run at the held step: its input
+        waits, it raised, or the native pass did not run it. The held state does not wait for it,
+        and the wait loop tries it again."""
+        from . import _programs as _mod
+
+        with _mod._LOCK:
+            return not any(self._due(p) and p not in self.tried for p in _mod._PROGS.values()
+                           if p.state in ("waiting", "compiled", "running"))
 
     def service(self, controls):
         from . import _programs as _mod
@@ -318,6 +350,9 @@ class PausedPrograms:
             self._service(controls)
         except Exception as e:
             _mod._warn_once(("paused",), f"caliper: GPU programs failed at paused step {self.step}: {e!r}")
+            with _mod._LOCK:                         # a try that raises does not hold the held state
+                self.tried.update(p for p in _mod._PROGS.values()
+                                  if p.state in ("waiting", "compiled", "running") and self._due(p))
 
     def _service(self, controls):
         from . import _programs as _mod, _routes
@@ -333,9 +368,7 @@ class PausedPrograms:
                     if p.last_step == self.step:
                         self.ran.add(p)
                         self.delivered.setdefault(p, set())
-            due = {p for p in live if p not in self.ran and
-                   (not self.preserve_published or p.last_step != self.step) and
-                   (p.state != "waiting" or _inference_work(p, ()))}
+            due = {p for p in live if self._due(p)}
         self.ran.intersection_update(live)
         self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
         if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):
@@ -359,6 +392,7 @@ class PausedPrograms:
                         or p.state in ("stopped", "refused")):
                     continue
                 if p in due:
+                    self.tried.add(p)
                     ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
                     self.ran.update(ran)
                 elif p in self.ran and (p in replay or self._piece_needs_output(p)):

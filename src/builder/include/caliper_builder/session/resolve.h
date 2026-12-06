@@ -362,6 +362,13 @@ std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHisto
 // from the start that read no reference. Defined in history.cpp.
 std::size_t history_point(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
+// Whether `source` keeps no history: its root is a live tensor and no source
+// of its chain keeps steps or holds a window, so a held cursor reads its
+// root's newest copy, or a raw copy at or before the cursor when the history
+// still holds one. That newest copy is in range at any cursor (rule G1).
+// Defined in history.cpp.
+bool keeps_no_history(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
 // The catalog ids of the live views whose values `history` keeps for the
 // blueprint it was last configured with, so that the live catalog copies each of
 // their snapshots. Any thread. Defined in history.cpp.
