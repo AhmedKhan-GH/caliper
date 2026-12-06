@@ -44,6 +44,8 @@ The projection method comes from Mingwei Li, Zhenge Zhao, and Carlos Scheidegger
 
 You can inspect any pair of classes in real time with direct manipulation. When you drag class-axis handle `i` to `(x, y)`, the script updates row `i` of `GT` and rescales columns `3..10`. It places row `i` first, applies Modified Gram-Schmidt to all 10 rows, and restores row `i` to index `i`. As a result, all 10 class axes stay orthonormal while the 512 points and active trail rotate smoothly.
 
+The **Grand Tour Rotation** switch turns the reference motion on and off. The motion rotates the plane with the step size 0.02 of the reference code, and 0.2 times that step size while the pointer is on a class-axis handle. The **Trail** option is off at the start. When a new frame arrives in a live or playing run, the points move to their new places in 0.5 second. The view radius comes from the data. It is the largest distance from the origin of a projected point or a class-axis handle that the piece has seen in the projection space, and it never shrinks until you choose **Reset Axes**. The Logits space divides the centered logits by the fixed number 14, so the cloud keeps a size that fits the handle ring.
+
 ### Data Pipeline and Step History
 
 The instrument attaches to `python/caliper/examples/mnist.py` without code edits. Four WGSL programs copy the probe tensors of 512 fixed digits from the script into blueprint sources:
