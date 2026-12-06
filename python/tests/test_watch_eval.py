@@ -1927,3 +1927,58 @@ def test_a_new_key_past_the_view_limit_is_refused_and_harms_no_view_or_key(eval_
         run(go())
     finally:
         handle.remove()
+
+
+def test_a_failed_publication_is_the_error_reply_of_its_key_only(eval_env, monkeypatch):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        publish_many = _publish._publish_many
+
+        def refuse_bad(values):
+            if "eval.reply.bad" in values:
+                raise ValueError("publication 'eval.reply.bad' conflicts with a model tensor")
+            return publish_many(values)
+
+        monkeypatch.setattr(_publish, "_publish_many", refuse_bad)
+        replies = {}
+        svc.submit(_keyed(torch.rand(1, 4), "bad", 1), lambda *r: replies.setdefault("bad", r))
+        svc.submit(_keyed(torch.rand(1, 4), "good", 2), lambda *r: replies.setdefault("good", r))
+        # The publication follows every forward pass of the checkpoint; its failure is a reply, not a fault
+        # of the run thread, as when each evaluation published inside its own request.
+        assert svc.step(4) == 2
+        assert replies["bad"][0] == "error" and "conflicts" in replies["bad"][2]["message"]
+        assert replies["good"][0] == "ok" and replies["good"][1]["tag"] == 2
+        assert "eval.reply.good" in _publish._TENSORS and "eval.reply.bad" not in _publish._TENSORS
+    finally:
+        handle.remove()
+
+
+def test_a_waiting_key_whose_view_lost_its_room_is_refused_at_the_checkpoint(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.rand(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            svc = eval_env.eval_service
+            for i in range(w.MAX_VIEWS - len(ring.views) - 1):
+                caliper.show(torch.zeros(2), f"filler.{i}", rate=0)
+            replies = []
+            svc.submit(_keyed(x, "late", 1), lambda *r: replies.append(r))
+            # Another view takes the last room while the key waits: the key is refused, and no pass runs.
+            caliper.show(torch.zeros(2), "filler.last", rate=0)
+            assert len(ring.views) == w.MAX_VIEWS
+            passes = len(model.batches)
+            assert svc.step(1) == 1
+            assert replies[0][0] == "error" and replies[0][2]["code"] == "interpret.refused"
+            assert "wire_max_views" in replies[0][2]["message"]
+            assert len(model.batches) == passes and "eval.reply.late" not in ring.views
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
