@@ -263,6 +263,12 @@ class NetRing:
         self.publish_s = 0.0                    # the sender thread's CPU seconds so far (it adds)
         self.held_t = math.inf                  # when a view the passes leave out is overdue (_hold_t)
         self.held: ViewState | None = None      # the view whose call due() let through the gate
+        # Rule G2 (caliper._send_final_reads): (view, source) -> the step of the last caliper.update
+        # call of an offered source that took no snapshot, and the step of the last snapshot of each
+        # source read through its getter. Numbers only, one of each for each source.
+        self.untaken: dict = {}
+        self.taken_steps: dict = {}
+        self.stamp_step = None                  # the step of the latest snapshot (take_call)
         self._immediate = threading.local()
 
     def _is_immediate(self) -> bool:
@@ -630,6 +636,7 @@ class NetRing:
         stamp = time.monotonic_ns()
         step = getattr(self._immediate, "step", None)
         steps = (_run_step() if step is None else step, time.time_ns())
+        self.stamp_step = steps[0]
         taken = 0
         serves = getattr(self.engine, "serves", None)
         for g in groups:
@@ -891,6 +898,15 @@ class NetRing:
             if not left or time.perf_counter() >= deadline:
                 return left
             time.sleep(0.001)
+
+    def selects(self, name: str, source: str) -> bool:
+        """Whether a subscription to view ``name`` selects source ``source``."""
+        v = self.views.get(name)
+        if v is None:
+            return False
+        with self.lock:
+            groups = list(v.groups.values())
+        return any(g.resolved.get("source") == source for g in groups)
 
     def forget(self, name: str) -> None:
         if self.tick is not None:

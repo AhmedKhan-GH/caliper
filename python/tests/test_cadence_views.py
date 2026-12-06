@@ -334,6 +334,277 @@ def test_the_last_single_step_is_a_pass_whatever_its_views_cost(loop, monkeypatc
     s.train(1, first=k + 1)
     assert s.ring.steps[-1] == k + 1
 
+def test_a_paced_run_passes_at_each_step_while_its_pass_fits_in_its_share(loop, monkeypatch):
+    # caliper.watch(pace=0.5) holds each checkpoint for 0.5 s (the loop's wait after the checkpoint),
+    # and a pass of the views and the program takes about 8 ms, below VIEWS_SHARE * 0.5 s = 10 ms.
+    # The pace is the base step time, thus the cadence needs no step without a pass: each step from
+    # the first decision on takes the views' snapshots, and the program runs at each step.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=8e-3, program=True, sleep=0.5)
+    s.train(200)
+    assert s.ring.steps == list(range(1, 200))
+    assert P._PROGS["sim"].runs == 200
+    st = P.views_stats()
+    assert st["every"] == 1 and st["step_ms"] == 500.0
+
+
+def test_a_paced_run_thins_its_passes_above_its_share(loop, monkeypatch):
+    # A pass of the views costs 12 ms, above VIEWS_SHARE * 0.5 s = 10 ms: the rule of an unpaced run
+    # applies with b = 0.5 s and wants ceil(D / (VIEWS_SHARE * b)) = 2 steps between passes.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
+    s.train(400)
+    assert P._CAD.n == 2
+    assert [b - a for a, b in zip(s.ring.steps[-4:], s.ring.steps[-3:])] == [2] * 3
+    # Once the median of the last passes is within the share again, each step is a pass again.
+    s.ring.snap_s = 8e-3
+    s.train(400, first=400)
+    assert P._CAD.n == 1
+    assert s.ring.steps[-10:] == list(range(790, 800))
+
+
+def _updating(s, every):
+    """The script updates offered views in the view calls of each step, before the snapshots of
+    that step: ``every`` maps a name to the steps between its updates, or to a function of the
+    step that says whether it updates there."""
+    hooks = s.ring.hooks
+
+    def with_updates(step):
+        names = [name for name, k in every.items() if (k(step) if callable(k) else step % k == 0)]
+        if names:
+            P.note_update(names)
+        hooks(step)
+
+    s.ring.hooks = with_updates
+
+
+def test_a_paced_run_above_its_share_passes_at_the_update_steps_of_an_offered_source(loop, monkeypatch):
+    # A pass costs 12 ms, above VIEWS_SHARE * 0.5 s = 10 ms, thus N = 2, and the script updates an
+    # offered source at every second step. With a fixed phase the passes fall on the odd steps here
+    # and meet no update; a pass that waits for an update step keeps each update, and only them.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
+    _updating(s, {"probe": 2})
+    s.train(400)
+    assert P._CAD.n == 2
+    assert [k for k in s.ring.steps if k >= 200] == list(range(200, 400, 2))
+
+
+@pytest.mark.parametrize("snap_s, n, kept", [
+    (12e-3, 2, list(range(300, 400, 2))),      # N = 2: every update of a, every second of b
+    (25e-3, 3, list(range(300, 400, 3))),      # N = 3: every update of b, every third of a
+])
+def test_two_offered_sources_on_two_schedules_keep_the_updates_that_n_allows(loop, monkeypatch, snap_s, n, kept):
+    # Source a updates at every second step and source b at every third. The passes stay N or more
+    # steps apart and each falls on an update step: with N = 2 on the steps of a, so b keeps the
+    # multiples of 6; with N = 3 on the steps of b, so a keeps the multiples of 6.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=snap_s, sleep=0.5)
+    _updating(s, {"a": 2, "b": 3})
+    s.train(400)
+    assert P._CAD.n == n
+    late = [k for k in s.ring.steps if k >= 300]
+    assert late == [k for k in kept if k >= late[0]]
+    assert all(b - a >= n for a, b in zip(late, late[1:]))
+
+
+def _paced(loop, monkeypatch, snap_s, every, steps=500):
+    """A paced run of ``steps`` steps whose passes cost ``snap_s``, with the updates of ``every``."""
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=snap_s, sleep=0.5)
+    _updating(s, every)
+    s.train(steps)
+    return s
+
+
+def _gaps(steps):
+    return {b - a for a, b in zip(steps, steps[1:])}
+
+
+def test_a_long_interval_keeps_the_passes_near_n(loop, monkeypatch):
+    # N = 2 and a source at every tenth step: the passes stay 2 or 3 steps apart (one in N to one in
+    # 2N - 1), and each update of the source falls in the window of a due pass and is kept.
+    s = _paced(loop, monkeypatch, 12e-3, {"probe": 10})
+    late = [k for k in s.ring.steps if k >= 200]
+    assert P._CAD.n == 2 and _gaps(late) <= {2, 3}
+    assert set(range(200, 500, 10)) <= set(late)
+
+
+def test_a_long_interval_on_odd_steps_keeps_every_update(loop, monkeypatch):
+    # The same source on the steps 1, 11, 21, ...: every update is kept.
+    s = _paced(loop, monkeypatch, 12e-3, {"probe": lambda k: k % 10 == 1})
+    late = [k for k in s.ring.steps if k >= 200]
+    assert _gaps(late) <= {2, 3} and set(range(201, 500, 10)) <= set(late)
+
+
+def test_two_sources_on_two_phases_share_the_passes(loop, monkeypatch):
+    # N = 2, source A on the even steps and source B on the odd steps. Each window of a due pass
+    # holds one update of each, and the source whose last kept update is the older takes the pass:
+    # the passes come every third step, in turn for A and B, so each keeps one of its three updates.
+    s = _paced(loop, monkeypatch, 12e-3, {"A": lambda k: k % 2 == 0, "B": lambda k: k % 2 == 1})
+    late = [k for k in s.ring.steps if 200 <= k < 500]
+    assert P._CAD.n == 2 and _gaps(late) == {3}
+    kept_a = [k for k in late if k % 2 == 0]
+    kept_b = [k for k in late if k % 2 == 1]
+    assert len(kept_a) == len(kept_b) == 50                     # of 150 updates each
+
+
+def test_two_sources_on_one_interval_in_two_phases_share_the_passes(loop, monkeypatch):
+    # The reviewer's case: N = 2, X at the steps 1 mod 3 and Y at 0 mod 3. Only the source whose
+    # last kept update is the oldest moves a pass off d, so the passes cannot lock onto Y: each
+    # source keeps every second update (50 of 100 each), with the passes 2 steps apart.
+    s = _paced(loop, monkeypatch, 12e-3, {"X": lambda k: k % 3 == 1, "Y": lambda k: k % 3 == 0})
+    late = [k for k in s.ring.steps if 200 <= k < 500]
+    assert P._CAD.n == 2 and _gaps(late) == {2}
+    assert len([k for k in late if k % 3 == 1]) == len([k for k in late if k % 3 == 0]) == 50
+
+
+def test_a_source_that_stops_updating_stops_counting_at_its_first_miss(loop, monkeypatch):
+    # N = 2 and a source at every fifth step up to step 300, then none. Before, each update is kept
+    # and the passes stay 2 or 3 steps apart; the pass placed for step 305 sees no update and drops
+    # the source at once, and the passes go on at N.
+    s = _paced(loop, monkeypatch, 12e-3, {"probe": lambda k: k % 5 == 0 and k <= 300}, steps=400)
+    before = [k for k in s.ring.steps if 200 <= k <= 300]
+    after = [k for k in s.ring.steps if k >= 305]
+    assert _gaps(before) <= {2, 3} and set(range(200, 301, 5)) <= set(before)
+    assert P._CAD.updates["probe"] == [300, -1] and 305 in after and _gaps(after) == {2}
+
+
+def test_a_source_that_changes_its_interval_counts_again_with_the_new_one(loop, monkeypatch):
+    # N = 2 and a source at every fifth step up to 300, then at 307, 314, ... The pass placed for
+    # 305 drops it; the updates at 307 and 314 give the new interval, and from 321 on every update
+    # is kept again.
+    s = _paced(loop, monkeypatch, 12e-3,
+               {"probe": lambda k: k % 5 == 0 if k <= 300 else (k - 300) % 7 == 0})
+    late = [k for k in s.ring.steps if k >= 200]
+    assert P._CAD.updates["probe"][1] == 7 and _gaps(late) <= {2, 3}
+    assert set(range(200, 301, 5)) <= set(late) and set(range(321, 500, 7)) <= set(late)
+
+
+def test_an_irregular_source_never_holds_back_the_passes(loop, monkeypatch):
+    # The source updates at intervals of 1, 2 and 3 steps in turn, so each interval it shows is
+    # broken by the next update. The passes stay 2 or 3 steps apart, as the window rule allows, and
+    # keep its updates that they meet.
+    ups, k = set(), 0
+    for gap in [1, 2, 3] * 200:
+        k += gap
+        ups.add(k)
+    s = _paced(loop, monkeypatch, 12e-3, {"odd": lambda step: step in ups}, steps=400)
+    late = [k for k in s.ring.steps if k >= 200]
+    assert P._CAD.n == 2 and _gaps(late) <= {2, 3} and set(late) & ups
+
+
+def test_an_interpretability_run_under_a_pace_places_no_pass(monkeypatch):
+    # The window rule applies where the step decides "paced" (a training run under a pace): in an
+    # interpretability run under a pace the due pass runs at once, as its N_MIN does.
+    for name, value in (("pace", 0.5), ("n", 2), ("last_pass", 10), ("window", None), ("placing", None),
+                        ("kept", {}), ("updates", {"probe": [9, 2]})):        # predicted at 13 in 12 to 13
+        monkeypatch.setattr(P._CAD, name, value)                          # restored after the test
+    monkeypatch.setitem(P._STATE, "interp", False)
+    assert not P._CAD.place(12) and P._CAD.place(13)
+    monkeypatch.setattr(P._CAD, "window", None)
+    monkeypatch.setitem(P._STATE, "interp", True)
+    assert P._CAD.place(12)
+
+
+def test_an_update_gives_the_cadence_the_schedule_of_its_source(monkeypatch):
+    # caliper.update records the step of the pass that takes its snapshots (the next checkpoint's)
+    # and the interval from the update before; a view of watch() is the library's own and has none.
+    import caliper
+    from caliper import _dataview
+    import torch
+
+    monkeypatch.setattr(caliper, "_routes", ())
+    monkeypatch.setattr(caliper, "_auto_routes", lambda: [])
+    P._CAD.updates.clear()
+    caliper.offer("o", torch.zeros(2, 2))
+    try:
+        for step in (4, 6):
+            monkeypatch.setitem(P._STATE, "step", step)
+            caliper.update("o")
+        assert P._CAD.updates == {"o": [7, 2]}
+    finally:
+        _dataview.REGISTRY.clear()
+        P._CAD.updates.clear()
+
+
+def test_one_slow_first_pass_of_a_paced_run_loses_no_step(loop, monkeypatch):
+    # The first pass of a paced run takes 50 ms, as a first compile or a first copy can, and the
+    # others 2 ms, against VIEWS_SHARE * 0.5 s = 10 ms. One slow pass decides nothing: each step from
+    # the first decision on is a pass (PACED_SAMPLES passes come before N may rise).
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=50e-3, sleep=0.5)
+    hooks = s.ring.hooks
+
+    def first_slow(step):
+        hooks(step)
+        if s.ring.steps:
+            s.ring.snap_s = 2e-3
+
+    s.ring.hooks = first_slow
+    s.train(40)
+    assert s.ring.steps == list(range(1, 40))
+    assert P._CAD.n == 1
+
+
+def test_a_paced_run_times_no_floor_pass(loop, monkeypatch):
+    # A program pass of 50 ms at a pace of 0.5 s, above VIEWS_SHARE * 0.5 s = 10 ms: the program keeps
+    # to N. The views' own work is 0.2 ms, so they take floor passes between, which the cadence does
+    # not time, as an unpaced run does not: D stays the program's pass (pass_s below), and so does N.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=0.2e-3, program=True, pass_s=50e-3, sleep=0.5)
+    s.train(220)
+    assert P.views_stats()["floor_passes"] > 0
+    assert P._CAD.cost_s() >= 50e-3
+    n = P._CAD.n
+    assert n == math.ceil(P._CAD.cost_s() / (P.VIEWS_SHARE * 0.5))
+    runs = P._PROGS["sim"].runs
+    s.train(30 * n, first=220)
+    assert P._PROGS["sim"].runs - runs == 30                 # one program pass every N steps
+
+
+def test_an_interpretability_run_under_a_pace_keeps_n_min(monkeypatch):
+    # An interpretability run times its passes but never updates N, so a pace does not make each of
+    # its steps a pass: it keeps N_MIN, as without a pace. A paced training run may pass at each step.
+    from caliper._programs_cadence import _Cadence
+    c = _Cadence()
+    c.pace = 0.5
+    c.passed(10)
+    monkeypatch.setitem(P._STATE, "interp", True)
+    assert not c.due(11) and c.due(10 + P.N_MIN)
+    monkeypatch.setitem(P._STATE, "interp", False)
+    assert c.due(11)
+
+
+def test_a_pace_is_a_finite_number_and_a_tiny_one_raises_nothing(loop, monkeypatch):
+    # A pace that is not a finite number of at least 0 is refused where it is set. The smallest pace
+    # makes CEILING_S / b overflow to infinity: the training thread's cadence still works.
+    for bad in (float("nan"), float("inf"), -1.0):
+        with pytest.raises(ValueError):
+            P.set_pace(object(), bad)
+    monkeypatch.setattr(P._CAD, "pace", 5e-324)
+    warned = []
+    monkeypatch.setattr(P, "_warn_once", lambda key, text: warned.append(text))
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=2e-3, sleep=0.0)
+    s.train(400)
+    assert warned == [] and P._CAD.ceiling == P.EVERY_MAX and P._CAD.n > 1
+
+
+def test_closing_one_of_two_paced_watches_keeps_the_other_pace(monkeypatch):
+    # The cadence takes the newest paced watch's pace; when it closes, the other's pace applies again.
+    monkeypatch.setattr(P, "_PACES", {})
+    first, second = object(), object()
+    try:
+        P.set_pace(first, 0.5)
+        P.set_pace(second, 0.2)
+        assert P._CAD.pace == 0.2
+        P.set_pace(second, 0.0)
+        assert P._CAD.pace == 0.5
+    finally:
+        P.set_pace(first, 0.0)
+    assert P._CAD.pace == 0.0
+
+
 def test_a_pass_that_took_nothing_does_not_count(loop):
     s = loop(cpu=0.3e-3, gpu=0.4e-3, snap_s=1.0e-3, rate=1000.0)
     s.train(200)
