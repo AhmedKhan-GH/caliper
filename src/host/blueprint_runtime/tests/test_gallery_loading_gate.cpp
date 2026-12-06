@@ -2,7 +2,10 @@
 #include "blueprint_test_canvas.h"
 #include "blueprint_test_data.h"
 #include "export_service.h"
+#include "ui/sternbild_theme.h"
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/history.h>
+#include <caliper_builder/session/values.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <stb_image.h>
@@ -126,6 +129,8 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
         return image;
     };
     auto loading = frame();
+    // The page cover stays while a visible panel is Loading.
+    CHECK(runtime->page_covered());
     CHECK(runtime->ui_panel_output("main")->source_gate.ready == 1);
     CHECK(loading.count(near(0xffbe9628u)).n == 0);
     check_reference(dir / "loading.png", loading, update);
@@ -133,6 +138,7 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     source.value.sources[1] = {"right", "right", caliper::SourceState::ready, 1};
     ++source.rev;
     const Image before = complete_frame();
+    CHECK_FALSE(runtime->page_covered());
     const auto first_step = source.value;
     // Each complete reference contains the fixture's source color; the PNG comparison checks its full extent.
     CHECK(before.count(near(0xffbe9628u)).n > 0);
@@ -142,6 +148,8 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     ++source.rev;
     const auto held = frame();
     CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
+    // A newer live step that is still arriving is the normal flow: the held frame stays unmarked.
+    CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
     CHECK(held.px == before.px);
     check_reference(dir / "live_held.png", held, update);
     // Own cadence: left@2 and right@1 complete without waiting for right@2.
@@ -162,6 +170,42 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     CHECK(swapped.count(near(0xffbe9628u)).n == 0);
     CHECK(runtime->ui_panel_output("main")->shown_step == 2);
     check_reference(dir / "live_swap.png", swapped, update);
+    const auto latest_step = source.value;
+    // A placed cursor asks for step 1 while the panel keeps its complete step 2 frame.
+    caliper_builder::StepHistory placed;
+    caliper_builder::ValueStore placed_values;
+    const auto marker = f32("marker", "live:left", {1}, std::vector<float>{0.0f}).tensor;
+    // The history keeps steps 1 and 2 of the left source, so the cursor can hold step 1.
+    auto kept_blueprint = blueprint;
+    kept_blueprint.sources.front().history = 8;
+    placed.configure(kept_blueprint);
+    placed.append_view("live:left", 1, marker);
+    placed.append_view("live:left", 2, marker);
+    caliper_builder::CursorState at_one;
+    at_one.step = 1;
+    at_one.live = false;
+    placed.set_cursor(at_one);
+    runtime->set_instrument_state(&placed_values, &placed);
+    source.value = first_step;
+    source.value.sources[1].state = caliper::SourceState::pending;
+    source.value.sources[1].step.reset();
+    ++source.rev;
+    const auto backward_held = frame();
+    CHECK(runtime->ui_panel_output("main")->kept_last_good_frame);
+    // The kept step 2 frame carries its held mark from the first held frame; the graph stays whole.
+    CHECK(runtime->ui_panel_output("main")->held_mark);
+    CHECK(runtime->ui_panel_output("main")->shown_step == 2);
+    CHECK(backward_held.count(near(sternbild::col::status_wait)).n > 0);
+    CHECK(swapped.count(near(sternbild::col::status_wait)).n == 0);
+    CHECK(backward_held.count(near(0xff2864dcu)).n == swapped.count(near(0xff2864dcu)).n);
+    // The cursor follows the run again and the step 2 data completes.
+    runtime->set_instrument_state(nullptr, nullptr);
+    source.value = latest_step;
+    ++source.rev;
+    const Image current_again = complete_frame();
+    // The plate goes in the frame in which the panel shows the requested step again.
+    CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
+    CHECK(current_again.count(near(sternbild::col::status_wait)).n == 0);
     std::vector<caliper_builder::PanelData> retained{first_step, source.value};
     // The installed Stable Diffusion demo uses 51 PNDM evaluations.
     for (std::int64_t step = 3; step <= 51; ++step) {
@@ -184,6 +228,26 @@ TEST_CASE("gallery loading gate: complete frames through source arrival and live
     };
     for (std::int64_t step = 51; step >= 1; --step) scrub(step);
     for (std::int64_t step = 1; step <= 51; ++step) scrub(step);
+    // Another run replaces the input: the panel drops the old run's frame and starts from the loading surface.
+    caliper_builder::StepHistory runs;
+    caliper_builder::ValueStore values;
+    runs.select_run("run-a");
+    runtime->set_instrument_state(&values, &runs);
+    const Image run_a = complete_frame();
+    CHECK(run_a.count(near(0xffbe9628u)).n > 0);
+    runs.select_run("run-b");
+    source.value.sources[1].state = caliper::SourceState::pending;
+    source.value.sources[1].step.reset();
+    ++source.rev;
+    const Image switched = frame();
+    // Another run starts again from the page cover.
+    CHECK(runtime->page_covered());
+    CHECK(runtime->ui_panel_output("main")->loading);
+    CHECK_FALSE(runtime->ui_panel_output("main")->kept_last_good_frame);
+    CHECK_FALSE(runtime->ui_panel_output("main")->held_mark);
+    CHECK(switched.count(near(0xffbe9628u)).n == 0);
+    CHECK(switched.count(near(0xff2864dcu)).n == 0);
+    runtime->set_instrument_state(nullptr, nullptr);
     source.value.slots.pop_back();
     source.value.sources[1].state = caliper::SourceState::unavailable;
     ++source.rev;

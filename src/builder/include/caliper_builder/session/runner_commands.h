@@ -138,6 +138,8 @@ public:
     // The managed runs in the order of their start, then the person's own
     // attached script (id `user`, managed false) when there is one.
     virtual std::vector<RunEntry> list() = 0;
+    // The same list, or nothing when the runner is busy, so that a frame never waits on its lock.
+    virtual std::optional<std::vector<RunEntry>> try_list() { return list(); }
     // Starts the script as a managed run; *out is the new run, in the state
     // starting. Fails with run.bad_id, run.exists or run.start_failed.
     virtual Error start(const RunStartRequest& request, RunEntry* out) = 0;
