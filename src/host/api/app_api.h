@@ -15,8 +15,9 @@
 // "token", "url", "stream_url", "blueprint_url"}, whose "token" is the mcp token:
 // commands sent with it are reviewed in the app, and the person's own token is
 // in no file. blueprint_url is the browser viewer of blueprint-based instruments with the
-// viewer token (api_server.h, THE BLUEPRINT PAGE); a saved instrument opens at
-// blueprint_url + "&instrument=<id>", and start() prints that line too.
+// viewer token (api_server.h, THE BLUEPRINT PAGE), which only reads; a saved
+// instrument opens at blueprint_url + "&instrument=<id>", and start() prints
+// that line too. Open in Browser gives a link of its own (browser_link()).
 //
 // An agent the app starts (the side chat's agent, the widget agent's
 // sidecar) gets a token of its own, origin agent, in an API file of its own
@@ -100,14 +101,22 @@ public:
     // Revokes that file's token and removes the file.
     void revoke_agent_file(const std::string& path);
 
-    // The link of the browser viewer of the saved instrument `instrument` (its
-    // workspace id): blueprint_url + "&instrument=<id>", with the viewer token, which
-    // opens the blueprint page and its reads only (api_server.h, THE BLUEPRINT PAGE).
-    // Never the person's session token nor the API file's: "" with the
-    // reason when the link would carry either, when the API is not running,
-    // when this build has no blueprint page, or when `instrument` is not an id.
-    std::string viewer_link(const std::string& instrument, std::string* why) const;
-    // Whether viewer_link() can give a link of `instrument` once the API runs:
+    // Open in Browser's link of the saved instrument `instrument` (its
+    // workspace id): the blueprint page with a new single-use launch code,
+    // http://127.0.0.1:<port>/v0/blueprint?token=<code>&instrument=<id>, which
+    // the page exchanges for the browser session (api_server.h, THE BROWSER
+    // SESSION). Making it ends the browser session the app held. Never the
+    // person's session token nor the API file's or the viewer's: "" with the
+    // reason when the API is not running, when this build has no blueprint
+    // page, or when `instrument` is not an id.
+    std::string browser_link(const std::string& instrument, std::string* why);
+    // Ends the browser session and any unused launch code, saying `why` on the
+    // log: the page came back to the app. stop() ends it too.
+    void end_browser_session(const std::string& why) {
+        if (server_) server_->end_session(why);
+    }
+    bool browser_session_open() const { return server_ && server_->session_open(); }
+    // Whether browser_link() can give a link of `instrument` once the API runs:
     // false, with the reason, for a build with no browser viewer or an id
     // that viewer_instrument_id() (open_url.h) refuses. Needs no running API, so
     // that a caller asks before it starts one.

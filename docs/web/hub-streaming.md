@@ -73,10 +73,10 @@ If a script exits, the hub retains that session in state `ended` for 24 hours (u
 
 ## Blueprint Viewing Through Caliper App
 
-Caliper Web also renders saved blueprint instruments directly from an active Caliper App instance through [Caliper API](../agents/http-api.md#get-v0blueprint). Press ⌘O in the builder pane or start the app with `caliper --api` to receive a read-only viewer link:
+Caliper Web also renders saved blueprint instruments directly from an active Caliper App instance through [Caliper API](../agents/http-api.md#get-v0blueprint). Start the app with `caliper --api` to receive a read-only viewer link:
 
 ```text
 http://127.0.0.1:7341/v0/blueprint?token=<viewer token>&instrument=<id>
 ```
 
-That page (`blueprint.html`) displays the blueprint layout, series, tables, and read-only controls. It also runs scene panel WGSL programs through the three WebAssembly files served at `GET /v0/blueprint/{file}`. The viewer token permits only read commands (`blueprint.get`, `instrument.list`, and `panel.data`). Thus local picks update inside the browser tab and never modify app state.
+That page (`blueprint.html`) displays the blueprint layout, series, tables, and read-only controls. It also runs scene panel WGSL programs through the three WebAssembly files served at `GET /v0/blueprint/{file}`. The viewer token permits only read commands (`blueprint.get`, `instrument.list`, and `panel.data`). Thus local picks update inside the browser tab and never modify app state. ⌘O in the builder pane opens a link with a single-use launch code instead, which the page exchanges for a [browser session](../agents/http-api.md#browser-session) that acts as you do in the app.

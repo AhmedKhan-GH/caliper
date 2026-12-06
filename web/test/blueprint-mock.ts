@@ -125,6 +125,13 @@ export async function mockApp(page: Page, app: MockApp, assets?: string): Promis
         body: fs.readFileSync(path.join(assets, asset[1])) });
       return;
     }
+    // The page's exchange: the app answers the viewer token with its origin alone.
+    if (req.method() === 'POST' && url.pathname === '/v0/session') {
+      const viewer = req.headers()['authorization'] === `Bearer ${TOKEN}`;
+      await route.fulfill({ status: viewer ? 200 : 401, contentType: 'application/json',
+        body: viewer ? '{"origin":"viewer"}' : '{"error":"the launch code is used or expired"}' });
+      return;
+    }
     const m = /^\/v0\/commands\/([a-z.]+)$/.exec(url.pathname);
     if (req.method() !== 'POST' || !m) {
       await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"no such endpoint"}' });

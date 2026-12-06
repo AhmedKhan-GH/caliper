@@ -168,7 +168,8 @@ export class UiPieceViews {
   constructor(
     private readonly area: HTMLElement,
     private readonly base: URL,
-    private readonly token: string,
+    /** The token for the views' files, which goes in their addresses. */
+    private readonly assetToken: () => string,
     readonly localState: Record<string, unknown>,
     private readonly onLocalStateChange: () => void,
     private readonly onChange: () => void,
@@ -220,7 +221,7 @@ export class UiPieceViews {
 
   private load(): Promise<Loader> {
     if (!this.loader) {
-      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.token)}`, this.base).href;
+      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.assetToken())}`, this.base).href;
       this.loader = import(/* @vite-ignore */ url) as Promise<Loader>;
       this.loader.catch(() => { this.loader = null; });
     }
@@ -295,7 +296,7 @@ export class UiPieceViews {
       }
       const loader = await this.load();
       const assetBase = new URL(`/${HTTP_API_PREFIX}/blueprint/`, this.base).href;
-      const assetQuery = `?token=${encodeURIComponent(this.token)}`;
+      const assetQuery = `?token=${encodeURIComponent(this.assetToken())}`;
       m.stage = 'wasm';
       m.stageLabel = 'Loading WebAssembly module';
       m.stageDone = 2;
