@@ -157,6 +157,62 @@ def wait_for_app(timeout: float) -> bool:
     return False
 
 
+# Attack space of Engstrom, Tran, Tsipras, Schmidt and Madry, "Exploring the Landscape of Spatial Robustness"
+# (ICML 2019), Section 5, for MNIST: rotations of at most 30 degrees and translations of 3 pixels in each
+# direction, with zero (black) fill. Worst-of-k takes k = 10 uniform draws for each digit (spatial_attack.py of
+# the authors) and keeps the one with the highest loss. The reference code draws unseeded; here the generator is
+# seeded by the run seed and the step, so that a replay shows the same values.
+ROBUST_ANGLE_MAX = 30.0
+ROBUST_SHIFT_MAX = 3.0
+ROBUST_DRAWS = 10
+
+
+def robustness(
+    model: nn.Module,
+    probe_x: torch.Tensor,
+    probe_y: torch.Tensor,
+    seed: int,
+    step: int,
+) -> tuple[float, float, float, torch.Tensor]:
+    """Natural, random and worst-of-10 accuracy over the probe digits, and the draws for each digit.
+
+    The transform is the code of the scores reply (``caliper._eval_expand.affine_rows``), not a second
+    implementation. The draws are ``[digits, 4 * ROBUST_DRAWS]``: for draw k, the columns 4k to 4k + 3 hold the
+    shift dx, the shift dy, the angle in degrees and the cross-entropy loss. Draw 0 is the random transform.
+    """
+    from caliper._eval_expand import affine_rows
+    digits = probe_x.size(0)
+    generator = torch.Generator().manual_seed(seed * 1_000_003 + step)
+    unit = torch.rand(digits, ROBUST_DRAWS, 3, generator=generator)
+    draws = torch.stack((
+        (unit[..., 0] * 2 - 1) * ROBUST_SHIFT_MAX,
+        (unit[..., 1] * 2 - 1) * ROBUST_SHIFT_MAX,
+        (unit[..., 2] * 2 - 1) * ROBUST_ANGLE_MAX,
+    ), dim=-1)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            natural = model(probe_x).argmax(dim=1) == probe_y
+            images = probe_x.repeat_interleave(ROBUST_DRAWS, dim=0)
+            triples = [(float(a), float(b), float(c)) for a, b, c in draws.reshape(-1, 3).tolist()]
+            moved = affine_rows(images, triples, fill)
+            output = model(moved)
+            labels = probe_y.repeat_interleave(ROBUST_DRAWS)
+            loss = F.nll_loss(output, labels, reduction="none").reshape(digits, ROBUST_DRAWS)
+            correct = (output.argmax(dim=1) == labels).reshape(digits, ROBUST_DRAWS)
+    finally:
+        if was_training:
+            model.train()
+    worst = loss.argmax(dim=1)
+    rows = torch.arange(digits)
+    random_accuracy = correct[:, 0].float().mean().item()
+    worst_accuracy = correct[rows, worst].float().mean().item()
+    table = torch.cat((draws.cpu(), loss.cpu().unsqueeze(-1)), dim=-1).reshape(digits, 4 * ROBUST_DRAWS)
+    return natural.float().mean().item(), random_accuracy, worst_accuracy, table.contiguous()
+
+
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -175,6 +231,7 @@ def train(
     print_lr: bool = False,
     probe_series: bool = False,
     lr_factor=None,
+    seed: int = 1,
 ) -> dict[str, float | int]:
     """Run the MNIST training loop and publish live Caliper views."""
     from caliper._publish import publish as publish_tensor
@@ -212,6 +269,11 @@ def train(
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
         publish_tensor("probe.logits", probe_out.detach().contiguous())
+        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, step)
+        caliper.series(natural, "robust.natural")
+        caliper.series(random_accuracy, "robust.random")
+        caliper.series(worst_accuracy, "robust.worst10")
+        publish_tensor("robust.draws", draws)
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -377,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
         print_lr=args.print_lr,
         probe_series=args.probe_series,
         lr_factor=lambda: watch._run.factor if watch._run is not None else 1.0,
+        seed=args.seed,
     )
 
     try:

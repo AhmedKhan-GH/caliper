@@ -56,3 +56,23 @@ assert "caliper.examples" not in sys.modules
 assert "caliper.examples.mnist" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+
+def test_robustness_is_repeatable_for_a_seed_and_a_step_and_names_its_draws():
+    import torch
+    from caliper.examples import mnist
+
+    torch.manual_seed(0)
+    model = mnist.Net()
+    x = torch.randn(8, 1, 28, 28)
+    y = torch.randint(0, 10, (8,))
+    first = mnist.robustness(model, x, y, seed=1, step=5)
+    again = mnist.robustness(model, x, y, seed=1, step=5)
+    other = mnist.robustness(model, x, y, seed=1, step=6)
+    natural, random_accuracy, worst_accuracy, draws = first
+    assert draws.shape == (8, 4 * mnist.ROBUST_DRAWS)
+    assert torch.equal(draws, again[3]) and not torch.equal(draws, other[3])
+    # The draws stay inside the attack space of the paper.
+    assert draws[:, 0::4].abs().max() <= mnist.ROBUST_SHIFT_MAX
+    assert draws[:, 2::4].abs().max() <= mnist.ROBUST_ANGLE_MAX
+    assert 0.0 <= natural <= 1.0 and 0.0 <= random_accuracy <= 1.0 and 0.0 <= worst_accuracy <= 1.0
