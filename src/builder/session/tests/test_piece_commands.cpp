@@ -954,7 +954,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         return j;
     };
 
-    // 1. All Grand Tour, Draw, and Morph pieces (published versions stay for saved instruments) pass piece.check with ok == true and zero warnings.
+    // 1. All Grand Tour and Draw pieces pass piece.check with ok == true and zero warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -962,8 +962,6 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         "conv_layer_maps",
         "pool_and_channel_detail",
         "dense_layer_response",
-        "morph_boundary_stage",
-        "morph_digit_selector",
         "mnist_transform_probe",
         "mnist_probe_scores",
     };
@@ -1185,44 +1183,4 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         CHECK(lint_warning_codes_from_json(validated["warnings"]).empty());
 #endif
     }
-}
-
-// The Morph instrument left the shipped MNIST demo, but its pieces stay. A person who saved a copy
-// of Morph before the update must still open it. The fixture is that saved copy. The fixture file is not named
-// `*.blueprint.toml`, because the scan of every saved blueprint needs a pieces folder next to it. The test copies
-// it into a workspace under the name a saved instrument has.
-TEST_CASE("pieces: a saved copy of the removed Morph instrument opens against the retained MNIST pieces") {
-    const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
-    const fs::path fixture = repo_root / "tests" / "fixtures" / "morph";
-
-    const fs::path ws = fs::path(fresh_dir("saved_morph")) / "workspace";
-    fs::create_directories(ws / "pieces");
-    fs::copy(repo_root / "examples" / "mnist" / "pieces", ws / "pieces",
-             fs::copy_options::recursive | fs::copy_options::overwrite_existing);
-    fs::create_directories(ws / "instruments" / "morph");
-    fs::copy_file(fixture / "morph.caliper.toml", ws / "instruments" / "morph" / "morph.caliper.toml");
-    fs::copy_file(fixture / "morph.saved.toml", ws / "instruments" / "morph" / "morph.blueprint.toml");
-
-    auto s = open_session(ws.string());
-    // A person opens an instrument by its id.
-    const json opened = ok(*s, "instrument.open", {{"id", "morph"}});
-    CHECK(opened["title"] == "Morph");
-    REQUIRE(s->open_blueprint());
-    const std::string text = read_text((ws / "instruments" / "morph" / "morph.blueprint.toml").string());
-    const json validated = ok(*s, "blueprint.validate", {{"text", text}});
-    CHECK(validated["valid"] == true);
-    // Every program loads: the two WGSL programs wait for a producer, as they do in any opened instrument,
-    // and the two UI programs resolve their pinned pieces.
-    const json status = ok(*s, "program.status");
-    REQUIRE(status["programs"].size() == 4u);
-    for (const json& program : status["programs"]) {
-        CAPTURE(program.dump());
-        CHECK(program["state"] != "refused");
-        const std::string id = program["id"].get<std::string>();
-        if (id == "probe_digit_bank" || id == "probe_digit_meta")
-            CHECK(program["state"] == "waiting");
-    }
-    const blueprint::ParseResult parsed = blueprint::parse_toml(text);
-    REQUIRE(parsed.ok());
-    CHECK(lint_blueprint_ui(PieceLibrary::builtin(), ws.string(), parsed.blueprint).empty());
 }

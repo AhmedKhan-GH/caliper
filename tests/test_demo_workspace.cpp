@@ -303,14 +303,14 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
         require_regular_non_symlink(ws / "instruments" / name / (name + ".blueprint.toml"));
     }
 
-    // Verify pieces/ contents were copied as regular non-symlink files (all 10 workspace pieces).
+    // Verify pieces/ contents were copied as regular non-symlink files (all 8 workspace pieces).
     const fs::path pieces_dir = ws / "pieces";
     REQUIRE(fs::is_directory(pieces_dir));
     int piece_dirs = 0;
     for (const auto& entry : fs::directory_iterator(pieces_dir)) {
         if (entry.is_directory()) ++piece_dirs;
     }
-    CHECK(piece_dirs == 10);
+    CHECK(piece_dirs == 8);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;

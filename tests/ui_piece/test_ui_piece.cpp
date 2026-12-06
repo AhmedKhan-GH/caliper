@@ -5891,31 +5891,6 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         }
     }
 
-    // The Morph instrument left the app, but a published piece version stays for saved instruments
-    // that still name it. These two piece versions have no instrument that pins them. Their hash
-    // check and their headless render stay in this test.
-    const std::pair<const char*, int> kRetainedMorphPieces[] = {
-        {"morph_digit_selector", 1},
-        {"morph_boundary_stage", 2},
-    };
-    for (const auto& [name, version] : kRetainedMorphPieces) {
-        CAPTURE(name);
-        const fs::path piece_dir = pieces_root / name / std::to_string(version);
-        REQUIRE_MESSAGE(fs::is_regular_file(piece_dir / "piece.toml"), piece_dir.string());
-        REQUIRE_MESSAGE(fs::is_regular_file(piece_dir / "ui.luau"), piece_dir.string());
-        std::string manifest_name;
-        int manifest_version = 0;
-        std::string manifest_hash;
-        const std::string computed_hash = compute_ui_piece_hash(
-            read_text_file(piece_dir / "piece.toml"), read_text_file(piece_dir / "ui.luau"),
-            &manifest_name, &manifest_version, &manifest_hash);
-        CHECK(manifest_name == name);
-        CHECK(manifest_version == version);
-        CHECK(manifest_hash == computed_hash);
-        verified_pieces.insert(name);
-        versions.insert(piece_dir);
-    }
-
     // Check that the instruments use every bundled piece and each pinned version renders a
     // clean headless initial frame on both HeadlessVectorBackend and HeadlessImGui.
     std::set<std::string> disk_pieces;
@@ -5925,7 +5900,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 10u);
+    CHECK(disk_pieces.size() == 8u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -5936,41 +5911,6 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         t.dtype = "f32";
         t.values = std::move(values);
         return t;
-    };
-
-    auto build_probe_bank = [&]() {
-        std::vector<double> bank(280u * 224u, 0.0);
-        for (int digit = 0; digit < 10; ++digit) {
-            for (int ex = 0; ex < 8; ++ex) {
-                const double cx = 7.0 + static_cast<double>(ex) * 2.0;
-                const double cy = 7.0 + static_cast<double>(digit) * 1.5;
-                for (int py = 0; py < 28; ++py) {
-                    const int row = (digit * 28 + py) * 224 + ex * 28;
-                    for (int px = 0; px < 28; ++px) {
-                        const double dx = static_cast<double>(px) - cx;
-                        const double dy = static_cast<double>(py) - cy;
-                        const double d2 = dx * dx + dy * dy;
-                        bank[static_cast<std::size_t>(row + px)] = std::exp(-d2 / 28.0);
-                    }
-                }
-            }
-        }
-        return make_tensor({280, 224}, std::move(bank));
-    };
-
-    auto build_probe_meta = [&]() {
-        std::vector<double> meta(80u * 4u, 0.0);
-        for (int slot = 0; slot < 80; ++slot) {
-            const int true_cls = slot / 8;
-            const bool wrong = (slot % 8 == 7);
-            const int pred_cls = wrong ? ((true_cls + 1) % 10) : true_cls;
-            const std::size_t base = static_cast<std::size_t>(slot) * 4u;
-            meta[base + 0u] = static_cast<double>(true_cls);
-            meta[base + 1u] = static_cast<double>(pred_cls);
-            meta[base + 2u] = wrong ? 0.44 : 0.96;
-            meta[base + 3u] = static_cast<double>(slot * 11 + 3);
-        }
-        return make_tensor({80, 4}, std::move(meta));
     };
 
     auto build_populated_input = [&](const std::string& piece_name, std::uint64_t frame_num) {
@@ -6044,34 +5984,6 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
                 {"act_mode", "relu"},
                 {"colormap", "magma"},
                 {"selected_layer", "conv1"},
-            };
-        } else if (piece_name == "morph_digit_selector") {
-            in.tensors["bank"] = build_probe_bank();
-            in.tensors["meta"] = build_probe_meta();
-            in.series["acc"] = caliper_ui::UiSeriesData{{1.0, 2.0, 3.0}, {0.82, 0.91, 0.97}};
-            in.series["loss"] = caliper_ui::UiSeriesData{{1.0, 2.0, 3.0}, {0.55, 0.24, 0.09}};
-            in.states = nlohmann::json{
-                {"digit_a", 32},
-                {"digit_b", 72},
-                {"morph_mode", "linear"},
-                {"flip_alpha", 0.48},
-                {"flip_from", 4},
-                {"flip_to", 9},
-                {"flip_prob", 0.49},
-                {"flip_slope", 3.8},
-                {"flip_count", 1},
-            };
-        } else if (piece_name == "morph_boundary_stage") {
-            in.tensors["bank"] = build_probe_bank();
-            in.tensors["meta"] = build_probe_meta();
-            in.states = nlohmann::json{
-                {"digit_a", 32},
-                {"digit_b", 72},
-                {"morph_mode", "linear"},
-                {"morph_alpha", 0.48},
-                {"rescan_seq", 0},
-                {"plot_mode", 1},
-                {"zoom_flip", false},
             };
         } else if (piece_name == "mnist_class_axes" || piece_name == "mnist_digit_inspector") {
             std::vector<double> labels(512u, 0.0);
@@ -6211,103 +6123,11 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         CHECK_MESSAGE(pop_out.error.ok(), pop_out.error.code << ": " << pop_out.error.message);
         CHECK(pop_out.canvas_primitives_drawn > 0u);
 
-        // Exercise morph_boundary_stage coarse sweep ingestion, all three ImPlot trajectory modes,
-        // and zero-flip boundary state publishing.
-        if (piece_name == "morph_boundary_stage") {
-            auto run_coarse_batch = [&](caliper_ui::UiFrameInput frame_in, bool trigger_flip) {
-                // Frame A: submit coarse batch via run.eval.
-                frame_in.frame += 1;
-                const caliper_ui::UiPanelDrawOutput submit_out = draw_host_frame(frame_in);
-                REQUIRE_FALSE(submit_out.error_card);
-                REQUIRE_MESSAGE(submit_out.error.ok(), submit_out.error.code << ": " << submit_out.error.message);
-                REQUIRE(submit_out.commands.size() == 1u);
-                REQUIRE(submit_out.commands[0].name == "run.eval");
-                const nlohmann::json& cmd_vals = submit_out.commands[0].args.at("values");
-                REQUIRE(cmd_vals.size() == 16u * 784u);
-                std::vector<double> eval_in_vals;
-                eval_in_vals.reserve(cmd_vals.size());
-                for (const auto& v : cmd_vals)
-                    eval_in_vals.push_back(v.get<double>());
-
-                // Frame B: rebuild filmstrip.
-                frame_in.frame += 1;
-                const caliper_ui::UiPanelDrawOutput film_out = draw_host_frame(frame_in);
-                REQUIRE_FALSE(film_out.error_card);
-                REQUIRE_MESSAGE(film_out.error.ok(), film_out.error.code << ": " << film_out.error.message);
-
-                // Frame C: ingest coarse batch reply (16 items) and draw full ImPlot curves.
-                std::vector<double> probs(16u * 10u, 0.01);
-                std::vector<double> logits(16u * 10u, -4.0);
-                std::vector<double> fc1(16u * 128u, 0.0);
-                for (std::size_t b = 0; b < 16u; ++b) {
-                    const double t = (b == 0u) ? 0.48 : static_cast<double>(b - 1u) / 14.0;
-                    const double p_b = trigger_flip ? t : 0.05;
-                    const double p_a = 1.0 - p_b;
-                    probs[b * 10u + 4u] = p_a * 0.92;
-                    probs[b * 10u + 9u] = p_b * 0.92;
-                    logits[b * 10u + 4u] = std::log(probs[b * 10u + 4u] + 1e-6);
-                    logits[b * 10u + 9u] = std::log(probs[b * 10u + 9u] + 1e-6);
-                    for (std::size_t j = 0; j < 128u; ++j) {
-                        fc1[b * 128u + j] = (1.0 - t) * std::sin(static_cast<double>(j) * 0.1) +
-                                            t * std::cos(static_cast<double>(j) * 0.1);
-                    }
-                }
-                std::vector<double> paired(16u * 795u);
-                for (std::size_t b = 0; b < 16u; ++b) {
-                    paired[b * 795u] = 100;
-                    std::copy_n(eval_in_vals.begin() + b * 784u, 784u, paired.begin() + b * 795u + 1u);
-                    std::copy_n(probs.begin() + b * 10u, 10u, paired.begin() + b * 795u + 785u);
-                }
-                frame_in.tensors["eval_result"] = make_tensor({16, 795}, std::move(paired));
-                frame_in.tensors["eval_probs"] = make_tensor({16, 10}, std::move(probs));
-                frame_in.tensors["eval_output"] = make_tensor({16, 10}, std::move(logits));
-                frame_in.tensors["eval_fc1"] = make_tensor({16, 128}, std::move(fc1));
-                frame_in.frame += 1;
-                return draw_host_frame(frame_in);
-            };
-
-            const caliper_ui::UiPanelDrawOutput flip_out = run_coarse_batch(pop_input, true);
-            CHECK_FALSE(flip_out.error_card);
-            CHECK_MESSAGE(flip_out.error.ok(), flip_out.error.code << ": " << flip_out.error.message);
-            CHECK(flip_out.plot_points_drawn > 0u);
-
-            // Render Logits & Margin and fc1 Drift ImPlot views over the populated sweep samples.
-            for (int pm = 2; pm <= 3; ++pm) {
-                caliper_ui::UiFrameInput mode_in = pop_input;
-                mode_in.frame = static_cast<std::uint64_t>(5 + pm);
-                mode_in.states["plot_mode"] = pm;
-                const caliper_ui::UiPanelDrawOutput mode_out = draw_host_frame(mode_in);
-                CHECK_FALSE(mode_out.error_card);
-                CHECK_MESSAGE(mode_out.error.ok(), mode_out.error.code << ": " << mode_out.error.message);
-                CHECK(mode_out.plot_points_drawn > 0u);
-            }
-
-            // Switch to a same-class pair with zero flips and verify flip_alpha writes -0.25.
-            caliper_ui::UiFrameInput no_flip_in = pop_input;
-            no_flip_in.frame = 10;
-            no_flip_in.states["digit_b"] = 33;
-            const caliper_ui::UiPanelDrawOutput pair_out = draw_host_frame(no_flip_in);
-            CHECK_FALSE(pair_out.error_card);
-            CHECK_MESSAGE(pair_out.error.ok(), pair_out.error.code << ": " << pair_out.error.message);
-
-            const caliper_ui::UiPanelDrawOutput no_flip_out = run_coarse_batch(no_flip_in, false);
-            CHECK_FALSE(no_flip_out.error_card);
-            CHECK_MESSAGE(no_flip_out.error.ok(), no_flip_out.error.code << ": " << no_flip_out.error.message);
-            bool saw_no_flip_alpha = false;
-            for (const caliper_ui::UiStateWrite& sw : no_flip_out.state_writes) {
-                if (sw.id == "flip_alpha" && sw.value.is_number() &&
-                    std::fabs(sw.value.get<double>() - (-0.25)) < 1e-6) {
-                    saw_no_flip_alpha = true;
-                }
-            }
-            CHECK(saw_no_flip_alpha);
-        }
-
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 }
 
-TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mnist_dashboard pieces are flagged") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -6347,7 +6167,7 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
 
     const fs::path repo_root = find_repo_root();
 
-    // All ten pieces of the MNIST workspace must compile without lint warnings.
+    // All eight pieces of the MNIST workspace must compile without lint warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -6355,8 +6175,6 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         "conv_layer_maps",
         "pool_and_channel_detail",
         "dense_layer_response",
-        "morph_boundary_stage",
-        "morph_digit_selector",
         "mnist_transform_probe",
         "mnist_probe_scores",
     };
@@ -6372,8 +6190,7 @@ TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings w
         const caliper_ui::UiPieceAnalysis direct = caliper_ui::analyze_ui_piece(src);
         CHECK(direct.lint.empty());
         if (std::string_view(name) == "mnist_class_axes" ||
-            std::string_view(name) == "digit_draw_pad" ||
-            std::string_view(name) == "morph_boundary_stage") {
+            std::string_view(name) == "digit_draw_pad") {
             CHECK(res.analysis.has_continuous_gesture);
         }
     }
