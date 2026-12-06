@@ -1,6 +1,6 @@
 #include "blueprint_runtime/component_kit.h"
 
-#include <caliper_builder/session/piece_commands.h>
+#include <caliper_builder/session/piece_library.h>
 
 #include <imgui_internal.h>
 

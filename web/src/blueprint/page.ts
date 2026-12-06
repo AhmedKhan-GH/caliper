@@ -526,6 +526,8 @@ export class BlueprintPage {
               ...(rawUi?.cursor_info ? { cursor_info: rawUi.cursor_info } : {}),
               ...(Array.isArray(rawUi?.programs) ? { programs: rawUi.programs } : {}),
             };
+            if (typeof rawUi?.run_state === 'string') uiPayload.run_state = rawUi.run_state;
+            else delete uiPayload.run_state;
             e.prepared.uiPiece = uiPayload;
             this.uiPieces.update(panel!, uiPayload);
           }
