@@ -332,8 +332,10 @@ TEST_CASE("landscape: another digit removes the old frame in the same frame and 
     CHECK(h.sent.size() == before + 1);
     CHECK_FALSE(h.backend.shows("wrong"));
     CHECK_FALSE(h.backend.shows("Digit 0"));
-    CHECK_MESSAGE(h.backend.shows("Digit 9"), h.backend.all_texts());
-    CHECK_MESSAGE(h.backend.shows("Waiting for scores"), h.backend.all_texts());
+    // The new digit replaces the input in this frame: its header shows, with no result and no waiting text, because
+    // the piece draws only complete frames and a first frame was already shown.
+    CHECK_MESSAGE(h.backend.shows("Digit 9  label 3"), h.backend.all_texts());
+    CHECK_FALSE(h.backend.shows("Waiting for scores"));
 }
 
 TEST_CASE("landscape: a late reply for the old digit changes nothing") {
@@ -345,8 +347,10 @@ TEST_CASE("landscape: a late reply for the old digit changes nothing") {
     h.frame();
     h.input.tensors["eval_reply"] = h.reply(old_request, 7);
     h.frame();
-    CHECK_MESSAGE(h.backend.shows("Digit 9"), h.backend.all_texts());
+    // No frame was ever complete, so the first view is still loading, and the late reply of digit 0 changed nothing.
+    CHECK_MESSAGE(h.backend.shows("View Loading"), h.backend.all_texts());
     CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("Digit 0"));
 }
 
 TEST_CASE("landscape: a request that no reply answers is sent again after the hang guard") {

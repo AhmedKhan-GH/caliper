@@ -6147,25 +6147,36 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         // A piece that draws only from a scores reply sends its request in the populated frame. The next frame
         // answers it with the tag of the request, as the run does, and the primitive check reads that frame.
         caliper_ui::UiFrameInput answered_input = pop_input;
-        answered_input.frame += 1;
+        // The landscape comes in chunks of up-down shifts, one request each. Every request is answered in the frame
+        // after it was sent, until none is left, and the last frame is the one with the whole volume.
+        std::vector<caliper_ui::UiCommandCall> waiting = pop_out.commands;
         bool awaits_reply = false;
-        for (const auto& call : pop_out.commands) {
-            if (call.name != "run.eval" || call.args.value("reply", std::string("full")) != "scores" ||
-                call.args.value("key", std::string()) != "landscape")
-                continue;
+        caliper_ui::UiPanelDrawOutput answered_out;
+        for (int round = 0; round < 8; ++round) {
+            const caliper_ui::UiCommandCall* request = nullptr;
+            for (const auto& call : waiting) {
+                if (call.name == "run.eval" && call.args.value("reply", std::string("full")) == "scores" &&
+                    call.args.value("key", std::string()) == "landscape")
+                    request = &call;
+            }
+            if (request == nullptr) break;
             awaits_reply = true;
-            std::vector<double> reply(776u * 12u, -3.0);
-            for (std::size_t r = 0; r < 776u; ++r) {
-                reply[r * 12u] = call.args.at("tag").get<double>();
+            const auto& affine = request->args.at("expand").at("affine");
+            const std::size_t rows = 1u + affine.at("dx").size() * affine.at("dy").size() * affine.at("angles").size();
+            std::vector<double> reply(rows * 12u, -3.0);
+            for (std::size_t r = 0; r < rows; ++r) {
+                reply[r * 12u] = request->args.at("tag").get<double>();
                 reply[r * 12u + 1u] = 80.0;
                 reply[r * 12u + 2u + 3u] = -0.1;
             }
-            answered_input.tensors["eval_reply"] = make_tensor({776, 12}, std::move(reply));
-            answered_input.tensors["eval_reply"].generation = 2;
+            answered_input.frame += 1;
+            answered_input.tensors["eval_reply"] = make_tensor({static_cast<std::int64_t>(rows), 12}, std::move(reply));
+            answered_input.tensors["eval_reply"].generation = 2u + static_cast<std::uint64_t>(round);
+            answered_out = draw_host_frame(answered_input);
+            CHECK_FALSE(answered_out.error_card);
+            waiting = answered_out.commands;
         }
         if (awaits_reply) {
-            const caliper_ui::UiPanelDrawOutput answered_out = draw_host_frame(answered_input);
-            CHECK_FALSE(answered_out.error_card);
             CHECK(answered_out.canvas_primitives_drawn > 0u);
         } else if (piece_name == "robustness_chart") {
             // The chart draws only a plot.
