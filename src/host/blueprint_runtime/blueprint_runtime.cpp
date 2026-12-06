@@ -670,13 +670,13 @@ struct ResolvedUiProgram {
 };
 
 const blueprint::Program* find_ui_program(const blueprint::Blueprint& shown, const std::string& panel_id,
-                                          const std::string& workspace) {
+                                          const caliper_builder::WorkspacePieces& pieces) {
     const blueprint::Program* fallback = nullptr;
     for (const blueprint::Program& p : shown.programs) {
         if (!p.piece || p.panel.value_or("") != panel_id) continue;
         if (!fallback) fallback = &p;
         const caliper_builder::FoundPiece f = caliper_builder::find_piece(
-            caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), shown,
+            caliper_builder::PieceLibrary::builtin(), pieces, shown,
             p.piece->from, p.piece->name, p.piece->version);
         if (!f.error && f.piece.ui.has_value())
             return &p;
@@ -685,7 +685,7 @@ const blueprint::Program* find_ui_program(const blueprint::Blueprint& shown, con
 }
 
 ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const blueprint::Program& prog,
-                                     const std::string& workspace) {
+                                     const caliper_builder::WorkspacePieces& pieces) {
     namespace pg = caliper_builder::programs;
     ResolvedUiProgram out;
     out.has_program = true;
@@ -703,7 +703,7 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
         return out;
     }
     const caliper_builder::FoundPiece f =
-        caliper_builder::resolve_blueprint_pin(caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), shown, ref);
+        caliper_builder::resolve_blueprint_pin(caliper_builder::PieceLibrary::builtin(), pieces, shown, ref);
     if (f.error) {
         out.refusal.code = f.error.code;
         out.refusal.message = f.error.message;
@@ -1641,10 +1641,11 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                 } else if (view.instruments && view.instruments->blueprint) {
                     // Offscreen single-panel render (panel.render): run one viewer-only frame.
                     const blueprint::Blueprint& shown = *view.instruments->blueprint;
-                    const std::string workspace = current_program_workspace();
-                    if (const blueprint::Program* prog = find_ui_program(shown, view.data.id, workspace)) {
+                    const std::unique_ptr<caliper_builder::WorkspacePieces> pieces =
+                        workspace_pieces(current_program_workspace());
+                    if (const blueprint::Program* prog = find_ui_program(shown, view.data.id, *pieces)) {
                         const ResolvedUiProgram resolved =
-                            resolve_ui_program(shown, *prog, workspace);
+                            resolve_ui_program(shown, *prog, *pieces);
                         caliper_ui::UiPanelHost host;
                         if (resolved.foreign_review.has_value()) {
                             caliper_ui::UiForeignReviewInfo info = *resolved.foreign_review;
@@ -2561,6 +2562,17 @@ struct BlueprintRuntime::UiPanelStates {
     }
     std::string active_workspace() const {
         return !isolated_workspace.empty() ? isolated_workspace : current_program_workspace();
+    }
+    // The workspace pieces of `workspace`, kept while the workspace stays the same, so that a frame
+    // does not make a source for each pin it resolves.
+    std::string pieces_workspace;
+    std::unique_ptr<caliper_builder::WorkspacePieces> pieces;
+    const caliper_builder::WorkspacePieces& workspace_pieces_for(const std::string& workspace) {
+        if (!pieces || pieces_workspace != workspace) {
+            pieces = workspace_pieces(workspace);
+            pieces_workspace = workspace;
+        }
+        return *pieces;
     }
 
     ~UiPanelStates() {
@@ -3713,11 +3725,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 sre = UiPanelStates::SceneReviewEntry{};
                 sre.key = rkey;
                 namespace pg = caliper_builder::programs;
+                const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
                 for (const blueprint::Program& p : shown.programs) {
                     if (!p.piece || p.panel.value_or("") != lp.id) continue;
                     const blueprint::PieceRef& ref = *p.piece;
                     const caliper_builder::FoundPiece fp = caliper_builder::resolve_blueprint_pin(
-                        caliper_builder::PieceLibrary::builtin(), *workspace_pieces(workspace), shown, ref);
+                        caliper_builder::PieceLibrary::builtin(), pieces, shown, ref);
                     if (fp.error) continue;
                     if (e.view.data.primitive == blueprint::Primitive::ui && !fp.piece.draw) continue;
                     const std::string hash = pg::piece_hash(fp.piece);
@@ -3811,7 +3824,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                              title_strip = e.view.show_title, out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
-                    const blueprint::Program* prog = find_ui_program(shown, panel_id, workspace);
+                    const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
+                    const blueprint::Program* prog = find_ui_program(shown, panel_id, pieces);
                     if (!prog) {
                         ui_states_->hosts.erase(panel_id);
                         ui_states_->outputs.erase(panel_id);
@@ -3825,7 +3839,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         std::to_string(ui_states_->blueprint_gen) + (panel_preview ? "\x1f" "1" : "\x1f" "0");
                     UiPanelStates::CacheEntry& ce = ui_states_->cache[panel_id];
                     if (ce.key != cache_key) {
-                        ce.resolved = resolve_ui_program(shown, *prog, workspace);
+                        ce.resolved = resolve_ui_program(shown, *prog, pieces);
                         ce.key = cache_key;
                     }
                     std::unique_ptr<caliper_ui::UiPanelHost>& host = ui_states_->hosts[panel_id];
@@ -4272,9 +4286,10 @@ struct OffscreenUiSession::Impl {
          std::string workspace_override)
         : blueprint(bp), panel_id(std::move(pid)), ui_data(data), values(vals), history(hist) {
         const std::string workspace = workspace_override.empty() ? current_program_workspace() : workspace_override;
-        prog = find_ui_program(blueprint, panel_id, workspace);
+        const std::unique_ptr<caliper_builder::WorkspacePieces> pieces = workspace_pieces(workspace);
+        prog = find_ui_program(blueprint, panel_id, *pieces);
         if (!prog) return;
-        resolved = resolve_ui_program(blueprint, *prog, workspace);
+        resolved = resolve_ui_program(blueprint, *prog, *pieces);
 
         draw_host = std::make_unique<caliper_draw::DrawHost>();
         draw_host->set_resolver([workspace](const blueprint::Blueprint& s, const blueprint::Program& program,
