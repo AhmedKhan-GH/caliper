@@ -42,7 +42,7 @@ The milestones up to M4 ran in the order M0, M1, M4, M2, and M3. Hosted runs cam
 
 The Beta is the current target. It gathers the work in progress into one result that Caliper can show with confidence: the three MNIST hallmark instruments in Caliper App and in Caliper Web, with staged loading, views that update in place, a start screen, a clean install, and the docs. The Beta takes in parts of M15, M17, M22, and M27, and each of those milestones names its part. Their remaining parts stay planned.
 
-M23 (Training Debugger) comes next, right after the Beta. The fault-causing part of M26 (Code Cleanup) follows the Beta closely. It audits the check scripts and test code and gives the host modules one direction of dependency. The rest of M27 then follows, before M18.
+M23 (Training Debugger) comes next, right after the Beta. The fault-causing part of M26 (Code Cleanup) follows the Beta closely. It audits the check scripts and test code and gives the modules of Caliper App one direction of dependency. The rest of M27 then follows, before M18.
 
 M18 through M21 then run in numerical order. They complete recordings and timelines, the node editor, compiled WebAssembly modules, and the world-model playground ([Direction](direction.md)). The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. The rest of M22, M24, and M25 then follow.
 
@@ -161,7 +161,7 @@ M23 (Training Debugger) comes right after the Beta. It gives a person control ov
 
 M26 (Code Cleanup) is a structural pass over the codebase, in two parts. Part one removes causes of faults and follows the Beta closely. Part two is mechanical and runs in one quiet period before browser work goes further. A measurement on 2026-12-03 found 23 product files with more than 2,000 lines. The largest are `src/host/ui_piece/ui_vm_graphics.cpp` (5,697 lines), `src/host/ui_piece/ui_vm.cpp` (3,920), `src/host/blueprint_runtime/blueprint_runtime.cpp` (3,842), `src/host/builder/agent_settings.cpp` (3,750), and `src/main.cpp` (3,046). Parallel work conflicts most often in these files. Part two splits them along the boundaries that they already have (`HYG-10`), and it completes the top-level layout cleanup (`HYG-05`).
 
-Part one audits the check scripts and the test code. The test code has about 209,000 lines, beside about 381,000 lines of product code. The audit removes checks that only police the process and keeps tests in proportion to the code that they cover (`HYG-13`). Part one also gives the host modules one direction of dependency and one source path for the app, the offscreen view, and the embedded view.
+Part one audits the check scripts and the test code. The test code has about 209,000 lines, beside about 381,000 lines of product code. The audit removes checks that only police the process and keeps tests in proportion to the code that they cover (`HYG-13`). Part one also gives the modules of Caliper App one direction of dependency and one source path for the app, the offscreen view, and the embedded view.
 
 Part two also reduces the overlapping terms panel, view, piece, program, entity, and primitive to fewer concepts (`HYG-14`). The choice for Caliper Web is made: it uses the C++ runtime compiled to WebAssembly in place of its TypeScript blueprint renderer (`HYG-15`). The TypeScript renderer leaves the repository when the Beta ships the new page.
 
