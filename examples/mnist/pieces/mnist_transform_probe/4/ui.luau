@@ -3,6 +3,9 @@
 -- Zeiler and Fergus, ECCV 2014, Section 4.2: correct-class probability and top class.
 -- Azulay and Weiss, JMLR 2019, Section 2: top-1 change under a one-pixel shift.
 -- Zhang, ICML 2019, Section 4.2: classification consistency over pairs of shifts.
+-- The shift scan sends scores requests (run.eval with reply = "scores"), each with whole digits (nine shifts
+-- each), so that each digit's measures come from one model state. The shown scan, its step label and its
+-- measures stay until a newer scan is complete.
 local MEAN, STD = 0.1307, 0.3081
 -- Receptive fields of conv1, conv2, pool1, and the dense layer in this MNIST model.
 local COVERS = { 3, 5, 6, 28 }
@@ -18,6 +21,22 @@ local pending_ids: { number } = {}
 -- Retry transport loss after one second, with backoff to limit slow-run traffic.
 local pending_age, retry_delay = 0.0, 1.0
 local result_version = 0
+-- Rows of one scores reply, registry/limits.toml eval_reply_rows_max. A piece cannot read the registry, thus the
+-- registry lists this line as a copy of the limit and checks that the two stay equal.
+local REPLY_ROWS_MAX = 4096
+local REPLY_COLS = 12 -- the tag, the model step, then 10 log-probabilities
+
+type ScanRequest = { first: number, last: number }
+type Scan = { reqs: { ScanRequest }, rows: number, nextreq: number, scores: { { number } }, done: number, step_lo: number, step_hi: number }
+type Shown = { scores: { { number } }, step_lo: number, step_hi: number }
+type Pending = { tag: number, first: number, last: number, generation: number, values: buffer }
+local scan: Scan? = nil
+local shown: Shown? = nil
+local shift_key = ""
+local shift_pending: Pending? = nil
+local shift_age, shift_delay = 0.0, 1.0
+local next_tag = math.random(1, 16777215)
+local rescan_wanted = false
 local next_case, completed = 1, 0
 local last_scores: { number } = {}
 local last_case = -1
@@ -111,6 +130,109 @@ local function send(dt: number, digit: number, cover: number, side: number, shif
     cmd.run("run.eval", { shape = { #ids, 1, 28, 28 }, values = request })
 end
 
+-- One scan holds every digit by nine shifts. Each request holds whole digits, and their number follows from
+-- the largest scores reply, thus a larger limit gives fewer requests and one request gives one model step.
+local function new_scan(count: number): Scan
+    local requests = math.max(1, math.ceil(count * 9 / REPLY_ROWS_MAX))
+    local per = math.ceil(count / requests)
+    local reqs: { ScanRequest } = {}
+    local d = 0
+    while d < count do
+        local last = math.min(d + per, count)
+        table.insert(reqs, { first = d * 9 + 1, last = last * 9 })
+        d = last
+    end
+    return { reqs = reqs, rows = count * 9, nextreq = 1, scores = {}, done = 0, step_lo = math.huge, step_hi = -1 }
+end
+
+local function shift_send(): ()
+    local current = scan
+    if not current then return end
+    local req = current.reqs[current.nextreq]
+    local rows = req.last - req.first + 1
+    local request = buffer.create(rows * 784 * 4)
+    for row = 0, rows - 1 do
+        local d, x, y = coordinates(req.first + row, 0, 3, true)
+        local values = image_values(d, x, y, 3, true)
+        for i, v in values do buffer.writef32(request, (row * 784 + i - 1) * 4, (v - MEAN) / STD) end
+    end
+    local tag = next_tag
+    next_tag = if next_tag >= 16777215 then 1 else next_tag + 1
+    local reply = sources.tensor("eval_reply")
+    shift_pending = { tag = tag, first = req.first, last = req.last, generation = if reply then reply.generation or 0 else 0, values = request }
+    shift_age, shift_delay = 0.0, 1.0
+    cmd.run("run.eval", { shape = { rows, 1, 28, 28 }, values = request, reply = "scores", tag = tag })
+end
+
+local function shift_receive(): ()
+    local pend, current = shift_pending, scan
+    if not pend or not current then return end
+    local reply = sources.tensor("eval_reply")
+    if not reply or reply.truncated or (reply.generation or 0) <= pend.generation then return end
+    local rows = pend.last - pend.first + 1
+    local v = reply.values
+    if #reply.shape ~= 2 or reply.shape[1] ~= rows or reply.shape[2] ~= REPLY_COLS or #v ~= rows * REPLY_COLS then return end
+    if v[1] ~= pend.tag then return end
+    for k = 1, #v do
+        local x = v[k]
+        if x ~= x or x == math.huge or x == -math.huge then return end
+    end
+    for row = 0, rows - 1 do
+        local p = table.create(10, 0.0)
+        for c = 1, 10 do p[c] = math.exp(v[row * REPLY_COLS + 2 + c]) end
+        current.scores[pend.first + row] = p
+    end
+    current.done += rows
+    current.step_lo = math.min(current.step_lo, v[2])
+    current.step_hi = math.max(current.step_hi, v[2])
+    current.nextreq += 1
+    shift_pending = nil
+end
+
+-- One scan is in flight at a time. A scan starts when the model has a newer step than the shown scan, with
+-- the newest step at that moment, and it never clears the shown scan.
+local function shift_update(dt: number, count: number, model_step: number, viewer_only: boolean): ()
+    shift_receive()
+    local current = scan
+    if current and current.nextreq > #current.reqs then
+        shown = { scores = current.scores, step_lo = current.step_lo, step_hi = current.step_hi }
+        scan = nil
+    end
+    if viewer_only then return end
+    if scan == nil and shift_pending == nil then
+        local held = shown
+        if held == nil or model_step > held.step_hi or rescan_wanted then
+            scan = new_scan(count)
+        end
+        rescan_wanted = false
+    end
+    if scan and not shift_pending then
+        shift_send()
+    elseif shift_pending then
+        shift_age += dt
+        if shift_age >= shift_delay then
+            local pend = shift_pending
+            cmd.run("run.eval", { shape = { pend.last - pend.first + 1, 1, 28, 28 }, values = pend.values, reply = "scores", tag = pend.tag })
+            shift_age, shift_delay = 0, math.min(shift_delay * 2, 30)
+        end
+    end
+end
+
+local function scan_label(): string
+    local held = shown
+    local text = ""
+    if held then
+        text = if held.step_lo == held.step_hi then string.format("Shown scan: step %d.", held.step_hi)
+            else string.format("Shown scan: steps %d to %d.", held.step_lo, held.step_hi)
+    end
+    local current = scan
+    if current then
+        local next_text = string.format("Next scan: %d / %d positions.", current.done, current.rows)
+        text = if held then text .. " " .. next_text else next_text
+    end
+    return text
+end
+
 local function publish(selected: number, count: number, shift: boolean, label: number, digit: number): ()
     local p = scores[selected]
     if p then
@@ -186,7 +308,9 @@ return {
             end
             map_mode = ui.segmented("Map", map_mode, { "True-Class P", "Top Class" })
             ui.same_line()
-            if ui.small_button("Rescan") then epoch = "" end
+            if ui.small_button("Rescan") then
+                if shift then rescan_wanted = true else epoch = "" end
+            end
         end)
         local cover = COVERS[choice]
         local side = if shift then 3 else 29 - cover
@@ -194,12 +318,27 @@ return {
         local lo, hi = if shift then -1 else 0, if shift then 1 else 28 - cover
         local x = state_typed.int("probe_x", if shift then 0 else 11, lo, hi)
         local y = state_typed.int("probe_y", if shift then 0 else 11, lo, hi)
-        local key = string.format("%s:%d:%d:%d", if shift then "shift" else "occlusion", model_step, if shift then count else digit, cover)
-        if key ~= epoch then
-            epoch, scores, pending, next_case, completed = key, {}, nil, 1, 0
+        if shift then
+            -- Another probe set or method is a new input. A new model step is not.
+            local input_key = "shift:" .. count
+            if input_key ~= shift_key then
+                shift_key, scan, shown, shift_pending, rescan_wanted = input_key, nil, nil, nil, false
+            end
+            epoch, pending = "", nil
+            shift_update(ctx.dt, count, model_step, ctx.viewer_only)
+            local held, running = shown, scan
+            scores = if held then held.scores else {}
+            completed = if held then total elseif running then running.done else 0
+            state.set("scan_step", if held then held.step_hi else model_step)
+        else
+            shift_key, scan, shown, shift_pending = "", nil, nil, nil
+            local key = string.format("occlusion:%d:%d:%d", model_step, digit, cover)
+            if key ~= epoch then
+                epoch, scores, pending, next_case, completed = key, {}, nil, 1, 0
+            end
+            receive(model_step)
+            state.set("scan_step", model_step)
         end
-        receive(model_step)
-        state.set("scan_step", model_step)
         local label = truth.values[digit + 1]
         if label ~= label or label < 0 or label > 9 or label % 1 ~= 0 then ui.text("Invalid probe label.") return end
         state.set("true_class", label)
@@ -259,9 +398,9 @@ return {
         publish(selected, count, shift, label, digit)
         ui.area("method", 0, 1 - method_h, 1, method_h, function()
             ui.text_muted(if shift then "Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)" else "Zeiler & Fergus (ECCV 2014), Section 4.2")
-            ui.text_muted(string.format("%d / %d positions. Pause training for a full scan.", completed, total))
+            ui.text_muted(if shift then (if shown or scan then scan_label() else "Waiting for the first scan.") else string.format("%d / %d positions. Pause training for a full scan.", completed, total))
             ui.text_muted(if ctx.viewer_only then "Read-only view: model evaluation is unavailable." else "Drag the object, or select a map cell.")
         end)
-        if not ctx.viewer_only then send(ctx.dt, digit, cover, side, shift, total, selected) end
+        if not ctx.viewer_only and not shift then send(ctx.dt, digit, cover, side, shift, total, selected) end
     end,
 }

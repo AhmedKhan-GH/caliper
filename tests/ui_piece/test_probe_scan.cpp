@@ -1,0 +1,281 @@
+#include <doctest/doctest.h>
+
+#include "ui_piece/ui_vm.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+// The shift scan of the mnist_transform_probe piece: it sends scores requests of whole digits, keeps its last
+// complete scan with the step label and the measures until a newer scan is complete, and starts one scan at a
+// time. A synthetic reply stands in for the run (shape [rows, 12]: the tag, the step, 10 log-probabilities).
+
+namespace {
+
+constexpr int kDigits = 512;
+
+struct Backend final : caliper_ui::UiBackend {
+    std::vector<std::string> texts;
+    int progress_bars = 0;
+    bool click_rescan = false;
+
+    void text(std::string_view content, bool, bool) override { texts.emplace_back(content); }
+    bool button(std::string_view label, float, float) override { return click_rescan && label.find("Rescan") != std::string_view::npos; }
+    std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+    std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+    bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
+    void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+    void plot_finish() override {}
+    void progress_bar(float, std::optional<std::string_view>) override { ++progress_bars; }
+    bool shows(const std::string& part) const {
+        return std::any_of(texts.begin(), texts.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
+    }
+};
+
+std::string read_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    REQUIRE_MESSAGE(in.good(), p.string());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+caliper_ui::UiTensorData tensor(std::vector<std::int64_t> shape, std::vector<double> values, std::uint64_t generation = 0) {
+    caliper_ui::UiTensorData t;
+    t.shape = std::move(shape);
+    t.dtype = "f32";
+    t.values = std::move(values);
+    t.generation = generation;
+    return t;
+}
+
+struct Probe {
+    caliper_ui::UiVm vm;
+    Backend backend;
+    caliper_ui::UiFrameInput input;
+    std::vector<caliper_ui::UiCommandCall> sent;
+    std::uint64_t generation = 0;
+    int next_id = 1;  // first position of the next request that a reply answers
+
+    Probe() {
+        REQUIRE_MESSAGE(vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau")),
+                        vm.diagnostic().message);
+        input.panel_id = "probe_stage";
+        input.width = 960.0f;
+        input.height = 600.0f;
+        input.dt = 1.0f / 60.0f;
+        input.states = {{"probe_method", "shift"}, {"probe_digit", 0}};
+        for (int page = 0; page < 8; ++page)
+            input.tensors["images_" + std::to_string(page)] = tensor({64, 784}, std::vector<double>(64 * 784, 0.25));
+        input.tensors["labels"] = tensor({kDigits}, std::vector<double>(kDigits, 3.0));
+        model_step(10);
+    }
+
+    void model_step(std::int64_t step) {
+        input.step = step;
+        input.cursor.step = input.cursor.latest = step;
+        input.cursor.has_history = true;
+        input.series["loss"] = {{static_cast<double>(step - 1)}, {0.5}};
+        input.tensors["loss"] = tensor({}, {0.5}, static_cast<std::uint64_t>(step));
+    }
+
+    void frame() {
+        backend.texts.clear();
+        backend.progress_bars = 0;
+        ++input.frame;
+        const auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& w : out.state_writes) input.states[w.id] = w.value;
+        for (const auto& c : out.commands) sent.push_back(c);
+    }
+
+    static std::size_t rows_of(const caliper_ui::UiCommandCall& c) { return c.buffers.at("values")->size() / (784 * sizeof(float)); }
+
+    // The reply to the last request. Every digit of the probe set predicts class 3, except that each fourth digit
+    // predicts class 5 one pixel down (position 8 of its nine), so that the measures are known.
+    caliper_ui::UiTensorData reply(const caliper_ui::UiCommandCall& call, double step, int tag_offset = 0) {
+        const std::size_t rows = rows_of(call);
+        std::vector<double> v(rows * 12, 0.0);
+        for (std::size_t r = 0; r < rows; ++r) {
+            const int id = next_id + static_cast<int>(r);
+            const int digit = (id - 1) / 9;
+            const int cell = (id - 1) % 9;
+            const int top = (digit % 4 == 0 && cell == 7) ? 5 : 3;
+            v[r * 12] = call.args.at("tag").get<int>() + tag_offset;
+            v[r * 12 + 1] = step;
+            for (int c = 0; c < 10; ++c) v[r * 12 + 2 + static_cast<std::size_t>(c)] = std::log(c == top ? 0.8 : 0.2 / 9.0);
+        }
+        return tensor({static_cast<std::int64_t>(rows), 12}, std::move(v), ++generation);
+    }
+
+    // Answers the last request and runs one frame.
+    void answer_last(double step) {
+        REQUIRE_FALSE(sent.empty());
+        const auto& call = sent.back();
+        input.tensors["eval_reply"] = reply(call, step);
+        next_id += static_cast<int>(rows_of(call));
+        frame();
+    }
+
+    void complete_first_scan(double step_a, double step_b) {
+        frame();
+        answer_last(step_a);
+        answer_last(step_b);
+        next_id = 1;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("probe scan: the shift scan sends requests of whole digits that cover every digit and shift once") {
+    Probe p;
+    p.frame();
+    REQUIRE(p.sent.size() == 1);
+    CHECK(p.sent[0].name == "run.eval");
+    CHECK(p.sent[0].args.at("reply") == "scores");
+    const std::size_t first = Probe::rows_of(p.sent[0]);
+    CHECK(first % 9 == 0);
+    p.answer_last(10);
+    REQUIRE(p.sent.size() == 2);
+    const std::size_t second = Probe::rows_of(p.sent[1]);
+    CHECK(second % 9 == 0);
+    CHECK(first + second == static_cast<std::size_t>(kDigits * 9));
+}
+
+TEST_CASE("probe scan: a complete scan gives the measures and a label with both steps") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    p.frame();
+    CHECK(p.input.states.at("complete_digits") == kDigits);
+    CHECK(p.input.states.at("top1_change").get<double>() == doctest::Approx(0.25));
+    CHECK(p.input.states.at("consistency").get<double>() == doctest::Approx(0.75 + 0.25 * 65.0 / 81.0));
+    CHECK(p.backend.shows("steps 10 to 11"));
+}
+
+TEST_CASE("probe scan: the label names one step when both requests are served at one step") {
+    Probe p;
+    p.complete_first_scan(12, 12);
+    p.frame();
+    CHECK(p.backend.shows("step 12"));
+    CHECK_FALSE(p.backend.shows("steps"));
+}
+
+TEST_CASE("probe scan: a new step keeps the shown scan, its label and its measures while the next scan builds") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    p.model_step(12);
+    p.frame();
+    p.frame();
+    CHECK(p.input.states.at("complete_digits") == kDigits);
+    CHECK(p.input.states.at("top1_change").get<double>() == doctest::Approx(0.25));
+    CHECK(p.input.states.at("consistency").get<double>() == doctest::Approx(0.75 + 0.25 * 65.0 / 81.0));
+    CHECK(p.input.states.at("completed") == kDigits * 9);
+    CHECK(p.backend.shows("steps 10 to 11"));
+    CHECK(p.backend.progress_bars == 0);
+}
+
+TEST_CASE("probe scan: a new step starts the next scan once the shown scan is complete") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    const auto before = p.sent.size();
+    p.frame();
+    CHECK(p.sent.size() == before);  // the model has no newer step
+    p.model_step(12);
+    p.frame();
+    CHECK(p.sent.size() == before + 1);
+}
+
+TEST_CASE("probe scan: a step while a scan is in flight starts no second scan and no second request") {
+    Probe p;
+    p.frame();
+    REQUIRE(p.sent.size() == 1);
+    for (int step = 11; step <= 14; ++step) {
+        p.model_step(step);
+        p.frame();
+    }
+    CHECK(p.sent.size() == 1);
+    p.answer_last(14);
+    CHECK(p.sent.size() == 2);
+}
+
+TEST_CASE("probe scan: the next scan replaces the shown scan only when it is complete") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    p.model_step(12);
+    p.frame();
+    p.answer_last(12);
+    p.frame();
+    CHECK(p.backend.shows("steps 10 to 11"));
+    p.answer_last(13);
+    p.frame();
+    CHECK(p.backend.shows("steps 12 to 13"));
+}
+
+TEST_CASE("probe scan: a reply that carries another tag is dropped") {
+    Probe p;
+    p.frame();
+    p.input.tensors["eval_reply"] = p.reply(p.sent.back(), 10, 1);
+    p.frame();
+    CHECK(p.sent.size() == 1);
+    CHECK(p.input.states.at("completed") == 0);
+}
+
+TEST_CASE("probe scan: a reply that is no newer than the data at the send is dropped") {
+    Probe p;
+    p.input.tensors["eval_reply"] = tensor({1, 12}, std::vector<double>(12, 0.0), 5);
+    p.frame();
+    auto stale = p.reply(p.sent.back(), 10);
+    stale.generation = 5;
+    p.input.tensors["eval_reply"] = stale;
+    p.frame();
+    CHECK(p.sent.size() == 1);
+}
+
+TEST_CASE("probe scan: another digit only changes what is shown, with no request and no scan reset") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    const auto before = p.sent.size();
+    p.input.states["probe_digit"] = 7;
+    p.frame();
+    p.frame();
+    CHECK(p.sent.size() == before);
+    CHECK(p.input.states.at("complete_digits") == kDigits);
+    CHECK(p.input.states.at("true_class") == 3);
+}
+
+TEST_CASE("probe scan: Rescan starts a new scan and the shown scan stays") {
+    Probe p;
+    p.complete_first_scan(10, 11);
+    const auto before = p.sent.size();
+    p.backend.click_rescan = true;
+    p.frame();
+    p.backend.click_rescan = false;
+    p.frame();
+    CHECK(p.sent.size() == before + 1);
+    CHECK(p.input.states.at("complete_digits") == kDigits);
+}
+
+TEST_CASE("probe scan: a request without a reply is sent again with the same tag and a longer delay") {
+    Probe p;
+    p.frame();
+    const int tag = p.sent[0].args.at("tag").get<int>();
+    p.input.dt = 1.5f;
+    p.frame();
+    REQUIRE(p.sent.size() == 2);
+    CHECK(p.sent[1].args.at("tag").get<int>() == tag);
+    p.frame();
+    CHECK(p.sent.size() == 2);  // the delay is now longer than 1.5 s
+}
+
+TEST_CASE("probe scan: a read-only view sends nothing") {
+    Probe p;
+    p.input.viewer_only = true;
+    p.frame();
+    CHECK(p.sent.empty());
+}

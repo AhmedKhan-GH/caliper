@@ -7013,7 +7013,7 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/3/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     HeadlessVectorBackend backend;
@@ -7077,14 +7077,15 @@ TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover sca
     CHECK(input.states.at("score_step") == 400);
 }
 
-TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and measure all shift pairs") {
+TEST_CASE("ui_piece: the occlusion probe retains labels and rejects stale replies") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/1/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
     const std::string source = read_text_file(path);
     REQUIRE_FALSE(source.empty());
     const auto checked = caliper_ui::check_and_compile_ui_piece(source);
     REQUIRE_MESSAGE(checked.ok(), checked.diagnostic.message);
-    for (const bool shift : {false, true}) {
+    // The shift scan has its own cases in test_probe_scan.cpp.
+    for (const bool shift : {false}) {
         CAPTURE(shift);
         caliper_ui::UiVm vm;
         REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);

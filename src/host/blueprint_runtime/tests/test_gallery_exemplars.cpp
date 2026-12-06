@@ -27,6 +27,18 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
         }
         for (int label = 0; label < 10; ++label) probs[row * 10 + label] /= static_cast<float>(sum);
     }
+    if (call.args.value("reply", std::string("full")) == "scores") {
+        // A scores reply: the tag, the step, then the log-probabilities of each row.
+        std::vector<float> reply(rows * 12);
+        for (std::size_t row = 0; row < rows; ++row) {
+            reply[row * 12] = static_cast<float>(call.args.at("tag").get<int>());
+            reply[row * 12 + 1] = 40;
+            for (int label = 0; label < 10; ++label)
+                reply[row * 12 + 2 + static_cast<std::size_t>(label)] = std::log(std::max(probs[row * 10 + static_cast<std::size_t>(label)], 1.17549435e-38f));
+        }
+        live.set_tensor("live:eval.reply", make_f32_tensor({static_cast<int64_t>(rows), 12}, reply));
+        return;
+    }
     std::vector<float> paired(rows * 795);
     for (std::size_t row = 0; row < rows; ++row) {
         paired[row * 795] = 40;

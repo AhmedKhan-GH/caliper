@@ -580,7 +580,7 @@ test.describe('standalone browser UI pieces', () => {
     test(`${name} displays all 512 probe digits without write commands`, async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
       test.setTimeout(120_000);
-      const source = fs.readFileSync(path.join(REPO, 'examples/mnist/pieces/mnist_transform_probe/1/ui.luau'), 'utf8');
+      const source = fs.readFileSync(path.join(REPO, 'examples/mnist/pieces/mnist_transform_probe/4/ui.luau'), 'utf8');
       const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
       let mock: MockApp;
       if (fixtureDir) {
