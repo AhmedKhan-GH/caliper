@@ -301,15 +301,17 @@ return {
 		local label = state_typed.int("sr_true", 0, 0, 9)
 		local wrong = state_typed.int("sr_wrong", -1)
 		local _, panel_h = ui.avail_size()
-		local head_h = (theme.row_height * 3 + theme.space_2) / panel_h
-		local tail_h = (theme.row_height * 12 + theme.space_2 * 2) / panel_h
+		-- A small panel keeps the three areas inside it: the head and the tail take what they need, and the
+		-- probabilities take what is left, which may be nothing.
+		local head_h = math.min(1, (theme.row_height * 3 + theme.space_2) / panel_h)
+		local tail_h = math.min(1 - head_h, (theme.row_height * 12 + theme.space_2 * 2) / panel_h)
 		local gap = theme.space_2 / panel_h
 		ui.area("transform", 0, 0, 1, head_h, function()
 			ui.text(string.format("Probe %d  /  True Class %d", digit, label))
 			ui.text(string.format("dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_dx", 0.0), state_typed.number("sr_dy", 0.0), state_typed.int("sr_angle", 0)))
 			ui.text_muted(string.format("Predicted %d  loss %.2f", state_typed.int("sr_pred", 0), state_typed.number("sr_loss", 0.0)))
 		end)
-		ui.area("probabilities", 0, head_h, 1, 1 - head_h - tail_h - gap, function()
+		ui.area("probabilities", 0, head_h, 1, math.max(0, 1 - head_h - tail_h - gap), function()
 			local p: { number } = {}
 			for c = 0, 9 do
 				local value = state_typed.number("sr_score_" .. c, -1)
