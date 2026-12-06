@@ -1451,10 +1451,8 @@ public:
     int points = 0;
     int lines = 0;
     double points_sum = 0.0;
-    ImVec2 origin{0.0f, 0.0f};
-    BeginResult begin_viewport(std::string_view, std::string_view, ImVec2 rmin, ImVec2, const caliper_ui::UiSceneOpts&,
+    BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2, const caliper_ui::UiSceneOpts&,
                                const caliper_ui::UiCanvasInput& canvas_input, const caliper_ui::UiLookColors&) override {
-        origin = rmin;
         BeginResult res;
         res.ok = true;
         res.input.canvas = canvas_input;
@@ -1468,10 +1466,10 @@ public:
     }
     void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override { ++lines; }
     std::pair<float, float> world_to_pixels(double x, double y, double) const override {
-        return {origin.x + static_cast<float>(300.0 + 200.0 * x), origin.y + static_cast<float>(200.0 - 200.0 * y)};
+        return {static_cast<float>(300.0 + 200.0 * x), static_cast<float>(200.0 - 200.0 * y)};
     }
     std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
-        return {(static_cast<double>(px - origin.x) - 300.0) / 200.0, (200.0 - static_cast<double>(py - origin.y)) / 200.0, z};
+        return {(static_cast<double>(px) - 300.0) / 200.0, (200.0 - static_cast<double>(py)) / 200.0, z};
     }
     caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
     void abort_viewport() override {}
@@ -1804,7 +1802,7 @@ TEST_CASE("ui_gestures: Reset Axes turns Grand Tour Rotation off") {
     CHECK(piece.wrote("grand_tour_rotation", false));
 }
 
-TEST_CASE("ui_gestures: Grand Tour Rotation pauses while a class-axis handle is held and goes on after the release") {
+TEST_CASE("ui_gestures: Grand Tour Rotation slows on a hovered handle, pauses while it is held and goes on after the release") {
     ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
     piece.tour = true;
     piece.frame();
@@ -1817,19 +1815,34 @@ TEST_CASE("ui_gestures: Grand Tour Rotation pauses while a class-axis handle is 
             oy = w.rect[1];
         }
     REQUIRE(oy > 0.0f);
+    auto step_delta = [&]() {
+        const double before = piece.scene.points_sum;
+        piece.frame();
+        return std::abs(piece.scene.points_sum - before);
+    };
+    // Free rotation: the pointer is away.
+    step_delta();
+    const double free_delta = step_delta();
+    REQUIRE(free_delta > 0.0);
+    // The pointer is on the handle: the reference slows the step to 0.2 times. This proves that the pointer lands on it.
     piece.mouse_x = ox + 300.0f;
     piece.mouse_y = oy + 200.0f - 200.0f * 0.4472136f;
-    piece.frame();   // the pointer is on the handle
+    piece.frame();
+    step_delta();
+    const double hover_delta = step_delta();
+    CHECK(hover_delta > 0.1 * free_delta);   // slowed to 0.2 times, not stopped
+    CHECK(hover_delta < 0.5 * free_delta);
+    // The handle is held: the rotation pauses.
     piece.mouse_down = true;
-    piece.frame();   // the press
     piece.frame();
-    const double held = piece.scene.points_sum;
-    piece.frame();
-    CHECK(piece.scene.points_sum == held);
+    step_delta();
+    const double held_delta = step_delta();
+    CHECK(held_delta == 0.0);
+    // The release with the pointer away: the rotation goes on.
     piece.mouse_down = false;
     piece.mouse_x = -50.0f;
     piece.mouse_y = -50.0f;
     piece.frame();
-    piece.frame();
-    CHECK(piece.scene.points_sum != held);
+    step_delta();
+    CHECK(step_delta() > 0.0);
 }
