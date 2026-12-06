@@ -268,30 +268,9 @@ end
 
 -- Takes the reply of the request in flight when its tag, shape and values are right, and writes its rows into
 -- the arrays of the job.
-local function receive_chunk(current: Job): ()
-	if not current.waiting then
-		return
-	end
-	local t = sources.tensor("eval_reply")
-	if t == nil or t.truncated or (t.generation or 0) <= current.generation then
-		return
-	end
-	local chunk = CHUNKS[current.chunk]
-	local dy_count = chunk.last - chunk.first + 1
-	local rows = 1 + SHIFT_COUNT * dy_count * ANGLE_COUNT
-	local v = t.values
-	if #t.shape ~= 2 or t.shape[1] ~= rows or t.shape[2] ~= REPLY_COLS or #v ~= rows * REPLY_COLS then
-		return
-	end
-	if v[1] ~= current.tag then
-		return
-	end
-	for k = 1, #v do
-		local x = v[k]
-		if x ~= x or x == math.huge or x == -math.huge then
-			return
-		end
-	end
+-- Writes the rows of one reply into the arrays of a job: the natural digit is row 0, then dx outer, the up-down
+-- shifts from `first` (dy_count of them) in the middle, and the angle inner.
+local function store_rows(current: Job, v: { number }, first: number, dy_count: number): ()
 	for dxi = 0, SHIFT_COUNT - 1 do
 		for local_dy = 0, dy_count - 1 do
 			for ai = 0, ANGLE_COUNT - 1 do
@@ -303,7 +282,7 @@ local function receive_chunk(current: Job): ()
 						best = c
 					end
 				end
-				local index = cell(dxi, chunk.first + local_dy, ai)
+				local index = cell(dxi, first + local_dy, ai)
 				current.pred[index] = best
 				current.loss[index] = -v[base + current.label + 1]
 				current.ptrue[index] = math.exp(v[base + current.label + 1])
@@ -315,6 +294,38 @@ local function receive_chunk(current: Job): ()
 	end
 	current.step_lo = math.min(current.step_lo, v[2])
 	current.step_hi = math.max(current.step_hi, v[2])
+end
+
+-- True when the reply has the shape of `rows` rows of the scores reply and only finite values.
+local function reply_fits(t: TensorData, rows: number): boolean
+	local v = t.values
+	if #t.shape ~= 2 or t.shape[1] ~= rows or t.shape[2] ~= REPLY_COLS or #v ~= rows * REPLY_COLS then
+		return false
+	end
+	for k = 1, #v do
+		local x = v[k]
+		if x ~= x or x == math.huge or x == -math.huge then
+			return false
+		end
+	end
+	return true
+end
+
+-- Takes the reply of the request in flight when its tag, shape and values are right.
+local function receive_chunk(current: Job): ()
+	if not current.waiting then
+		return
+	end
+	local t = sources.tensor("eval_reply")
+	if t == nil or t.truncated or (t.generation or 0) <= current.generation then
+		return
+	end
+	local chunk = CHUNKS[current.chunk]
+	local dy_count = chunk.last - chunk.first + 1
+	if not reply_fits(t, 1 + SHIFT_COUNT * dy_count * ANGLE_COUNT) or t.values[1] ~= current.tag then
+		return
+	end
+	store_rows(current, t.values, chunk.first, dy_count)
 	current.waiting = false
 end
 
@@ -388,6 +399,28 @@ local function new_job(digit: number, label: number): Job
 		step_lo = math.huge,
 		step_hi = -1,
 	}
+end
+
+-- A stored result: a panel that cannot evaluate shows the reply that its source holds, when that reply is one
+-- whole volume (the natural digit and the 13 by 13 by 31 transforms). It carries no tag, thus it belongs to the
+-- digit on screen, and it is read once for each reply.
+local stored_key = ""
+local function take_stored(sel: number, label: number): Frame?
+	local t = sources.tensor("eval_reply")
+	if t == nil or t.truncated then
+		return nil
+	end
+	local key = string.format("%d:%d", sel, t.generation or 0)
+	if key == stored_key then
+		return nil
+	end
+	stored_key = key
+	if not reply_fits(t, 1 + SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT) then
+		return nil
+	end
+	local current = new_job(sel, label)
+	store_rows(current, t.values, 0, SHIFT_COUNT)
+	return finish_job(current)
 end
 
 -- The flattened index of a cell back to its three parts.
@@ -513,6 +546,15 @@ return {
 			end
 		end
 
+		-- Without evaluation the panel shows the stored result of its source, when it holds one.
+		if frame_shown == nil and not ctx.can_evaluate and image_digit == sel and label ~= nil then
+			local stored = take_stored(sel, label)
+			if stored ~= nil then
+				frame_shown = stored
+				ever_shown = true
+			end
+		end
+
 		local frame = frame_shown
 		if frame == nil and not ever_shown and ctx.can_evaluate then
 			draw_loading()
@@ -531,7 +573,11 @@ return {
 		local dx_index, dy_index, angle_index_now = state_dx, state_dy, state_angle
 		local color_mode = state_typed.int("sr_color", 1, 1, #COLOR_ITEMS)
 
-		local next_sel, sel_changed = ui.slider_int("Test Digit", sel, 0, MAX_DIGITS - 1)
+		-- A control whose effect needs a new evaluation is disabled when the panel cannot evaluate.
+		local next_sel, sel_changed = sel, false
+		ui.disabled(not ctx.can_evaluate, function()
+			next_sel, sel_changed = ui.slider_int("Test Digit", sel, 0, MAX_DIGITS - 1)
+		end)
 		if sel_changed then
 			state.set("probe_digit", next_sel)
 		end
@@ -541,12 +587,14 @@ return {
 				state.set("sr_color", next_color)
 				color_mode = next_color
 			end
-			if ui.small_button("Next Fragile") then
-				local found = next_fragile(sel)
-				if found ~= nil then
-					state.set("probe_digit", found)
+			ui.disabled(not ctx.can_evaluate, function()
+				if ui.small_button("Next Fragile") then
+					local found = next_fragile(sel)
+					if found ~= nil then
+						state.set("probe_digit", found)
+					end
 				end
-			end
+			end)
 			if frame ~= nil and ui.small_button("Worst") then
 				local wx, wy, wa = parts(frame.worst)
 				dx_index, dy_index, angle_index_now = wx, wy, wa
@@ -682,9 +730,10 @@ return {
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
 
-		if frame == nil and not ctx.can_evaluate then
-			-- The words that the old probe showed for a view that cannot evaluate the model.
-			canvas.text(rx, top, "Read-only view: model evaluation is unavailable.", theme.secondary, true)
+		if not ctx.can_evaluate then
+			-- The words that the old probe showed for a view that cannot evaluate the model, in place of a result
+			-- when there is none, and once as a small note beside a stored result.
+			canvas.text(if frame == nil then rx else rx + 170, top, "Read-only view: model evaluation is unavailable.", theme.secondary, true)
 		end
 		if frame ~= nil then
 			-- The loss landscape at the up-down shift of the cursor: rotation down the rows, left-right shift

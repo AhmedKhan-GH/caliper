@@ -217,6 +217,40 @@ local function scan_update(dt: number, count: number, model_step: number, viewer
 	end
 end
 
+-- A stored scan: a panel that cannot evaluate measures the reply that its source holds, when that reply is one
+-- whole scan (every digit with its nine shifts). It is read once for each reply.
+local stored_key = ""
+local function take_stored_scan(count: number): ()
+	local reply = sources.tensor("eval_reply")
+	if reply == nil or reply.truncated then
+		return
+	end
+	local key = string.format("%d:%d", count, reply.generation or 0)
+	if key == stored_key then
+		return
+	end
+	stored_key = key
+	local rows = count * 9
+	local v = reply.values
+	if #reply.shape ~= 2 or reply.shape[1] ~= rows or reply.shape[2] ~= REPLY_COLS or #v ~= rows * REPLY_COLS then
+		return
+	end
+	local all_scores: { { number } } = {}
+	for row = 0, rows - 1 do
+		local p = table.create(10, 0.0)
+		for c = 1, 10 do
+			local logp = v[row * REPLY_COLS + 2 + c]
+			if logp ~= logp or logp == math.huge or logp == -math.huge then
+				return
+			end
+			p[c] = math.exp(logp)
+		end
+		all_scores[row + 1] = p
+	end
+	local n, top1, consistency = measure_scan(all_scores, count)
+	shown = { step_lo = v[2], step_hi = v[2], digits = n, top1 = top1, consistency = consistency }
+end
+
 local function accuracy_line(label: string, value: number): string
 	if value < 0 then
 		return label .. ": waiting"
@@ -252,6 +286,9 @@ return {
 			last_digits, scan, shown, pending, rescan_wanted = count, nil, nil, nil, false
 		end
 		scan_update(ctx.dt, count, model_step, not ctx.can_evaluate)
+		if shown == nil and not ctx.can_evaluate then
+			take_stored_scan(count)
+		end
 		-- The size of the probe set and the digits of the shown scan, for checks that the whole scan completed.
 		local held_scan = shown
 		state.set("sr_scan_total", count)

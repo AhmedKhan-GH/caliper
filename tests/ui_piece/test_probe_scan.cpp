@@ -339,6 +339,21 @@ TEST_CASE("probe scan: a panel that cannot evaluate sends nothing and shows no l
     CHECK(p.backend.shows("Read-only view: model evaluation is unavailable."));
 }
 
+TEST_CASE("probe scan: a panel that cannot evaluate measures the stored scan of its source") {
+    Probe p;
+    p.input.can_evaluate = false;
+    // One whole scan: every digit with its nine shifts, as a stored reply holds it.
+    caliper_ui::UiCommandCall whole;
+    whole.buffers["values"] = std::make_shared<const std::vector<std::uint8_t>>(kDigits * 9 * 784 * sizeof(float));
+    whole.args = nlohmann::json{{"tag", 4}};
+    p.input.tensors["eval_reply"] = p.reply(whole, 12);
+    p.frame();
+    p.frame();
+    CHECK(p.sent.empty());
+    CHECK(p.backend.shows("Top-1 Change: 25.0%"));
+    CHECK(p.backend.shows("scanned at step 12"));
+}
+
 TEST_CASE("probe scan: a read-only view sends nothing (the old piece also passes this)") {
     Probe p;
     p.input.viewer_only = true;

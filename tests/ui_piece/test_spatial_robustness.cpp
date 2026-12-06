@@ -368,6 +368,23 @@ TEST_CASE("landscape: a panel that cannot evaluate sends nothing, shows no loadi
     CHECK(h.backend.shows("Digit 0  label 3"));
 }
 
+TEST_CASE("landscape: a panel that cannot evaluate draws the stored volume of its source and notes that evaluation is unavailable") {
+    Harness h;
+    h.input.can_evaluate = false;
+    // One whole volume (the natural digit and 13 by 13 by 31 transforms), as a stored reply or a served fixture holds it.
+    caliper_ui::UiCommandCall whole;
+    whole.args = nlohmann::json{{"tag", 9}, {"expand", {{"affine", {{"dy", std::vector<double>(13, 0.0)}}}}}};
+    h.input.tensors["eval_reply"] = h.reply(whole, 7);
+    h.frame();
+    h.frame();
+    CHECK(h.sent.empty());
+    CHECK(h.backend.shows("wrong 55 of 775 grid points"));
+    CHECK(h.backend.shows("step 7"));
+    CHECK(h.backend.shows("Read-only view: model evaluation is unavailable."));
+    CHECK_FALSE(h.backend.shows("View Loading"));
+    CHECK(h.backend.digit_images == 1);
+}
+
 TEST_CASE("landscape: a read-only view sends nothing") {
     Harness h;
     h.input.viewer_only = true;
