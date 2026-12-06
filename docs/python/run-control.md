@@ -26,7 +26,7 @@ When no control request waits, `caliper.step()` increments its step counter, che
 2. Apply pending intervention changes (install, update, or remove forward hooks).
 3. Service pending interpretability requests if an `InterpretationService` is bound.
 4. Drain queued actions one at a time in FIFO order on the training thread.
-5. Enter the pause wait if the run state is pausing, after it flushes the snapshots of the current step and runs the GPU programs of the held step.
+5. Enter the pause wait if the run state is pausing, after it runs the GPU programs of the held step and then flushes the snapshots of the current step.
 6. Run due GPU derive programs after step control work completes.
 
 While paused inside `caliper.step()`, the checkpoint continues to apply new parameter changes, interventions, and actions as they arrive. Before the first `caliper.step()` call of a script, parameters take effect immediately, while pause, single-step, and actions wait until the first checkpoint executes.

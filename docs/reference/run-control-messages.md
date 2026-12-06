@@ -37,11 +37,13 @@ A waiting checkpoint stays interruptible, so the person who runs the script can 
 
 The CONTROLS that reports a run as `paused` follows the data of the step at which the run stopped. This holds after a `pause` and after the steps of a `step`. It holds through `caliper.serve()` and on the connection of a producer to a hub. A run state follows the data sent before it on the same connection, as these steps show:
 
-1. Before its checkpoint waits, the producer sends the snapshots and series values that the view calls of the run took.
-2. The checkpoint runs the GPU programs that are due at the held step, and the producer sends their output. Until then, the run reads `pausing`.
+1. The checkpoint runs the GPU programs that are due at the held step. Until then, the run reads `pausing`.
+2. Before its checkpoint waits, the producer sends the snapshots and series values that the view calls of the run took, and the output of those programs.
 3. It sends that CONTROLS when none of its connections has such data left to send, or after `CALIPER_NET_ORDER_WAIT_MS` (2 seconds).
 
 Thus when a viewer reads `paused` on a connection, every SERIES message of the step at which the run stopped has already arrived on it. The last SNAPSHOT of each view that the viewer subscribes to there has also arrived, and so has the output of each GPU program at the held step. A program that already ran at that step, as in the hold of a paced run, keeps its output and does not run again. The exception is sending that took longer than 2 seconds, as it can for a viewer that has stopped reading.
+
+The run reports `paused` without the output of a program of the held step in two cases. The first case is when no connection that may control the run is attached, because the programs run at a held step only for such a connection. The second case is a program that cannot run at the held step: its input has no tensor yet, it raises, or the native pass does not run it. The run tries such a program again while it waits. The resources of a piece can also arrive after `paused` when the backlog of a link to the piece is full.
 
 A hub delivers a run state to a viewer after the data it received before it, or after 2 seconds (`CALIPER_NET_ORDER_WAIT_MS`). Thus a viewer of a hub may rely on the same order within the same bound. The hub holds only the run state for this. A CONTROL_REPLY, a SELECTION or a VIEWS message that reaches the hub after a held run state can arrive at the viewer before it. When a newer snapshot replaces one the hub has not yet sent, the run state follows that newer snapshot.
 
