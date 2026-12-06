@@ -623,12 +623,6 @@ public:
                     landing_.select(-1);
                 }
             }
-            if (!pending_history_run_.empty()) {
-                live_.detach();
-                live_url_.clear();
-                providers_.restore(pending_history_run_);
-                pending_history_run_.clear();
-            }
             frame_runner();
             providers_.frame(*session_, live_, program_host_);
             // GPU programs (design/gpu-programs.md, Attachment): the attached
@@ -649,7 +643,8 @@ public:
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
             // The same note in the instrument's status bar while the demo is open and no run is attached.
             blueprint_page_->set_status_note(
-                active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string());
+                active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
+                active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
             note_drops();
@@ -1451,7 +1446,6 @@ private:
 #if CALIPER_WITH_BUILDER
         save_prompt_.instruments.reset();
         pending_demo_run_.clear();
-        pending_history_run_.clear();
         if (from != "demo") {
             active_demo_.reset();
             demo_capture_ = {};
@@ -2309,8 +2303,7 @@ private:
     // the previous frame on purpose: WantTextInput is computed from last
     // frame's active field, and ImGui closes a popup on Esc inside NewFrame(),
     // before this code can see it open.
-    // The widget agent's settings and the runs panel take Escape while they
-    // are open.
+    // The widget agent's settings take Escape while they are open.
     bool agent_settings_open() const {
 #if CALIPER_WITH_BUILDER
         return agent_settings_.is_open() ||
@@ -3007,7 +3000,6 @@ private:
     std::optional<caliper_host::BuiltInDemo> active_demo_;
     caliper_builder::blueprint::Blueprint demo_capture_;
     std::set<std::string> demo_forks_attempted_;
-    std::string pending_history_run_;
     std::string pending_demo_run_;
     bool demo_launch_by_person_ = false;   // the launch that set pending_demo_run_ was the person's own action
     mutable caliper_host::DemoScriptCheck demo_script_check_;

@@ -435,6 +435,12 @@ void ImGuiUiBackend::disabled_begin(bool disabled) {
         ImGui::PushStyleColor(ImGuiCol_Text, look_.faint ? look_.faint : sternbild::col::faint);
         ImGui::PushStyleColor(ImGuiCol_Border, look_.rule_faint ? look_.rule_faint : sternbild::col::rule_faint);
         ImGui::PushStyleColor(ImGuiCol_Button, 0);   // the chrome's disabled plate has no fill
+        // A disabled slider or field has no fill either, and its grab is faint ink and not the accent.
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, 0);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, 0);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, 0);
+        ImGui::PushStyleColor(ImGuiCol_SliderGrab, look_.faint ? look_.faint : sternbild::col::faint);
+        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, look_.faint ? look_.faint : sternbild::col::faint);
     }
     ImGui::BeginDisabled(disabled);
 }
@@ -444,7 +450,7 @@ void ImGuiUiBackend::disabled_end() {
     ImGui::EndDisabled();
     if (!disabled_tokens_.empty()) {
         if (disabled_tokens_.back()) {
-            ImGui::PopStyleColor(3);
+            ImGui::PopStyleColor(8);
             ImGui::PopStyleVar();
         }
         disabled_tokens_.pop_back();

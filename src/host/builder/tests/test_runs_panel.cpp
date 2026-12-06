@@ -955,3 +955,21 @@ TEST_CASE("source gate: a source without data waits for the run, and only a faul
     for (const RunPhase phase : {RunPhase::none, RunPhase::live, RunPhase::ended})
         CHECK(caliper::source_gate_detail(gate, phase).find("Start the run") == std::string::npos);
 }
+
+TEST_CASE("source gate: an attached run that has not ended is live, also before its first step") {
+    using caliper::RunPhase;
+    CHECK(caliper::run_phase(false, "") == RunPhase::none);
+    CHECK(caliper::run_phase(false, "running") == RunPhase::none);
+    CHECK(caliper::run_phase(true, "none") == RunPhase::live);   // an attached run before its first step
+    CHECK(caliper::run_phase(true, "") == RunPhase::live);
+    for (const char* state : {"starting", "running", "paused"}) CHECK(caliper::run_phase(true, state) == RunPhase::live);
+    for (const char* state : {"finished", "exited", "failed"}) CHECK(caliper::run_phase(true, state) == RunPhase::ended);
+}
+
+TEST_CASE("demo launch: the installed demo notice has its own page title") {
+    caliper_host::BuiltInDemo installed;
+    installed.demo_dir = "/demo";
+    caliper_host::BuiltInDemo shipped;
+    CHECK(caliper_host::DemoScriptCheck::notice_title(shipped) == "Demo Script Changed");
+    CHECK(caliper_host::DemoScriptCheck::notice_title(installed) == "Demo Not Started");
+}

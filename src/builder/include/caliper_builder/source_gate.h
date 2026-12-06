@@ -39,6 +39,14 @@ inline bool mentions_on_demand_catalog(std::string_view text) {
 // paused), or a run that ended (finished, exited or failed).
 enum class RunPhase { none, live, ended };
 
+// The phase of the run that an attached script gives: an attached run that has not ended is live, also before its
+// first step (state none), and a run that is not attached is none.
+inline RunPhase run_phase(bool attached, std::string_view state) {
+    if (!attached) return RunPhase::none;
+    if (state == "finished" || state == "exited" || state == "failed") return RunPhase::ended;
+    return RunPhase::live;
+}
+
 struct SourceGate {
     std::size_t ready = 0;
     std::size_t total = 0;

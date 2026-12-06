@@ -1453,11 +1453,8 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     }
     if (gate.unavailable) {
         // The page's run decides what a source without data means: a run to wait for, or a run that ended without it.
-        caliper::RunPhase phase = caliper::RunPhase::none;
-        if (const auto* run = caliper_host::LoadingRun::snapshot(); run && run->attached) {
-            if (run->state == "finished" || run->state == "exited" || run->state == "failed") phase = caliper::RunPhase::ended;
-            else if (!run->state.empty() && run->state != "none") phase = caliper::RunPhase::live;
-        }
+        const auto* run = caliper_host::LoadingRun::snapshot();
+        const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
         draw_load_surface(rect_min, rect_max,
                           {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
                           look);

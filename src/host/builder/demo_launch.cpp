@@ -149,7 +149,13 @@ bool start_demo_run(const BuiltInDemo& demo, const std::string& workspace, cb::M
     if (!shipped_run_script_unchanged(demo, workspace)) return true;
     cb::RunStartRequest request;
     request.script = demo.run_script;
-    request.script_path = (fs::canonical(fs::u8path(workspace)) / fs::u8path(demo.run_script)).u8string();
+    std::error_code canonical_ec;
+    const fs::path root = fs::canonical(fs::u8path(workspace), canonical_ec);
+    if (canonical_ec) {
+        if (error) *error = "The demo workspace cannot be read: " + canonical_ec.message();
+        return true;
+    }
+    request.script_path = (root / fs::u8path(demo.run_script)).u8string();
     request.args = demo.run_args;
     request.shipped = true;
     cb::RunEntry started;
@@ -190,6 +196,10 @@ std::string DemoScriptCheck::notice(const BuiltInDemo& demo, const std::string& 
         return std::string(kInstalledDemoNotice) + " The script is " + script.u8string() + ".";
     }
     return changed(demo, workspace) ? std::string(kDemoScriptChangedNotice) : std::string();
+}
+
+std::string DemoScriptCheck::notice_title(const BuiltInDemo& demo) {
+    return demo.demo_dir.empty() ? "Demo Script Changed" : "Demo Not Started";
 }
 
 std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,

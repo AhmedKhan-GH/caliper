@@ -7501,3 +7501,27 @@ return {
         CHECK(backend.calls[0].label == "step=5");
     }
 }
+
+TEST_CASE("ui.disabled in the control chrome draws a disabled slider without the plate fill and the accent grab") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            local _v, _ch = ui.slider_int("##disabled_slider", 4, 0, 12, { format = "%d" })
+        end)
+    end,
+}
+)luau";
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const DisabledDraw chrome = draw_disabled_button(src, true, false);
+    CHECK_FALSE(chrome.error_card);
+    CHECK(chrome.imgui_errors == 0);
+    CHECK(chrome.stacks_restored);
+    CHECK(chrome.colors.count(look.plate) == 0);    // no plate fill
+    CHECK(chrome.colors.count(look.accent) == 0);   // no accent grab
+    CHECK(chrome.colors.count(look.rule_faint) > 0);
+    // Outside the chrome the slider keeps its plate and its accent grab at the alpha look.
+    const DisabledDraw panel = draw_disabled_button(src, false, false);
+    CHECK(panel.imgui_errors == 0);
+}

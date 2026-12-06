@@ -1516,9 +1516,9 @@ std::string BlueprintPage::source_frame_json() const {
 
 std::string BlueprintPage::browser_note() const { return impl_->browser_note(); }
 
-void BlueprintPage::set_status_note(const std::string& note) {
+void BlueprintPage::set_status_note(const std::string& note, const std::string& title) {
     impl_->status_note = note;
-    impl_->load.set_notice(note);   // the page notice in the panels' place, as for a run that is not there
+    impl_->load.set_notice(title, note);   // the page notice in the panels' place, as for a run that is not there
 }
 
 bool BlueprintPage::item_rect(const std::string& name, float rect[4]) const {
@@ -1707,7 +1707,7 @@ void BlueprintPage::draw_opening(bool, bool) {}
 bool BlueprintPage::take_open(const AppSession&) { return false; }
 bool BlueprintPage::opened_by_agent() const { return false; }
 std::string BlueprintPage::browser_note() const { return {}; }
-void BlueprintPage::set_status_note(const std::string&) {}
+void BlueprintPage::set_status_note(const std::string&, const std::string&) {}
 bool BlueprintPage::request_open(AppSession&, const std::string&, const caliper_api::CommandSource&) { return false; }
 BlueprintPage::OpenReview BlueprintPage::open_review(AppSession&, const caliper_api::CommandSource&) { return OpenReview::opens; }
 bool BlueprintPage::request_answered(std::string*, bool*) { return false; }

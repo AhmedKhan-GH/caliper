@@ -42,6 +42,8 @@ public:
     // demo's script was changed, and kInstalledDemoNotice with the script's path for an installed demo that has a
     // run. A run that the person starts with Python and the app attaches to clears it.
     std::string notice(const BuiltInDemo& demo, const std::string& workspace, bool run_attached);
+    // The title of that note as a page notice.
+    static std::string notice_title(const BuiltInDemo& demo);
 
 private:
     struct Entry {
