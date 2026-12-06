@@ -839,6 +839,12 @@ end }`;
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local bad: number = "oops"\n    ui.text(tostring(bad))\nend\nreturn { draw = draw }\n',
       },
       {
+        id: 'err_image_size',
+        // 32,768 x 32,768 x 4 elements wrap to 0 in the 32-bit size_t of wasm32; the checked product refuses it.
+        codes: [PROGRAM_UI_ERROR],
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _i = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })\nend\nreturn { draw = draw }\n',
+      },
+      {
         id: 'err_memory',
         codes: [PROGRAM_UI_OVER_MEMORY],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _big = buffer.create(65 * 1024 * 1024)\nend\nreturn { draw = draw }\n',

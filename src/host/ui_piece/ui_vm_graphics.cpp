@@ -4793,7 +4793,7 @@ UiRegionOptions parse_region_opts(
         }
         const int midx = lua_absindex(state, -1);
         const int mn = lua_objlen(state, midx);
-        if (mn < 0) {
+        if (mn < 0 || static_cast<std::size_t>(mn) > limits::kCanvasPrimitivesMax) {
             lua_pop(state, 1);
             luaL_error(state, "canvas %s.marks exceeds maximum mark count", opts_name);
         }

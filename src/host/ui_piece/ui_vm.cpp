@@ -520,7 +520,7 @@ int l_state_set(lua_State* state) {
         value = std::string(s, slen);
     } else if (t == LUA_TTABLE) {
         const int n = lua_objlen(state, 2);
-        if (n < 0)
+        if (static_cast<std::size_t>(std::max(n, 0)) > limits::kPlotPointsMax)
             luaL_error(state, "state array exceeds maximum length");
         nlohmann::json arr = nlohmann::json::array();
         for (int i = 1; i <= n; ++i) {
@@ -3338,7 +3338,11 @@ DecodedUiImage parse_and_rasterize_ui_image(
     if (!lut)
         luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
-    const std::size_t total_elems = pixels * static_cast<std::size_t>(channels);
+    // Checked product: on wasm32 size_t has 32 bits, and a wrapped count would pass the length check below.
+    const std::size_t uch = static_cast<std::size_t>(channels);
+    if (uch == 0 || pixels > std::numeric_limits<std::size_t>::max() / uch)
+        luaL_error(state, "%s image size overflows the element count", fn_name);
+    const std::size_t total_elems = pixels * uch;
     const int avail_elems = lua_objlen(state, values_idx);
     if (avail_elems < 0 || static_cast<std::size_t>(avail_elems) < total_elems) {
         luaL_error(

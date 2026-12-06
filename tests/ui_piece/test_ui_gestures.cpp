@@ -768,7 +768,7 @@ return {
     CHECK(scene_provider.staged_gestures.back().kind == caliper_ui::UiRegionGestureKind::Clear);
 }
 
-TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, keeps every vertex, and clear_on_click=false") {
+TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, a vertex bound from the resource element guard, and clear_on_click=false") {
     caliper_ui::UiGestureStore store;
     caliper_ui::UiRegionOptions opts;
     opts.clear_on_click = false;
@@ -817,6 +817,20 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, keeps every vertex, a
     }
     CHECK(res.state.points.size() == kMoves + 1);
 
+    // The lasso keeps at most half the resource element guard, because its result copies two
+    // coordinates for each vertex; further moves are dropped and the frame does not fail.
+    constexpr std::size_t kLassoVerticesMax = caliper_ui::limits::kResourceElementsMax / 2;
+    for (std::size_t i = res.state.points.size(); i < kLassoVerticesMax + 2; ++i) {
+        store.begin_frame();
+        store.begin_scope("canvas:test");
+        ptr.local_x = 10.0f + static_cast<float>(i % 2) * 50.0f;
+        ptr.local_y = 20.0f;
+        res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+        store.end_scope("canvas:test");
+        store.end_frame();
+    }
+    CHECK(res.state.points.size() == kLassoVerticesMax);
+
     // Release to keep selection.
     store.begin_frame();
     store.begin_scope("canvas:test");
@@ -849,7 +863,7 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, keeps every vertex, a
     store.end_frame();
     CHECK_FALSE(res.state.cleared);
     CHECK(res.state.has_selection);
-    CHECK(res.state.points.size() == kMoves + 1);
+    CHECK(res.state.points.size() == kLassoVerticesMax);
 }
 
 TEST_CASE("ui_gestures: script-drawn marks register across FillOpts, StrokeOpts, TextOpts, ImageOpts, and explicit marks") {

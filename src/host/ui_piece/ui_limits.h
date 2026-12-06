@@ -13,6 +13,7 @@ inline constexpr double kFrameMsMax = 16.0;
 inline constexpr double kQualityFrameMs = 16.0;
 inline constexpr double kTypeCheckMsMax = 500.0;
 inline constexpr std::size_t kPlotPointsMax = 1048576;
+inline constexpr std::size_t kCanvasPrimitivesMax = 200000;
 inline constexpr std::size_t kCommandsPerFrameMax = 256;
 inline constexpr std::size_t kInputTextBytesMax = 4096;
 inline constexpr std::size_t kTableColumnsMax = 256;

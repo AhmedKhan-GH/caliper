@@ -3354,13 +3354,24 @@ copies = [
 ]
 
 [limit.piece_ui_plot_points_max]
-summary = "Maximum rows that one plot call copies from a bound source into native vectors in a UI piece."
-source = "Guards a real failure: one plot call copies the rows of a bound source into native vectors outside the Luau heap (src/host/ui_piece/ui_vm_graphics.cpp), and larger copies can exhaust the 2,048 MiB wasm32 heap. The value is carried over from an earlier calibration and is not derived from that failure yet."
+summary = "Maximum rows that one plot call copies from a bound source into native vectors, and maximum length of a state.set array, in a UI piece."
+source = "Guards a real failure: one plot call copies the rows of a bound source into native vectors outside the Luau heap (src/host/ui_piece/ui_vm_graphics.cpp), and state.set copies an array into native JSON (src/host/ui_piece/ui_vm.cpp); larger copies can exhaust the 2,048 MiB wasm32 heap. The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 1048576
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kPlotPointsMax = (?P<value>\d+);' },
+]
+
+
+[limit.piece_ui_canvas_primitives_max]
+summary = "Maximum marks that one gesture scope retains in a frame, and maximum entries of a canvas region opts.marks array, in a UI piece."
+source = "Guards a real failure: retained marks live in native memory outside the Luau heap (src/host/ui_piece/ui_gestures.cpp, src/host/ui_piece/ui_vm_graphics.cpp). The value is carried over from an earlier calibration and is not derived from that failure yet."
+status = "active"
+class = "input_safety"
+value = 200000
+copies = [
+    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kCanvasPrimitivesMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_ui_commands_per_frame_max]

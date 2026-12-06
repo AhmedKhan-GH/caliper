@@ -3000,6 +3000,25 @@ return {
         CHECK(backend.images[2].rgba[2] == 0xff000000u);
     }
 
+    SUBCASE("ui.image refuses a shape whose element count does not fit the values or size_t") {
+        // 32,768 x 32,768 x 4 elements wrap to 0 in a 32-bit size_t; the checked product refuses it.
+        const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _inp = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })
+    end,
+}
+)luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        RecordingBackend backend;
+        const caliper_ui::UiFrameResult res = vm.frame(caliper_ui::UiFrameInput{}, backend);
+        CHECK_FALSE(res.ok());
+        CHECK(res.error.code == caliper_codes::kProgramUiError);
+        CHECK(res.peak_memory_bytes < caliper_ui::limits::kMemoryBytesMax);
+    }
+
     SUBCASE("ui.image draws 128x128 and larger images with no pixel count guard") {
         const std::string src = R"luau(
 --!strict
