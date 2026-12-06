@@ -173,6 +173,11 @@ jobs:
       - timeout-minutes: 45
         id: build
         run: cmake --build cmake-build-release --parallel
+      # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
+      # of the job shows only the later compiles.
+      - timeout-minutes: 45
+        if: always()
+        run: sccache --show-stats
       # Every binary must say macOS 14.0 as its minimum (cmake/CaliperMacOSTarget.cmake).
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}

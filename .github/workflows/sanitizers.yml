@@ -114,6 +114,11 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
           -DCALIPER_ACCEPTANCE_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
+      # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
+      # of the job shows only the later compiles.
+      - timeout-minutes: 45
+        if: always()
+        run: sccache --show-stats
       # sanitize.sh exits with the status of ctest, which counts the listed failures too. The check after it
       # decides the result of the step.
       - timeout-minutes: 45
