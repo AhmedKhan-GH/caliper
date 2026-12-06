@@ -914,6 +914,54 @@ def test_programs_that_share_a_moving_gradient_both_keep_running(run):
     assert P.stats()["imports"] == 1                 # the older imports were released
 
 
+class _FailsAPass:
+    """The real runtime, whose next pass the driver ends with an error, as a Metal command buffer
+    that ends with a GPU page fault."""
+
+    TEXT = ("The GPU ended a pass of p with an error: status error, error MTLCommandBufferErrorDomain 3: "
+            "an injected page fault. The program runs again at its next pass.")
+
+    def __init__(self, rt):
+        self._rt, self.failed = rt, False
+
+    def run(self, *args, **kw):
+        if not self.failed:
+            self.failed = True
+            return {"wall_ms": 0.1, "gpu_ms": None, "ran": 0, "stopped": 0, "failed": 1}
+        return self._rt.run(*args, **kw)
+
+    def status(self, handle):
+        st = dict(self._rt.status(handle))
+        st["failed_passes"] = 1
+        st["last_failure"] = self.TEXT
+        return st
+
+    def __getattr__(self, name):
+        return getattr(self._rt, name)
+
+
+@needs_device
+def test_a_failed_pass_is_an_error_of_that_pass_and_the_program_runs_again(run):
+    net, opt, _, _ = run
+    seen = []
+    P.listeners.append(seen.append)
+    decl, src = _geometry(4)
+    P.install("p", decl, src, scene="s")
+    _train(net, opt, 2)
+    runs = P.status()[0]["runs"]
+    P._STATE["rt"] = _FailsAPass(P._STATE["rt"])
+    _train(net, opt, 1, first=10)                    # the driver ends this pass with an error
+    st = P.status()[0]
+    assert st["state"] == "running" and st["runs"] == runs and st["last_step"] == 1, st
+    assert st["error"]["code"] == "program.pass_failed"
+    assert "MTLCommandBufferErrorDomain 3" in st["error"]["message"]
+    assert any((e.get("error") or {}).get("code") == "program.pass_failed" for e in seen)
+    _train(net, opt, 1, first=11)                    # the next pass runs and clears the error
+    st = P.status()[0]
+    assert st["state"] == "running" and st["error"] is None and st["runs"] == runs + 1, st
+    assert st["last_step"] == 11
+
+
 class _TimesOut:
     """The real runtime, whose passes time out as a pass that never ends does."""
 

@@ -3168,6 +3168,32 @@ const std::string kShaA(64, 'a'), kShaB(64, 'b');
 
 }  // namespace
 
+TEST_CASE("live/programs: a failed pass gives the change failed once") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);   // compiled
+
+    // A failed pass: the program keeps running with the error of that pass.
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    auto ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].id == "img");
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).state == "running");
+    CHECK(sync.records().at(0).error_code == "program.pass_failed");
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // the same error again: no new event
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // a good pass clears it without an event
+}
+
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {
     caliper_live::ProgramSync sync;
     FakeProgramLink link;
