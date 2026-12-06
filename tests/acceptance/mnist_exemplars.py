@@ -106,7 +106,9 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 expected = 23 * 23
                 def scan_complete():
                     if name == "spatial_robustness":
-                        return s.call("state_get", {"ids": ["sr_wrong"]})["states"][0]["value"] >= 0
+                        # The landscape answered, and the scan covers the whole probe set.
+                        got = {x["id"]: x["value"] for x in s.call("state_get", {"ids": ["sr_wrong", "sr_scan_digits", "sr_scan_total"]})["states"]}
+                        return got["sr_wrong"] >= 0 and got["sr_scan_total"] > 0 and got["sr_scan_digits"] == got["sr_scan_total"]
                     return s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == expected
                 s.until("complete probe scan", scan_complete, 120)
                 # Exercise the last digit through the same serialized source pages.

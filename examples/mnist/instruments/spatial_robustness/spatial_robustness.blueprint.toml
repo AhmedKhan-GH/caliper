@@ -213,6 +213,18 @@ type = "number"
 default = -1.0
 
 [[state]]
+id = "sr_scan_total"
+title = "Probe Digits"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_scan_digits"
+title = "Scanned Digits"
+type = "integer"
+default = 0
+
+[[state]]
 id = "sr_true"
 title = "True Class"
 type = "integer"
@@ -287,7 +299,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:a1bcbf676f99eaadf160d80dbed955404e5007891d2acfbd81f1f2da3c847048" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:5334a6b2d4e3481855f216efdc853a3af4f26b1e23236b26f6920542216a9164" }
 
 [[panel]]
 id = "robustness_chart"

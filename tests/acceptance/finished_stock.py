@@ -483,8 +483,15 @@ def main(args) -> dict:
                         ["states"][0]["value"] == 23 * 23, 180)
             if instrument == "spatial_robustness":
                 # The landscape of the shown digit is complete when it has counted its wrong grid points.
+                # The landscape answered: it counted the wrong grid points of the shown digit.
                 s.until(f"early {instrument} landscape", lambda: s.call("state_get", {"ids": ["sr_wrong"]})
                         ["states"][0]["value"] >= 0, 180)
+                # The shift scan completed over every probe digit: its digits equal the probe set, which the
+                # piece reads from the data.
+                def scan_digits():
+                    got = {x["id"]: x["value"] for x in s.call("state_get", {"ids": ["sr_scan_digits", "sr_scan_total"]})["states"]}
+                    return got["sr_scan_total"] > 0 and got["sr_scan_digits"] == got["sr_scan_total"]
+                s.until(f"early {instrument} scan", scan_digits, 180)
             early_values[instrument] = values_snapshot(s, instrument)
             early_history = s.call("cursor_get", {})
             (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))

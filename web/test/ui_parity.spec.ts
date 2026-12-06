@@ -616,6 +616,14 @@ test.describe('standalone browser UI pieces', () => {
       } as Json,
       expectStates: {} as Record<string, unknown>, widget: '', primitives: true,
     },
+    {
+      name: 'spatial_robustness', panel: 'robustness_chart', piece: 'robustness_chart/1',
+      states: { sr_acc_natural: -1, sr_acc_random: -1, sr_acc_worst: -1, sr_acc_grid: -1, sr_acc_step: -1 } as Record<string, unknown>,
+      extra: {} as Json,
+      // The chart draws a plot of the served series, with the step cursor.
+      series: true,
+      expectStates: {} as Record<string, unknown>, widget: '', primitives: false,
+    },
   ];
   for (const c of probeCases) {
     const name = c.name;
@@ -630,6 +638,13 @@ test.describe('standalone browser UI pieces', () => {
       } else {
         mock = standaloneUiMock(name, c.panel, name, source, c.states, false);
         mock.data[name][c.panel].data.tensors = { ...probePages(), ...c.extra };
+        if (c.series) {
+          const steps = Array.from({ length: 64 }, (_, i) => 2 * (i + 1));
+          const line = (level: number) => ({ x: f64(steps), y: f64(steps.map((_, i) => level + 0.001 * i)) });
+          mock.data[name][c.panel].data.series = {
+            natural: line(0.9), random: line(0.8), worst: line(0.5), grid: { x: f64([128]), y: f64([0.3]) },
+          };
+        }
       }
       const errors: string[] = [];
       page.on('pageerror', (e) => errors.push(e.message));
