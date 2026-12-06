@@ -441,23 +441,22 @@ return {
 		local scored = state_typed.int("sr_digit", -1) == digit
 		local wrong = if scored then state_typed.int("sr_wrong", -1) else -1
 		local _, panel_h = ui.avail_size()
-		-- A small panel keeps the three areas inside it: the head and the tail take what they need, and the
-		-- probabilities take what is left, which may be nothing. The tail holds 15 rows: two for this digit, six
-		-- for the accuracy (the grid takes two while its pass runs), three for the shift scan, two notes, the
-		-- citation and Rescan.
-		local head_h = math.min(1, (theme.row_height * 3 + theme.space_2) / panel_h)
-		local tail_h = math.min(1 - head_h, (theme.row_height * 15 + theme.space_2 * 2) / panel_h)
-		local gap = theme.space_2 / panel_h
-		ui.area("transform", 0, 0, 1, head_h, function()
+		-- The layout of the sketch and the old panel: the probe line and the class bars at the top, then three groups
+		-- with a muted heading each in two columns. "This Digit" and "All 512 Digits" share the first band (six
+		-- rows and the grid's second row), "Shift Measures" fills the second band (five rows). A small panel keeps
+		-- every area inside it: the text bands take what they need, and the bars take what is left, which may be
+		-- nothing.
+		local row = theme.row_height
+		local head_h = math.min(1, (row + theme.space_2) / panel_h)
+		local band1_h = math.min(1 - head_h, (row * 7 + theme.space_2) / panel_h)
+		local band2_h = math.min(1 - head_h - band1_h, (row * 5 + theme.space_2) / panel_h)
+		local bars_h = math.max(0, 1 - head_h - band1_h - band2_h)
+		local band1_y = head_h + bars_h
+		local band2_y = band1_y + band1_h
+		ui.area("probe", 0, 0, 1, head_h, function()
 			ui.text(string.format("Probe %d  /  True Class %d", digit, label))
-			ui.text(string.format("dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_dx", 0.0), state_typed.number("sr_dy", 0.0), state_typed.int("sr_angle", 0)))
-			if scored then
-				ui.text_muted(string.format("Predicted %d  loss %.2f", state_typed.int("sr_pred", 0), state_typed.number("sr_loss", 0.0)))
-			else
-				ui.text_muted("Predicted —  loss —")
-			end
 		end)
-		ui.area("probabilities", 0, head_h, 1, math.max(0, 1 - head_h - tail_h - gap), function()
+		ui.area("probabilities", 0, head_h, 1, bars_h, function()
 			if not scored then
 				-- The scores of this digit come with its landscape: the same progress as the landscape panel.
 				if ctx.can_evaluate then
@@ -477,29 +476,44 @@ return {
 			class_bars.draw(0, 0, w, h, p, { orientation = "vertical", index_base = 0, true_class = label })
 			canvas.finish()
 		end)
-		ui.area("measures", 0, 1 - tail_h, 1, tail_h, function()
+		ui.area("this_digit", 0, band1_y, 0.5, band1_h, function()
+			ui.text_muted("This Digit")
+			ui.text(string.format("dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_dx", 0.0), state_typed.number("sr_dy", 0.0), state_typed.int("sr_angle", 0)))
+			if scored then
+				ui.text(string.format("Predicted %d  loss %.2f", state_typed.int("sr_pred", 0), state_typed.number("sr_loss", 0.0)))
+			else
+				ui.text("Predicted —  loss —")
+			end
 			if wrong >= 0 then
 				ui.text(string.format("Wrong grid points: %d of 775", wrong))
-				ui.text_muted(string.format("Worst point: dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_worst_dx", 0.0), state_typed.number("sr_worst_dy", 0.0), state_typed.int("sr_worst_angle", 0)))
+				ui.text(string.format("Worst point: dx %+.1f dy %+.1f angle %+d", state_typed.number("sr_worst_dx", 0.0), state_typed.number("sr_worst_dy", 0.0), state_typed.int("sr_worst_angle", 0)))
 			else
 				ui.text("Wrong grid points: —")
-				ui.text_muted("Worst point: —")
+				ui.text("Worst point: —")
 			end
+		end)
+		ui.area("all_digits", 0.5, band1_y, 0.5, band1_h, function()
+			ui.text_muted("All 512 Digits")
 			local step = state_typed.int("sr_acc_step", -1)
-			ui.text(if step >= 0 then string.format("512 digits at step %d", step) else "512 digits")
+			ui.text(if step >= 0 then string.format("At step %d", step) else "At step —")
 			ui.text(accuracy_line("Natural", state_typed.number("sr_acc_natural", -1)))
 			ui.text(accuracy_line("Random", state_typed.number("sr_acc_random", -1)))
 			ui.text(accuracy_line("Worst of 10", state_typed.number("sr_acc_worst", -1)))
+			-- The grid takes two rows in every state, so that nothing moves when its pass starts or ends.
 			local grid = state_typed.number("sr_acc_grid", -1)
 			local running_grid = grid_pass
 			if running_grid ~= nil then
 				-- The grid pass of the paused or finished run: its real progress in whole digits.
 				progress(running_grid.digit, count, "digits")
 			elseif grid >= 0 then
-				ui.text(string.format("Grid: %.1f%%  (%d of %d digits wrong at some point)", grid * 100, math.floor((1 - grid) * last_digits + 0.5), last_digits))
+				ui.text(string.format("Grid: %.1f%% at step %d", grid * 100, grid_step))
+				ui.text_muted(string.format("%d of %d digits wrong at some point", math.floor((1 - grid) * last_digits + 0.5), last_digits))
 			else
 				ui.text(accuracy_line("Grid", -1))
 			end
+		end)
+		ui.area("shift_left", 0, band2_y, 0.5, band2_h, function()
+			ui.text_muted("Shift Measures")
 			local held = shown
 			local building = scan
 			if held then
@@ -513,9 +527,12 @@ return {
 				-- The first scan of the one-pixel shifts: its real progress in whole digits.
 				progress(if building then math.floor(building.done / 9) else 0, count, "digits")
 			end
+		end)
+		ui.area("shift_right", 0.5, band2_y, 0.5, band2_h, function()
 			ui.text_muted("Change: center to one pixel down.")
 			ui.text_muted("Consistency: all 81 shift pairs.")
-			ui.text_muted("Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)")
+			ui.text_muted("Azulay & Weiss (JMLR 2019);")
+			ui.text_muted("Zhang (ICML 2019)")
 			if ui.small_button("Rescan") then
 				rescan_wanted = true
 			end

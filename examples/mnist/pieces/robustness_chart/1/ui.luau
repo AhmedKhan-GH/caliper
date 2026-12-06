@@ -14,6 +14,7 @@ local SOURCES: { string } = { "natural", "random", "worst" } -- the grid comes f
 local STATES: { string } = { "sr_acc_natural", "sr_acc_random", "sr_acc_worst", "sr_acc_grid" }
 
 local cached_key = ""
+local GRID_MARK_PX = 16 -- the width of the grid mark (a diamond of radius 8 px)
 
 -- The value of a series at the cursor step: the last point at or before the step, and that point's step.
 local function value_at(series: SeriesData?, step: number): (number, number)
@@ -62,24 +63,48 @@ return {
 			state.set("sr_acc_step", shown_step)
 		end
 
-		local _aw, rem_h = ui.avail_size()
-		if plot.begin("Accuracy Over 512 Digits###sr_chart", {
+		local aw, rem_h = ui.avail_size()
+		-- The x axis runs from the first to the newest kept step, with a margin at the right of one grid mark, so that
+		-- the newest point and the grid mark lie inside the plot. The margin is the mark's width in steps.
+		local first, last = math.huge, -math.huge
+		for k = 1, #NAMES do
+			local series = all[k]
+			if series ~= nil then
+				for i = 1, #series.x do
+					first = math.min(first, series.x[i])
+					last = math.max(last, series.x[i])
+				end
+			end
+		end
+		local limits: PlotOpts = {
 			height = math.max(64, rem_h - 6),
 			x_label = "Step",
 			y_label = "Accuracy",
 			y_min = 0.0,
 			y_max = 1.02,
 			legend = true,
-		}) then
-			for k = 1, #NAMES do
+		}
+		if last > first then
+			limits.x_min = first
+			limits.x_max = last + (last - first) * GRID_MARK_PX / math.max(1, aw)
+		end
+		if plot.begin("Accuracy Over 512 Digits###sr_chart", limits) then
+			-- A line connects only measured points, so each probe step keeps its marker. The line and its markers
+			-- share one label, which gives one legend entry for each series.
+			for k = 1, #SOURCES do
 				local series = all[k]
 				if series ~= nil and #series.x > 0 then
 					plot.line(NAMES[k], series.x, series.y, { color = theme.series_color(k), line_weight = 1.6 })
-					plot.scatter(NAMES[k] .. " points", series.x, series.y, { color = theme.series_color(k) })
+					plot.scatter(NAMES[k], series.x, series.y, { color = theme.series_color(k), marker = "circle", marker_size = 2.5 })
 				end
 			end
+			-- The grid accuracy is one measured value of another kind: a larger diamond with its own entry.
+			local grid = all[4]
+			if grid ~= nil and #grid.x > 0 then
+				plot.scatter(NAMES[4], grid.x, grid.y, { color = theme.series_color(4), marker = "diamond", marker_size = GRID_MARK_PX / 2 })
+			end
 			if cur.has_history then
-				plot.vline("cursor", { cur.step }, { color = theme.accent, line_weight = 1.8 })
+				plot.vline("##cursor", { cur.step }, { color = theme.accent, line_weight = 1.8 })
 			end
 			local clicked, cx, _cy = plot.clicked(0)
 			if clicked and cur.has_history then

@@ -32,7 +32,14 @@ struct Backend final : caliper_ui::UiBackend {
         names.emplace_back(name);
         points[std::string(name)] = n;
     }
+    void plot_scatter(std::string_view name, const double*, const double*, std::size_t n, const caliper_ui::UiPlotSpec& spec) override {
+        ++scatters;
+        scatter_points[std::string(name)] = n;
+        scatter_markers[std::string(name)] = spec.marker;
+    }
     void plot_finish() override {}
+    std::map<std::string, std::size_t> scatter_points;     // the markers of each scatter drawn in this frame, by its name
+    std::map<std::string, std::string> scatter_markers;    // the marker shape of each scatter
 };
 
 std::string read_piece() {
@@ -76,7 +83,11 @@ struct Chart {
 
     caliper_ui::UiFrameResult frame() {
         backend.lines = 0;
+        backend.scatters = 0;
         backend.points.clear();
+        backend.scatter_points.clear();
+        backend.scatter_markers.clear();
+        backend.names.clear();
         ++input.frame;
         auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
@@ -124,7 +135,10 @@ TEST_CASE("robustness chart: it draws one line for each series that has points")
     c.input.states["sr_grid_step"] = 400;
     c.input.states["sr_grid_value"] = 0.35;
     c.frame();
-    CHECK(c.backend.lines == 4);
+    // The three series stay lines, and the grid is one mark of its own.
+    CHECK(c.backend.lines == 3);
+    REQUIRE(c.backend.scatter_points.count("Grid") == 1);
+    CHECK(c.backend.scatter_points.at("Grid") == 1u);
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);  // the grid point is after step 100
     c.input.cursor.step = 400;
     c.frame();
@@ -145,15 +159,12 @@ TEST_CASE("robustness chart: the grid accuracy of the pass is one point at its s
     c.input.states["sr_grid_step"] = 200;
     c.input.states["sr_grid_value"] = 0.4;
     c.frame();
-    CHECK(c.backend.lines == 4);
-    bool grid_line = false;
-    for (const auto& [name, n] : c.backend.points) {
-        if (name.find("rid") != std::string::npos) {
-            grid_line = true;
-            CHECK_MESSAGE(n == 1u, name << " has " << n << " points");
-        }
-    }
-    CHECK(grid_line);
+    CHECK(c.backend.lines == 3);
+    // The grid mark is one diamond with the legend entry "Grid", unlike the round markers of the series.
+    REQUIRE(c.backend.scatter_points.count("Grid") == 1);
+    CHECK(c.backend.scatter_points.at("Grid") == 1u);
+    CHECK(c.backend.scatter_markers.at("Grid") == "diamond");
+    CHECK(c.backend.scatter_markers.at("Natural") == "circle");
     // The cursor at step 100 is before the point, at 300 and 400 after it.
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);
     c.input.cursor.step = 300;
@@ -165,4 +176,15 @@ TEST_CASE("robustness chart: the grid accuracy of the pass is one point at its s
     c.input.cursor.step = 100;
     c.frame();
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);
+}
+
+TEST_CASE("robustness chart: each series has one legend entry and the cursor has none") {
+    Chart c;
+    c.frame();
+    // A line and its markers share the series name, which gives one legend entry; the cursor line is hidden from it.
+    for (const char* name : {"Natural", "Random", "Worst Of 10"}) {
+        CHECK(c.backend.points.count(name) == 1);
+        CHECK(c.backend.scatter_points.count(name) == 1);
+    }
+    for (const auto& name : c.backend.names) CHECK_MESSAGE(name.find("points") == std::string::npos, name);
 }

@@ -615,6 +615,13 @@ return {
 				color_mode = next_color
 			end
 			ui.disabled(not ctx.can_evaluate, function()
+				-- The previous and the next test digit, as the sketch's "< >" beside the slider.
+				if ui.small_button("<") then
+					state.set("probe_digit", (sel - 1) % MAX_DIGITS)
+				end
+				if ui.small_button(">") then
+					state.set("probe_digit", (sel + 1) % MAX_DIGITS)
+				end
 				if ui.small_button("Next Fragile") then
 					local found = next_fragile(sel)
 					if found ~= nil then
@@ -655,7 +662,7 @@ return {
 		local strip_y = ah - strip_h
 		local scale_y = strip_y - gap - th
 		local legend_y = scale_y - th -- the digits of the top class legend
-		local map_y = top + th * 2 + 4
+		local map_y = top + th * 2 + 8
 		local map_h = math.max(0, legend_y - gap - map_y)
 		local cell_h = map_h / ANGLE_COUNT
 		-- The map needs one pixel for each row and each column to show all of them; a smaller panel shows the digit
@@ -766,6 +773,14 @@ return {
 		end
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
+		-- The hints of the sketch under the digit, where the panel has room for them.
+		local hints: { string } = { "drag: shift   ring: rotate", "circles: worst-of-10 draws", "cross: worst grid point", "outline: wrong class", "boxes: one-pixel shifts" }
+		local hint_y = img_cy + img_s / 2 + gap
+		if hint_y + #hints * th <= ah and img_s >= 28 then
+			for k, hint in hints do
+				canvas.text(math.max(0, img_cx - img_s / 2), hint_y + (k - 1) * th, hint, theme.secondary, true)
+			end
+		end
 
 		if not ctx.can_evaluate then
 			-- The words that the old probe showed for a view that cannot evaluate the model, in place of a result
@@ -782,7 +797,11 @@ return {
 					tick = tick or paper == dxi
 				end
 				if tick then
-					canvas.text(map_x + dxi * cell_w + cell_w / 2 - 12, top + th + 1, string.format("%+.1f", SHIFTS[dxi + 1]), theme.secondary, true)
+					-- The columns of the paper's grid: their shift and a tick mark down to the map.
+					local cx = map_x + dxi * cell_w + cell_w / 2
+					canvas.text(cx - 12, top + th + 1, string.format("%+.1f", SHIFTS[dxi + 1]), theme.secondary, true)
+					canvas.line(cx - 3, map_y - 7, cx, map_y - 2, theme.secondary, 1.5)
+					canvas.line(cx + 3, map_y - 7, cx, map_y - 2, theme.secondary, 1.5)
 				end
 			end
 			for a = 0, ANGLE_COUNT - 1, 10 do
@@ -802,18 +821,41 @@ return {
 					canvas.rect_filled(map_x + dxi * cell_w, map_y + (ANGLE_COUNT - 1 - a) * cell_h, cell_w, cell_h, color)
 				end
 			end
+			-- The boundary of the wrong region: an edge between a wrong cell and a right cell, and the map's border
+			-- beside a wrong cell, so that each wrong region is closed. The loss colors stay visible inside it.
+			local function wrong_at(dxi: number, a: number): boolean
+				if dxi < 0 or dxi >= SHIFT_COUNT or a < 0 or a >= ANGLE_COUNT then
+					return false
+				end
+				return frame.pred[cell(dxi, dy_index, a)] ~= frame.label
+			end
 			for dxi = 0, SHIFT_COUNT - 1 do
 				for a = 0, ANGLE_COUNT - 1 do
-					if frame.pred[cell(dxi, dy_index, a)] ~= frame.label then
-						canvas.rect(map_x + dxi * cell_w + 1, map_y + (ANGLE_COUNT - 1 - a) * cell_h + 1, math.max(0, cell_w - 2), math.max(0, cell_h - 2), theme.text, 1.0)
+					if wrong_at(dxi, a) then
+						local x0 = map_x + dxi * cell_w
+						local y0 = map_y + (ANGLE_COUNT - 1 - a) * cell_h
+						local x1, y1 = x0 + cell_w, y0 + cell_h
+						if not wrong_at(dxi - 1, a) then
+							canvas.line(x0, y0, x0, y1, theme.text, 1.5)
+						end
+						if not wrong_at(dxi + 1, a) then
+							canvas.line(x1, y0, x1, y1, theme.text, 1.5)
+						end
+						if not wrong_at(dxi, a + 1) then -- the larger angle is the row above
+							canvas.line(x0, y0, x1, y0, theme.text, 1.5)
+						end
+						if not wrong_at(dxi, a - 1) then
+							canvas.line(x0, y1, x1, y1, theme.text, 1.5)
+						end
 					end
 				end
 			end
 			-- The one-pixel shifts of the old probe are exactly three cells of the landscape: dx -1, 0 and +1 at 0
-			-- degrees, on the slices dy -1, 0 and +1. They are boxed only there.
+			-- degrees, on the slices dy -1, 0 and +1. They are boxed only there, in the muted color, so that they do
+			-- not read as the boundary of the wrong region.
 			if table.find(ONE_PIXEL, dy_index) ~= nil then
 				for _, dxi in ONE_PIXEL do
-					canvas.rect(map_x + dxi * cell_w, map_y + (ANGLE_COUNT - 1 - ANGLE_ZERO) * cell_h, cell_w, cell_h, theme.text, 2.0)
+					canvas.rect(map_x + dxi * cell_w + 2, map_y + (ANGLE_COUNT - 1 - ANGLE_ZERO) * cell_h + 1, math.max(0, cell_w - 4), math.max(0, cell_h - 2), theme.secondary, 2.0)
 				end
 			end
 			-- The worst grid point of the paper, as a cross when it lies on this slice.

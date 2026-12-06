@@ -349,7 +349,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:a262abaf3c8bc91304055a177cad9492f765d252d81eca7136a34b34f4ab5a65" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:7fd6ed98d0f69eca655e672467aa62e7cac706637dd1a1546281718fbb5c9bc9" }
 
 [[panel]]
 id = "probe_scores"
@@ -360,7 +360,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:35784b7f5bccd10b244104d472913b0795f97d383a31e797d21d6093e8c6c6f2" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:22621fb566acb4d33fa13483b93da5b61d6c7109c6a32d0a4e253360e386771d" }
 
 [[panel]]
 id = "robustness_chart"
@@ -372,7 +372,7 @@ bind = { natural = "robust_natural_steps", random = "robust_random_steps", worst
 id = "robustness_chart_ui"
 title = "Accuracy Over Training UI"
 panel = "robustness_chart"
-piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:2e9227860fc1c8ff1b01aca2dd67d99499a1366a7e8834ff58d8571c419942eb" }
+piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:2092e06ceb24810764355f07ad0a1b8016424772a632155168d01ca307091b64" }
 
 [[control]]
 id = "step_transport"
