@@ -170,7 +170,8 @@ std::string approval_loss(const caliper_builder::CommandInvocation& invocation,
 // the interventions on blocks.0.attn#3 in train.py at the next step." and,
 // with all true, "Clear every intervention in train.py at the next step."
 // "" for any other command.
-std::string approval_run_text(const caliper_builder::CommandInvocation& invocation, const std::string& script);
+std::string approval_run_text(const caliper_builder::CommandInvocation& invocation, const std::string& script,
+                              const caliper_builder::RunInterpreter* interpreter = nullptr);
 
 enum class ApprovalState { waiting, deciding, approved, denied, timed_out, conflict, failed, withdrawn };
 const char* approval_state_tag(ApprovalState state);   // "APPROVED", ...; "" while waiting

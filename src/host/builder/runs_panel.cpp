@@ -611,7 +611,10 @@ void RunsPanel::read_card() {
     for (const cb::PendingApproval& p : session_->registry().pending_approvals()) {
         if (p.invocation.id != sent_id_ || p.approval == decided_approval_) continue;
         card_approval_ = p.approval;
-        card_ = cb::run_card_text(p.invocation, card_script_);
+        // The interpreter is the runner's own choice now, so the card names the one that a start would use.
+        const cb::RunInterpreter interpreter =
+            runner_ && p.invocation.name == "run.start" ? runner_->interpreter() : cb::RunInterpreter{};
+        card_ = cb::run_card_text(p.invocation, card_script_, &interpreter);
         return;
     }
 }

@@ -739,3 +739,22 @@ TEST_CASE("approval cards: a start, a fork and a stop of a managed run state the
     stop.args = {{"run", "base"}, {"kill_after_s", 2.5}};
     CHECK(approval_run_text(stop, "") == "Stop the run base at its next checkpoint, and end its process after 2.5 seconds.");
 }
+
+TEST_CASE("approval cards: the card of run.start names the interpreter and who chose it") {
+    CommandInvocation start;
+    start.name = "run.start";
+    start.args = json{{"script", "train.py"}};
+    const auto text = [&](const caliper_builder::RunInterpreter& interpreter) { return approval_run_text(start, "", &interpreter); };
+    const std::string tail = "The script runs as Python code on this computer.";
+    CHECK(text({"/app/python/bin/python", "managed", "3.12.7"}).find(tail + " It runs with the Python at "
+          "/app/python/bin/python (version 3.12.7).") != std::string::npos);
+    CHECK(text({"/app/python/bin/python", "managed", "3.12.7"}).find("chose it") == std::string::npos);
+    CHECK(text({"/ws/.venv/bin/python", "workspace", "3.11.2"}).find("(version 3.11.2). The workspace chose it with its "
+          ".venv folder.") != std::string::npos);
+    CHECK(text({"/opt/py/bin/python", "environment", ""}).find("It runs with the Python at /opt/py/bin/python. The "
+          "environment variable CALIPER_RUN_PYTHON chose it.") != std::string::npos);
+    CHECK(text({"/opt/py/bin/python", "option", ""}).find("The app option for the run Python chose it.") !=
+          std::string::npos);
+    CHECK(text({}).find("It runs with the Python") == std::string::npos);   // an unknown choice adds no line
+    CHECK(approval_run_text(start, "") == text({}));
+}

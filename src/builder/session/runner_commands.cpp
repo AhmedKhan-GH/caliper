@@ -518,7 +518,21 @@ std::string run_params_text(const json& params) {
     return out;
 }
 
-std::string run_card_text(const CommandInvocation& inv, const std::string& script) {
+namespace {
+// One sentence, or two when someone other than Caliper chose the interpreter.
+std::string interpreter_text(const RunInterpreter* interpreter) {
+    if (!interpreter || interpreter->path.empty()) return {};
+    std::string out = " It runs with the Python at " + shown(interpreter->path);
+    if (!interpreter->version.empty()) out += " (version " + shown(interpreter->version) + ")";
+    out += ".";
+    if (interpreter->source == "workspace") out += " The workspace chose it with its .venv folder.";
+    else if (interpreter->source == "option") out += " The app option for the run Python chose it.";
+    else if (interpreter->source == "environment") out += " The environment variable CALIPER_RUN_PYTHON chose it.";
+    return out;
+}
+}  // namespace
+
+std::string run_card_text(const CommandInvocation& inv, const std::string& script, const RunInterpreter* interpreter) {
     // Every text in full and escaped (shown()): the handlers refuse what
     // passes the limits, so nothing here is cut.
     const json& a = inv.args;
@@ -530,7 +544,7 @@ std::string run_card_text(const CommandInvocation& inv, const std::string& scrip
         if (str_arg(a, "kind") == "inference") {
             return "Start local inference with model " + shown(str_arg(a, "model")) + ", dictionary " +
                    shown(str_arg(a, "dictionary")) + ", and prompt " + shown(str_arg(a, "prompt")) +
-                   ". The built-in Caliper module loads local resources on this computer.";
+                   ". The built-in Caliper module loads local resources on this computer." + interpreter_text(interpreter);
         }
         std::string args;
         if (const auto it = a.find("args"); it != a.end() && it->is_array())
@@ -542,7 +556,7 @@ std::string run_card_text(const CommandInvocation& inv, const std::string& scrip
                (id.empty() ? std::string(" as a new managed run") : " as the managed run " + shown(id)) + ", with " +
                (args.empty() ? std::string("no arguments") : "the arguments " + args) + " and " +
                (p.empty() ? std::string("no parameters") : "the parameters " + p) +
-               ". The script runs as Python code on this computer.";
+               ". The script runs as Python code on this computer." + interpreter_text(interpreter);
     }
     if (inv.name == "run.fork") {
         const std::string p = params();

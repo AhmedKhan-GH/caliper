@@ -773,6 +773,43 @@ private:
 
 // ---- the runner ------------------------------------------------------------
 
+namespace {
+// The version that the pyvenv.cfg beside a virtual environment's bin folder records, or "". It reads a file and
+// starts no process.
+std::string venv_version(const std::string& python) {
+    std::error_code ec;
+    const fs::path cfg = fs::u8path(python).parent_path().parent_path() / "pyvenv.cfg";
+    std::ifstream in(cfg);
+    for (std::string line; std::getline(in, line);) {
+        const auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        auto trim = [](std::string s) {
+            const auto b = s.find_first_not_of(" \t\r");
+            const auto e = s.find_last_not_of(" \t\r");
+            return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+        };
+        if (trim(line.substr(0, eq)) == "version") return trim(line.substr(eq + 1));
+    }
+    return {};
+}
+}  // namespace
+
+cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    cb::RunInterpreter out;
+    const std::string python = runner_python(options, error, shipped);
+    if (python.empty()) return out;
+    out.path = python;
+    out.version = venv_version(python);
+    const char* env = std::getenv(caliper_env::kRunPython);
+    if (!options.python.empty()) out.source = "option";
+    else if (env && *env) out.source = "environment";
+    else if (python == (fs::u8path(options.workspace) / ".venv" / "bin" / "python").u8string() ||
+             python == (fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe").u8string())
+        out.source = "workspace";
+    else out.source = "managed";
+    return out;
+}
+
 std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {
     std::string configured = options.python;
     if (configured.empty())
@@ -950,6 +987,11 @@ std::string ModelRunner::frame(bool attached, const std::string& attached_link, 
                 [](const auto& run) { return run.second->entry.state == "starting"; }));
     }
     return next;
+}
+
+cb::RunInterpreter ModelRunner::interpreter() {
+    std::string error;
+    return runner_interpreter(state_->options, &error, false);
 }
 
 std::vector<cb::RunEntry> ModelRunner::list() {

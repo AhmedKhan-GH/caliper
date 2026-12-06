@@ -75,6 +75,17 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
 ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
     std::lock_guard<std::mutex> lock(review_mutex);
     if (last_review.first != invocation_key(inv)) {
+        if (inv.name == "run.start") {
+            // The card names the interpreter that a start uses now. The approval holds only while that choice
+            // stays the same, and a start never runs on another interpreter than the card named.
+            ModelRunner* runner = model_runner.load();
+            if (!runner) return {};
+            const std::string named = runner->interpreter().path;
+            return ApprovalContent(nullptr, [this, named] {
+                ModelRunner* now = model_runner.load();
+                return now && now->interpreter().path == named;
+            });
+        }
         const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
                                    inv.name == "instrument.remove" || inv.name == "instrument.save" ||
                                    replaces_document(inv.name);

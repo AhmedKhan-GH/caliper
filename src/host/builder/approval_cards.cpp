@@ -156,11 +156,12 @@ std::string approval_what(const cb::CommandInvocation& inv, const cb::OpenBluepr
     return target.empty() ? n : n + " \xC2\xB7 " + target;   // ·
 }
 
-std::string approval_run_text(const cb::CommandInvocation& inv, const std::string& script) {
+std::string approval_run_text(const cb::CommandInvocation& inv, const std::string& script,
+                              const cb::RunInterpreter* interpreter) {
     const std::string& n = inv.name;
     const json& a = inv.args;
     // The model runner's commands (design/hosted-runs.md, Review Card).
-    if (n == "run.start" || n == "run.fork" || n == "run.stop") return cb::run_card_text(inv, script);
+    if (n == "run.start" || n == "run.fork" || n == "run.stop") return cb::run_card_text(inv, script, interpreter);
     const std::string in = script.empty() ? std::string("the attached script") : script;
     if (n == "run.set_param") {
         const auto v = a.find("value");
@@ -398,7 +399,9 @@ ApprovalCard SessionApprovals::card(const cb::PendingApproval& p) {
         } else if (cb::RunControl* run = s.run_control()) {
             script = run->state().script;
         }
-        c.loss = approval_run_text(inv, script);
+        const cb::RunInterpreter interpreter =
+            runner && inv.name == "run.start" ? runner->interpreter() : cb::RunInterpreter{};
+        c.loss = approval_run_text(inv, script, &interpreter);
     }
     c.invocation = inv;
     c.rule = cb::permission_rule_key(inv);

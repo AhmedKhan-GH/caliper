@@ -973,3 +973,38 @@ TEST_CASE("demo launch: the installed demo notice has its own page title") {
     CHECK(caliper_host::DemoScriptCheck::notice_title(shipped) == "Demo Script Changed");
     CHECK(caliper_host::DemoScriptCheck::notice_title(installed) == "Demo Not Started");
 }
+
+TEST_CASE("run.start: an approval does not start a run when the interpreter changed after the card") {
+    const auto ws = fresh_dir("card-interpreter-pin");
+    write_text(fs::path(ws) / "mnist.py", "print('x')\n");
+    auto session = open_session(ws);
+    FakeRunner runner;
+    session->set_model_runner(&runner);
+    runner.interp = {"/app/python/bin/python", "managed", "3.12.7"};
+    const auto ask = [&] {
+        cb::CommandInvocation inv;
+        inv.name = "run.start";
+        inv.origin = cb::CommandOrigin::agent;
+        inv.args = json{{"script", "mnist.py"}};
+        cb::SubmitOptions options;
+        options.wait_for_approval = false;
+        auto answer = session->queue().submit(inv, options);
+        session->queue().drain();
+        CHECK(answer.get().error.code == "command.needs_approval");
+        const auto waiting = session->registry().pending_approvals();
+        REQUIRE(waiting.size() == 1);
+        return waiting[0].approval;
+    };
+    const std::string first = ask();
+    runner.interp = {"/ws/.venv/bin/python", "workspace", ""};   // a .venv appeared while the card waited
+    session->queue().approve(first);
+    session->queue().drain();
+    CHECK(runner.starts.empty());   // the approval is void: nothing ran on the new interpreter
+    CHECK(session->registry().pending_approvals().empty());
+    // Asked again, the card is for the new choice, and its approval starts the run.
+    const std::string second = ask();
+    session->queue().approve(second);
+    session->queue().drain();
+    CHECK(runner.starts.size() == 1);
+    session->set_model_runner(nullptr);
+}

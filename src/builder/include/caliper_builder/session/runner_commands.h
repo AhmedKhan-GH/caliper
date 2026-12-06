@@ -87,6 +87,13 @@ bool valid_run_id(const std::string& id);
 // back to the same names and values.
 std::string run_params_text(const nlohmann::json& params);
 
+// The Python interpreter that the model runner chooses for a start, as it chooses it now.
+struct RunInterpreter {
+    std::string path;     // absolute; empty when the runner finds none
+    std::string source;   // "managed", "option", "environment" or "workspace"
+    std::string version;  // read from the pyvenv.cfg of its virtual environment; empty when not known
+};
+
 // The card text of run.start, run.fork and run.stop (design/hosted-runs.md,
 // Review Card), the one source of the agent's card and of the runs panel's:
 // the script, its arguments and its parameters of a start; the run and the
@@ -97,8 +104,12 @@ std::string run_params_text(const nlohmann::json& params);
 // character as \uXXXX, so that no argument reads as two and no value ends the
 // card. A parameter name with '=' and a string value that reads as a number,
 // true or false are in quotes too. The handlers refuse what passes the
-// limits above, so nothing is cut. "" for any other command.
-std::string run_card_text(const CommandInvocation& invocation, const std::string& script);
+// limits above, so nothing is cut. "" for any other command. A start of a
+// script or of local inference also names the interpreter, with its path and
+// version, and says who chose it when it is not the managed Python; `interpreter`
+// is null or has no path when the runner is not known.
+std::string run_card_text(const CommandInvocation& invocation, const std::string& script,
+                          const RunInterpreter* interpreter = nullptr);
 
 // A start of run.start, after the handler checked it.
 struct RunStartRequest {
@@ -173,6 +184,9 @@ public:
         (void)run;
         return {};
     }
+    // The interpreter that a start would use now, the one choice that start() itself makes, so that a card
+    // never names another interpreter than the one that runs.
+    virtual RunInterpreter interpreter() { return {}; }
 };
 
 // The handler of run.list, run.start, run.fork, run.stop and run.logs, by the

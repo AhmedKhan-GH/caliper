@@ -81,6 +81,7 @@ public:
     caliper_builder::Error logs(const std::string& run, int lines, std::vector<std::string>* out) override;
     caliper_builder::RunControl* control_of(const std::string& run, caliper_builder::Error* error) override;
     std::vector<caliper_builder::InterventionPoint> intervention_points(const std::string& run) override;
+    caliper_builder::RunInterpreter interpreter() override;
 
     // Frame thread, once per frame: whether the app is attached and the
     // stream link it shows ("" for none, or for a session that is not a
@@ -120,5 +121,9 @@ private:
 // The name of the child's interpreter for `options`, or "" with *error. With `shipped`, the workspace's
 // .venv is skipped: the choice is the option, CALIPER_RUN_PYTHON, then the managed Python.
 std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped = false);
+
+// The same choice with its source and version. runner_python() gives the path of it, and start() takes that path.
+caliper_builder::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error,
+                                                   bool shipped = false);
 
 }  // namespace caliper_runner

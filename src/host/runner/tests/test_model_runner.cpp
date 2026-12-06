@@ -2009,3 +2009,52 @@ TEST_CASE("runner: a shipped start takes the interpreter and the import path fro
     }
     CHECK(runner.running_pids().empty());
 }
+
+TEST_CASE("runner: the interpreter that a card names is the one that the start runs") {
+    Workspace w("interpreter-line");
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv(caliper_env::kRunPython)) old = value;
+            unsetenv(caliper_env::kRunPython);
+        }
+        ~Environment() {
+            if (old) setenv(caliper_env::kRunPython, old->c_str(), 1);
+        }
+    } environment;
+    // A workspace .venv whose interpreter writes its own name into a marker file and ends.
+    fs::create_directories(w.ws + "/.venv/bin");
+    const std::string venv_python = w.ws + "/.venv/bin/python";
+    const std::string marker = w.ws + "/marker.txt";
+    std::ofstream(venv_python) << "#!/bin/sh\necho \"$0\" > '" << marker << "'\n";
+    fs::permissions(venv_python, fs::perms::owner_all);
+    std::ofstream(w.ws + "/.venv/pyvenv.cfg") << "home = /usr/bin\nversion = 3.12.4\n";
+
+    cr::ModelRunner::Options options;
+    options.workspace = w.ws;
+    std::string error;
+    const cb::RunInterpreter chosen = cr::runner_interpreter(options, &error, false);
+    CHECK(chosen.path == venv_python);
+    CHECK(chosen.source == "workspace");
+    CHECK(chosen.version == "3.12.4");
+    {
+        cr::ModelRunner runner(options);
+        struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
+        CHECK(runner.interpreter().path == chosen.path);   // the runner's own answer is the same choice
+        cb::RunStartRequest request = w.start({});
+        request.id = "named";
+        cb::RunEntry entry;
+        REQUIRE(!runner.start(request, &entry));
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));   // hang guard
+        CHECK(read_file(marker) == venv_python + "\n");   // the start ran exactly the named interpreter
+    }
+    // The other sources.
+    setenv(caliper_env::kRunPython, venv_python.c_str(), 1);
+    CHECK(cr::runner_interpreter(options, &error, false).source == "environment");
+    options.python = venv_python;
+    CHECK(cr::runner_interpreter(options, &error, false).source == "option");
+    // A shipped start skips the workspace choice, so the card for it would not name the .venv.
+    options.python.clear();
+    unsetenv(caliper_env::kRunPython);
+    CHECK(cr::runner_interpreter(options, &error, true).source != "workspace");
+}
