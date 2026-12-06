@@ -1461,6 +1461,10 @@ void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const s
 
 void BlueprintPage::set_live_core(std::function<CaliperCore*()> core) { impl_->runtime->set_live_core(std::move(core)); }
 
+void BlueprintPage::set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses) {
+    impl_->runtime->set_script_statuses(std::move(statuses));
+}
+
 bool BlueprintPage::pick_scene(const std::string& panel_id, float u, float v) {
     return impl_->runtime->pick_scene(panel_id, u, v);
 }
@@ -1728,6 +1732,7 @@ void BlueprintPage::set_save_copy(std::function<bool(const std::string&, std::fu
 void BlueprintPage::set_open_in_browser(std::function<std::string(const std::string&)>) {}
 void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const std::string&)>) {}
 void BlueprintPage::set_live_core(std::function<CaliperCore*()>) {}
+void BlueprintPage::set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()>) {}
 bool BlueprintPage::pick_scene(const std::string&, float, float) { return false; }
 bool BlueprintPage::scene_ready(const std::string&) { return false; }
 bool BlueprintPage::scene_probe(const std::string&, ScenePanelProbe*) { return false; }

@@ -1139,6 +1139,7 @@ public:
         // The hosts of GPU programs: the programs run in the attached script,
         // and the blueprint runtime's scene panels draw the pieces.
         session_->set_program_host(&program_host_);
+        blueprint_page_->set_script_statuses([this] { return program_host_.status(); });
         session_->set_draw_host(caliper_host::app_draw_status_host());
         // The model runner of Hosted Runs (design/hosted-runs.md): its runs
         // live in the workspace's runs folder, and run.list, run.start,

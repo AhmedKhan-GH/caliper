@@ -3578,7 +3578,47 @@ void BlueprintRuntime::clear_blueprint_preview() {
     ++ui_states_->blueprint_gen;
 }
 
+namespace {
+
+// The panels whose script program runs at a lower rate by its own limits.time_ms
+// (program.slow_pass), each with the largest median pass time of such programs: the panel of a
+// geometry output or of a piece instance, and a panel that shows the view program.<id> of a
+// pixels or tensor output.
+std::map<std::string, double> slow_program_panels(const blueprint::Blueprint& bp,
+                                                  const std::vector<caliper_builder::ProgramStatus>& statuses) {
+    std::map<std::string, double> out;
+    for (const caliper_builder::ProgramStatus& s : statuses) {
+        if (s.state != "running" || !s.warning || s.warning->code != caliper_codes::kProgramSlowPass) continue;
+        const double ms = s.median_pass_ms.value_or(s.last_pass_ms.value_or(0.0));
+        auto note = [&](const std::string& panel) {
+            double& v = out[panel];
+            v = std::max(v, ms);
+        };
+        if (!s.panel.empty()) {
+            note(s.panel);
+            continue;
+        }
+        const std::string catalog = "live:program." + s.id;
+        for (const blueprint::Panel& panel : bp.panels)
+            for (const auto& [slot, value] : panel.bind)
+                for (const std::string& b : value.bindings) {
+                    bool shows = b == catalog;
+                    if (!shows && b.find(':') == std::string::npos) {
+                        const std::string root = blueprint_root_source_id(bp, b);
+                        for (const blueprint::Source& src : bp.sources)
+                            if (src.id == root && src.catalog && *src.catalog == catalog) shows = true;
+                    }
+                    if (shows) note(panel.id);
+                }
+    }
+    return out;
+}
+
+}  // namespace
+
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
+    slow_panels_.clear();
+    if (script_statuses_ && blueprint_) slow_panels_ = slow_program_panels(*blueprint_, script_statuses_());
     textures_.collect();
     // A refusal belongs to the run it happened in.
     if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run)
@@ -4088,6 +4128,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             note_panel(lp.id, now.waits != reported.waits ? PanelAnswer::waiting :
                               now.holds != reported.holds ? PanelAnswer::held : PanelAnswer::answered);
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
+            if (const auto slow = slow_panels_.find(lp.id); slow != slow_panels_.end())   // program.slow_pass
+                caliper_ui::draw_ui_slow_frame_mark(f.content.Min, f.content.Max, slow->second, to_ui_look(L),
+                                                    ImGui::GetWindowDrawList());
             if (e.view.added) {
                 // A panel the preview adds: a dashed bronze frame inside its rectangle.
                 ImDrawList* pdl = ImGui::GetWindowDrawList();
