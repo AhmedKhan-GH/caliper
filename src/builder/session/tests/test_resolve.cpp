@@ -594,6 +594,138 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     CHECK(current.cursor_live);
 }
 
+namespace {
+
+// The live views of a run as the app holds them: the newest copy of each
+// view, and each snapshot also kept in the step history, as LiveCatalog does.
+struct LiveRun final : public CatalogDataSource {
+    std::map<std::string, ServedData> newest;
+    StepHistory* history = nullptr;
+    std::uint64_t serial = 0;
+    std::uint64_t generation(const std::string& id) override {
+        const auto it = newest.find(id);
+        return it == newest.end() ? 0 : it->second.generation;
+    }
+    ServedData read(const std::string& id, const ServedRequest&) override {
+        const auto it = newest.find(id);
+        if (it != newest.end()) return it->second;
+        ServedData missing;
+        missing.error = Error("resolve.unavailable", "No data for " + id + ".");
+        return missing;
+    }
+    void publish(const std::string& id, std::int64_t step, const TensorData& value) {
+        ServedData d;
+        d.tensor = value;
+        d.step = step;
+        d.generation = ++serial;
+        newest[id] = d;
+        history->append_view(id, step, value);
+    }
+};
+
+// A scores reply of one row: the tag, the model step and two scores.
+TensorData scores_reply(float tag, float step) {
+    TensorResult r = TensorData::allocate(DType::f32, {1, 4});
+    REQUIRE(r.error.ok());
+    float* p = reinterpret_cast<float*>(r.tensor.mutable_data());
+    p[0] = tag;
+    p[1] = step;
+    p[2] = -0.1f;
+    p[3] = -2.3f;
+    return r.tensor;
+}
+
+const char* kEvaluationBlueprint = R"(caliper_blueprint = 4
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+
+[[source]]
+id = "eval_reply"
+catalog = "live:eval.reply"
+history = 64
+
+[[source]]
+id = "eval_probs"
+catalog = "live:eval.probs"
+
+[[panel]]
+id = "scores"
+primitive = "ui"
+bind = { accuracy = "accuracy", eval_reply = "eval_reply", eval_probs = "eval_probs" }
+)";
+
+const SlotData* slot_named(const PanelData& d, const std::string& name) {
+    for (const SlotData& s : d.slots)
+        if (s.slot == name) return &s;
+    return nullptr;
+}
+
+}  // namespace
+
+// An evaluation answers the present model, so a panel reads the newest reply
+// of an evaluation source at a held cursor: a piece that asks while the
+// cursor is held must see its answer (docs/development/ui-pieces.md, Scores
+// Reply).
+TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped after the cursor") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-eval-held"));
+    REQUIRE(opened.error.ok());
+    const blueprint::ParseResult parsed = blueprint::parse_toml(kEvaluationBlueprint);
+    REQUIRE(parsed.ok());
+    const blueprint::Blueprint& bp = parsed.blueprint;
+    StepHistory history;
+    history.configure(bp);
+    auto live = std::make_shared<LiveRun>();
+    live->history = &history;
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+
+    // Training reaches step 30 with one evaluation at step 20.
+    for (int step : {10, 20, 30}) live->publish("live:accuracy", step, row(float(step)));
+    live->publish("live:eval.reply", 20, scores_reply(1, 20));
+    live->publish("live:eval.probs", 20, row(0.5f));
+
+    // The person holds the cursor at step 20, and the run goes on to step 48.
+    CursorState hold;
+    hold.live = false;
+    hold.step = 20;
+    REQUIRE(history.set_cursor(hold).step == 20);
+    for (int step : {40, 48}) live->publish("live:accuracy", step, row(float(step)));
+
+    // The piece asks again; the run answers at its present step 48.
+    live->publish("live:eval.reply", 48, scores_reply(2, 48));
+    live->publish("live:eval.probs", 48, row(0.75f));
+
+    const ChainContext held{nullptr, &history, history.cursor().step, history.cursor().live};
+    REQUIRE_FALSE(held.cursor_live);
+    const PanelData d = resolve_panel(bp, "scores", *opened.store, {}, &sources, &held);
+    REQUIRE(d.error.ok());
+    CHECK(caliper::source_gate(d.sources, held.cursor_step).complete());
+    // The training source stays at the cursor.
+    const SlotData* accuracy = slot_named(d, "accuracy");
+    REQUIRE(accuracy);
+    CHECK(values_of(accuracy->tensor) == std::vector<double>{20, 21});
+    // Every evaluation source gives its newest reply.
+    const SlotData* reply = slot_named(d, "eval_reply");
+    REQUIRE(reply);
+    CHECK(values_of(reply->tensor).front() == 2);
+    CHECK(reply->snapshot_step == 48);
+    const SlotData* probs = slot_named(d, "eval_probs");
+    REQUIRE(probs);
+    CHECK(values_of(probs->tensor) == std::vector<double>{0.75, 1.75});
+
+    // A cursor held before every kept reply also reads the newest one.
+    hold.step = 10;
+    REQUIRE(history.set_cursor(hold).step == 10);
+    const ChainContext early{nullptr, &history, history.cursor().step, history.cursor().live};
+    const PanelData e = resolve_panel(bp, "scores", *opened.store, {}, &sources, &early);
+    REQUIRE(e.error.ok());
+    reply = slot_named(e, "eval_reply");
+    REQUIRE(reply);
+    CHECK(values_of(reply->tensor).front() == 2);
+}
+
 // A window whose steps read a state stops with resolve.out_of_range for a
 // value outside 1 to 65,536, and never erases past the stacked steps.
 TEST_CASE("a window whose steps read a state refuses a value outside the range of steps") {
