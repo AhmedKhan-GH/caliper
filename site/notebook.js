@@ -507,13 +507,14 @@ function mountNotebook(section) {
       }
       // Points occupy space too: keep labels off the dots.
       const dotBoxes = projected.map((q) => ({ x: q.sx - 4, y: q.sy - 4, w: 8, h: 8 }));
-      const hit = (a, b) => a.x - 3 < b.x + b.w && b.x < a.x + a.w + 3 && a.y - 2 < b.y + b.h && b.y < a.y + a.h + 2;
+      const GAP = 6; // least gap between two label boxes, in pixels
+      const hit = (a, b, g = GAP) => a.x - g < b.x + b.w && b.x < a.x + a.w + g && a.y - g < b.y + b.h && b.y < a.y + a.h + g;
       const DIRS = [[1, 0], [-1, 0], [0, -1], [0, 1], [0.7, -0.7], [-0.7, -0.7], [0.7, 0.7], [-0.7, 0.7]];
       function place(text, ax, ay, color, essential, pref, avoidDots) {
         const tw = ctx.measureText(text).width;
         const th = 12;
         let best = null;
-        for (const dist of [11, 19, 29]) {
+        for (const dist of [11, 19, 29, 41]) {
           const order = pref ? [pref, ...DIRS.filter((d) => d !== pref)] : DIRS;
           for (const [dx, dy] of order) {
             const px = ax + dx * dist;
@@ -521,7 +522,7 @@ function mountNotebook(section) {
             const rect = { x: dx > 0.3 ? px : (dx < -0.3 ? px - tw : px - tw / 2), y: py - th / 2, w: tw, h: th };
             if (rect.x < 3 || rect.y < 3 || rect.x + rect.w > w - 3 || rect.y + rect.h > h - 3) continue;
             let bad = taken.some((t) => hit(rect, t));
-            if (!bad && avoidDots) bad = dotBoxes.some((t) => hit(rect, t));
+            if (!bad && avoidDots) bad = dotBoxes.some((t) => hit(rect, t, 2));
             if (!bad) { best = rect; break; }
           }
           if (best) break;
