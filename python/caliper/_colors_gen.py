@@ -615,6 +615,11 @@ UNTOKENIZED_THEME_COLORS: dict[str, tuple[int, int, int, int]] = {
     'bar_text': (255, 255, 255, 255),
     'bar_secondary': (190, 190, 190, 255),
     'bar_faint': (128, 128, 128, 255),
+    'caliper_aqua_light': (86, 198, 189, 255),
+    'caliper_aqua': (44, 159, 151, 255),
+    'caliper_aqua_dark': (2, 123, 116, 255),
+    'caliper_aqua_rule': (86, 198, 189, 51),
+    'caliper_aqua_faint': (44, 159, 151, 31),
 }
 
 # Fixed 16-colour categorical palette (caliper_scene::kPalette).

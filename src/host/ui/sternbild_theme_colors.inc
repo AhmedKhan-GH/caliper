@@ -23,26 +23,31 @@ constexpr ImU32 other   = tokens::data::slate.imu32;
 // BEGIN colours without a token
 // Colours the app draws that the design tokens do not cover. Each one is
 // Caliper's own constant; a token that names the same role replaces it here.
-constexpr ImU32 axis_x        = IM_COL32(222, 92, 84, 255);
-constexpr ImU32 axis_y        = IM_COL32(112, 186, 104, 255);
-constexpr ImU32 axis_z        = IM_COL32(96, 146, 232, 255);
-constexpr ImU32 warning       = IM_COL32(255, 196, 120, 255);
-constexpr ImU32 error_text    = IM_COL32(230, 120, 90, 255);
-constexpr ImU32 status_error  = IM_COL32(255, 102, 77, 255);
-constexpr ImU32 status_failed = IM_COL32(255, 89, 77, 255);
-constexpr ImU32 status_wait   = IM_COL32(255, 204, 77, 255);
-constexpr ImU32 status_run    = IM_COL32(115, 217, 115, 255);
-constexpr ImU32 hover_ring    = IM_COL32(255, 255, 255, 230);
+constexpr ImU32 axis_x             = IM_COL32(222, 92, 84, 255);
+constexpr ImU32 axis_y             = IM_COL32(112, 186, 104, 255);
+constexpr ImU32 axis_z             = IM_COL32(96, 146, 232, 255);
+constexpr ImU32 warning            = IM_COL32(255, 196, 120, 255);
+constexpr ImU32 error_text         = IM_COL32(230, 120, 90, 255);
+constexpr ImU32 status_error       = IM_COL32(255, 102, 77, 255);
+constexpr ImU32 status_failed      = IM_COL32(255, 89, 77, 255);
+constexpr ImU32 status_wait        = IM_COL32(255, 204, 77, 255);
+constexpr ImU32 status_run         = IM_COL32(115, 217, 115, 255);
+constexpr ImU32 hover_ring         = IM_COL32(255, 255, 255, 230);
 // A scrim or shadow: black at an alpha, under labels and over pictures.
 constexpr ImU32 shade(int alpha) { return IM_COL32(0, 0, 0, alpha); }
-constexpr ImU32 plot_rule     = IM_COL32(90, 87, 81, 255);
-constexpr ImU32 plot_faint    = IM_COL32(164, 157, 143, 255);
-constexpr ImU32 flat_point    = IM_COL32(220, 220, 230, 255);
-constexpr ImU32 look_text     = IM_COL32(230, 230, 235, 255);
-constexpr ImU32 look_faint    = IM_COL32(140, 140, 150, 255);
-constexpr ImU32 look_rule     = IM_COL32(90, 90, 100, 255);
-constexpr ImU32 look_accent   = IM_COL32(110, 170, 255, 255);
-constexpr ImU32 bar_text      = IM_COL32(255, 255, 255, 255);
-constexpr ImU32 bar_secondary = IM_COL32(190, 190, 190, 255);
-constexpr ImU32 bar_faint     = IM_COL32(128, 128, 128, 255);
+constexpr ImU32 plot_rule          = IM_COL32(90, 87, 81, 255);
+constexpr ImU32 plot_faint         = IM_COL32(164, 157, 143, 255);
+constexpr ImU32 flat_point         = IM_COL32(220, 220, 230, 255);
+constexpr ImU32 look_text          = IM_COL32(230, 230, 235, 255);
+constexpr ImU32 look_faint         = IM_COL32(140, 140, 150, 255);
+constexpr ImU32 look_rule          = IM_COL32(90, 90, 100, 255);
+constexpr ImU32 look_accent        = IM_COL32(110, 170, 255, 255);
+constexpr ImU32 bar_text           = IM_COL32(255, 255, 255, 255);
+constexpr ImU32 bar_secondary      = IM_COL32(190, 190, 190, 255);
+constexpr ImU32 bar_faint          = IM_COL32(128, 128, 128, 255);
+constexpr ImU32 caliper_aqua_light = IM_COL32(86, 198, 189, 255);
+constexpr ImU32 caliper_aqua       = IM_COL32(44, 159, 151, 255);
+constexpr ImU32 caliper_aqua_dark  = IM_COL32(2, 123, 116, 255);
+constexpr ImU32 caliper_aqua_rule  = IM_COL32(86, 198, 189, 51);
+constexpr ImU32 caliper_aqua_faint = IM_COL32(44, 159, 151, 31);
 // END colours without a token
