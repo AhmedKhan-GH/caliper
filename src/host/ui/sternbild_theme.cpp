@@ -80,6 +80,9 @@ StatusLine g_status_line;
 // (DisabledAlpha) and window fades apply to the house widgets too.
 ImU32 styled(ImU32 c) { return ImGui::GetColorU32(c); }
 
+// The accent roles in force (AccentScope); frame thread, as every control here.
+const AccentRoles* g_accent = &kHouseAccent;
+
 void set(ImGuiStyle& st, ImGuiCol idx, ImU32 c) { st.Colors[idx] = to_vec4(c); }
 
 // Uppercase ASCII into `out`, leaving UTF-8 sequences alone. A long label is
@@ -665,7 +668,7 @@ bool key_button(const char* key, const char* action, bool enabled,
             action_ink = key_ink;
         } else if (hovered) {
             fill = styled(col::plate_hover);
-            key_ink = styled(col::bronze);
+            key_ink = styled(accent().key);
         }
         ImDrawList* dl = window->DrawList;
         if (fill != 0)
@@ -676,7 +679,7 @@ bool key_button(const char* key, const char* action, bool enabled,
         if (!disabled && g.NavId == id && g.NavCursorVisible) {
             const ImVec2 d(kFocusOffset, kFocusOffset);
             box(dl, ImRect(ImVec2(bb.Min.x - d.x, bb.Min.y - d.y), ImVec2(bb.Max.x + d.x, bb.Max.y + d.y)),
-                styled(col::focus));
+                styled(accent().focus));
         }
         const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f),
                               pos.y + text_y);
@@ -810,11 +813,11 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
 
     // States (SPEC §6.7). Disabled uses its own tokens rather than the style
     // alpha, so the honest disabled plate is exactly rule over faint. The
-    // primary's key is bronze, the accent for the one main action.
+    // primary's key is in the key role (bronze in the house roles).
     ImU32 outline = styled(col::parchment);
     ImU32 fill = 0;
     ImU32 ink = styled(col::parchment);
-    ImU32 key_ink = styled(col::bronze);
+    ImU32 key_ink = styled(accent().key);
     if (disabled) {
         outline = col::rule;
         ink = col::faint;
@@ -837,7 +840,7 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
     if (!disabled && g.NavId == id && g.NavCursorVisible) {
         const ImVec2 d(kFocusOffset, kFocusOffset);
         dl->AddRect(ImVec2(pmin.x - d.x, pmin.y - d.y), ImVec2(pmax.x + d.x, pmax.y + d.y),
-                    styled(col::focus), 0.0f, 0, tokens::rule::width);
+                    styled(accent().focus), 0.0f, 0, tokens::rule::width);
     }
 
     const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f), pos.y + text_y);
@@ -886,7 +889,7 @@ bool word_button(const char* label) {
     if (hovered || focused) {
         const float base = baseline_of(nullptr, font_size::ui);
         rule_h(dl, text_pos.x, text_pos.x + text.x, text_pos.y + base + 2.0f,
-               styled(focused && !hovered ? col::focus : col::parchment));
+               styled(focused && !hovered ? accent().focus : col::parchment));
     }
     ImGui::PopFont();
     return pressed;
@@ -1022,7 +1025,7 @@ void table_header_row(bool top_rule) {
                                             : label_x + width + kChevronGap;
             sort_chevron(dl, chevron_x, pos.y + (ink_top + ink_bottom) * 0.5f,
                          column->SortDirection == ImGuiSortDirection_Ascending,
-                         styled(col::bronze));
+                         styled(accent().mark));
         }
         // TableHeader("") reported no label width: feed the tracked label to
         // auto-fit, and its ink extent to the clip test so an overflowing label
@@ -1205,5 +1208,11 @@ float wordmark_centred(ImDrawList* dl, ImVec2 pos, ImU32 c) {
     ImGui::PopFont();
     return line;
 }
+
+const AccentRoles& accent() { return *g_accent; }
+
+AccentScope::AccentScope(const AccentRoles& roles) : previous_(g_accent) { g_accent = &roles; }
+
+AccentScope::~AccentScope() { g_accent = previous_; }
 
 }  // namespace sternbild

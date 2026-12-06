@@ -9,9 +9,14 @@
 //   New Project, Open Project, Attach Session  JetBrains (New Project, Open, Get
 //                                              from VCS), VS Code Start
 //   recent row: name, then the parent path     VS Code Recent (gettingStarted.ts)
-//   search field over the list                 JetBrains Search projects
+//   projects only, a project opens in its      JetBrains Welcome screen, VS Code
+//   workspace                                  Welcome page, Xcode's welcome window
+//   the command line searches the projects     JetBrains Search projects, filtering
+//                                              as the person types
 //   remove from the list only                  JetBrains, VS Code
-//   in-app folder dialog                       JetBrains Select Path
+//   empty list: one sentence, one action       Xcode "No Recent Projects"
+//   folder chooser                             NSOpenPanel on macOS (VS Code, Xcode);
+//                                              the in-app dialog elsewhere
 //   status bar (VS Code / JetBrains)           backend, GPU, memory, instrument count
 //   command bar of key buttons                 Bloomberg command line and function
 //                                              keys: each button holds its key
@@ -250,10 +255,10 @@ ImU32 status_colour(InstrumentStatus s) {
 
 bool launchable(const InstrumentEntry& e) { return e.status == InstrumentStatus::Ready; }
 
-// One of the person's dashboards: a blueprint-based instrument of the open
-// workspace, listed under Projects; every other entry is an installed
-// instrument.
-bool dashboard(const InstrumentLoader& loader, int i) {
+// One of the open project's own instruments: a blueprint-based instrument of
+// the open workspace, which the project's workspace shows and the start screen
+// does not; every other entry is an installed instrument, listed in Instruments.
+bool project_instrument(const InstrumentLoader& loader, int i) {
     return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i) &&
            loader.at(i).manifest.tag != "Demo";
 }
@@ -386,10 +391,8 @@ constexpr float kIconSize = 96.0f;
 constexpr float kIconClear = kIconSize * 0.5f;
 constexpr float kRailRow = metric::row + metric::pad;   // a section's row
 // The share of a section's width that its list takes beside its inspector:
-// the old landing's split (0.62), and halves for Projects, whose detail holds
-// the dashboards' table.
+// the old landing's split (0.62).
 constexpr float kListShare = 0.62f;
-constexpr float kProjectsShare = 0.5f;
 constexpr float kPlate = 24.0f;   // primary_button's documented height
 constexpr float kFormField = 360.0f;   // New Project's fields
 // Headings track as the site's labels do (letter-spacing .16em, site/landing.css).
@@ -524,6 +527,14 @@ bool ruled_input(const char* id, const char* hint, std::string* text, float widt
 // button and on the line's text baseline like one, so it sits level with the
 // key buttons beside it. Hover lifts it to the accent's hover role; pressed is
 // parchment with deep ink; keyboard focus is a caliper_teal outline 3 px out.
+// The size of bronze_button's plate for `label`.
+ImVec2 bronze_button_size(const char* label) {
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    ImGui::PopFont();
+    return ImVec2(std::ceil(text.x + 2.0f * tokens::space::s3), metric::key_button);
+}
+
 bool bronze_button(const char* label) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems) return false;
@@ -532,7 +543,7 @@ bool bronze_button(const char* label) {
     ImGui::PushFont(ui, font_size::ui);
     const ImGuiID id = window->GetID(label);
     const ImVec2 text = ImGui::CalcTextSize(label);
-    const ImVec2 size(std::ceil(text.x + 2.0f * tokens::space::s3), metric::key_button);
+    const ImVec2 size = bronze_button_size(label);
     const float text_y = std::floor((size.y - text.y) * 0.5f);
     const float drop = std::max(0.0f, window->DC.CurrLineTextBaseOffset - text_y);
     const ImVec2 pos(std::floor(window->DC.CursorPos.x), std::floor(window->DC.CursorPos.y + drop));
@@ -655,7 +666,7 @@ const LandingScreen::DemoEntry* LandingScreen::find_selected_demo(const Context&
 
 int LandingScreen::selected_index() const {
     if (pending_select_ >= 0) return pending_select_;
-    return section_ == Section::projects ? sel_dashboard_ : sel_instrument_;
+    return sel_instrument_;
 }
 
 bool LandingScreen::choose_folder(const std::string& folder) {
@@ -664,9 +675,7 @@ bool LandingScreen::choose_folder(const std::string& folder) {
     return true;
 }
 
-// ↑ ↓ in the shown list: the recent projects while Search Projects has the
-// keys (or the list was clicked last), else the dashboards in Projects; the
-// demos, or the instruments.
+// ↑ ↓ in the shown list: the recent projects, the demos, or the instruments.
 void LandingScreen::step_list(int step) {
     if (step == 0) return;
     auto move = [step](const auto& rows, auto& sel) {
@@ -678,15 +687,12 @@ void LandingScreen::step_list(int step) {
         sel = rows[(size_t)pos];
     };
     switch (section_) {
-        case Section::projects:
-            if (search_active_ || (!command_active_ && recent_keys_)) {
-                std::vector<std::string> paths;
-                for (const size_t i : recent_shown_) paths.push_back(recent_[i].path);
-                move(paths, selected_project_);
-            } else {
-                move(project_rows_, sel_dashboard_);
-            }
+        case Section::projects: {
+            std::vector<std::string> paths;
+            for (const size_t i : recent_shown_) paths.push_back(recent_[i].path);
+            move(paths, selected_project_);
             break;
+        }
         case Section::demos: move(demo_row_ids_, selected_demo_); break;
         case Section::instruments: move(instrument_rows_, sel_instrument_); break;
         case Section::sessions: return;   // draw_sessions() moves its own rows
@@ -706,14 +712,14 @@ void LandingScreen::activate(const Context& ctx) {
         }
     };
     switch (section_) {
-        case Section::projects:
-            if (!enter_from_command_ && recent_keys_) {
-                for (const size_t i : recent_shown_)
-                    if (recent_[i].path == selected_project_) open_project(recent_[i]);
-            } else {
-                launch(project_rows_, sel_dashboard_);
-            }
+        case Section::projects: {
+            const RecentRow* row = nullptr;
+            for (const size_t i : recent_shown_)
+                if (recent_[i].path == selected_project_) row = &recent_[i];
+            if (!row && !recent_shown_.empty()) row = &recent_[recent_shown_.front()];
+            if (row) open_project(*row);
             break;
+        }
         case Section::demos:
             if (const DemoEntry* demo = find_selected_demo(ctx)) activate_demo(*demo, ctx);
             else if (!demo_rows_.empty()) activate_demo(ctx.demos[demo_rows_.front()], ctx);
@@ -738,10 +744,11 @@ void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
     if (ctx.launch_demo) pending_demo_launch_ = entry.demo.id;
 }
 
-// A recent project opens when its folder is there and it is not open already.
+// A recent project opens when its folder is there; the open project shows its
+// workspace again.
 void LandingScreen::open_project(const RecentRow& row) {
     selected_project_ = row.path;
-    if (row.exists && !row.open) pending_open_project_ = row.path;
+    if (row.exists) pending_open_project_ = row.path;
 }
 
 // The folder dialog starts in the selected project's parent folder when it is
@@ -782,7 +789,6 @@ void LandingScreen::keep_selections(const Context& ctx) {
         sel = pick;
         scroll_to_selected_ = true;
     };
-    keep(sel_dashboard_, project_rows_);
     keep(sel_instrument_, instrument_rows_);
     if (std::find(demo_row_ids_.begin(), demo_row_ids_.end(), selected_demo_) == demo_row_ids_.end())
         selected_demo_ = demo_row_ids_.empty() ? std::string() : demo_row_ids_.front();
@@ -815,18 +821,20 @@ void LandingScreen::draw(const Context& ctx) {
     last_frame_ = frame;
 
     const int count = ctx.loader ? ctx.loader->count() : 0;
-    if (pending_select_ >= 0 && pending_select_ < count) {
-        if (dashboard(*ctx.loader, pending_select_)) sel_dashboard_ = pending_select_;
-        else sel_instrument_ = pending_select_;
-    }
+    if (pending_select_ >= 0 && pending_select_ < count && !project_instrument(*ctx.loader, pending_select_))
+        sel_instrument_ = pending_select_;
     pending_select_ = -2;
-    if (sel_dashboard_ >= count) sel_dashboard_ = -1;
     if (sel_instrument_ >= count) sel_instrument_ = -1;
+    take_folder_answer();
 
+    // Teal for selection and focus on this screen: the shared controls' focus
+    // rings, key hints and sort marks (sternbild::kCaliperAccent), ImGui's own
+    // keyboard focus outline, and selected text in a field. Bronze stays only
+    // on New Project.
+    const sternbild::AccentScope accent(sternbild::kCaliperAccent);
     ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
-    // ImGui's own keyboard focus outline on this screen is teal, as the
-    // screen's own focus marks are.
     ImGui::PushStyleColor(ImGuiCol_NavCursor, col::caliper_teal);
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, sternbild::with_alpha(col::caliper_teal, 64));
 
     // Chrome first: both bars, and the jobs tray's strip while it is open,
     // are viewport side bars, so they are submitted before the screen that
@@ -839,7 +847,7 @@ void LandingScreen::draw(const Context& ctx) {
     if (has_live_ && ImGui::IsKeyPressed(ImGuiKey_F5, false) && !any_popup_open()) pending_show_live_ = true;
     open_blueprint_ = ctx.show_blueprint ? ctx.open_blueprint : std::string();
     show_blueprint_ = ctx.show_blueprint;
-    // F6: the open dashboard's page, from anywhere on the landing.
+    // F6: the open instrument's page, from anywhere on the landing.
     if (!open_blueprint_.empty() && ImGui::IsKeyPressed(ImGuiKey_F6, false) && !any_popup_open()) pending_show_blueprint_ = true;
     draw_command_bar();
     draw_status_bar(ctx);
@@ -853,9 +861,8 @@ void LandingScreen::draw(const Context& ctx) {
     if (ctx.loader) rebuild_rows(ctx);
     else {
         rows_.clear();
-        project_rows_.clear();
         instrument_rows_.clear();
-        dashboards_ = 0;
+        project_instruments_ = 0;
     }
     rebuild_demo_rows(ctx);
     rebuild_recent(ctx);
@@ -873,12 +880,6 @@ void LandingScreen::draw(const Context& ctx) {
         pending_restart_ = sel_instrument_;
     // F2: Open Project, from anywhere on the landing.
     if (ctx.open_project_folder && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !popup) open_dialog_ = true;
-    // F3: New Dashboard, titled by the command line's text (without a leading
-    // "new "), from anywhere on the landing.
-    if (ctx.new_blueprint && ImGui::IsKeyPressed(ImGuiKey_F3, false) && !popup) {
-        pending_new_ = true;
-        pending_new_title_ = command_.rfind("new ", 0) == 0 ? command_.substr(4) : command_;
-    }
     // F4: Attach Session, from anywhere on the landing.
     if (ctx.sessions && ctx.attach && ImGui::IsKeyPressed(ImGuiKey_F4, false) && !popup) open_sessions_ = true;
 
@@ -887,7 +888,7 @@ void LandingScreen::draw(const Context& ctx) {
     // cursor does not also walk through the rows; the command bar's ↑ ↓
     // buttons add their step.
     if (section_ != Section::sessions && !popup) {
-        const bool field = command_active_ || search_active_;
+        const bool field = command_active_;
         const ImGuiID owner = ImGui::GetID("##landing_keys");
         ImGui::SetKeyOwner(ImGuiKey_UpArrow, owner);
         ImGui::SetKeyOwner(ImGuiKey_DownArrow, owner);
@@ -906,27 +907,9 @@ void LandingScreen::draw(const Context& ctx) {
     draw_body(ctx);
     select_step_ = 0;   // spent by step_list or draw_sessions
 
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(2);
     ImGui::PopFont();
 
-    // "new <title>" and Enter on the command line: a new dashboard.
-    if (enter_requested_ && enter_from_command_ && ctx.new_blueprint && command_.rfind("new ", 0) == 0) {
-        pending_new_ = true;
-        pending_new_title_ = command_.substr(4);
-        enter_requested_ = enter_from_command_ = false;
-    }
-    if (pending_new_) {
-        pending_new_ = false;
-        command_.clear();
-        // While the line has the keyboard its own text wins over the buffer,
-        // so it reloads the cleared one; otherwise the title stayed in the
-        // line and filtered the instruments when the person came back Home.
-        if (ImGuiInputTextState* line = ImGui::GetInputTextState(command_id_)) line->ReloadUserBufAndMoveToEnd();
-        std::string title = pending_new_title_;
-        while (!title.empty() && title.front() == ' ') title.erase(title.begin());
-        while (!title.empty() && title.back() == ' ') title.pop_back();
-        if (ctx.new_blueprint) ctx.new_blueprint(title);
-    }
     if (enter_requested_) {
         activate(ctx);
         enter_requested_ = enter_from_command_ = false;
@@ -992,6 +975,12 @@ void LandingScreen::draw(const Context& ctx) {
     if (!pending_open_project_.empty()) {
         const std::string folder = std::move(pending_open_project_);
         pending_open_project_.clear();
+        // The search that found the project ends with its opening, so Home
+        // shows the whole list again (JetBrains' Welcome screen comes back
+        // with an empty search). While the line has the keyboard its own text
+        // wins over the buffer, so it reloads the cleared one.
+        command_.clear();
+        if (ImGuiInputTextState* line = ImGui::GetInputTextState(command_id_)) line->ReloadUserBufAndMoveToEnd();
         if (ctx.open_project_folder) ctx.open_project_folder(folder);
     }
     if (!pending_remove_recent_.empty()) {
@@ -1015,7 +1004,8 @@ void LandingScreen::log(std::string event, std::string object,
 // ============================================================================
 
 // Command bar of key buttons (Bloomberg command line and function keys): the
-// line filters the Instruments table as you type and Enter launches, and each
+// line searches or filters the shown section's list as you type and Enter
+// opens its selected row, and each
 // action that drives it is a button holding its key, so nothing has to be
 // remembered (recognition over recall) and no label repeats a button. The
 // bar holds the actions; the status bar holds only facts about the machine.
@@ -1055,10 +1045,11 @@ void LandingScreen::draw_command_bar() {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
-    // The hint names what the line filters in the section that shows. In
-    // Sessions it filters nothing there; it still filters the other sections
-    // and takes "new <title>", so the hint names the line itself.
-    static const char* const hints[4] = {"Filter Dashboards", "Filter Demos", "Filter Instruments", "Command"};
+    // The hint names what the line does in the section that shows: in
+    // Projects it searches the projects (JetBrains Search projects). In
+    // Sessions it filters nothing there; it still filters the other sections,
+    // so the hint names the line itself.
+    static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
     ImGui::SetNextItemWidth(320.0f);
     const bool entered = ImGui::InputTextWithHint(
         "##command", hints[(int)section_],
@@ -1135,7 +1126,7 @@ void LandingScreen::draw_command_bar() {
         if (sternbild::key_button("F5", "Live page")) pending_show_live_ = true;
         ImGui::SameLine(0.0f, metric::gap);
     }
-    // The builder session's open dashboard: its title and F6 Dashboard, the
+    // The builder session's open instrument: its title and F6 Instrument, the
     // way back to its page.
     if (!open_blueprint_.empty()) {
         ImGui::AlignTextToFramePadding();
@@ -1143,7 +1134,8 @@ void LandingScreen::draw_command_bar() {
         ImGui::TextUnformatted(open_blueprint_.c_str());
         ImGui::PopStyleColor();
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F6", "Dashboard")) pending_show_blueprint_ = true;
+        if (sternbild::key_button("F6", "Instrument")) pending_show_blueprint_ = true;
+        remember_rect("button:show-instrument");
         ImGui::SameLine(0.0f, metric::gap);
     }
     if (const int jobs = running_jobs(); jobs > 0) {
@@ -1178,7 +1170,7 @@ void LandingScreen::draw_command_bar() {
     const bool updown_drawn = updown_fits || updown_w_ == 0.0f;
     if (updown_drawn) {
         const float x = ImGui::GetItemRectMax().x;
-        const bool any = section_ == Section::projects      ? !recent_shown_.empty() || !project_rows_.empty()
+        const bool any = section_ == Section::projects      ? !recent_shown_.empty()
                          : section_ == Section::demos       ? !demo_row_ids_.empty()
                          : section_ == Section::instruments ? !instrument_rows_.empty()
                                                             : false;
@@ -1258,14 +1250,13 @@ void LandingScreen::rebuild_rows(const Context& ctx) {
         return natural_compare(a.manifest.name, b.manifest.name) < 0;
     });
 
-    // The person's dashboards (Projects) apart from the installed instruments
-    // (Instruments).
-    const auto first_instrument = std::stable_partition(
-        rows_.begin(), rows_.end(), [&](int i) { return dashboard(loader, i); });
-    project_rows_.assign(rows_.begin(), first_instrument);
-    instrument_rows_.assign(first_instrument, rows_.end());
-    dashboards_ = 0;
-    for (int i = 0; i < loader.count(); ++i) dashboards_ += dashboard(loader, i);
+    // The installed instruments (Instruments), without the open project's own,
+    // which its workspace shows.
+    instrument_rows_.clear();
+    for (const int i : rows_)
+        if (!project_instrument(loader, i)) instrument_rows_.push_back(i);
+    project_instruments_ = 0;
+    for (int i = 0; i < loader.count(); ++i) project_instruments_ += project_instrument(loader, i);
 }
 
 void LandingScreen::rebuild_demo_rows(const Context& ctx) {
@@ -1290,8 +1281,8 @@ void LandingScreen::rebuild_demo_rows(const Context& ctx) {
 // The recent projects as Projects lists them: each folder's name, its parent
 // with the home folder written "~", whether it is there (checked when the list
 // changes and when the screen appears, not every frame), whether it is the
-// open project, and which rows Search Projects matches (every term, in any
-// case, in the name or the path).
+// open project, and which rows the command line matches (every term, in any
+// case, in the name or the path), as the person types.
 void LandingScreen::rebuild_recent(const Context& ctx) {
     namespace fs = std::filesystem;
     const bool changed = recent_revision_ != ctx.recent_revision || !ctx.recent;
@@ -1322,7 +1313,7 @@ void LandingScreen::rebuild_recent(const Context& ctx) {
             row.exists = row.exists || row.open;
         }
     }
-    const std::vector<std::string> terms = split_filter_terms(project_search_);
+    const std::vector<std::string> terms = split_filter_terms(command_);
     recent_shown_.clear();
     recent_text_.clear();
     for (size_t i = 0; i < recent_.size(); ++i) {
@@ -1371,7 +1362,7 @@ void LandingScreen::draw_body(const Context& ctx) {
     if (open_dialog_) {
         open_dialog_ = false;
         if (ctx.open_project_folder && folder_for_ == FolderFor::none)
-            open_folder_dialog(FolderFor::open_project, dialog_start());
+            request_folder(ctx, FolderFor::open_project, dialog_start());
     }
 
     // The section's content, one gap in from every edge, as a list and its
@@ -1398,12 +1389,9 @@ void LandingScreen::draw_body(const Context& ctx) {
     };
     ImGui::PushID(kSectionIds[(int)section_]);
     switch (section_) {
-        case Section::projects: {
+        case Section::projects:
             draw_projects(ctx, x0, y0, x1, y1);
-            const float top = ImGui::GetCursorScreenPos().y;
-            columns(top, kProjectsShare, [&] { draw_recent(ctx); }, [&] { draw_project_detail(ctx); });
             break;
-        }
         case Section::demos:
             columns(y0, kListShare, [&] { draw_demos(ctx); }, [&] {
                 if (const DemoEntry* demo = find_selected_demo(ctx)) draw_demo_inspector(*demo, ctx);
@@ -1442,7 +1430,7 @@ void LandingScreen::draw_body(const Context& ctx) {
 // deeper than the content, parted from it by a caliper_teal_rule line. The
 // selected section has the selected rows' caliper_teal_faint ground with a
 // 2 px caliper_teal bar at its left edge, parchment text and its key in
-// bronze; the others are muted. ⌘1–⌘4 select them as a click does.
+// caliper_teal_light; the others are muted. ⌘1–⌘4 select them as a click does.
 void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, float y1) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col::deep);
@@ -1485,42 +1473,67 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         const char* k = key(kKeyPane[i]);
         const ImVec2 ks = ImGui::CalcTextSize(k);
         dl->AddText(ImVec2(std::floor(mx.x - tokens::space::s4 - ks.x), std::floor(mn.y + (kRailRow - ks.y) * 0.5f)),
-                    selected ? col::bronze : col::faint, k);
+                    selected ? col::caliper_teal_light : col::faint, k);
         ImGui::PopFont();
         y += kRailRow;
     }
 }
 
-// Projects' top row (JetBrains Welcome screen): Search Projects, which filters
-// the list as the person types, then New Project (the screen's one bronze
-// button), F2 Open Project and F4 Attach Session, at the row's right end.
-// Leaves the cursor at the top of the list and the detail under it.
-void LandingScreen::draw_projects(const Context& ctx, float x0, float y0, float x1, float /*y1*/) {
-    ImGui::SetCursorScreenPos(ImVec2(x0, y0));
-    ImGui::AlignTextToFramePadding();
-    if (focus_search_) {
-        ImGui::SetKeyboardFocusHere();
-        focus_search_ = false;
+// Projects (JetBrains Welcome screen, Xcode's welcome window): the Recent
+// Projects heading with New Project (the screen's one bronze button), F2 Open
+// Project and F4 Attach Session at its right end, and the recent projects under
+// it across the whole width. The command line searches them. With no recent
+// project, the section holds one sentence and New Project, and nothing else.
+void LandingScreen::draw_projects(const Context& ctx, float x0, float y0, float x1, float y1) {
+    const float inset = ImGui::GetStyle().CellPadding.x;
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(inset, 0.0f));
+    ImGui::SetCursorScreenPos(ImVec2(x0 - inset, y0));
+    if (ImGui::BeginChild("##projects", ImVec2(std::max(1.0f, x1 - x0 + 2.0f * inset), std::max(1.0f, y1 - y0)),
+                          ImGuiChildFlags_AlwaysUseWindowPadding, flags)) {
+        if (recent_.empty()) draw_no_projects();
+        else draw_recent(ctx);
     }
-    const float field_w = std::max(tokens::space::s18 * 2.0f, x1 - x0 - project_buttons_w_ - metric::gap * 2.0f);
-    const bool was_active = search_active_;
-    const ImGuiID search_id = ImGui::GetID("##project_search");
-    const bool editing = ImGui::GetActiveID() == search_id;
-    const bool esc = editing && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
-    if (ruled_input("##project_search", "Search Projects", &project_search_, field_w, &search_active_)) {
-        enter_requested_ = true;
-        recent_keys_ = true;
-    }
-    ImGui::PopFont();
-    remember_rect("search");
-    if (search_active_ && !was_active) recent_keys_ = true;
-    if (esc) project_search_.clear();
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
 
-    // The buttons, placed by their width last frame (ImGui has no
-    // right-to-left flow).
-    ImGui::SameLine(0.0f, metric::gap);
-    if (project_buttons_w_ > 0.0f) ImGui::SetCursorScreenPos(ImVec2(x1 - project_buttons_w_, ImGui::GetCursorScreenPos().y));
+// The empty list (Xcode: "No Recent Projects"): one sentence and one action,
+// New Project, in the middle of the section.
+void LandingScreen::draw_no_projects() {
+    const char* sentence = "No recent projects.";
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
+    const ImVec2 text = ImGui::CalcTextSize(sentence);
+    const ImVec2 button = bronze_button_size("New Project");
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float block_h = text.y + metric::gap + button.y;
+    const float top = std::floor(origin.y + std::max(0.0f, (avail.y - block_h) * 0.5f));
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - text.x) * 0.5f), top));
+    ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
+    ImGui::TextUnformatted(sentence);
+    ImGui::PopStyleColor();
+    remember_rect("empty:sentence");
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - button.x) * 0.5f), top + text.y + metric::gap));
+    if (bronze_button("New Project")) new_project_open_ = true;
+    remember_rect("empty:new-project");
+    ImGui::PopFont();
+}
+
+// The recent projects, newest first: one row per project with its folder name
+// and, muted, its parent folder (VS Code Recent), the full path on hover.
+// OPEN marks the open project in teal light; a folder that is gone is faint,
+// NOT FOUND, and does not open. A click selects, a double click or Enter
+// opens the project in its workspace (the open project's too), and the row's
+// menu has Open and Remove from Recent Projects.
+void LandingScreen::draw_recent(const Context& ctx) {
+    ImFont* ui = sternbild::fonts().ui;
+    // The heading, with the section's three buttons at its right end, placed
+    // by their width last frame (ImGui has no right-to-left flow).
+    const ImVec2 heading_at = ImGui::GetCursorScreenPos();
+    const std::string count = recent_.size() == 1 ? std::string("1 project") : std::to_string(recent_.size()) + " projects";
+    section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
     const float bx0 = ImGui::GetCursorScreenPos().x;
     if (bronze_button("New Project")) new_project_open_ = true;
     remember_rect("button:new-project");
@@ -1534,27 +1547,8 @@ void LandingScreen::draw_projects(const Context& ctx, float x0, float y0, float 
         open_sessions_ = true;
     remember_rect("button:attach-session");
     project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
-    ImGui::SetCursorScreenPos(ImVec2(x0, ImGui::GetItemRectMax().y + metric::gap));
-}
+    heading_done(heading_at);
 
-// The recent projects, newest first: one row per project with its folder name
-// and, muted, its parent folder (VS Code Recent), the full path on hover.
-// OPEN marks the open project in teal light; a folder that is gone is faint,
-// NOT FOUND, and does not open. A click selects, a double click or Enter
-// opens, and the row's menu has Open and Remove from Recent Projects.
-void LandingScreen::draw_recent(const Context& ctx) {
-    ImFont* ui = sternbild::fonts().ui;
-    section_heading("Recent Projects", nullptr);
-    if (recent_.empty()) {
-        // VS Code: "You have no recent folders, open a folder to start."
-        faint_line("No recent projects.");
-        ImGui::Dummy(ImVec2(0.0f, tokens::space::s1));
-        if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder,
-                                  "projects are not available in this build"))
-            open_dialog_ = true;
-        remember_rect("empty:open-project");
-        return;
-    }
     ImGui::PushFont(ui, font_size::ui);
     const float status_w = ImGui::CalcTextSize("NOT FOUND").x;
     ImGui::PopFont();
@@ -1573,15 +1567,12 @@ void LandingScreen::draw_recent(const Context& ctx) {
         const float cell_x = ImGui::GetCursorPosX();
         const float cell_w = ImGui::GetContentRegionAvail().x;
         bool double_clicked = false;
-        if (teal_row("##recent", selected, &double_clicked)) {
-            selected_project_ = row.path;
-            recent_keys_ = true;
-        }
+        if (teal_row("##recent", selected, &double_clicked)) selected_project_ = row.path;
         remember_item("recent:" + row.name);
         ImGui::SetItemTooltip("%s", row.path.c_str());
         if (ImGui::BeginPopupContextItem("##recent_menu")) {
             selected_project_ = row.path;
-            if (ImGui::MenuItem("Open", nullptr, false, row.exists && !row.open)) open_project(row);
+            if (ImGui::MenuItem("Open", nullptr, false, row.exists && ctx.open_project_folder)) open_project(row);
             remember_item("menu:open");
             if (ImGui::MenuItem("Remove from Recent Projects")) pending_remove_recent_ = row.path;
             remember_item("menu:remove-recent");
@@ -1610,71 +1601,9 @@ void LandingScreen::draw_recent(const Context& ctx) {
         else if (!row.exists) cell_text("NOT FOUND", ui, font_size::ui, col::faint);
         ImGui::PopID();
     }
-    if (recent_shown_.empty()) empty_row(("No projects match \"" + project_search_ + "\".").c_str());
+    if (recent_shown_.empty()) empty_row(("No projects match \"" + command_ + "\".").c_str());
     sternbild::end_table();
-    if (section_ == Section::projects && recent_keys_) scroll_to_selected_ = false;
-}
-
-// The selected project: its folder name and full path, then for the open
-// project its dashboards with F3 New Dashboard and the selected dashboard's
-// actions, as the Inspector offers them; a project that is not open shows an
-// Open button instead, and a folder that is gone says so.
-void LandingScreen::draw_project_detail(const Context& ctx) {
-    const RecentRow* row = nullptr;
-    for (const RecentRow& r : recent_)
-        if (r.path == selected_project_) row = &r;
-    if (!row) return;
-    ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
-    ImGui::PushFont(ui, tokens::font::size::name);
-    ImGui::PushStyleColor(ImGuiCol_Text, row->exists ? col::parchment : col::faint);
-    ImGui::TextUnformatted(row->name.c_str());
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    // The full path on one line, with the home folder written "~" and an
-    // ellipsis where the column ends; the whole path on hover.
-    const std::string shown = tilde(row->path);
-    clipped_text(shown.c_str(), mono, font_size::mono, col::secondary, ImGui::GetContentRegionAvail().x);
-    ImGui::SetItemTooltip("%s", row->path.c_str());
-    ImGui::Dummy(ImVec2(0.0f, metric::gap));
-
-    if (!row->open) {
-        ImGui::BeginDisabled(!row->exists || !ctx.open_project_folder);
-        if (sternbild::primary_button("Open", ImVec2(0.0f, kPlate), recent_keys_ ? key(kKeyEnter) : nullptr))
-            open_project(*row);
-        remember_rect("project:open");
-        ImGui::EndDisabled();
-        if (!row->exists) {
-            ImGui::SameLine(0.0f, metric::gap);
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(0.0f, (kPlate - ImGui::GetTextLineHeight()) * 0.5f));
-            faint_line("The folder is not there.");
-        }
-        return;
-    }
-
-    // The open project's dashboards, with F3 New Dashboard at the heading's
-    // right end.
-    const ImVec2 heading_at = ImGui::GetCursorScreenPos();
-    const std::string count = dashboards_ == 1 ? std::string("1 dashboard") : std::to_string(dashboards_) + " dashboards";
-    section_heading("Dashboards", count.c_str(), std::max(1.0f, new_dashboard_w_));
-    const float bx = ImGui::GetCursorScreenPos().x;
-    if (sternbild::key_button("F3", "New Dashboard", (bool)ctx.new_blueprint, "the builder is not in this build")) {
-        pending_new_ = true;
-        pending_new_title_ = command_.rfind("new ", 0) == 0 ? command_.substr(4) : command_;
-    }
-    remember_rect("button:new-dashboard");
-    new_dashboard_w_ = ImGui::GetItemRectMax().x - bx;
-    heading_done(heading_at);
-    const bool selected = ctx.loader &&
-                          std::find(project_rows_.begin(), project_rows_.end(), sel_dashboard_) != project_rows_.end();
-    const float footer_h = selected ? kPlate + 2.0f * metric::pad : 0.0f;
-    const float need = metric::row * (1.0f + (float)std::max<size_t>(1, project_rows_.size())) + 2.0f;
-    const float h = std::max(kEmptyTableSize.y, std::min(need, ImGui::GetContentRegionAvail().y - footer_h));
-    if (ctx.loader) draw_dashboards(ctx, h);
-    if (selected) {
-        ImGui::Dummy(ImVec2(0.0f, metric::pad));
-        draw_launch_footer(sel_dashboard_, ctx);
-    }
+    if (section_ == Section::projects) scroll_to_selected_ = false;
 }
 
 // Demos (JetBrains Learn, VS Code Walkthroughs, Rerun Examples): the built-in
@@ -1735,56 +1664,6 @@ void LandingScreen::draw_demos(const Context& ctx) {
     }
     if (demo_rows_.empty())
         empty_row(ctx.demos.empty() ? "No demos." : ("No demos match \"" + command_ + "\".").c_str());
-    sternbild::end_table();
-}
-
-// The open project's dashboards in Projects: name, id and status, as the
-// Instruments rows show them, with the same selection and hover.
-void LandingScreen::draw_dashboards(const Context& ctx, float height) {
-    const InstrumentLoader& loader = *ctx.loader;
-    ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
-    if (!list_table("##dashboards", 3, ImVec2(0.0f, height),
-                                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
-        return;
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Dashboard", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 150.0f);
-    ImGui::TableSetupColumn("Id", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
-    for (const int idx : project_rows_) {
-        const InstrumentEntry& e = loader.at(idx);
-        const auto* saved = saved_row(ctx, idx);
-        const bool selected = idx == sel_dashboard_;
-        ImGui::PushID(idx);
-        ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
-        ImGui::TableNextColumn();
-        const float cell_x = ImGui::GetCursorPosX();
-        bool double_clicked = false;
-        if (teal_row("##dash", selected, &double_clicked)) {
-            sel_dashboard_ = idx;
-            recent_keys_ = false;
-        }
-        if (saved) remember_item("instrument:" + saved->id);
-        if (double_clicked && launchable(e)) pending_launch_ = idx;
-        if (selected && scroll_to_selected_) {
-            const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
-            const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
-            if (ImGui::GetItemRectMin().y < clip_min.y || ImGui::GetItemRectMax().y > clip_max.y)
-                ImGui::SetScrollHereY(0.5f);
-            scroll_to_selected_ = false;
-        }
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(cell_x);
-        cell_text(e.manifest.name.c_str(), ui, font_size::ui, col::parchment);
-        ImGui::TableNextColumn();
-        cell_text(row_id(e, saved).c_str(), mono, font_size::mono, col::secondary);
-        ImGui::TableNextColumn();
-        draw_row_status(e, saved, selected, ctx);
-        ImGui::PopID();
-    }
-    if (project_rows_.empty())
-        empty_row(dashboards_ == 0 ? "No dashboards." : ("No dashboards match \"" + command_ + "\".").c_str());
     sternbild::end_table();
 }
 
@@ -1992,17 +1871,17 @@ void LandingScreen::draw_sessions(const Context& ctx) {
 
 // Instruments: the overview (Shneiderman). Dense table (Bloomberg, W&B run
 // tables): tabular mono figures for ids and versions, a sortable header, row
-// hover, the selected row in bronze, full-row hit targets (Fitts), ↑↓ to move
+// hover, the selected row in teal, full-row hit targets (Fitts), ↑↓ to move
 // and Enter or a double click to launch.
 void LandingScreen::draw_instruments(const Context& ctx) {
     const InstrumentLoader* loader = ctx.loader;
-    // The installed instruments: every entry but the workspace's dashboards,
-    // which Projects lists.
-    const int installed = (loader ? loader->count() : 0) - dashboards_;
+    // The installed instruments: every entry but the open project's own, which
+    // its workspace shows.
+    const int installed = (loader ? loader->count() : 0) - project_instruments_;
     {
         int unavailable = 0;
         for (int i = 0; loader && i < loader->count(); ++i)
-            unavailable += !dashboard(*loader, i) && !launchable(loader->at(i)) &&
+            unavailable += !project_instrument(*loader, i) && !launchable(loader->at(i)) &&
                            loader->at(i).status != InstrumentStatus::Active;
         char subtitle[64];
         if (unavailable > 0)
@@ -2212,7 +2091,7 @@ void LandingScreen::draw_inspector(const Context& ctx) {
     draw_launch_footer(sel_instrument_, ctx);
 }
 
-// The one ⏎ Launch (or Open, for a saved dashboard) plate, its key inside it,
+// The one ⏎ Launch (or Open, for a saved instrument) plate, its key inside it,
 // since Enter on the list or the command line does the same. Disabled when the
 // row cannot launch, with the reason beside it in faint (honesty: a disabled
 // control says why); one line, cut with an ellipsis, since the STATUS row
@@ -2521,8 +2400,9 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
 // New Project and the folder dialog
 // ============================================================================
 
-// New Project (Xcode: a name, then a save location, with no default folder): a
-// small form with Name and Location, where Browse opens the folder dialog.
+// New Project (JetBrains New Project: a name and a location, with a button
+// beside the location that opens the folder chooser): a small form with Name
+// and Location, where Browse asks for the location's folder.
 // Create makes <Location>/<Name> through Context::new_project, which opens it
 // as the workspace and adds it to the list; a refusal stays in the form. Enter
 // creates and Esc cancels, as in the other forms of the app.
@@ -2557,14 +2437,14 @@ void LandingScreen::draw_new_project(const Context& ctx) {
     remember_rect("new-project:location");
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::SetCursorPosX(browse_x + metric::pad);
-    if (sternbild::key_button("", "Browse")) {
+    if (sternbild::key_button("", "Browse") && folder_for_ == FolderFor::none) {
         std::error_code ec;
-        open_folder_dialog(FolderFor::location,
-                           std::filesystem::is_directory(new_location_, ec) ? new_location_ : dialog_start());
+        request_folder(ctx, FolderFor::location,
+                       std::filesystem::is_directory(new_location_, ec) ? new_location_ : dialog_start());
     }
     remember_rect("new-project:browse");
-    // Enter and Esc belong to the folder dialog while it is open, also on the
-    // frame it closes.
+    // Enter and Esc belong to the folder request while it waits, also on the
+    // frame it ends.
     const bool dialog = folder_for_ != FolderFor::none;
     draw_folder_dialog(FolderFor::location);
     if (!new_error_.empty()) {
@@ -2595,9 +2475,54 @@ void LandingScreen::draw_new_project(const Context& ctx) {
     ImGui::EndPopup();
 }
 
+// A folder for Open Project or New Project's location. On macOS the platform's
+// chooser (folder_picker.h), an NSOpenPanel sheet as VS Code and Xcode use, or
+// in a hidden app a request that the driver answers; elsewhere the in-app
+// dialog. The answer arrives between frames, and take_folder_answer() takes it.
+void LandingScreen::request_folder(const Context& ctx, FolderFor what, const std::string& start) {
+    if (folder_for_ != FolderFor::none) return;
+    if (!ctx.choose_folder) {
+        open_folder_dialog(what, start);
+        return;
+    }
+    folder_for_ = what;
+    native_request_ = true;
+    chosen_folder_.clear();
+    folder_answer_ = std::make_shared<FolderAnswer>();
+    caliper_host::FolderRequest request;
+    request.prompt = what == FolderFor::open_project ? "Open" : "Choose";
+    request.start = start;
+    // VS Code's folder chooser offers New Folder for Open Folder too.
+    request.can_create = true;
+    std::weak_ptr<FolderAnswer> answer = folder_answer_;
+    ctx.choose_folder(request, [answer](const std::string& folder) {
+        if (const auto a = answer.lock()) {
+            a->answered = true;
+            a->folder = folder;
+        }
+    });
+}
+
+void LandingScreen::take_folder_answer() {
+    if (!native_request_ || folder_for_ == FolderFor::none) return;
+    std::string folder;
+    if (!chosen_folder_.empty()) folder = chosen_folder_;   // the driver's `landing choose`
+    else if (folder_answer_ && folder_answer_->answered) folder = folder_answer_->folder;
+    else return;
+    const FolderFor what = folder_for_;
+    folder_for_ = FolderFor::none;
+    native_request_ = false;
+    folder_answer_.reset();
+    chosen_folder_.clear();
+    if (folder.empty()) return;   // Cancel
+    if (what == FolderFor::open_project) pending_open_project_ = caliper_host::project_folder(folder);
+    else new_location_ = folder;
+}
+
 // The in-app folder dialog (the vendored ImGuiFileDialog, as JetBrains shows its
-// own Select Path dialog), over the content area beside the rail: Open
-// Project's folder, or New Project's location.
+// own Select Path dialog), over the content area beside the rail, on the
+// platforms without a native chooser: Open Project's folder, or New Project's
+// location.
 void LandingScreen::open_folder_dialog(FolderFor what, const std::string& start) {
     IGFD::FileDialogConfig config;
     config.path = start;
@@ -2611,7 +2536,7 @@ void LandingScreen::open_folder_dialog(FolderFor what, const std::string& start)
 }
 
 void LandingScreen::draw_folder_dialog(FolderFor what) {
-    if (folder_for_ != what) return;
+    if (folder_for_ != what || native_request_) return;
     ImGuiFileDialog* dialog = ImGuiFileDialog::Instance();
     const char* key = what == FolderFor::open_project ? "open_project" : "location";
     const ImVec2 at(content_rect_[0], content_rect_[1]);
@@ -2810,8 +2735,8 @@ void LandingScreen::draw_status_bar(const Context& ctx) {
         int n = 0;
         for (int i = 0; i < ctx.loader->count(); ++i) {
             const InstrumentStatus s = ctx.loader->at(i).status;
-            // The workspace's dashboards are the person's, under Projects.
-            if (s == InstrumentStatus::Shadowed || dashboard(*ctx.loader, i)) continue;
+            // The open project's own instruments are in its workspace.
+            if (s == InstrumentStatus::Shadowed || project_instrument(*ctx.loader, i)) continue;
             n++;
             unavailable += (s != InstrumentStatus::Ready && s != InstrumentStatus::Active);
         }

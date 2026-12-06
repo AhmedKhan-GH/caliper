@@ -46,6 +46,36 @@ namespace col {
 #include "sternbild_theme_colors.inc"
 }  // namespace col
 
+// ---- Accent roles -------------------------------------------------------------
+// The colours that the shared controls draw three accent roles in: `focus`, the
+// keyboard focus ring and a word button's focus underline; `key`, a key hint (the
+// key of a hovered key_button and the key of primary_button); `mark`, a state mark
+// (the sort chevron of a table header). The house roles are bronze, the focus
+// role and the accent of the tokens. Caliper's roles are teal: its start screen
+// sets them with AccentScope (teal for selection and focus, bronze only for the
+// screen's one primary action), and the other pages keep the house roles until
+// the app chrome moves to teal as a whole.
+struct AccentRoles {
+    ImU32 focus;
+    ImU32 key;
+    ImU32 mark;
+};
+inline constexpr AccentRoles kHouseAccent{col::focus, col::bronze, col::bronze};
+inline constexpr AccentRoles kCaliperAccent{col::caliper_teal, col::caliper_teal_light, col::caliper_teal_light};
+// The roles that the controls read now: kHouseAccent outside any AccentScope.
+const AccentRoles& accent();
+// Sets `roles` for the controls drawn until the scope ends. Scopes nest.
+class AccentScope {
+public:
+    explicit AccentScope(const AccentRoles& roles);
+    ~AccentScope();
+    AccentScope(const AccentScope&) = delete;
+    AccentScope& operator=(const AccentScope&) = delete;
+
+private:
+    const AccentRoles* previous_;
+};
+
 inline ImVec4 to_vec4(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
 // Same rgb, alpha 0..255.
 constexpr ImU32 with_alpha(ImU32 c, int alpha) {
@@ -120,8 +150,9 @@ void label(const char* text, ImU32 colour);
 // face; a null or empty `action` leaves the key alone (an ↑ ↓ pair). Square
 // corners, 1 px outline, metric::key_button tall, sitting on the line's text
 // baseline like word_button. States: rest = rule outline, secondary key,
-// parchment action, no fill; hover = plate_hover fill, bronze key; keyboard
-// focus = a square outline 3 px outside the plate in the focus colour, as on
+// parchment action, no fill; hover = plate_hover fill, the key in the key role
+// (accent()); keyboard focus = a square outline 3 px outside the plate in the
+// focus role, as on
 // primary_button; pressed = parchment fill with deep ink; disabled
 // (`enabled` false, or inside BeginDisabled) = rule_faint outline, faint ink,
 // and `disabled_reason` in a tooltip on hover. Returns true when clicked.
@@ -144,10 +175,10 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
 // Primary action: the square plate, the house's button for a pane's one
 // main action. size.x == 0 fits the label plus 2 × 12 px padding; height is
 // 24 px unless size.y is given. A `key` is drawn before the label as in
-// key_button, in bronze (the primary's key: "⏎ Launch"). States: rest =
+// key_button, in the key role (the primary's key: "⏎ Launch"). States: rest =
 // parchment outline, no fill; hover = plate_hover fill; pressed = parchment
 // fill with deep label; keyboard focus = a square outline 3 px outside the
-// plate in the focus colour; disabled (BeginDisabled) = rule outline, faint
+// plate in the focus role; disabled (BeginDisabled) = rule outline, faint
 // label and key. Returns true when clicked.
 bool primary_button(const char* label, ImVec2 size = ImVec2(0, 0),
                     const char* key = nullptr);

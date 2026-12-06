@@ -121,9 +121,6 @@
 //   landing selected <instrument id>
 //                        wait until the landing's selected row is the instrument
 //                        with that manifest id
-//   landing projects <instrument id>,...|none
-//                        wait until Projects lists exactly those dashboards
-//                        (manifest ids, in their order), or none
 //   landing section <projects|demos|instruments|sessions>
 //                        wait until the rail shows that section
 //   landing recent <name>[:<STATUS>],...|none
@@ -131,8 +128,9 @@
 //                        projects, by folder name with OPEN or NOT FOUND, in
 //                        their order, or none
 //   landing choose <folder>
-//                        answers the open folder dialog with the folder, as its
-//                        OK does (the dialog's own file list is not driven)
+//                        answers the folder request that waits (Open Project,
+//                        New Project's Browse) with the folder, as the
+//                        chooser's Open does (no chooser's own list is driven)
 //   widget <label>       presses the inline surface's action of that label
 //                        ("Setup", "Ask in chat", ...) once the surface offers it,
 //                        through the surface's own act(), as its button does
@@ -288,12 +286,11 @@ public:
     void set_page(std::string page) { page_ = std::move(page); }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
-    // The landing's selected row (its manifest id, "" for none) and the
-    // dashboards Projects lists, for the `landing` steps; the app sets them.
-    void set_landing(const LandingScreen& landing, std::string selected, std::vector<std::string> projects) {
+    // The landing's selected row (its manifest id, "" for none), for the
+    // `landing` steps; the app sets it.
+    void set_landing(const LandingScreen& landing, std::string selected) {
         landing_ = &landing;
         landing_selected_ = std::move(selected);
-        landing_projects_ = std::move(projects);
     }
     void set_drop(std::function<void(std::vector<std::string>)> drop) { drop_ = std::move(drop); }
     // The landing's folder dialog's OK (LandingScreen::choose_folder), for
@@ -768,11 +765,6 @@ public:
                 const bool visible = landing_ && landing_->item_rect("instrument-actions", rect);
                 if (page_ != "landing" || visible != (want == "available")) return patience("waiting for landing actions " + want);
                 next("landing actions " + want);
-            } else if (what == "projects") {
-                std::string listed;
-                for (const auto& id : landing_projects_) listed += (listed.empty() ? "" : ",") + id;
-                if (shown(listed) != want) return patience("Projects lists " + shown(listed));
-                next("Projects lists " + want);
             } else if (what == "section") {
                 static const char* const names[] = {"projects", "demos", "instruments", "sessions"};
                 const std::string now = landing_ ? names[(int)landing_->section()] : "";
@@ -791,11 +783,11 @@ public:
                 std::string more;
                 std::getline(words, more);
                 folder += more;
-                if (!choose_folder_) return void(error_ = "landing choose: the app gave no folder dialog");
-                if (page_ != "landing" || !choose_folder_(folder)) return patience("no folder dialog is open");
+                if (!choose_folder_) return void(error_ = "landing choose: the app gave no folder request");
+                if (page_ != "landing" || !choose_folder_(folder)) return patience("no folder request waits");
                 next("chose " + folder);
             } else {
-                error_ = "landing takes selected, projects, actions, status, section, recent or choose";
+                error_ = "landing takes selected, actions, status, section, recent or choose";
             }
             return;
         }
@@ -1148,7 +1140,6 @@ private:
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
     bool click_hovered_ = false;
     const LandingScreen* landing_ = nullptr;
-    std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
     std::function<bool(const std::string&)> choose_folder_;
     std::function<void(int, bool, float, float)> platform_button_;

@@ -11,6 +11,7 @@
 #include "ui/dock_layout.h"
 #include "pages/landing_screen.h"
 #include "pages/recent_projects.h"
+#include "folder_picker.h"
 #include "pages/workspace_restore.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -717,7 +718,7 @@ public:
                     ctx.live = &live_row;
                     ctx.show_live = [this] { show_live_page(); };
                 }
-                // F6 Dashboard: the session's open blueprint, the way back to its
+                // F6 Instrument: the session's open blueprint, the way back to its
                 // page, as F5 is to the live page.
                 ctx.open_blueprint = open_blueprint_title();
                 if (!ctx.open_blueprint.empty()) ctx.show_blueprint = [this] { open_blueprint_page(); };
@@ -743,12 +744,11 @@ public:
                     if (std::string why; !recent_projects_.remove(folder, &why))
                         landing_.log("recent projects not saved", "recent-projects.json", why);
                 };
-                // F3 New dashboard asks "Save changes to <name>?" first when
-                // the open blueprint has unsaved changes.
-                if (caliper_host::BlueprintPage::built())
-                    ctx.new_blueprint = [this](const std::string& title) {
-                        save_prompt_.ask("new dashboard", [this, title] { new_blueprint(title); });
-                    };
+                // Open Project and New Project's Browse: the platform's folder
+                // chooser (NSOpenPanel on macOS; a hidden app's request waits
+                // for the driver), else the in-app dialog.
+                if (!folder_chooser_) folder_chooser_ = caliper_host::native_folder_chooser(window_, hidden_);
+                ctx.choose_folder = folder_chooser_;
 #if CALIPER_WITH_BUILDER
                 save_prompt_.instruments.bind(ctx, *session_, save_prompt_);
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };
@@ -2620,11 +2620,7 @@ private:
         blueprint_ui_->set_platform_button([this](int b, bool down, float x, float y) { platform_button(b, down, x, y); });
         {
             const int sel = landing_.selected_index();
-            std::vector<std::string> projects;
-            for (const int i : landing_.project_rows())
-                if (i >= 0 && i < loader_->count()) projects.push_back(loader_->at(i).manifest.id);
-            blueprint_ui_->set_landing(landing_, sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : std::string(),
-                                  std::move(projects));
+            blueprint_ui_->set_landing(landing_, sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : std::string());
         }
         blueprint_ui_->set_save_prompt(&save_prompt_);
         blueprint_ui_->set_browser_back([this] { take_back_from_browser(); });
@@ -3102,6 +3098,7 @@ private:
     // Project or New Project opens as the workspace once the save prompt has
     // answered, with what opened it ("Open Project", "New Project").
     caliper_host::RecentProjects recent_projects_;
+    caliper_host::FolderChooser folder_chooser_;   // the start screen's folder chooser (folder_picker.h)
     std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
     std::string pending_project_;
     std::string pending_project_from_;

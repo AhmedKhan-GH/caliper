@@ -485,11 +485,15 @@ set_target_properties(caliper_tensor_bridge PROPERTIES
 # lives here because every binary that renders on macOS links this library:
 # the caliper executable (for `caliper shot`) and the test binaries that open
 # hidden windows.
+#
+# folder_picker_mac.mm (src/host/folder_picker.h) is the start screen's native
+# folder chooser, an NSOpenPanel sheet on the app's window.
 if(APPLE)
     add_library(caliper_metal_backend STATIC
         src/host/renderer/metal_renderer.mm
         src/host/background_process_mac.mm
         src/host/mouse_latency_mac.mm
+        src/host/folder_picker_mac.mm
         ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_metal.mm
     )
     target_include_directories(caliper_metal_backend PRIVATE
@@ -504,6 +508,7 @@ if(APPLE)
         src/host/renderer/metal_renderer.mm
         src/host/background_process_mac.mm
         src/host/mouse_latency_mac.mm
+        src/host/folder_picker_mac.mm
         ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_metal.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(caliper_metal_backend PROPERTIES

@@ -5,20 +5,21 @@
 // renderer backend (Metal, Vulkan).
 //
 // Layout:
-//   command bar   the command line (filters the demos, dashboards and
-//                 instruments, Enter opens), the live-run area (the attached
-//                 live session with F5 Live page; the open dashboard with F6;
-//                 jobs), and the line's actions as key buttons: ⌘K Command,
-//                 ↑ ↓, esc Clear, ⌘, Agent
+//   command bar   the command line (searches the projects, filters the demos
+//                 and the instruments, Enter opens), the live-run area (the
+//                 attached live session with F5 Live page; the open
+//                 instrument with F6; jobs), and the line's actions as key
+//                 buttons: ⌘K Command, ↑ ↓, esc Clear, ⌘, Agent
 //   rail          the Caliper icon in full colour, CALIPER and the version, and
 //                 the four sections, ⌘1–⌘4 (JetBrains Welcome screen):
-//                   Projects     Search Projects, New Project, F2 Open Project
-//                                and F4 Attach Session over the recent
-//                                projects (recent_projects.h); beside them the
-//                                selected project: its folder, and for the
-//                                open project its dashboards with F3 New
-//                                Dashboard and the selected dashboard's
-//                                actions, else an Open button
+//                   Projects     the recent projects (recent_projects.h), newest
+//                                first, with New Project, F2 Open Project and
+//                                F4 Attach Session; with none, one sentence
+//                                and New Project. Projects only: a project's
+//                                instruments are in its workspace, which
+//                                opening the project shows (JetBrains Welcome
+//                                screen, VS Code Welcome page, Xcode's welcome
+//                                window)
 //                   Demos        the built-in demos and the demo inspector
 //                   Instruments  the installed instruments and the Inspector
 //                   Sessions     the live sessions of training scripts and the
@@ -30,17 +31,20 @@
 //                 Object, Detail; JetBrains status bar and Event Log), then
 //                 backend · GPU · memory · instrument count at the bar's right
 //
-// Teal (col::caliper_teal*) marks structure and state on this screen: the
-// selection bars and the selected row's ground, headings, OPEN and progress.
-// Bronze marks only the New Project button and key hints.
+// Teal (col::caliper_teal*) marks structure, state, selection and focus on
+// this screen: the selection bars and the selected row's ground, headings,
+// OPEN, progress, key hints and focus rings (sternbild::kCaliperAccent).
+// Bronze marks only New Project, the screen's one primary action.
 // ============================================================================
 
 #include "demo_workspace.h"
+#include "folder_picker.h"
 #include "pages/recent_projects.h"
 
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -129,18 +133,14 @@ public:
         const LiveSession* live = nullptr;
         std::function<void()> show_live;
         // The builder session's open blueprint, by its title ("" for none): the
-        // command bar shows it with F6 Dashboard, which calls show_blueprint, as
-        // F5 does for the live page, so that a dashboard left with Home, or
+        // command bar shows it with F6 Instrument, which calls show_blueprint, as
+        // F5 does for the live page, so that an instrument left with Home, or
         // one an agent opened behind an instrument's page, has a way back.
         std::string open_blueprint;
         std::function<void()> show_blueprint;
         // A blueprint-based instrument's facts for the Inspector, from its blueprint
         // file. Null, or false, leaves the rows that need them out.
         std::function<bool(const caliper_host::InstrumentEntry&, BlueprintInstrumentFacts*)> blueprint_facts;
-        // F3 New Dashboard: a new blueprint titled `title` ("" for one without
-        // a title), opened in build mode. The command line's "new <title>" and
-        // Enter does the same. Null disables it.
-        std::function<void(const std::string& title)> new_blueprint;
         // A file's path as the Inspector shows it: relative to the workspace
         // for a file in it, else with the home folder written "~", as the
         // Event Log writes paths. Null shows the path as it is.
@@ -167,8 +167,13 @@ public:
         // workspace is open (a demo does not enter the list).
         std::string open_project;
         // Open Project's folder, and a row's Open, double click or Enter: open
-        // the folder as the workspace. Null disables them.
+        // the folder as the workspace and show it; for the open project, show
+        // its workspace again. Null disables them.
         std::function<void(const std::string& folder)> open_project_folder;
+        // The platform's folder chooser for Open Project and New Project's
+        // Browse (folder_picker.h): NSOpenPanel on macOS. Null draws the in-app
+        // folder dialog instead, on the platforms that have no native one.
+        caliper_host::FolderChooser choose_folder;
         // New Project's Create: make <location>/<name> and open it; false, with
         // the reason in `why`, keeps the form open.
         std::function<bool(const std::string& name, const std::string& location, std::string* why)> new_project;
@@ -194,16 +199,15 @@ public:
     Section section() const { return section_; }
     void show_section(Section s) { section_ = s; }
 
-    // Index into the loader of the selected row of the shown section's table
-    // (the dashboards in Projects, else the instruments), or -1. Survives
-    // launches so Home returns to the same row.
+    // Index into the loader of the selected row of Instruments, or -1.
+    // Survives launches so Home returns to the same row.
     int selected_index() const;
-    // Selects a row by loader index (a launch that did not come from a row,
-    // so Home still returns to it); -1 clears the selections. Resolved to the
-    // dashboards or the instruments on the next draw, and kept in view.
+    // Selects an Instruments row by loader index (a launch that did not come
+    // from a row, so Home still returns to it); -1 clears the selection.
+    // Resolved on the next draw, and kept in view.
     void select(int index) {
         pending_select_ = index;
-        if (index < 0) sel_dashboard_ = sel_instrument_ = -1;
+        if (index < 0) sel_instrument_ = -1;
         scroll_to_selected_ = true;
     }
     // Selected built-in demo id, or "".
@@ -214,9 +218,6 @@ public:
     }
     // The selected recent project's folder, or "".
     const std::string& selected_project() const { return selected_project_; }
-    // The workspace's dashboards the last frame listed, by loader index, in
-    // their order (the hidden input driver's `landing projects` step).
-    const std::vector<int>& project_rows() const { return project_rows_; }
     // The recent projects the last frame listed, as "name" or "name:STATUS"
     // (OPEN, NOT FOUND) joined by commas (the driver's `landing recent` step).
     const std::string& recent_rows() const { return recent_text_; }
@@ -229,8 +230,8 @@ public:
     // Named screen rectangles recorded on the last frame ("demo:<id>",
     // "inspector:primary", "section:demos", "recent:<name>", ...).
     bool item_rect(const std::string& name, float rect[4]) const;
-    // Answers the open folder dialog with `folder`, as its OK does (the
-    // driver's `landing choose` step); false when no folder dialog is open.
+    // Answers the folder request that waits, as the chooser's Open does (the
+    // driver's `landing choose` step); false when no request waits.
     bool choose_folder(const std::string& folder);
     // The newest log entry's detail text, or "" when the log is empty.
     std::string last_activity_detail() const { return log_.empty() ? std::string() : log_.back().detail; }
@@ -266,16 +267,15 @@ private:
     void draw_rail(const Context& ctx, float x0, float y0, float x1, float y1);
     void draw_projects(const Context& ctx, float x0, float y0, float x1, float y1);
     void draw_recent(const Context& ctx);
-    void draw_project_detail(const Context& ctx);
+    void draw_no_projects();
     void draw_demos(const Context& ctx);
-    void draw_dashboards(const Context& ctx, float height);
     void draw_sessions(const Context& ctx);
     // The session list's row of the attached live session.
     bool attached(const caliper_live::SessionEntry& e) const;
     void draw_instruments(const Context& ctx);
     void draw_inspector(const Context& ctx);
-    // The selected instrument's or dashboard's actions: ⏎ Open or Launch,
-    // the file actions, ⌘R Restart, Stop or the reason it cannot launch.
+    // The selected instrument's actions: ⏎ Open or Launch, the file actions,
+    // ⌘R Restart, Stop or the reason it cannot launch.
     void draw_launch_footer(int index, const Context& ctx);
     void draw_row_status(const caliper_host::InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx);
     void remember_item(const std::string& name);
@@ -284,8 +284,14 @@ private:
     void draw_inspector_rows(const caliper_host::InstrumentEntry& e, const Context& ctx);
     void draw_demo_inspector(const DemoEntry& entry, const Context& ctx);
     void draw_new_project(const Context& ctx);
+    // Asks for a folder: the platform's chooser when the context has one, else
+    // the in-app dialog. One request at a time.
+    void request_folder(const Context& ctx, FolderFor what, const std::string& start);
     void open_folder_dialog(FolderFor what, const std::string& start);
     void draw_folder_dialog(FolderFor what);
+    // The answer to the request that waits, once it came: New Project's
+    // location, or the folder that Open Project opens.
+    void take_folder_answer();
     void draw_status_bar(const Context& ctx);
     // The status bar's newest event, cut to `room`, and the Event Log window
     // it opens and closes (landing_screen.cpp, Event Log).
@@ -303,13 +309,11 @@ private:
     std::string dialog_start() const;
 
     Section section_ = Section::projects;
-    int sel_dashboard_ = -1;         // loader index of the selected dashboard (Projects) ...
-    int sel_instrument_ = -1;        // ... and of the selected instrument (Instruments)
+    int sel_instrument_ = -1;        // loader index of the selected instrument (Instruments)
     int pending_select_ = -2;        // select(): resolved on the next draw; -2 for none
     std::string selected_demo_;      // built-in demo id of the selected demo row
     std::string selected_project_;   // folder of the selected recent project
     std::string open_project_;       // Context::open_project of the last frame
-    bool recent_keys_ = true;        // Projects: the recent list has ↑↓ and Enter, else the dashboards
     std::function<void()> agent_settings_;   // Context::agent_settings, for the command bar
     bool has_live_ = false;          // Context::live was set this frame ...
     LiveSession live_;               // ... and is this, for the command bar
@@ -317,26 +321,22 @@ private:
     bool pending_show_live_ = false; // F5 / Live page: the live page after the frame
     std::string open_blueprint_;          // Context::open_blueprint, for the command bar
     std::function<void()> show_blueprint_;
-    bool pending_show_blueprint_ = false; // F6 / Dashboard: the blueprint page after the frame
-    std::string command_;            // command-line text (filters demos, dashboards and instruments)
+    bool pending_show_blueprint_ = false; // F6 / Instrument: the blueprint page after the frame
+    std::string command_;            // command-line text (searches projects, filters demos and instruments)
     unsigned int command_id_ = 0;    // the command line's ImGuiID, for its edit state
     bool focus_command_ = false;     // ⌘K / Ctrl+K: focus the command line
     std::vector<LogLine> log_;
 
     std::vector<int> rows_;          // visible loader indices, filtered + sorted
-    std::vector<int> project_rows_;  // of which the workspace's dashboards, in Projects
-    std::vector<int> instrument_rows_;  // and the installed instruments, in Instruments
+    std::vector<int> instrument_rows_;  // of which the installed instruments, in Instruments
     std::vector<size_t> demo_rows_;  // visible indices into Context::demos, filtered
     std::vector<std::string> demo_row_ids_;  // visible built-in demo ids, in order
     std::vector<RecentRow> recent_;  // the recent projects, with existence and openness
-    std::vector<size_t> recent_shown_;   // of which those Search Projects matches
+    std::vector<size_t> recent_shown_;   // of which those the command line matches
     std::string recent_text_;        // recent_rows()
     uint64_t recent_revision_ = ~uint64_t(0);   // Context::recent_revision when recent_ was built
     std::string recent_open_for_;    // Context::open_project when recent_'s open flags were set
-    std::string project_search_;     // the Search Projects field
-    bool search_active_ = false;     // the field had the keys last frame
-    bool focus_search_ = false;
-    int dashboards_ = 0;             // the workspace's dashboards, filtered or not
+    int project_instruments_ = 0;    // the open project's own instruments, which Instruments leaves out
     int sort_column_ = 3;            // Instruments sort column (TAG) ...
     bool sort_descending_ = false;   // ... and direction, from the table spec
     bool command_active_ = false;    // the command line is being edited
@@ -348,8 +348,6 @@ private:
     std::string pending_demo_update_;
     std::string pending_demo_launch_;      // ready built-in demo id to launch after frame
     std::string pending_install_feature_;  // missing Python feature id to install after frame
-    bool pending_new_ = false;       // F3 / "new <title>": a new blueprint after the frame
-    std::string pending_new_title_;
     std::string pending_open_project_;     // a folder to open as the workspace after the frame
     std::string pending_remove_recent_;    // a folder to take off the recent list after the frame
     std::string inspector_requires_text_;
@@ -364,18 +362,25 @@ private:
     bool stream_link_active_ = false;   // the link field had the keys last frame
     std::string pending_attach_url_; // Attach link: attach after the frame
     bool scroll_to_session_ = false;
-    // New Project's form and the folder dialog.
+    // New Project's form and the folder request.
     bool new_project_open_ = false;  // the form opens on the next frame
     std::string new_name_, new_location_, new_error_;
-    FolderFor folder_for_ = FolderFor::none;   // the open folder dialog answers this
-    std::string chosen_folder_;      // choose_folder(): the dialog's answer on the next frame
+    FolderFor folder_for_ = FolderFor::none;   // the folder request that waits answers this
+    bool native_request_ = false;    // ... through the platform's chooser, not the in-app dialog
+    // The chooser's answer, which arrives between frames: shared with its
+    // callback, so a late answer never reaches a request that has ended.
+    struct FolderAnswer {
+        bool answered = false;
+        std::string folder;          // "" for Cancel
+    };
+    std::shared_ptr<FolderAnswer> folder_answer_;
+    std::string chosen_folder_;      // choose_folder(): the in-app dialog's answer on the next frame
     bool open_dialog_ = false;       // F2 / Open Project: the folder dialog opens after the frame
     int last_frame_ = -1;            // ImGui frame of the previous draw()
     int select_step_ = 0;            // ↑ ↓ buttons: rows to move this frame
     float command_right_w_ = 0.0f;   // right-aligned block, measured last frame
     float updown_w_ = 0.0f;          // command-bar ↑ ↓ buttons + gap, when drawn
     float project_buttons_w_ = 0.0f; // Projects' three buttons, measured last frame
-    float new_dashboard_w_ = 0.0f;   // F3 New Dashboard at the Dashboards heading, measured last frame
     float content_rect_[4] = {0, 0, 0, 0};   // the area right of the rail, for the folder dialog
     bool event_log_open_ = false;    // the Event Log window shows
     float status_facts_w_ = 0.0f;    // the status bar's facts, measured last frame
