@@ -514,8 +514,12 @@ class WatchEvalService:
 
         # One publication after every forward pass: the views of these evaluations, and the cached snapshot
         # of each view that a viewer subscribed to while these requests waited and that no evaluation showed.
-        # A publication that fails is the error reply of its own request, as when each request published alone.
-        failed = self._publish_and_show(publications, [item for item in cached_views if item[0] in republish])
+        # A publication that fails is the error reply of its own request, as when each request published alone,
+        # and a failure of the publication step itself is the error reply of every request that has none.
+        try:
+            failed = self._publish_and_show(publications, [item for item in cached_views if item[0] in republish])
+        except Exception as exc:
+            failed = {id(outcome[4]): exc for outcome in outcomes if outcome[1] == "ok"}
         for outcome in outcomes:
             exc = failed.get(id(outcome[4])) if outcome[4] is not None else None
             if exc is not None:
