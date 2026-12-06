@@ -15,7 +15,7 @@
 //   leave                the pointer leaves the window (no hover is left behind)
 //   key <chord>          a press and release of a chord: cmd, shift and one
 //                        key (a letter, a digit, enter, escape, backspace,
-//                        tab, f3, f4, f5, f6, up, down, comma), such as "cmd+k"
+//                        tab, f2, f3, f4, f5, f6, up, down, comma), such as "cmd+k"
 //                        (Ctrl+K off macOS) or "cmd+shift+z"
 //   type <text>          the text as the keyboard's characters; "\n" is a
 //                        line break
@@ -122,6 +122,15 @@
 //   landing projects <instrument id>,...|none
 //                        wait until Projects lists exactly those dashboards
 //                        (manifest ids, in their order), or none
+//   landing section <projects|demos|instruments|sessions>
+//                        wait until the rail shows that section
+//   landing recent <name>[:<STATUS>],...|none
+//                        wait until Projects lists exactly those recent
+//                        projects, by folder name with OPEN or NOT FOUND, in
+//                        their order, or none
+//   landing choose <folder>
+//                        answers the open folder dialog with the folder, as its
+//                        OK does (the dialog's own file list is not driven)
 //   widget <label>       presses the inline surface's action of that label
 //                        ("Setup", "Ask in chat", ...) once the surface offers it,
 //                        through the surface's own act(), as its button does
@@ -285,6 +294,9 @@ public:
         landing_projects_ = std::move(projects);
     }
     void set_drop(std::function<void(std::vector<std::string>)> drop) { drop_ = std::move(drop); }
+    // The landing's folder dialog's OK (LandingScreen::choose_folder), for
+    // `landing choose`; the app sets it.
+    void set_choose_folder(std::function<bool(const std::string&)> choose) { choose_folder_ = std::move(choose); }
     // A press or a release as the platform delivers it, through the app's GLFW callbacks, with
     // (x, y) as the pointer's place, for the `stale` drags; the app sets it.
     void set_platform_button(std::function<void(int, bool, float, float)> f) { platform_button_ = std::move(f); }
@@ -751,8 +763,29 @@ public:
                 for (const auto& id : landing_projects_) listed += (listed.empty() ? "" : ",") + id;
                 if (shown(listed) != want) return patience("Projects lists " + shown(listed));
                 next("Projects lists " + want);
+            } else if (what == "section") {
+                static const char* const names[] = {"projects", "demos", "instruments", "sessions"};
+                const std::string now = landing_ ? names[(int)landing_->section()] : "";
+                if (page_ != "landing" || now != want) return patience("the landing shows " + shown(now));
+                next("the landing shows " + want);
+            } else if (what == "recent") {
+                std::string rest = want;
+                std::string more;
+                std::getline(words, more);
+                rest += more;
+                const std::string listed = landing_ ? landing_->recent_rows() : "";
+                if (page_ != "landing" || shown(listed) != rest) return patience("Projects lists recent " + shown(listed));
+                next("Projects lists recent " + rest);
+            } else if (what == "choose") {
+                std::string folder = want;
+                std::string more;
+                std::getline(words, more);
+                folder += more;
+                if (!choose_folder_) return void(error_ = "landing choose: the app gave no folder dialog");
+                if (page_ != "landing" || !choose_folder_(folder)) return patience("no folder dialog is open");
+                next("chose " + folder);
             } else {
-                error_ = "landing takes selected, projects, actions or status";
+                error_ = "landing takes selected, projects, actions, status, section, recent or choose";
             }
             return;
         }
@@ -1031,6 +1064,8 @@ private:
                 keys.push_back(ImGuiKey_Backspace);
             } else if (p == "tab") {
                 keys.push_back(ImGuiKey_Tab);
+            } else if (p == "f2") {
+                keys.push_back(ImGuiKey_F2);
             } else if (p == "f3") {
                 keys.push_back(ImGuiKey_F3);
             } else if (p == "f4") {
@@ -1105,6 +1140,7 @@ private:
     const LandingScreen* landing_ = nullptr;
     std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
+    std::function<bool(const std::string&)> choose_folder_;
     std::function<void(int, bool, float, float)> platform_button_;
     std::function<int()> cards_;
     SavePrompt* save_prompt_ = nullptr;

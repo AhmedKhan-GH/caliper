@@ -7,6 +7,7 @@
 #include "instrument_loader.h"
 #include "net/json.h"
 #include "sha256.h"
+#include "headless_landing_ui.h"
 #include "pages/landing_screen.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -122,75 +123,6 @@ void check_bundled_digest(const fs::path& workspace, const std::string& rel) {
     CHECK(files.find(rel)->as_string() == caliper_host::sha256_hex(bytes.data(), bytes.size()));
     CHECK_FALSE(files.has("user_notes.txt"));
 }
-
-struct HeadlessLandingUi {
-    ImGuiContext* ctx = nullptr;
-    static constexpr float kWidth = 1440.0f;
-    static constexpr float kHeight = 900.0f;
-
-    HeadlessLandingUi() {
-        ctx = ImGui::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        io.LogFilename = nullptr;
-        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-        io.DisplaySize = ImVec2(kWidth, kHeight);
-        io.DeltaTime = 1.0f / 60.0f;
-        sternbild::FontPaths fonts = sternbild::default_font_paths();
-        fonts.display_font.clear();
-        sternbild::load_fonts(fonts);
-        sternbild::apply_style();
-    }
-
-    ~HeadlessLandingUi() {
-        ImGui::DestroyContext(ctx);
-    }
-
-    void frame(const std::function<void()>& draw_fn) {
-        ImGui::NewFrame();
-        draw_fn();
-        ImGui::Render();
-        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
-            if (tex->Status == ImTextureStatus_WantCreate ||
-                tex->Status == ImTextureStatus_WantUpdates) {
-                tex->SetTexID(static_cast<ImTextureID>(1));
-                tex->SetStatus(ImTextureStatus_OK);
-            } else if (tex->Status == ImTextureStatus_WantDestroy) {
-                tex->SetTexID(ImTextureID_Invalid);
-                tex->SetStatus(ImTextureStatus_Destroyed);
-            }
-        }
-    }
-
-    void click_center(const float rect[4], const std::function<void()>& draw_fn) {
-        ImGuiIO& io = ImGui::GetIO();
-        const float cx = rect[0] + rect[2] * 0.5f;
-        const float cy = rect[1] + rect[3] * 0.5f;
-        io.AddMousePosEvent(cx, cy);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, true);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, false);
-        frame(draw_fn);
-    }
-
-    void double_click_center(const float rect[4], const std::function<void()>& draw_fn) {
-        ImGuiIO& io = ImGui::GetIO();
-        const float cx = rect[0] + rect[2] * 0.5f;
-        const float cy = rect[1] + rect[3] * 0.5f;
-        io.AddMousePosEvent(cx, cy);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, true);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, false);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, true);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, false);
-        frame(draw_fn);
-    }
-};
 
 BuiltInDemo make_sample_demo() {
     BuiltInDemo d;
@@ -832,6 +764,12 @@ TEST_CASE("landing screen: missing examples feature offers install and blocks la
 
     auto draw = [&] { landing.draw(ctx); };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
+    // The demos are in the rail's Demos section.
+    {
+        float section[4] = {};
+        REQUIRE(landing.item_rect("section:demos", section));
+        ui.click_center(section, draw);
+    }
 
     REQUIRE(landing.demo_rows() == std::vector<std::string>{"mnist"});
 
@@ -889,6 +827,12 @@ TEST_CASE("landing screen: ready built-in demo launches on Launch click and doub
 
     auto draw = [&] { landing.draw(ctx); };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
+    // The demos are in the rail's Demos section.
+    {
+        float section[4] = {};
+        REQUIRE(landing.item_rect("section:demos", section));
+        ui.click_center(section, draw);
+    }
 
     float row_rect[4] = {};
     REQUIRE(landing.item_rect("demo:mnist", row_rect));
@@ -965,6 +909,12 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
     context.launch_demo = [&](const auto& id) { launches.push_back(id); };
     auto draw = [&] { landing.draw(context); };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
+    // The demos are in the rail's Demos section.
+    {
+        float section[4] = {};
+        REQUIRE(landing.item_rect("section:demos", section));
+        ui.click_center(section, draw);
+    }
     CHECK(landing.demo_rows() == std::vector<std::string>{spec.id});
     float rect[4] = {};
     REQUIRE(landing.item_rect("demo:" + spec.id, rect));

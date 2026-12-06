@@ -136,6 +136,7 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "fonts" / "SourceCodePro-Regular.ttf",
             contents / "Resources" / "fonts" / "CaliperDisplay-Regular.otf",
             contents / "Resources" / "fonts" / "COPYRIGHT-caliperdisplay.txt",
+            contents / "Resources" / "icons" / "caliper-icon-minerals-256.png",
             contents / "Resources" / "examples" / "mnist" / "demo.toml",
             contents / "Resources" / "examples" / "mnist" / "mnist.py",
             contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.caliper.toml",

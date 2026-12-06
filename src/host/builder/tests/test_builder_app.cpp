@@ -721,6 +721,47 @@ TEST_CASE("builder app: Home from a new dashboard selects it and lists it under 
     CHECK(std::filesystem::is_regular_file(shots + "/home.png"));
 }
 
+TEST_CASE("builder app: Open Project and New Project open their folder as the workspace and put it first in the recent "
+          "projects" * doctest::test_suite("app")) {
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    const std::string root = app_root(exe, "recent-projects");
+    if (root.empty()) return;
+    // Another project with one dashboard, for Open Project.
+    const std::string board = root + "/beta/instruments/board";
+    std::filesystem::create_directories(board);
+    std::ofstream(board + "/board.caliper.toml") << "[instrument]\nid = 'local.board'\nname = 'Board'\nversion = '1.0.0'\n"
+                                                    "kind = 'blueprint'\nblueprint = 'board.blueprint.toml'\n";
+    std::ofstream(board + "/board.blueprint.toml") << "caliper_blueprint = 4\n[instrument]\ntitle = 'Board'\n";
+    const auto run = run_app(exe, root,
+        "wait 60; page landing; landing recent ws:OPEN; "
+        "key f2; landing choose " + root + "/beta; landing recent beta:OPEN,ws; landing projects local.board; "
+        "click button:new-project; click new-project:name; type gamma; click new-project:location; type " + root +
+        "; click new-project:create; landing recent gamma:OPEN,beta,ws; landing projects none; quit");
+    INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
+    REQUIRE(run.error.ok());
+    if (run.err.find("[renderer] metal") == std::string::npos) {
+        std::printf("caliper_builder_app skipped: no Metal device\n");
+        return;
+    }
+    CHECK(run.status.success());
+    CHECK(run.err.find("[ui] Projects lists recent beta:OPEN,ws") != std::string::npos);
+    CHECK(run.err.find("[ui] Projects lists local.board") != std::string::npos);
+    CHECK(run.err.find("[ui] Projects lists recent gamma:OPEN,beta,ws") != std::string::npos);
+    CHECK(run.err.find("[ui] done") != std::string::npos);
+    CHECK(std::filesystem::is_directory(root + "/gamma"));
+    // The list's file in the app-data folder, newest first.
+    std::ifstream in(root + "/data/recent-projects.json");
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string list = text.str();
+    const size_t gamma = list.find("/gamma\""), beta = list.find("/beta\""), ws = list.find("/ws\"");
+    REQUIRE(gamma != std::string::npos);
+    REQUIRE(beta != std::string::npos);
+    REQUIRE(ws != std::string::npos);
+    CHECK(gamma < beta);
+    CHECK(beta < ws);
+}
+
 TEST_CASE("builder app: saved row actions preserve the original and save edited copies" * doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "saved-row-actions");

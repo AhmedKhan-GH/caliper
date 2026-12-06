@@ -1124,14 +1124,18 @@ foreach(_caliper_pg_dir programmable_graphics points_match draw_parity surface_m
     endif()
 endforeach()
 
-# Built-in demo discovery, workspace materialization, and start-screen missing-feature offer
-# (src/host/demo_workspace.h, src/host/pages/landing_screen.h), headless with no GPU.
+# Built-in demo discovery, workspace materialization, the start screen's missing-feature
+# offer and its recent projects (src/host/demo_workspace.h, src/host/pages/landing_screen.h,
+# src/host/pages/recent_projects.h), headless with no GPU.
 add_executable(caliper_demo_workspace_tests
     test_main.cpp
     test_demo_workspace.cpp
+    test_recent_projects.cpp
     ${CMAKE_SOURCE_DIR}/src/host/pages/landing_screen.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/pages/recent_projects.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/pages/app_icon.cpp
 )
-target_include_directories(caliper_demo_workspace_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
+target_include_directories(caliper_demo_workspace_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host ${THIRD_PARTY_DIR}/stb)
 target_link_libraries(caliper_demo_workspace_tests PRIVATE
     doctest::doctest libcaliper caliper_sternbild_ui caliper::sdk caliper_test_run_marker)
 target_compile_definitions(caliper_demo_workspace_tests PRIVATE

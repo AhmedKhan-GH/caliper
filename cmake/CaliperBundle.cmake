@@ -89,6 +89,7 @@ set(_bundle_commands
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "${_bundle_contents}/MacOS"
         "${_bundle_contents}/Resources/fonts"
+        "${_bundle_contents}/Resources/icons"
         "${_bundle_contents}/PlugIns"
         "${_bundle_contents}/Frameworks"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_plist}" "${_bundle_contents}/Info.plist"
@@ -101,6 +102,8 @@ set(_bundle_commands
     COMMAND /bin/chmod 0755 "${_bundle_contents}/Resources/install.sh"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_demos_json}" "${_bundle_contents}/Resources/demos.json"
     COMMAND "${CMAKE_COMMAND}" -E copy ${_bundle_font_files} "${_bundle_contents}/Resources/fonts"
+    # The start screen's rail shows the icon in full colour (src/host/pages/app_icon.h).
+    COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_icon_256}" "${_bundle_contents}/Resources/icons"
 )
 
 if(TARGET caliper-mcp)

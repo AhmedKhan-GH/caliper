@@ -384,7 +384,7 @@ def scan_progress(session, tab, state, start_ns):
 def switch_pass(args, work, state, repeat, programs, rows):
     ui = "; ".join([
         f"patience {GUARD_S + FINISH_GUARD_S}", "setup dismiss", "page landing",
-        "click demo:mnist", "touch launch.ready", "wait-file launch.go",
+        "click section:demos", "click demo:mnist", "touch launch.ready", "wait-file launch.go",
         "click demo-launch:mnist", "page blueprint", "cards 1", "tab grand_tour", "touch launch.selected",
         *[action for tab in TABS for action in (
             f"wait-file {tab}.go", f"click tab:{tab}", f"tab {tab}", "leave", f"touch {tab}.selected",

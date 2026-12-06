@@ -10,6 +10,7 @@
 #include "stderr_line.h"
 #include "ui/dock_layout.h"
 #include "pages/landing_screen.h"
+#include "pages/recent_projects.h"
 #include "pages/workspace_restore.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -646,6 +647,14 @@ public:
                 pending_demo_instrument_.clear();
                 launch_builtin_demo_now(demo_id, instrument);
             }
+            if (!pending_project_.empty()) {
+                const std::string folder = std::move(pending_project_);
+                pending_project_.clear();
+                open_project_now(folder, pending_project_from_);
+            }
+            // The app opens the default workspace only when something first
+            // needs it; it goes on the recent list then.
+            if (recorded_project_ != workspace_dir_ && session_->session()) remember_project(workspace_dir_);
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
@@ -715,6 +724,24 @@ public:
                     return caliper_host::BlueprintPage::facts(e.blueprint_path, f);
                 };
                 ctx.shown_path = [this](const std::string& p) { return workspace_relative(p); };
+                ctx.version = caliper_host::kHostVersionStr;
+                // Projects: the recent projects, the open one, and Open
+                // Project, New Project and Remove from Recent Projects.
+                ctx.recent = &recent_projects_.projects();
+                ctx.recent_revision = recent_projects_.revision();
+                ctx.open_project = demo_workspace(workspace_dir_) ? std::string() : workspace_dir_;
+                ctx.open_project_folder = [this](const std::string& folder) { request_project(folder, "Open Project"); };
+                ctx.new_project = [this](const std::string& name, const std::string& location, std::string* why) {
+                    std::string folder;
+                    if (!caliper_host::create_project_folder(name, location, &folder, why)) return false;
+                    landing_.log("new project", home_relative(folder));
+                    request_project(folder, "New Project");
+                    return true;
+                };
+                ctx.remove_recent = [this](const std::string& folder) {
+                    if (std::string why; !recent_projects_.remove(folder, &why))
+                        landing_.log("recent projects not saved", "recent-projects.json", why);
+                };
                 // F3 New dashboard asks "Save changes to <name>?" first when
                 // the open blueprint has unsaved changes.
                 if (caliper_host::BlueprintPage::built())
@@ -1108,6 +1135,11 @@ public:
             });
         }
 #endif
+        // The recent projects; a workspace chosen with --workspace (or
+        // CALIPER_WORKSPACE) goes on the list as it opens.
+        recent_projects_ = caliper_host::RecentProjects(caliper::app_data_path("recent-projects.json"));
+        if (std::string why; !recent_projects_.load(&why)) landing_.log("recent projects not read", "recent-projects.json", why);
+        if (so.chosen) remember_project(workspace_dir_);
         configure_workspace_session(std::move(so));
 #if CALIPER_WITH_BUILDER
         builtin_demos_ = caliper_host::discover_builtin_demos(caliper::shipped_examples_dir());
@@ -1418,6 +1450,49 @@ private:
             if (!demo_for_instrument(loader_->at(i)).empty()) loader_->at(i).manifest.tag = "Demo";
         save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
 #endif
+    }
+
+    // A demo's own workspace (under demos/ in the app-data folder), which does
+    // not enter the recent projects.
+    static bool demo_workspace(const std::string& dir) {
+        const std::filesystem::path root = std::filesystem::path(caliper::demo_workspaces_root()).lexically_normal();
+        const std::filesystem::path rel = std::filesystem::path(dir).lexically_normal().lexically_relative(root);
+        return !rel.empty() && *rel.begin() != ".." && *rel.begin() != ".";
+    }
+
+    // Puts the workspace's folder first on the recent projects, unless it is a
+    // demo's own workspace.
+    void remember_project(const std::string& dir) {
+        recorded_project_ = dir;
+        if (dir.empty() || demo_workspace(dir)) return;
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch()).count();
+        if (std::string why; !recent_projects_.add(dir, (int64_t)now, &why))
+            landing_.log("recent projects not saved", "recent-projects.json", why);
+    }
+
+    // Open Project, New Project and a recent row's Open: the folder becomes
+    // the workspace after "Save changes to <name>?" has answered, as a demo
+    // launch does. The open project itself does nothing.
+    void request_project(const std::string& folder, const char* from) {
+        if (caliper_host::same_project(folder, workspace_dir_)) return;
+        const std::string name = std::filesystem::path(folder).filename().string();
+        save_prompt_.ask("open " + name, [this, folder, from = std::string(from)] {
+            pending_project_ = folder;
+            pending_project_from_ = from;
+        });
+    }
+
+    // Opens `folder` as the workspace (VS Code: any folder opens) and puts it
+    // on the recent projects; a folder that is gone is said in the log.
+    void open_project_now(const std::string& folder, const std::string& from) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(folder, ec)) {
+            landing_.log("project not opened", home_relative(folder), "the folder is not there");
+            return;
+        }
+        switch_workspace(folder, from);
+        remember_project(workspace_dir_);
     }
 
     // Switches the active workspace cleanly between frames (never while an
@@ -2506,6 +2581,7 @@ private:
                            : page_ == AppPage::Instrument ? "instrument"
                                                           : "live");
         blueprint_ui_->set_drop([this](std::vector<std::string> paths) { on_drop(std::move(paths)); });
+        blueprint_ui_->set_choose_folder([this](const std::string& folder) { return landing_.choose_folder(folder); });
         blueprint_ui_->set_command_line(landing_.command_text());
         blueprint_ui_->set_cards([this] { return approvals_->shown_waiting(); });
         blueprint_ui_->set_platform_button([this](int b, bool down, float x, float y) { platform_button(b, down, x, y); });
@@ -2987,6 +3063,14 @@ private:
 #endif
     std::string pending_demo_instrument_;
     std::string pending_demo_launch_id_;                    // built-in demo id to launch after save prompt
+    // The start screen's recent projects (pages/recent_projects.h), in
+    // recent-projects.json in the app-data folder, and a folder that Open
+    // Project or New Project opens as the workspace once the save prompt has
+    // answered, with what opened it ("Open Project", "New Project").
+    caliper_host::RecentProjects recent_projects_;
+    std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
+    std::string pending_project_;
+    std::string pending_project_from_;
     bool demo_open_inflight_ = false;                       // demo instrument.open is queued or awaiting take_open()
     caliper_host::CommandLine cl_;          // for starting Caliper API later, for the chat
     bool api_started_here_ = false;         // the app started the API without --api (api_for())

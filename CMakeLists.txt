@@ -725,8 +725,11 @@ add_subdirectory(src/host/ui_piece)
 add_executable(caliper
     src/main.cpp
     src/host/instrument_process/launch.cpp
-    # The landing screen, drawn with ImGui on every renderer backend.
+    # The landing screen, drawn with ImGui on every renderer backend, with its
+    # recent projects and the Caliper icon of its rail.
     src/host/pages/landing_screen.cpp
+    src/host/pages/recent_projects.cpp
+    src/host/pages/app_icon.cpp
     src/host/pages/instrument_actions.cpp
     src/host/pages/workspace_restore.cpp
     src/host/pages/project_tabs.cpp
@@ -770,6 +773,17 @@ target_include_directories(caliper PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
 # do: <exe dir>/assets/fonts. A development build also reads the token fonts
 # where the package keeps them (CALIPER_TOKEN_FONTS_DIR).
 sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/assets/fonts")
+# The start screen's rail shows the Caliper icon in full colour (pages/app_icon.h),
+# from the token package's PNG, beside the executable in assets/icons.
+get_target_property(_caliper_icon_png sternbild::tokens STERNBILD_ICON_CALIPER_PNG_256)
+add_custom_command(TARGET caliper POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:caliper>/assets/icons"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_caliper_icon_png}" "$<TARGET_FILE_DIR:caliper>/assets/icons"
+    COMMENT "Copying the Caliper icon for caliper"
+)
+unset(_caliper_icon_png)
+# pages/app_icon.cpp decodes the icon with the vendored stb_image.
+target_include_directories(caliper PRIVATE ${THIRD_PARTY_DIR}/stb)
 
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform

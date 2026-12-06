@@ -1,0 +1,310 @@
+// The start screen's recent projects (src/host/pages/recent_projects.h) and the
+// Projects section that lists them (src/host/pages/landing_screen.h): the list
+// file, New Project's folder, and the rows, menu, form and folder dialog as a
+// person uses them, headless with no GPU.
+#include <doctest/doctest.h>
+
+#include "headless_landing_ui.h"
+#include "pages/landing_screen.h"
+#include "pages/recent_projects.h"
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using caliper_host::RecentProject;
+using caliper_host::RecentProjects;
+
+namespace {
+
+struct TempDir {
+    fs::path path;
+    explicit TempDir(const std::string& name) {
+        static std::atomic<unsigned long long> seq{0};
+#ifdef _WIN32
+        const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+        const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+        path = fs::temp_directory_path() /
+               ("caliper_recent_projects_tests_" + std::to_string(pid) + "_" + std::to_string(++seq) + "_" + name);
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path);
+        // The same folder as the app will name it (macOS's temp folder is a link).
+        path = fs::canonical(path);
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+    std::string str(const std::string& rel) const { return (path / rel).string(); }
+};
+
+std::string read_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::stringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+std::vector<std::string> paths_of(const RecentProjects& list) {
+    std::vector<std::string> out;
+    for (const RecentProject& p : list.projects()) out.push_back(p.path);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("recent projects: an opened folder goes first, once, and the list reads back from its file") {
+    TempDir t("order");
+    fs::create_directories(t.str("alpha"));
+    fs::create_directories(t.str("beta"));
+    const std::string file = t.str("data/recent-projects.json");
+    RecentProjects list(file);
+    REQUIRE(list.load());
+    CHECK(list.projects().empty());
+    REQUIRE(list.add(t.str("alpha"), 1000));
+    REQUIRE(list.add(t.str("beta/"), 2000));   // a trailing separator names the same folder
+    REQUIRE(list.add(t.str("alpha"), 3000));   // opened again: first, not twice
+    CHECK(paths_of(list) == std::vector<std::string>{t.str("alpha"), t.str("beta")});
+    CHECK(list.projects()[0].opened_unix_ms == 3000);
+
+    RecentProjects again(file);
+    REQUIRE(again.load());
+    CHECK(paths_of(again) == paths_of(list));
+    CHECK(again.projects()[1].opened_unix_ms == 2000);
+    // One file, in the shape the header documents.
+    CHECK(read_file(file).find("\"opened_unix_ms\": 3000") != std::string::npos);
+    CHECK_FALSE(fs::exists(file + ".tmp"));
+}
+
+TEST_CASE("recent projects: Remove from Recent Projects takes the project off the list and leaves its folder") {
+    TempDir t("remove");
+    fs::create_directories(t.str("keep"));
+    fs::create_directories(t.str("drop"));
+    std::ofstream(t.str("drop/notes.txt")) << "kept\n";
+    RecentProjects list(t.str("recent-projects.json"));
+    REQUIRE(list.add(t.str("keep"), 1));
+    REQUIRE(list.add(t.str("drop"), 2));
+    const uint64_t before = list.revision();
+    REQUIRE(list.remove(t.str("drop")));
+    CHECK(paths_of(list) == std::vector<std::string>{t.str("keep")});
+    CHECK(list.revision() > before);
+    CHECK(read_file(t.str("drop/notes.txt")) == "kept\n");
+    RecentProjects again(t.str("recent-projects.json"));
+    REQUIRE(again.load());
+    CHECK(paths_of(again) == std::vector<std::string>{t.str("keep")});
+}
+
+TEST_CASE("recent projects: a missing folder stays on the list, and a file that does not read is an empty list") {
+    TempDir t("missing");
+    RecentProjects list(t.str("recent-projects.json"));
+    REQUIRE(list.add(t.str("gone"), 5));   // never made: the list keeps it, the screen marks it
+    RecentProjects again(t.str("recent-projects.json"));
+    REQUIRE(again.load());
+    CHECK(paths_of(again) == std::vector<std::string>{t.str("gone")});
+
+    std::ofstream(t.str("broken.json")) << "{\"projects\": [{\"path\": 3}]}";
+    RecentProjects broken(t.str("broken.json"));
+    std::string why;
+    CHECK_FALSE(broken.load(&why));
+    CHECK(broken.projects().empty());
+    CHECK(why.find("broken.json") != std::string::npos);
+}
+
+TEST_CASE("new project: Create makes <location>/<name> and refuses what would touch an existing folder") {
+    TempDir t("create");
+    std::string folder, why;
+    REQUIRE(caliper_host::create_project_folder("Gamma", t.str(""), &folder, &why));
+    CHECK(fs::is_directory(folder));
+    CHECK(fs::path(folder).filename() == "Gamma");
+    CHECK(fs::equivalent(fs::path(folder).parent_path(), t.path));
+    CHECK_FALSE(caliper_host::create_project_folder("Gamma", t.str(""), &folder, &why));
+    CHECK(why.find("already") != std::string::npos);
+    CHECK_FALSE(caliper_host::create_project_folder("a/b", t.str(""), &folder, &why));
+    CHECK_FALSE(caliper_host::create_project_folder("..", t.str(""), &folder, &why));
+    CHECK_FALSE(caliper_host::create_project_folder("", t.str(""), &folder, &why));
+    CHECK_FALSE(caliper_host::create_project_folder("Delta", t.str("nowhere"), &folder, &why));
+    CHECK_FALSE(fs::exists(t.str("nowhere")));
+}
+
+namespace {
+
+// The Projects section of a landing with three recent projects: the open one,
+// another, and one whose folder is gone.
+struct ProjectsFixture {
+    TempDir t{"landing"};
+    std::vector<RecentProject> recent;
+    LandingScreen landing;
+    LandingScreen::Context ctx;
+    std::vector<std::string> opened, removed;
+    std::vector<std::pair<std::string, std::string>> created;
+    bool create_ok = true;
+
+    ProjectsFixture() {
+        fs::create_directories(t.str("alpha"));
+        fs::create_directories(t.str("beta"));
+        recent = {{t.str("alpha"), 3}, {t.str("beta"), 2}, {t.str("gone"), 1}};
+        ctx.renderer_name = "metal";
+        ctx.recent = &recent;
+        ctx.recent_revision = 1;
+        ctx.open_project = t.str("alpha");
+        ctx.open_project_folder = [this](const std::string& f) { opened.push_back(f); };
+        ctx.remove_recent = [this](const std::string& f) { removed.push_back(f); };
+        ctx.new_project = [this](const std::string& name, const std::string& location, std::string* why) {
+            created.emplace_back(name, location);
+            if (!create_ok) *why = "A folder named " + name + " is already there.";
+            return create_ok;
+        };
+    }
+    void draw() { landing.draw(ctx); }
+    bool rect(const std::string& name, float r[4]) const { return landing.item_rect(name, r); }
+};
+
+}  // namespace
+
+TEST_CASE("landing screen: Projects lists the recent projects with OPEN and NOT FOUND, and a missing one does not open") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    CHECK(f.landing.section() == LandingScreen::Section::projects);
+    CHECK(f.landing.recent_rows() == "alpha:OPEN,beta,gone:NOT FOUND");
+    CHECK(f.landing.selected_project() == f.t.str("alpha"));   // the open project is selected first
+
+    float r[4] = {};
+    REQUIRE(f.rect("recent:gone", r));
+    ui.double_click_center(r, draw);
+    CHECK(f.landing.selected_project() == f.t.str("gone"));
+    CHECK(f.opened.empty());
+    REQUIRE(f.rect("recent:alpha", r));
+    ui.double_click_center(r, draw);   // already open
+    CHECK(f.opened.empty());
+    REQUIRE(f.rect("recent:beta", r));
+    ui.double_click_center(r, draw);
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+
+    // Search Projects filters the rows as the person types.
+    REQUIRE(f.rect("search", r));
+    ui.click_center(r, draw);
+    ui.type("bet", draw);
+    ui.frame(draw);
+    CHECK(f.landing.recent_rows() == "beta");
+}
+
+TEST_CASE("landing screen: Remove from Recent Projects in a row's menu asks the app to remove that project only") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    REQUIRE(f.rect("recent:beta", r));
+    ui.right_click_center(r, draw);
+    ui.frame(draw);   // a popup is hidden on its first frame, while it sizes itself
+    REQUIRE(f.rect("menu:remove-recent", r));
+    ui.click_center(r, draw);
+    CHECK(f.removed == std::vector<std::string>{f.t.str("beta")});
+    CHECK(f.opened.empty());
+    CHECK(fs::is_directory(f.t.str("beta")));
+}
+
+TEST_CASE("landing screen: with no recent projects Projects says so and offers Open Project") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    f.recent.clear();
+    f.ctx.recent_revision = 2;
+    f.ctx.open_project.clear();
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    CHECK(f.landing.recent_rows().empty());
+    float r[4] = {};
+    CHECK(f.rect("empty:open-project", r));
+}
+
+TEST_CASE("landing screen: New Project's Create passes the name and the location, and a refusal keeps the form") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    REQUIRE(f.rect("button:new-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    REQUIRE(f.rect("new-project", r));
+    REQUIRE(f.rect("new-project:name", r));
+    ui.click_center(r, draw);
+    ui.type("Gamma", draw);
+    REQUIRE(f.rect("new-project:location", r));
+    ui.click_center(r, draw);
+    ui.type(f.t.path.string().c_str(), draw);
+
+    f.create_ok = false;
+    REQUIRE(f.rect("new-project:create", r));
+    ui.click_center(r, draw);
+    REQUIRE(f.created.size() == 1);
+    CHECK(f.created[0] == std::make_pair(std::string("Gamma"), f.t.path.string()));
+    ui.frame(draw);
+    CHECK(f.rect("new-project", r));   // still open, with the reason, which moves Create down
+
+    f.create_ok = true;
+    REQUIRE(f.rect("new-project:create", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    CHECK(f.created.size() == 2);
+    CHECK_FALSE(f.rect("new-project", r));
+}
+
+TEST_CASE("landing screen: Open Project opens the folder dialog, and its folder goes to the app") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    CHECK_FALSE(f.landing.choose_folder(f.t.str("beta")));   // no dialog yet
+    float r[4] = {};
+    REQUIRE(f.rect("button:open-project", r));
+    ui.click_center(r, draw);
+    ui.frame(draw);
+    REQUIRE(f.rect("folder-dialog", r));
+    REQUIRE(f.landing.choose_folder(f.t.str("beta")));
+    ui.frame(draw);
+    ui.frame(draw);
+    CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
+    CHECK_FALSE(f.rect("folder-dialog", r));
+}
+
+TEST_CASE("landing screen: the rail's sections show Demos, Instruments and Sessions, and Cmd-1 returns to Projects") {
+    HeadlessLandingUi ui;
+    ProjectsFixture f;
+    auto draw = [&] { f.draw(); };
+    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    float r[4] = {};
+    for (const auto& [id, section] : {std::make_pair("demos", LandingScreen::Section::demos),
+                                      std::make_pair("instruments", LandingScreen::Section::instruments),
+                                      std::make_pair("sessions", LandingScreen::Section::sessions)}) {
+        REQUIRE(f.rect(std::string("section:") + id, r));
+        ui.click_center(r, draw);
+        CHECK(f.landing.section() == section);
+    }
+    // ⌘ on macOS: ImGui swaps Cmd and Ctrl at the event level there.
+    ImGuiIO& io = ImGui::GetIO();
+    const ImGuiKey cmd = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
+    io.AddKeyEvent(cmd, true);
+    io.AddKeyEvent(ImGuiKey_1, true);
+    ui.frame(draw);
+    io.AddKeyEvent(ImGuiKey_1, false);
+    io.AddKeyEvent(cmd, false);
+    ui.frame(draw);
+    CHECK(f.landing.section() == LandingScreen::Section::projects);
+}
