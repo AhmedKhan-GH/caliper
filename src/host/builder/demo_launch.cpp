@@ -168,7 +168,7 @@ bool DemoScriptCheck::changed(const BuiltInDemo& demo, const std::string& worksp
         std::string out = std::to_string(static_cast<int>(status.type()));
         if (!e && fs::is_regular_file(status)) {
             out += ":" + std::to_string(fs::file_size(path, e));
-            out += ":" + std::to_string(fs::last_write_time(path, e).time_since_epoch().count());
+            out += ":" + std::to_string(static_cast<long long>(fs::last_write_time(path, e).time_since_epoch().count()));
         }
         return out;
     };
