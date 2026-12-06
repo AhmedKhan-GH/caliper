@@ -814,6 +814,7 @@ Codes under `run.*` originate from `src/builder/include/caliper_builder/session/
 | `run.bad_value` | `src/builder/include/caliper_builder/session/run_control.h` | The value for `run.set_param` has the wrong type, is non-finite, or is not an allowed choice. |
 | `run.control_not_allowed` | `src/builder/include/caliper_builder/session/run_control.h` | The live viewer connection does not permit run control commands. |
 | `run.exists` | `src/builder/include/caliper_builder/session/runner_commands.h` | A managed run with the requested ID already exists under `runs/` in the workspace. |
+| `run.fork_unavailable` | `src/builder/include/caliper_builder/session/runner_commands.h` | Run forking arrives with the Training Debugger and is unavailable in this version. |
 | `run.no_step` | `src/builder/include/caliper_builder/session/run_control.h` | The attached script does not reach step 1 yet and cannot pause or step. |
 | `run.not_attached` | `src/builder/include/caliper_builder/session/run_control.h` | No live training or inference script attaches to Caliper App. |
 | `run.not_found` | `src/builder/include/caliper_builder/session/runner_commands.h` | No managed or user run exists with the requested run ID. |
