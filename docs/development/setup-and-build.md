@@ -63,9 +63,11 @@ import subprocess, tomllib
 with open("pyproject.toml", "rb") as f:
     proj = tomllib.load(f)["project"]
 deps = [*proj["dependencies"], *proj["optional-dependencies"]["test"], "torchvision", "nanobind"]
-subprocess.check_call(["uv", "pip", "install", "--python", ".venv/bin/python", *deps])
+subprocess.check_call(["uv", "pip", "install", "--python", ".venv/bin/python", "--compile-bytecode", *deps])
 PY
 ```
+
+The `--compile-bytecode` option makes `uv` compile `.pyc` files at install, as `pip` does by default, so the first import of each package does not compile it.
 
 The root `pyproject.toml` defines `[test]`, `[agent]`, `[interp]`, and `[docs]` extras for contributor workflows. Keep `[docs]` in a separate virtual environment (`.docs-venv`) to isolate documentation checks from PyTorch and C++ builds.
 
