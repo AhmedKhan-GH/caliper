@@ -10,6 +10,7 @@
 #include "builder/runs_panel.h"
 #include "builder/demo_launch.h"
 #include "pages/load_progress.h"
+#include <caliper_builder/source_gate.h>
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
@@ -924,4 +925,33 @@ TEST_CASE("run banners: the page notices offer only what this version has") {
         CHECK(banner->detail.find("fork") == std::string::npos);
     }
     CHECK(caliper_host::run_action("finished")->detail == "Scrub the retained steps, or start a new run.");
+}
+
+TEST_CASE("source gate: a source without data waits for the run, and only a fault or an ended run is unavailable") {
+    caliper::SourceGate gate;
+    gate.total = 1;
+    gate.unavailable = true;
+    gate.missing = "probe_logits";
+    using caliper::RunPhase;
+    // No run is attached: the person starts one.
+    CHECK(std::string(caliper::source_gate_title(gate, RunPhase::none)) == "Waiting for Data");
+    CHECK(caliper::source_gate_detail(gate, RunPhase::none) == "Run your script with Python, and Caliper App attaches to it.");
+    // A run goes on: the data comes.
+    CHECK(std::string(caliper::source_gate_title(gate, RunPhase::live)) == "Waiting for Data");
+    CHECK(caliper::source_gate_detail(gate, RunPhase::live) == "No data for the source probe_logits yet.");
+    // A run ended without the source.
+    CHECK(std::string(caliper::source_gate_title(gate, RunPhase::ended)) == "Source Unavailable");
+    CHECK(caliper::source_gate_detail(gate, RunPhase::ended) == "No data for the source probe_logits.");
+    // A fault never waits, whatever the run is.
+    gate.fault = true;
+    for (const RunPhase phase : {RunPhase::none, RunPhase::live, RunPhase::ended}) {
+        CHECK(std::string(caliper::source_gate_title(gate, phase)) == "Source Unavailable");
+        CHECK(caliper::source_gate_detail(gate, phase) == "No data for the source probe_logits.");
+    }
+    // The title of a gate that waits for sources is still the loading title, and no text offers a start.
+    caliper::SourceGate loading;
+    loading.total = 2;
+    CHECK(std::string(caliper::source_gate_title(loading, RunPhase::none)) == "View Loading");
+    for (const RunPhase phase : {RunPhase::none, RunPhase::live, RunPhase::ended})
+        CHECK(caliper::source_gate_detail(gate, phase).find("Start the run") == std::string::npos);
 }

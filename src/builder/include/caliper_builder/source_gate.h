@@ -26,12 +26,19 @@ inline bool is_on_demand_catalog(std::string_view catalog) {
     return catalog.rfind("live:eval.", 0) == 0;
 }
 
+// What the page knows of the run that supplies the sources: no run attached, a run that goes on (starting, running or
+// paused), or a run that ended (finished, exited or failed).
+enum class RunPhase { none, live, ended };
+
 struct SourceGate {
     std::size_t ready = 0;
     std::size_t total = 0;
     std::optional<std::int64_t> step;
     std::string missing;
     bool unavailable = false;
+    // The source cannot come from any run: a source that the script chose and the piece does not bind, or a frame
+    // cache that failed. Without it, an unavailable source is one that has no data yet.
+    bool fault = false;
     std::map<std::string, SourceState> sources;
     bool complete() const { return ready == total; }
 };
@@ -61,8 +68,11 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources, std::opti
     return out;
 }
 
-inline const char* source_gate_title(const SourceGate& gate) {
-    return gate.unavailable ? "Source Unavailable" : "View Loading";
+// A source without data yet waits for the run: "Waiting for Data" while no run is attached or the run goes on.
+// "Source Unavailable" stays for a fault and for a run that ended without the source.
+inline const char* source_gate_title(const SourceGate& gate, RunPhase phase = RunPhase::none) {
+    if (!gate.unavailable) return "View Loading";
+    return gate.fault || phase == RunPhase::ended ? "Source Unavailable" : "Waiting for Data";
 }
 
 inline LoadStage source_load_stage(const SourceGate& gate) {
@@ -72,9 +82,12 @@ inline LoadStage source_load_stage(const SourceGate& gate) {
                                                                   static_cast<std::int64_t>(gate.total)}};
 }
 
-inline std::string source_gate_detail(const SourceGate& gate) {
-    if (gate.unavailable)
-        return "No data for the source " + gate.missing + ".\nStart the run, or publish this source.";
+inline std::string source_gate_detail(const SourceGate& gate, RunPhase phase = RunPhase::none) {
+    if (gate.unavailable) {
+        if (gate.fault || phase == RunPhase::ended) return "No data for the source " + gate.missing + ".";
+        if (phase == RunPhase::live) return "No data for the source " + gate.missing + " yet.";
+        return "Run your script with Python, and Caliper App attaches to it.";
+    }
     if (gate.complete()) return std::to_string(gate.ready) + " of " + std::to_string(gate.total) + " sources are ready.";
     return source_load_stage(gate).description();
 }
