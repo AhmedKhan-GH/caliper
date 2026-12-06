@@ -47,7 +47,7 @@ jobs:
         sanitizer: [asan, tsan]
     # Apple Silicon, as the macos job of build.yml: the libtorch archive CMake downloads is arm64.
     runs-on: macos-15
-    # The step and job limits of the macos job of build.yml.
+    # The job limit of the macos job of build.yml.
     timeout-minutes: 120
     env:
       SANITIZER: ${{ matrix.sanitizer }}
@@ -105,8 +105,10 @@ jobs:
             cmake-build-${{ matrix.sanitizer }}/caliper-wgsl/source/cargo-target
           key: caliper-wgsl-source-macos-arm64-${{ matrix.sanitizer }}-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
       # The machine's part of the configure: the compiler launcher and the test Python, which also becomes the
-      # builder test Python, as the local gate does.
-      - timeout-minutes: 45
+      # builder test Python, as the local gate does. A cold ASan build compiled 1030 of the 1361 objects in 45 minutes
+      # on this runner (pull request 298, first run), thus it needs about 60 minutes before its links. The build
+      # has 90 minutes, and every other step keeps the 45 minutes of the macos job.
+      - timeout-minutes: 90
         id: build
         name: Build
         run: >-
