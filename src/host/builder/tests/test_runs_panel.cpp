@@ -121,6 +121,16 @@ TEST_CASE("demo launch: an installed demo starts no run here, and its approved f
     // The launch of an installed demo starts nothing: code runs only through the shipped demo and an approved request.
     CHECK(caliper_host::start_demo_run(demo, ws, runner, true));
     CHECK(runner.starts.empty());
+    // The pages say so, with the path of the demo's script, until a run is attached.
+    demo.source_dir = ws + "/repo";
+    caliper_host::DemoScriptCheck check;
+    CHECK(check.notice(demo, ws, false) ==
+          "Caliper App starts only the shipped MNIST demo. Run this demo's script with Python, and Caliper App "
+          "attaches to it. The script is " + ws + "/repo/capture.py.");
+    CHECK(check.notice(demo, ws, true).empty());
+    caliper_host::BuiltInDemo without_runs = demo;
+    without_runs.runs.clear();
+    CHECK(check.notice(without_runs, ws, false).empty());
     // A parent that was approved elsewhere still gets its scheduled fork.
     cb::RunStartRequest parent;
     parent.script = "capture.py";

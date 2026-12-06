@@ -183,7 +183,13 @@ bool DemoScriptCheck::changed(const BuiltInDemo& demo, const std::string& worksp
 }
 
 std::string DemoScriptCheck::notice(const BuiltInDemo& demo, const std::string& workspace, bool run_attached) {
-    return !run_attached && changed(demo, workspace) ? std::string(kDemoScriptChangedNotice) : std::string();
+    if (run_attached) return {};
+    if (!demo.demo_dir.empty()) {
+        if (demo.runs.empty() || demo.runs.front().script.empty()) return {};
+        const fs::path script = fs::u8path(demo.source_dir) / fs::u8path(demo.runs.front().script);
+        return std::string(kInstalledDemoNotice) + " The script is " + script.u8string() + ".";
+    }
+    return changed(demo, workspace) ? std::string(kDemoScriptChangedNotice) : std::string();
 }
 
 std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,

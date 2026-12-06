@@ -38,8 +38,9 @@ bool shipped_run_script_unchanged(const BuiltInDemo& demo, const std::string& wo
 class DemoScriptCheck {
 public:
     bool changed(const BuiltInDemo& demo, const std::string& workspace);
-    // The note for the pages: kDemoScriptChangedNotice while the script was changed and no run is attached,
-    // "" otherwise. A run that the person starts with Python and the app attaches to clears it.
+    // The note for the pages while no run is attached, "" otherwise: kDemoScriptChangedNotice when the built-in
+    // demo's script was changed, and kInstalledDemoNotice with the script's path for an installed demo that has a
+    // run. A run that the person starts with Python and the app attaches to clears it.
     std::string notice(const BuiltInDemo& demo, const std::string& workspace, bool run_attached);
 
 private:
@@ -54,6 +55,11 @@ private:
 inline constexpr char kDemoScriptChangedNotice[] =
     "The demo script was changed. Caliper App starts only the shipped script. "
     "Run your script with Python, and Caliper App attaches to it.";
+
+// What they say for an installed demo, which Launch never starts. The notice adds the path of the demo's script.
+inline constexpr char kInstalledDemoNotice[] =
+    "Caliper App starts only the shipped MNIST demo. Run this demo's script with Python, "
+    "and Caliper App attaches to it.";
 
 // Starts only forks whose schedule appeared in an approved parent card.
 // Each schedule gets one attempt. Returns an error for Activity, if any.

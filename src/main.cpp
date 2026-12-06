@@ -1662,6 +1662,8 @@ private:
                 item.demo.launchable = false;
             }
             item.install_note = item.demo.launch_note;
+            if (item.install_note.empty() && item.demo.launchable)
+                item.install_note = demo_script_check_.notice(item.demo, {}, live_.attached());
             out.push_back(std::move(item));
         }
         return out;
