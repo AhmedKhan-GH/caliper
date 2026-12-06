@@ -117,6 +117,19 @@ body { background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) { .feat-link, .sec-more a, .ex-card { transition: none; } }
 
+/* GPU Support: an outline of platforms. Supported tiles read in full color, roadmap tiles in the muted tone of In Preparation. */
+.gpu-groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 20px 48px; }
+.gpu-group { margin: 0 0 14px; font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
+.gpu-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.gpu-tile { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 14px; row-gap: 4px; align-items: center; min-width: 0; padding: 16px 18px; border: 1px solid rgba(86, 198, 189, 0.22); color: var(--parchment); }
+.gpu-logo { grid-row: 1 / span 2; width: 28px; height: 28px; background: currentColor; -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
+.gpu-logo.gpu-none { background: none; -webkit-mask: none; mask: none; }
+.gpu-name { font: 400 17px/1.2 var(--text); }
+.gpu-note { font: 400 14px/1.4 var(--text); color: var(--secondary); }
+.gpu-tile.is-soon { border-color: #665137; border-style: dashed; color: #807c73; background: rgba(24, 23, 21, .5); }
+.gpu-tile.is-soon .gpu-note { color: #807c73; }
+@media (max-width: 1000px) { .gpu-groups { grid-template-columns: minmax(0, 1fr); } }
+
 @media (max-width: 760px) {
   .demo-head { padding: 0 16px; }
   .demo-head .demo-index { margin-bottom: 8px; }
