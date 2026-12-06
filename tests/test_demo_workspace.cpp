@@ -465,6 +465,7 @@ TEST_CASE("demo update: an unchanged instrument that left the bundle is deleted,
     REQUIRE(f.publish(f.second));
     CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));   // an update never leaves its staging folder behind
     CHECK(folder_bytes(f.ws / "instruments/keep") == keep);
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
@@ -495,6 +496,7 @@ TEST_CASE("demo update: an unchanged grand_tour is deleted and class_separation 
     REQUIRE(fs::exists(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml"));
     REQUIRE(f.publish(f.second));
     CHECK_FALSE(fs::exists(f.ws / "instruments/grand_tour"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
     CHECK(read_text_file(f.ws / "instruments/class_separation/class_separation.blueprint.toml") ==
           "caliper_blueprint = 4\n# separation\n");
     CHECK(removed_ids(f.ws).count("grand_tour") == 1);
@@ -523,6 +525,7 @@ TEST_CASE("demo update: an instrument with one edited file stays in place as the
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));   // an update that deletes nothing leaves none either
     CHECK(removed_ids(f.ws).empty());
     CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
 }
@@ -604,7 +607,8 @@ TEST_CASE("demo update: a move that fails leaves the instrument whole in place a
     fs::create_directories(staging);
     fs::permissions(staging, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
     REQUIRE(f.publish(f.second));
-    fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
+    // The update removes the empty staging folder when it ends, so the folder may be gone already.
+    if (fs::exists(staging)) fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     REQUIRE(f.notes.size() == 1);
     CHECK(f.notes[0].first == "demo delete failed");
