@@ -5,6 +5,7 @@
 #include "../blueprint/internal.h"
 
 #include <cstdio>
+#include <string_view>
 #include <fstream>
 #include <sstream>
 
@@ -172,15 +173,13 @@ Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids,
     for (const auto& item : files.items()) {
         const auto& name = item.key();
         const auto& digest = item.value();
-        if (name == caliper_workspace::kRemovedInstruments) {
-            if (!digest.is_array()) return invalid;
-            for (const auto& id : digest)
-                if (!id.is_string()) return invalid;
-                else if (removed) removed->insert(id.get<std::string>());
-            continue;
-        }
         if (!digest.is_string() || !caliper_workspace::valid_bundled_file(name, digest.get_ref<const std::string&>()))
             return invalid;
+        const std::string_view prefix = caliper_workspace::kRemovedPrefix;
+        if (name.compare(0, prefix.size(), prefix) == 0) {
+            if (removed) removed->insert(name.substr(prefix.size()));
+            continue;
+        }
         const auto rel = fs::u8path(name);
         auto part = rel.begin();
         if (*part == "instruments" && ++part != rel.end()) ids.insert(part->u8string());

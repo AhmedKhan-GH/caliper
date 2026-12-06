@@ -1405,7 +1405,7 @@ TEST_CASE("a restart after a demo update deleted the unedited open blueprint ope
     f.s.reset();
     const auto folder = fs::path(f.ws) / "instruments/cut";
     fs::remove_all(folder);
-    write_text(f.ws + "/.caliper-bundled-files.json", json{{".removed-instruments", json::array({"cut"})}}.dump());
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".caliper-removed/cut", command_sha256_hex("cut")}}.dump());
     std::vector<std::string> notes;
     SessionOptions options;
     options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
@@ -1439,7 +1439,7 @@ TEST_CASE("a restart after another instrument was deleted by a demo update keeps
     const auto text = f.s->open_blueprint()->text;
     f.s.reset();
     fs::remove_all(fs::path(f.ws) / "instruments/mine");
-    write_text(f.ws + "/.caliper-bundled-files.json", json{{".removed-instruments", json::array({"other"})}}.dump());
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".caliper-removed/other", command_sha256_hex("other")}}.dump());
     f.reopen();
     REQUIRE(f.s->open_blueprint());
     CHECK(f.s->open_blueprint()->text == text);
@@ -1454,7 +1454,7 @@ TEST_CASE("a restart after a demo update deleted the instrument of an edited ope
     const auto edited = f.s->open_blueprint()->text;
     f.s.reset();
     fs::remove_all(fs::path(f.ws) / "instruments/cut");
-    write_text(f.ws + "/.caliper-bundled-files.json", json{{".removed-instruments", json::array({"cut"})}}.dump());
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".caliper-removed/cut", command_sha256_hex("cut")}}.dump());
     f.reopen();
     REQUIRE(f.s->open_blueprint());
     CHECK(f.s->open_blueprint()->text == edited);
