@@ -748,7 +748,7 @@ end }`;
       (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
 
     // The run state reaches the piece as ctx.run_state: each word, then nil when no script is attached.
-    for (const word of ['running', 'paused', 'stepping', 'finished']) {
+    for (const word of ['none', 'running', 'pausing', 'paused', 'stepping', 'finished']) {
       panel.data.run_state = word;
       panel.version = `run-state-${word}`;
       await page.evaluate(() => (window as any).caliperBlueprint.refresh());

@@ -7378,7 +7378,8 @@ return {
     CHECK(shown(std::nullopt, true) == "nil");
 }
 
-TEST_CASE("ui_piece: a piece that does not read ctx.run_state is unaffected by it") {
+// A guard: this test passes without the run state change too. It stops a later change from making the field affect a piece that ignores it.
+TEST_CASE("ui_piece: guard, a piece that does not read ctx.run_state is unaffected by it") {
     const std::string source = R"luau(
 --!strict
 return {

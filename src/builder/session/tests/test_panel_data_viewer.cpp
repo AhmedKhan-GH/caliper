@@ -423,19 +423,27 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK_FALSE(p1["data"].contains("run_state"));
     FakeRun run;
     run.st.attached = true;
-    run.st.state = "paused";
+    run.st.state = "none";
     ses->set_run_control(&run);
     const json paused = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", p1["version"]}}, CommandOrigin::viewer);
     CHECK(paused["unchanged"] == false);
-    CHECK(paused["data"]["run_state"] == "paused");
+    CHECK(paused["data"]["run_state"] == "none");
+    run.st.state = "paused";
+    const json paused2 = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused["version"]}}, CommandOrigin::viewer);
+    CHECK(paused2["unchanged"] == false);
+    CHECK(paused2["data"]["run_state"] == "paused");
     run.st.state = "running";
-    const json running = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused["version"]}}, CommandOrigin::viewer);
+    const json running = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused2["version"]}}, CommandOrigin::viewer);
     CHECK(running["unchanged"] == false);
     CHECK(running["data"]["run_state"] == "running");
     run.st.attached = false;
     const json detached = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", running["version"]}}, CommandOrigin::viewer);
     CHECK(detached["unchanged"] == false);
     CHECK_FALSE(detached["data"].contains("run_state"));
+    // Attached, but the panel's instrument is not the open document: the page gets no run state.
+    run.st.attached = true;
+    const json other = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"instrument", "not_the_open_one"}}, CommandOrigin::viewer);
+    CHECK_FALSE(other["data"].contains("run_state"));
     ses->set_run_control(nullptr);
 }
 

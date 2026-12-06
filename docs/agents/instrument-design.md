@@ -60,7 +60,7 @@ Use `state.set` for a shared parameter and `cursor.set` for a shared step. A sou
 
 The native check does not establish browser parity. In Caliper Web, `ctx.viewer_only` is true and `cmd.run` sends no commands. Thus an instrument that needs `run.eval` needs Caliper App. Check browser behavior separately before you promise it.
 
-A piece reads `ctx.run_state` to see the run state: `none` (attached, before the first step), `running`, `pausing`, `paused`, `stepping` or `finished`. The field is nil when no script is attached or after the script has gone. Do not treat nil as `none`.
+A piece reads `ctx.run_state` to see the run state: `none` (attached, before the first step), `running`, `pausing`, `paused`, `stepping` or `finished`. The field is nil when no script is attached, and the field is nil after the run's script exits or fails. In Caliper Web the field is also nil when the panel's instrument is not the open document. Do not treat nil as `none`.
 
 ### GPU Mark Selection
 
