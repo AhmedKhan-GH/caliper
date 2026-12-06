@@ -47,7 +47,9 @@ fi
 R=$W/$B/sanitizer-reports-$STEP
 rm -rf $R && mkdir -p $R
 export ASAN_OPTIONS="halt_on_error=1:detect_leaks=0:log_path=$R/asan:detect_container_overflow=1"
-export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0:log_path=$R/ubsan:suppressions=$W/tools/sanitizer-suppressions/ubsan.txt"
+# The UBSan runtime reads UBSAN_OPTIONS after ASAN_OPTIONS or TSAN_OPTIONS, thus its log_path names every report
+# file of the process (ASan reports were in ubsan.<pid> files). The files are asan.<pid> or tsan.<pid> by the build.
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0:log_path=$R/$KIND:suppressions=$W/tools/sanitizer-suppressions/ubsan.txt"
 export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:log_path=$R/tsan:suppressions=$W/tools/sanitizer-suppressions/tsan.txt"
 # The native suites set their own window and test variables; CALIPER_TEST_NO_WINDOW would leak
 # into the data guard test, which expects no CALIPER_TEST_* variable from outside.
