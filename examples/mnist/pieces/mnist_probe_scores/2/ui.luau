@@ -293,6 +293,9 @@ return {
 		local held_scan = shown
 		state.set("sr_scan_total", count)
 		state.set("sr_scan_digits", if held_scan then held_scan.digits else 0)
+		-- The steps of the shown scan, the same numbers as its label.
+		state.set("sr_scan_step_lo", if held_scan then held_scan.step_lo else -1)
+		state.set("sr_scan_step_hi", if held_scan then held_scan.step_hi else -1)
 
 		local digit = state_typed.int("probe_digit", 0)
 		local label = state_typed.int("sr_true", 0, 0, 9)

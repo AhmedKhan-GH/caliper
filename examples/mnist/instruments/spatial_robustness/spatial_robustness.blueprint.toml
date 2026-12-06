@@ -225,6 +225,18 @@ type = "integer"
 default = 0
 
 [[state]]
+id = "sr_scan_step_lo"
+title = "Scan First Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_scan_step_hi"
+title = "Scan Last Step"
+type = "integer"
+default = -1
+
+[[state]]
 id = "sr_true"
 title = "True Class"
 type = "integer"
@@ -299,7 +311,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:c764dddffaee125174d07bb4169cd2ae294e4100ee9a2cfc66c111f6c181667e" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:c4165284a59282acac787e335d0ea91dac820161bb1446bc0468223b38a0fc1f" }
 
 [[panel]]
 id = "robustness_chart"

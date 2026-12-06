@@ -213,6 +213,9 @@ TEST_CASE("probe scan: a complete scan gives the measures and a label with both 
     CHECK(p.backend.shows("Top-1 Change: 25.0%"));
     CHECK(p.backend.shows("Consistency: 95.1%"));
     CHECK(p.backend.shows("scanned at steps 10 to 11"));
+    // The published steps are the numbers of the label.
+    CHECK(p.input.states["sr_scan_step_lo"].get<int>() == 10);
+    CHECK(p.input.states["sr_scan_step_hi"].get<int>() == 11);
 }
 
 TEST_CASE("probe scan: the label names one step when both requests are served at one step") {
@@ -221,6 +224,8 @@ TEST_CASE("probe scan: the label names one step when both requests are served at
     p.frame();
     CHECK(p.backend.shows("scanned at step 12"));
     CHECK_FALSE(p.backend.shows("steps 12"));
+    CHECK(p.input.states["sr_scan_step_lo"].get<int>() == 12);
+    CHECK(p.input.states["sr_scan_step_hi"].get<int>() == 12);
 }
 
 TEST_CASE("probe scan: a new step keeps the shown scan, its label and its measures while the next scan builds") {
@@ -233,6 +238,9 @@ TEST_CASE("probe scan: a new step keeps the shown scan, its label and its measur
     CHECK(p.backend.shows("Consistency: 95.1%"));
     CHECK(p.backend.shows("scanned at steps 10 to 11"));
     CHECK(p.backend.progress_bars == 0);
+    // The published steps keep the shown scan's steps while the next scan builds.
+    CHECK(p.input.states["sr_scan_step_lo"].get<int>() == 10);
+    CHECK(p.input.states["sr_scan_step_hi"].get<int>() == 11);
 }
 
 TEST_CASE("probe scan: a new step starts the next scan once the shown scan is complete") {
