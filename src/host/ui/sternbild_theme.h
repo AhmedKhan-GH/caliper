@@ -212,4 +212,9 @@ void status_item(const char* text, ImU32 c = col::secondary);
 // metric::gap.
 void masthead();
 
+// The CALIPER wordmark alone, set as masthead() sets it, with the top of its
+// line at `pos.y` and centred on `pos.x`, for a screen that shows the logo
+// itself (the start screen's rail). Returns the height of its line.
+float wordmark_centred(ImDrawList* dl, ImVec2 pos, ImU32 c = col::parchment);
+
 }  // namespace sternbild

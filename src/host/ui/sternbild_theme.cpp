@@ -1189,4 +1189,21 @@ void masthead() {
     ImGui::SameLine(0.0f, metric::gap);
 }
 
+float wordmark_centred(ImDrawList* dl, ImVec2 pos, ImU32 c) {
+    ImFont* face = fonts().display;
+    const bool use_display = face != nullptr;
+    const float base = use_display ? font_size::display : font_size::ui;
+    ImGui::PushFont(use_display ? face : fonts().ui, base);
+    ImFont* font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    const float tracking = use_display ? 0.0f : kWordmarkTrack * font_size::display;
+    const char* word = "CALIPER";
+    const float width = text_kerned_width(font, size, word, tracking, use_display);
+    const float line = ImGui::GetTextLineHeight();
+    text_kerned(dl, font, size, ImVec2(ImFloor(pos.x - width * 0.5f), ImFloor(pos.y)), styled(c), word, tracking,
+                use_display);
+    ImGui::PopFont();
+    return line;
+}
+
 }  // namespace sternbild
