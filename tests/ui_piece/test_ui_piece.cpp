@@ -6052,6 +6052,9 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
             in.tensors["labels"] = make_tensor({512}, std::vector<double>(512, 3.0));
             in.tensors["eval_reply"] = make_tensor({1, 12}, std::vector<double>(12, 0.0));
             in.tensors["eval_reply"].generation = 1;
+            // The landscape has published the scores of digit 0, so the class bars draw.
+            in.states["sr_digit"] = 0;
+            for (int c = 0; c < 10; ++c) in.states["sr_score_" + std::to_string(c)] = c == 3 ? 0.91 : 0.01;
         }
         if (piece_name == "robustness_chart") {
             for (const char* name : {"natural", "random", "worst"})

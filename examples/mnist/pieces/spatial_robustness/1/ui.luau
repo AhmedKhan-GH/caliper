@@ -774,7 +774,7 @@ return {
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
 		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
 		-- The hints of the sketch under the digit, where the panel has room for them.
-		local hints: { string } = { "drag: shift   ring: rotate", "circles: worst-of-10 draws", "cross: worst grid point", "outline: wrong class", "boxes: one-pixel shifts" }
+		local hints: { string } = { "drag: shift   ring: rotate", "circles: worst-of-10 draws", "cross: worst grid point", "contour: wrong class", "boxes: one-pixel shifts" }
 		local hint_y = img_cy + img_s / 2 + gap
 		if hint_y + #hints * th <= ah and img_s >= 28 then
 			for k, hint in hints do

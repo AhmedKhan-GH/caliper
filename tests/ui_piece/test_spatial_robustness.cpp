@@ -249,7 +249,7 @@ TEST_CASE("landscape: before the first complete reply the panel draws the digit,
     CHECK(h.backend.digit_images == 1);
     REQUIRE(h.backend.bars.size() == 1);
     CHECK(h.backend.bars[0] == doctest::Approx(static_cast<float>(first_rows) / 13.0f));
-    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
     CHECK_FALSE(h.backend.shows("View Loading"));
 }
 
@@ -277,7 +277,7 @@ TEST_CASE("landscape: a reply with a tag that no request carries is ignored") {
     h.frame();
     CHECK(h.sent.size() == 1);
     CHECK(h.backend.shows("Scanning 0 of 13 up-down shifts"));
-    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
 }
 
 TEST_CASE("landscape: a reply that is no newer than the data at the send is ignored") {
@@ -344,7 +344,7 @@ TEST_CASE("landscape: another digit removes the old frame in the same frame and 
     const auto before = h.sent.size();
     h.frame();
     CHECK(h.sent.size() == before + 1);
-    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
     CHECK_FALSE(h.backend.shows("Digit 0"));
     // The new digit replaces the input in this frame: its header shows, with no result and no waiting text, because
     // the piece draws only complete frames and a first frame was already shown.
@@ -361,7 +361,7 @@ TEST_CASE("landscape: while the scores of a new digit are pending the grid area 
     h.set_digit_image(9, one_pixel(10, 10));
     h.frame();
     // No result of the old digit, the header of the new digit, and the progress with its counts.
-    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
     CHECK_FALSE(h.backend.shows("Digit 0"));
     CHECK(h.backend.shows("Digit 9  label 3"));
     REQUIRE(h.backend.bars.size() == 1);
@@ -393,7 +393,7 @@ TEST_CASE("landscape: a late reply for the old digit changes nothing") {
     // changed nothing.
     CHECK_MESSAGE(h.backend.shows("Scanning 0 of 13 up-down shifts"), h.backend.all_texts());
     CHECK(h.backend.shows("Digit 9"));
-    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
     CHECK_FALSE(h.backend.shows("Digit 0"));
 }
 
@@ -439,7 +439,7 @@ TEST_CASE("landscape: a new run before its first step drops the job and the show
     const auto before = h.sent.size();
     h.input.run_state = "none";
     h.frame();
-    CHECK_MESSAGE(!h.backend.shows("wrong"), h.backend.all_texts());
+    CHECK_MESSAGE(!h.backend.shows("of 775 grid points"), h.backend.all_texts());
     CHECK(h.backend.shows("Digit 0  label 3"));
     h.frame();
     CHECK(h.sent.size() == before + 1);

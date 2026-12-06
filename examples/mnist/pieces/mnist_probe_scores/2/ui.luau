@@ -504,7 +504,7 @@ return {
 			local running_grid = grid_pass
 			if running_grid ~= nil then
 				-- The grid pass of the paused or finished run: its real progress in whole digits.
-				progress(running_grid.digit, count, "digits")
+				progress(running_grid.digit, count, "digits on the grid")
 			elseif grid >= 0 then
 				ui.text(string.format("Grid: %.1f%% at step %d", grid * 100, grid_step))
 				ui.text_muted(string.format("%d of %d digits wrong at some point", math.floor((1 - grid) * last_digits + 0.5), last_digits))

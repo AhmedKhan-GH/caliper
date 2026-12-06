@@ -509,7 +509,7 @@ TEST_CASE("grid pass: while the run is running no request with key grid is sent"
     p.model_step(12);
     for (int k = 0; k < 30; ++k) p.frame();
     CHECK(grid_count(p) == 0);
-    CHECK_FALSE(p.backend.shows("of 512 digits"));
+    CHECK_FALSE(p.backend.shows("on the grid"));
 }
 
 TEST_CASE("grid pass: with the run paused one request is sent for one digit over the 5 by 5 by 31 attack space of the paper") {
@@ -568,7 +568,7 @@ TEST_CASE("grid pass: each reply is taken by its tag, the next digit follows, an
     REQUIRE(p.input.states.contains("sr_grid_value"));
     CHECK(p.input.states.at("sr_grid_step").get<int>() == 12);
     CHECK(p.input.states.at("sr_grid_value").get<double>() == doctest::Approx(509.0 / 512.0));
-    CHECK_FALSE(p.backend.shows("of 512 digits"));
+    CHECK_FALSE(p.backend.shows("on the grid"));
     // The same step while the run stays paused starts no second pass.
     for (int k = 0; k < 40; ++k) p.frame();
     CHECK(grid_count(p) == 512);
