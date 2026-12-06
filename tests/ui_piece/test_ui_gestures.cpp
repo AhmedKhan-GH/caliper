@@ -1830,8 +1830,11 @@ TEST_CASE("ui_gestures: Grand Tour Rotation slows on a hovered handle, pauses wh
     piece.frame();
     step_delta();
     const double hover_delta = step_delta();
-    CHECK(hover_delta > 0.1 * free_delta);   // slowed to 0.2 times, not stopped
-    CHECK(hover_delta < 0.5 * free_delta);
+    // The reference scales the step size by 0.2. The 90 rotations of one frame compose, so the ratio of the measured
+    // steps deviates from 0.2 in the second order of the angles. The angle of each rotation is at most
+    // dt * 0.02 * 1.5 pi = 1.6e-3 rad. The measured ratio is 0.2008, a deviation of 0.0008. The test allows 0.005, six
+    // times that, which still tells 0.2 from 0.19 and 0.21 (a deviation of 0.01).
+    CHECK(std::abs(hover_delta / free_delta - 0.2) < 0.005);
     // The handle is held: the rotation pauses.
     piece.mouse_down = true;
     piece.frame();
@@ -1845,4 +1848,32 @@ TEST_CASE("ui_gestures: Grand Tour Rotation slows on a hovered handle, pauses wh
     piece.frame();
     step_delta();
     CHECK(step_delta() > 0.0);
+}
+
+TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's trail") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);            // digit 3 shows its trail
+    piece.select(4, 100);                      // digit 4 is picked, and its tensor does not arrive
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.select(3, 0);                        // digit 3 is picked again before it arrives
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);              // at a held cursor, nothing else changes, and the trail must show
+}
+
+TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's image") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.select(4, 100);
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.select(3, 0);
+    piece.frame();
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
 }
