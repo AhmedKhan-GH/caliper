@@ -720,6 +720,8 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     REQUIRE(reply);
     CHECK(values_of(reply->tensor).front() == 2);
     CHECK(reply->snapshot_step == 48);
+    CHECK(reply->live_only);
+    CHECK(panel_data_result(bp, d, 1)["data"]["cursor"]["live_only"] == true);
     const SlotData* probs = slot_named(d, "eval_probs");
     REQUIRE(probs);
     CHECK(values_of(probs->tensor) == std::vector<double>{0.75, 1.75});
@@ -759,6 +761,7 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     reply = slot_named(l, "eval_reply");
     REQUIRE(reply);
     CHECK(values_of(reply->tensor).front() == 2);
+    CHECK_FALSE(reply->live_only);
     CHECK(caliper::source_gate(l.sources).step == 48);
 }
 

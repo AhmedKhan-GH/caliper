@@ -8,10 +8,11 @@ Caliper App keeps the recent values of a source in its own memory. The script ke
 
 While a run is attached, Caliper also retains snapshots of live views that no instrument uses yet.
 Each view retains up to 64 steps by default, within the same memory budget as source history.
+An evaluation view (`live:eval.*`) retains only its newest snapshot.
 An active source can request more steps through `history`.
 When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
 An evaluation source (`live:eval.*`) that states no `history` keeps no steps and always shows its newest reply.
-Each saved instrument recovers its own evaluation source rings after another instrument opens.
+Each saved instrument recovers the rings of its evaluation sources that state `history` after another instrument opens.
 Other sources rebuild from raw snapshots and include the steps kept while the instrument was closed.
 This keeps evaluations with different batch shapes separate without making training history stale.
 An ended run retains this history until detachment or a workspace change.

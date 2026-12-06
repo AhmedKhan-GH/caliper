@@ -14,8 +14,8 @@
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/source_gate.h>
 
-#include <cstdlib>
 #include <filesystem>
+#include <random>
 #include <optional>
 #include <string>
 #include <vector>
@@ -454,10 +454,12 @@ CursorState held_at(std::int64_t step) {
 // the run finished, and a source that states history reads the reply kept at
 // the cursor (docs/builder/time-cursor.md).
 TEST_CASE("an evaluation source without history reads the newest reply of its run at a held cursor") {
-    const char* data = std::getenv("CALIPER_DATA_DIR");
-    const std::filesystem::path root =
-        std::filesystem::path(data ? data : std::filesystem::temp_directory_path().string()) / "eval-held-store";
-    std::filesystem::remove_all(root);
+    // A store in a new temporary folder of the test's own, which it removes at the end.
+    std::filesystem::path root;
+    for (unsigned n = std::random_device{}();; ++n) {
+        root = std::filesystem::temp_directory_path() / ("caliper-eval-held-" + std::to_string(n));
+        if (std::filesystem::create_directory(root)) break;
+    }
     StoreOpen opened = LoaderStore::open(root.string());
     REQUIRE(opened.error.ok());
     const auto parsed = blueprint::parse_toml(kEvalInstrument);
@@ -516,6 +518,9 @@ TEST_CASE("an evaluation source without history reads the newest reply of its ru
     CHECK(history.cursor().step == 30);
     CHECK(panel.tag("eval_reply") == 5.0f);
     CHECK(panel.tag("eval_recorded") == 1.0f);
+    // The view keeps only its newest reply; the source that states history keeps them by step.
+    CHECK(history.window("live:eval.reply", 0, 1000).size() == 1);
+    CHECK(history.window("eval_recorded", 0, 1000).size() == 4);
 
     // Another instrument opens and this one opens again: the source without
     // history still reads the newest reply, and the stated history comes back.

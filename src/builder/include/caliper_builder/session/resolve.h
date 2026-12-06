@@ -281,6 +281,17 @@ std::int64_t history_depth(const blueprint::Blueprint& blueprint, const blueprin
 // (docs/builder/time-cursor.md). Defined in history.cpp.
 bool reads_newest_evaluation(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
+// The kept value that a reader of the step history without the resolver,
+// such as a bound text, shows for `source` at `step`, by the rule of the
+// resolver: for a source that reads the newest evaluation
+// (reads_newest_evaluation), the newest reply of its view through the steps
+// that a kept value has applied; else the newest kept value of the source at
+// or before `step`. Empty when the history keeps none. Without a blueprint,
+// the source's kept value. Defined in history.cpp.
+std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistory& history,
+                                                                  const blueprint::Blueprint* blueprint,
+                                                                  const std::string& source, std::int64_t step);
+
 // The history point of `source`: how many steps of its chain, counted from
 // the root's first step down to the source's last, the kept value has
 // applied. It is the longest run of shipped steps (slice, reduce, normalise)

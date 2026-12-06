@@ -867,6 +867,56 @@ options = { format = "Gain {gain:.2f} | Boosts {boosts:d} | Scale {scale:.1f} | 
     ses->set_run_control(nullptr);
 }
 
+// A bound text field reads an evaluation source by the rule of the resolver:
+// the newest reply when the source states no history, also at a held cursor,
+// and the reply kept at the cursor when it states history
+// (docs/builder/time-cursor.md).
+TEST_CASE("panel.data gives a bound text the newest evaluation reply at a held cursor, and a stated history its kept reply") {
+    std::unique_ptr<Session> ses = open_session(fresh_dir("bound-text-eval") + "/workspace");
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 4
+
+[[source]]
+id = "loss"
+catalog = "live:loss"
+
+[[source]]
+id = "score"
+catalog = "live:eval.score"
+
+[[source]]
+id = "recorded"
+catalog = "live:eval.score"
+history = 64
+
+[[panel]]
+id = "readout"
+primitive = "text"
+title = "Readout"
+options = { format = "Now {now:.2f} | Then {then:.2f}", fields = { now = "score", then = "recorded" } }
+)toml"}});
+    auto one = [](float v) {
+        TensorResult r = TensorData::allocate(DType::f32, {1});
+        REQUIRE(r.error.ok());
+        *reinterpret_cast<float*>(r.tensor.mutable_data()) = v;
+        return r.tensor;
+    };
+    ses->history().append_view("live:loss", 10, one(0.5f));
+    ses->history().append_view("live:eval.score", 10, one(1));
+    json d = ok(*ses, "panel.data", {{"panel", "readout"}}, CommandOrigin::viewer);
+    CHECK(d["data"]["fields"]["now"].get<double>() == doctest::Approx(1));
+    CHECK(d["data"]["fields"]["then"].get<double>() == doctest::Approx(1));
+
+    // The cursor holds at step 10, and the run answers again at step 20.
+    ok(*ses, "cursor.set", {{"step", 10}});
+    REQUIRE_FALSE(ses->history().cursor().live);
+    ses->history().append_view("live:loss", 20, one(0.25f));
+    ses->history().append_view("live:eval.score", 20, one(2));
+    d = ok(*ses, "panel.data", {{"panel", "readout"}}, CommandOrigin::viewer);
+    CHECK(d["data"]["fields"]["now"].get<double>() == doctest::Approx(2));
+    CHECK(d["data"]["fields"]["then"].get<double>() == doctest::Approx(1));
+}
+
 TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps at 4096, and coerces boolean params") {
     sp::Piece ui_piece;
     ui_piece.name = "cursor_ui_test";

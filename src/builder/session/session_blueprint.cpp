@@ -107,7 +107,7 @@ json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::B
             json v = nullptr;
             if (in.history) {
                 const CursorState cursor = in.cursor();
-                if (auto kept = in.history->at(source, cursor.step)) {
+                if (auto kept = kept_value_at(*in.history, &s, source, cursor.step)) {
                     const TensorData& t = kept->second;
                     if (t.valid()) {
                         if (t.numel() == 1) {

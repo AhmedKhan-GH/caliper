@@ -809,6 +809,8 @@ private:
         } else {
             if (Error err = live_value(chain, steps, &v, &g)) return err;
         }
+        // A held cursor with the newest reply shows a live value (panel.data: data.cursor.live_only).
+        if (!chain_.cursor_live && newest_reply) v.live_only = true;
         if (!chain_.cursor_live && !newest_reply && v.snapshot_step && *v.snapshot_step > chain_.cursor_step)
             return Error(caliper_codes::kResolveUnavailable,
                          "No publication at or before the cursor for " + chain.catalog + ".", bound);
