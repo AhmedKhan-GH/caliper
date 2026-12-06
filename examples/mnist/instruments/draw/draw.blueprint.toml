@@ -180,7 +180,7 @@ panel = "dense_layers"
 [[program]]
 id = "evidence_ui"
 title = "Stroke Evidence"
-piece = { from = "workspace", hash = "sha256:e1511edd2e83bb15ee8ac3d5d4438cfdc921e4bff20f15ad61dab8771c41f834", name = "stroke_evidence", version = 1 }
+piece = { from = "workspace", hash = "sha256:c3e9a337df6330fd4f809aed38cc335e09f66fe05c48f28356ca13ad2e5cf4da", name = "stroke_evidence", version = 1 }
 panel = "evidence"
 
 [layout]

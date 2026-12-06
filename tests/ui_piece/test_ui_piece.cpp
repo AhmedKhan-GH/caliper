@@ -7324,7 +7324,11 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         CHECK_FALSE(shows("Waiting for probabilities"));
         CHECK(input.states.count("draw_inputs") == 0);
         // A stored result: its prediction shows with the note, and still nothing is sent.
-        input.tensors["eval_result"] = mnist_classification_reply(out, 12, 3, 0.75, 1);
+        std::vector<double> stored(795, 0.0);
+        stored[0] = 12;
+        stored[785 + 3] = 0.75;
+        stored[785 + 4] = 0.25;
+        input.tensors["eval_result"] = {{1, 795}, "f32", stored, false, 1};
         out = frame();
         CHECK(out.commands.empty());
         CHECK(shows("75.0%"));

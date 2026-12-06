@@ -306,7 +306,24 @@ local function draw_map(size: number, record: Shown?, target: number, note: stri
         end
     else
         hover_col, hover_row = -1, -1
-        canvas.text(size * 0.5, size * 0.5, note, theme.secondary, { size = theme.ui_size, align_x = 0.5, align_y = 0.5 })
+        -- The note wraps at word breaks to the width of the square.
+        local lines: { string } = {}
+        local line = ""
+        for word in string.gmatch(note, "%S+") do
+            local trial = if line == "" then word else line .. " " .. word
+            if line ~= "" and canvas.text_size(trial, { size = theme.small_size }) > size - theme.space_3 then
+                table.insert(lines, line)
+                line = word
+            else
+                line = trial
+            end
+        end
+        table.insert(lines, line)
+        local line_h = theme.row_height
+        local top = size * 0.5 - (#lines * line_h) * 0.5 + line_h * 0.5
+        for i, text in lines do
+            canvas.text(size * 0.5, top + (i - 1) * line_h, text, theme.secondary, { size = theme.small_size, align_x = 0.5, align_y = 0.5 })
+        end
         canvas.rect(0, 0, size, size, theme.rule, 1.0)
         canvas.finish()
     end
