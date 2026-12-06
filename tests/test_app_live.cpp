@@ -858,7 +858,7 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
 }
 
-TEST_CASE("app restore: a landing row opens the recovered edits and both history stacks") {
+TEST_CASE("app restore: opening the project opens the recovered edits and both history stacks") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("restore");
@@ -886,8 +886,10 @@ TEST_CASE("app restore: a landing row opens the recovered edits and both history
     REQUIRE(first.app.wait(30000) == 0);
 
     SaveApp resumed;
-    const std::string script = "page landing;setup dismiss;landing status board READY · unsaved;wait-file " +
-        t.str("open") + ";click instrument:board;key enter;page blueprint;click panel:heads;click bar:build;touch " + t.str("opened") +
+    // The start screen lists projects only: Enter opens the project on the
+    // instrument its session had open, whose tab says it is unsaved.
+    const std::string script = "page landing;setup dismiss;wait-file " +
+        t.str("open") + ";key enter;page blueprint;tab marks board unsaved;click panel:heads;click bar:build;touch " + t.str("opened") +
         ";wait-file " + t.str("undo") + ";key cmd+z;touch " + t.str("undone");
     if (!resumed.start(env, t, script, t.str(""))) return;
     auto history = [&] { return ok(resumed.port, resumed.token, "history.list"); };

@@ -102,11 +102,12 @@ std::string acceptance_script(const std::string& data) {
         // The blueprint text, then the side chat under Properties.
         "click bar:text", "click panel:curves 0.5 0.6", "wait 10", "leave", "wait 10", "shot app-builder-4-text",
         "chat open", "wait 40", "leave", "wait 10", "shot app-builder-5-with-chat", "chat close",
-        // Saved, Home, and opened again from the landing's command line.
+        // Saved, Home, and opened again from the landing's command line: the
+        // project's search, whose Enter opens the project on its open instrument.
         "key cmd+s", "wait 20",
         "key escape", "wait 5", "key escape",
         "page landing", "wait 30",
-        "key cmd+k", "wait 5", "type Run 42", "wait 5", "key enter",
+        "key cmd+k", "wait 5", "type ws", "wait 5", "key enter",
         "page blueprint", "wait 40", "leave", "wait 10", "shot app-builder-6-reopened",
         "quit"};
     std::string out;
