@@ -27,7 +27,8 @@
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 
-#include <caliper_builder/session/session.h>
+#include <caliper_builder/session/program_host.h>   // DrawStatusHost, ProgramStatus
+#include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/colormaps.h>   // colormap_names
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/programs/pieces.h>
@@ -400,34 +401,6 @@ void BlueprintTextures::collect() {
 }
 
 // ---- sources ----------------------------------------------------------------------------
-
-SessionPanelSource::SessionPanelSource(caliper_builder::Session& session, caliper_builder::ResolveLimits limits)
-    : session_(session), limits_(limits) {}
-
-// What references and kept steps read now: the session's values, its kept
-// steps and its cursor.
-static caliper_builder::ChainContext session_chain(caliper_builder::Session& session) {
-    const caliper_builder::CursorState c = session.history().cursor();
-    return caliper_builder::ChainContext{&session.values(), &session.history(), c.step, c.live};
-}
-
-PanelData SessionPanelSource::resolve(const blueprint::Blueprint& s, std::string_view panel_id) {
-    const auto displayed = session_.displayed_open_blueprint();
-    if (displayed && displayed->blueprint == s) return session_.resolve_displayed(panel_id);
-    const auto open = session_.open_blueprint();
-    if (open && open->blueprint == s) return session_.resolve(panel_id);
-    const caliper_builder::ChainContext chain = session_chain(session_);
-    return caliper_builder::resolve_panel(s, panel_id, session_.store(), limits_, &session_.data_sources(), &chain);
-}
-
-caliper_builder::DataSources* SessionPanelSource::frame_sources() { return &session_.data_sources(); }
-
-uint64_t SessionPanelSource::revision() const { return session_.catalog().revision(); }
-
-uint64_t SessionPanelSource::generation(const blueprint::Blueprint& s, std::string_view panel_id) {
-    const caliper_builder::ChainContext chain = session_chain(session_);
-    return caliper_builder::panel_generation(s, panel_id, session_.data_sources(), &chain);
-}
 
 // ---- one panel --------------------------------------------------------------------------
 
