@@ -751,6 +751,19 @@ end }`;
     await expect.poll(() => page.evaluate(() =>
       (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
 
+    // The run state reaches the piece as ctx.run_state: each word, then nil when no script is attached.
+    for (const word of ['none', 'running', 'pausing', 'paused', 'stepping', 'finished']) {
+      panel.data.run_state = word;
+      panel.version = `run-state-${word}`;
+      await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+      await expect.poll(() => page.evaluate(() =>
+        (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.runState)).toBe(word);
+    }
+    delete panel.data.run_state;
+    panel.version = 'run-state-none';
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.runState)).toBe(null);
   });
 
   test('a recorded evaluation keeps its reply while a scrub is in flight', async ({ page }, info) => {

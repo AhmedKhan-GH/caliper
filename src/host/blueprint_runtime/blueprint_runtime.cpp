@@ -2535,6 +2535,8 @@ struct BlueprintRuntime::UiPanelStates {
     std::unique_ptr<ProgramHost> isolated_host;
     std::string isolated_workspace;
     bool can_evaluate = true;
+    // The run state of this frame: the words of run.state, or none when no script is attached.
+    std::optional<std::string> run_state;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
@@ -3600,7 +3602,16 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     std::optional<caliper_builder::DataSources::Frame> frame;
     if (caliper_builder::DataSources* sources = source_ ? source_->frame_sources() : nullptr) frame.emplace(*sources);
     // The blueprint shown: the open one, or a preview of the whole blueprint.
-    ui_states_->active_program_host().host.set_attachment(run_ ? std::optional<bool>(run_->state().attached) : std::nullopt);
+    {
+        std::optional<bool> attached;
+        ui_states_->run_state.reset();
+        if (run_) {
+            const caliper_builder::RunState run_now = run_->state();
+            attached = run_now.attached;
+            if (run_now.attached) ui_states_->run_state = run_now.state;
+        }
+        ui_states_->active_program_host().host.set_attachment(attached);
+    }
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
     // The instruments' keys and the transport's play, once a frame
     // (blueprint_shortcuts.h, blueprint_transport.h).
@@ -3885,6 +3896,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
+                    input.run_state = ui_states_->run_state;
                     input.held_mark_in_chrome = title_strip;
 
                     // Scene uniforms use private values until the complete frame is visible.

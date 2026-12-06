@@ -956,7 +956,13 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     }
     in.requested_cursor = &cursor;
     auto* run = run_control.load();
-    in.run_attached = in.history && run && run->state().attached;
+    if (in.history && run) {
+        const RunState run_now = run->state();
+        in.run_attached = run_now.attached;
+        if (run_now.attached) in.run_state = run_now.state;
+    } else {
+        in.run_attached = false;
+    }
     const std::uint64_t revision = catalog->revision();
     if (!s.find_panel(id)) {
         // A control of the layout: its state, which the page shows.
@@ -1026,6 +1032,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
         std::string ui_hash_input =
             digest + "\n" + ui_states.dump() + "\n" + ui_step.dump() + "\n" + cursor_info.dump();
         if (!programs_digest.empty()) ui_hash_input += "\n" + programs_digest;
+        if (in.run_state) ui_hash_input += "\nrun_state=" + *in.run_state;
         generation ^= std::hash<std::string>{}(ui_hash_input);
     } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
         is_bound_text = true;
@@ -1043,6 +1050,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
             r["data"]["states"] = std::move(ui_states);
             r["data"]["step"] = std::move(ui_step);
             r["data"]["cursor_info"] = std::move(cursor_info);
+            if (in.run_state) r["data"]["run_state"] = *in.run_state;
         }
     } else if (!programs.is_null()) {
         r["version"] = version;

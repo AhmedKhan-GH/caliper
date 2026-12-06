@@ -418,6 +418,43 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK(p1["unchanged"] == false);
     CHECK(p1["version"] != p0["version"]);
     CHECK(p1["data"]["states"]["gain"] == 2.5);
+
+    // The run state of an attached script reaches the page, and a change of it invalidates the version.
+    CHECK_FALSE(p1["data"].contains("run_state"));
+    FakeRun run;
+    run.st.attached = true;
+    run.st.state = "none";
+    ses->set_run_control(&run);
+    const json paused = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", p1["version"]}}, CommandOrigin::viewer);
+    CHECK(paused["unchanged"] == false);
+    CHECK(paused["data"]["run_state"] == "none");
+    run.st.state = "paused";
+    const json paused2 = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused["version"]}}, CommandOrigin::viewer);
+    CHECK(paused2["unchanged"] == false);
+    CHECK(paused2["data"]["run_state"] == "paused");
+    run.st.state = "running";
+    const json running = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused2["version"]}}, CommandOrigin::viewer);
+    CHECK(running["unchanged"] == false);
+    CHECK(running["data"]["run_state"] == "running");
+    run.st.attached = false;
+    const json detached = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", running["version"]}}, CommandOrigin::viewer);
+    CHECK(detached["unchanged"] == false);
+    CHECK_FALSE(detached["data"].contains("run_state"));
+    // Attached, but the panel's instrument is not the open document: the page gets no run state.
+    // The open document is saved as a real instrument, and a new document then replaces it, so that the
+    // saved instrument answers and is not the open one.
+    run.st.attached = true;
+    ok(*ses, "instrument.save", {{"id", "ui-saved"}});
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(s)}});
+    const json other = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"instrument", "ui-saved"}}, CommandOrigin::viewer);
+    CHECK(other["primitive"] == "ui");
+    CHECK(other["data"]["ui_piece"]["state"] == "ready");
+    CHECK_FALSE(other["data"].contains("run_state"));
+    // The same panel of the open document, asked without an instrument, still carries it.
+    const json open_doc = ok(*ses, "panel.data", {{"panel", "ui_panel"}}, CommandOrigin::viewer);
+    CHECK(open_doc["data"]["run_state"] == "running");
+    ses->set_run_control(nullptr);
 }
 
 TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbed resources, and selections") {
