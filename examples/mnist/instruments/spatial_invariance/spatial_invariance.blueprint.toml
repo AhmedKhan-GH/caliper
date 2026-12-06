@@ -290,6 +290,19 @@ title = "Accuracy Over Training UI"
 panel = "robustness_chart"
 piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:48f61d8b01ff8e5648143180e2883aa8cbdb7df65bb8fb09299f2f3b06168389" }
 
+[[control]]
+id = "step_transport"
+kind = "transport"
+title = "Training Steps"
+bind = "cursor"
+options = { keys = true, speed = 2.0 }
+
+[[control]]
+id = "run_pause_btn"
+kind = "button"
+title = "Pause / Resume"
+bind = "run:pause"
+
 [[program]]
 id = "probe_images_0"
 title = "Probe Images Page 0"
@@ -481,5 +494,5 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 [layout]
 split = "vertical"
-shares = [70.0, 30.0]
-children = [{ split = "horizontal", shares = [66.0, 34.0], children = [{ panel = "landscape", min = [60, 40] }, { panel = "probe_scores", min = [24, 25] }] }, { panel = "robustness_chart", min = [60, 40] }]
+shares = [14.0, 1.0]
+children = [{ split = "vertical", shares = [70.0, 30.0], children = [{ split = "horizontal", shares = [66.0, 34.0], children = [{ panel = "landscape", min = [60, 40] }, { panel = "probe_scores", min = [24, 25] }] }, { panel = "robustness_chart", min = [60, 40] }] }, { split = "horizontal", shares = [82.0, 18.0], children = ["step_transport", "run_pause_btn"] }]
