@@ -18,6 +18,7 @@
 #include "host/instrument_loader.h"
 #include "host/instrument_process/launch.h"
 #include "host/demo_workspace.h"
+#include "host/builder/demo_files.h"
 #include "host/host_cli.h"
 #include "host/login_shell_env.h"
 #include "caliper_codes.gen.h"
@@ -639,7 +640,6 @@ public:
             providers_.refresh_retention(program_host_);
             program_host_.pump(program_link_, session_->session());
 #endif
-            save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             if (!pending_demo_launch_id_.empty()) {
                 const std::string demo_id = std::move(pending_demo_launch_id_);
                 pending_demo_launch_id_.clear();
@@ -655,6 +655,7 @@ public:
             // The app opens the default workspace only when something first
             // needs it; it goes on the recent list then.
             if (recorded_project_ != workspace_dir_ && session_->session()) remember_project(workspace_dir_);
+            save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
@@ -829,6 +830,9 @@ public:
                 // frame's render.
                 if (go_back) pending_home_ = active_instrument_;
             }
+
+            blueprint_page_->draw_opening(!pending_demo_launch_id_.empty(),
+                                          demo_open_inflight_ || (!pending_blueprint_open_.empty() && pending_blueprint_source_.origin == "ui"));
 
             // "Save changes to <name>?" over whatever page is shown, while open.
             save_prompt_.draw();
@@ -1318,7 +1322,8 @@ public:
 
     // ⌘O Open in browser on the blueprint page: the saved dashboard `instrument`
     // (its workspace id) in the person's default browser, at the blueprint page of
-    // Caliper API with the viewer token. Without --api the API starts for
+    // Caliper API with a single-use launch code, which the page exchanges for
+    // the browser session (api_server.h, THE BROWSER SESSION). Without --api the API starts for
     // it as for the side chat, and stays until the app quits, since a page
     // open in a browser keeps reading. A hidden app opens no browser: it
     // writes the link to the file CALIPER_TEST_OPEN_URL names, and without
@@ -1344,6 +1349,8 @@ public:
             return std::string(caliper_names::kProductHttpApiTitle) + " did not start; see Activity";
         const auto refuse = [&](const std::string& reason) {
             landing_.log("browser refused", instrument, reason);
+            // A launch code that no link carried out dies at once.
+            api_.end_browser_session("no link was handed over");
             if (!was_running && api_started_here_ && !api_for_chat_ && !api_for_browser_ && api_.running()) {
                 const std::string address = api_address();
                 api_.stop();
@@ -1354,7 +1361,8 @@ public:
             }
             return reason;
         };
-        const std::string url = api_.viewer_link(instrument, &why);
+        // A new link ends the browser session that an earlier link opened.
+        const std::string url = api_.browser_link(instrument, &why);
         if (url.empty()) return refuse(why);
         if (hook) {
             std::ofstream out(hook, std::ios::app);
@@ -1372,6 +1380,18 @@ public:
         if (api_started_here_) api_for_browser_ = true;
         landing_.log("browser", instrument, api_address() + (hook ? " (test hook)" : ""));
         return {};
+    }
+
+    // The page comes back from the browser to the app: the browser session
+    // ends, and its tokens are refused at once on every endpoint.
+    // An unused link's launch code ends too. The app has no control for it
+    // yet; the hidden app's test driver (`browser back`) calls it.
+    void take_back_from_browser() {
+        const bool open = api_.browser_session_open();
+        api_.end_browser_session("the page came back to the app");
+        if (!open) return;
+        landing_.log("browser", "session ended", "the page came back to the app");
+        std::cerr << "[browser] the browser session ended: the page came back to the app" << std::endl;
     }
 
     void cleanup() {
@@ -1438,6 +1458,19 @@ private:
         caliper_surface::configure(*loader_, *renderer_, [this] {
             return agent_settings_open() || save_prompt_.is_open();
         }, [this](const std::string& id) { session_->request_instrument_stop(id); });
+#if CALIPER_WITH_BUILDER
+        // A folder that waits in staging after a stopped update is resolved in a job. The UI thread only looks.
+        if (!workspace_dir_.empty() && caliper_host::has_staged_removals(workspace_dir_, {}))
+            caliper_host::host_job_system().submit(
+                "demo removals",
+                [](void* user, const CaliperJobControl*) {
+                    std::unique_ptr<std::string> workspace(static_cast<std::string*>(user));
+                    caliper_host::resolve_demo_removals(*workspace, {}, [](const std::string& event, const std::string& detail) {
+                        std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                    });
+                },
+                new std::string(workspace_dir_));
+#endif
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
@@ -1777,7 +1810,7 @@ private:
             session_->ensure_open();
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
-        // An instrument that this update retired is gone from the workspace: the demo opens its default instrument.
+        // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
         const bool requested_present = instrument.empty() || std::filesystem::is_directory(target / "instruments" / instrument, ec);
         caliper_host::open_demo_document(save_prompt_, *active_demo_, requested_present ? instrument : std::string(),
             {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},
@@ -2594,6 +2627,7 @@ private:
                                   std::move(projects));
         }
         blueprint_ui_->set_save_prompt(&save_prompt_);
+        blueprint_ui_->set_browser_back([this] { take_back_from_browser(); });
         blueprint_ui_->set_close([this] {   // as GLFW does: the flag, then the request
             glfwSetWindowShouldClose(window_, GLFW_TRUE);
             on_close_request();

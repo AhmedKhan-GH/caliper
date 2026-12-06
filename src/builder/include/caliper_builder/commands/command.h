@@ -118,6 +118,11 @@ struct CommandInvocation {
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
     // Opaque turn identity from the authenticated transport. Never serialized.
     std::string agent_turn;
+    // The browser session it came in (Caliper API's session token, client
+    // "browser"), from the token, never from the request; empty for every
+    // other caller. approval.decide from that client decides only the cards
+    // of its own session. Never serialized.
+    std::string session;
     std::shared_ptr<const std::atomic<bool>> turn_open;  // shared with the authenticated connection or prompt
     // A view refresh reads data without a command from the person.
     bool view_refresh = false;

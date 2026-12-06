@@ -89,6 +89,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
 | `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper SDK and skips the shared-cache download. |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `path` | `~/.cache/caliper/libtorch` | Sets the shared LibTorch cache folder that CMake populates across checkouts and worktrees when `CALIPER_TORCH_DIR` is unset. |
+| `CALIPER_SOURCE_CACHE_DIR` | `path` | Unset | Sets one folder where CMake keeps the downloaded dependency archives, so that every build folder unpacks the same copy and a second configure downloads nothing. Unset, each build folder downloads its own. |
 | `CALIPER_AGENT_PYTHON` | `path` | Unset | Sets the Python interpreter for Caliper AI to run the inline prompt sidecar on blueprint pages. Settings file: `widget-agent.json`. |
 | `CALIPER_AGENT_SOURCE` | `path` | Unset | Sets the source folder that holds `python/caliper/agent` and `src/builder/commands/command_table.json` for Caliper AI. |
 | `CALIPER_MODEL_API_KEY` | `string` | Unset | Carries the API key from the system key store to Caliper AI for OpenAI-compatible servers. Settings file: `widget-agent.json: providers.<preset>.base_url`. |

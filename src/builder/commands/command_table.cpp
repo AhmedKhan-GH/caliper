@@ -2138,8 +2138,10 @@ const Row kRows[] = {
     {"run.eval", false, false, true,
      "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run "
      "state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and "
-     "eval.<module>.act live sources.",
-     R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"values": {"type": ["array", "object"], "minItems": 1, "maxItems": 4194304, "items": {"type": "number"}, "additionalProperties": false, "required": ["source"], "properties": {"source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the evaluation tensor."}}, "description": "Flat row-major finite float32 input elements (1 to 4,194,304 numbers), a source slot reference {\"source\": \"<slot>\"}, or an out-of-band binary float32 buffer from cmd.run."}, "source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID whose float32 tensor supplies the evaluation input without marshalling through JSON."}, "shape": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "integer", "minimum": 1, "maximum": 4194304}, "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches the input element count; defaults to the source tensor shape or [len(values)]."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model evaluation."}}})json",
+     "eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated "
+     "input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine "
+     "batch from one [1, C, H, W] input on the model device.",
+     R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"values": {"type": ["array", "object"], "minItems": 1, "maxItems": 4194304, "items": {"type": "number"}, "additionalProperties": false, "required": ["source"], "properties": {"source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the evaluation tensor."}}, "description": "Flat row-major finite float32 input elements (1 to 4,194,304 numbers), a source slot reference {\"source\": \"<slot>\"}, or an out-of-band binary float32 buffer from cmd.run."}, "source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID whose float32 tensor supplies the evaluation input without marshalling through JSON."}, "shape": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "integer", "minimum": 1, "maximum": 4194304}, "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches the input element count; defaults to the source tensor shape or [len(values)]."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model evaluation."}, "reply": {"type": "string", "enum": ["full", "scores"], "default": "full", "description": "full publishes the input, the output, the scores and each module activation; scores publishes only the view eval.reply of shape [rows, 2 + classes]: the tag, the model step (-1 before the first step) and the log-probabilities of each row, with no module hooks."}, "tag": {"type": "integer", "minimum": 0, "maximum": 16777215, "description": "With reply scores, a number copied into column 0 of each row of eval.reply and into the result, which names the request that a reply answers; 0 when absent."}, "expand": {"type": "object", "additionalProperties": false, "required": [], "properties": {"occlude": {"type": "object", "additionalProperties": false, "required": ["size", "stride", "fill"], "properties": {"size": {"type": "integer", "minimum": 1, "description": "The side of the square in pixels, at most the input height and width."}, "stride": {"type": "integer", "minimum": 1, "description": "The step between square origins in pixels."}, "fill": {"type": "number", "description": "The value of the covered square, in model input space."}}, "description": "Row 0 is the input, then one row for each square origin, oy outer and ox inner, from 0 to H - size and W - size in steps of stride, on every channel."}, "affine": {"type": "object", "additionalProperties": false, "required": ["dx", "dy", "angles", "fill"], "properties": {"dx": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Translations in pixels; positive moves right."}, "dy": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Translations in pixels; positive moves down."}, "angles": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Rotations about the center in degrees; positive turns counterclockwise as displayed."}, "fill": {"type": "number", "description": "The value of samples outside the input, in model input space."}}, "description": "Row 0 is the natural input, then one row for each grid point, dx outer, dy middle and angles inner: the image padded by half its size, a bilinear rotation about the center, a separate bilinear translation and a crop to the center, as in the reference code of Engstrom and others."}}, "description": "With reply scores and a [1, C, H, W] input, one of occlude or affine, which builds the evaluated batch on the model device; the batch holds at most 4,194,304 values, and a scores reply at most 4,096 rows."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded evaluation summary, or null while pending."}}})json",
      R"json({"shape": [1, 1, 2, 2], "values": [0.0, 0.5, 0.5, 1.0]})json"},
 
@@ -2570,6 +2572,7 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"history.undo", E::change},
     {"history.redo", E::change},
     {"history.list", E::read},
+    {"approval.decide", E::change},  // runs or refuses the command a card holds
 };
 
 struct Table {
@@ -2581,6 +2584,32 @@ json parse_or_note(const char* text, const std::string& where, std::vector<std::
     json v = json::parse(text, nullptr, false);
     if (v.is_discarded()) errors.push_back(where + " is not valid JSON.");
     return v;
+}
+
+// The person's decision on one review card, from the app's own UI and its
+// browser session (origin ui); the registry refuses every other origin, and
+// agents are not shown it.
+CommandDescriptor approval_decide_descriptor() {
+    CommandDescriptor d;
+    d.name = "approval.decide";
+    d.summary =
+        "Approves or denies one command that waits for the person's approval on a review card, as the card's Approve "
+        "and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next "
+        "frame, and GET /v0/approvals/{id} reads its outcome. Only the person's own UI sends it.";
+    d.args = json::parse(R"json({"type": "object", "additionalProperties": false, "required": ["approval", "decision"],
+      "properties": {
+        "approval": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$", "description": "The card's approval id, as command.needs_approval gives it."},
+        "decision": {"type": "string", "enum": ["approve", "deny"], "description": "approve runs the command; deny refuses it with command.denied."}}})json");
+    d.result = json::parse(R"json({"type": "object", "additionalProperties": false, "required": ["approval", "decision"],
+      "properties": {
+        "approval": {"type": "string", "description": "The approval id decided."},
+        "decision": {"type": "string", "enum": ["approve", "deny"], "description": "The decision handed to the command layer."}}})json");
+    d.examples = {json{{"approval", "ap-1"}, {"decision", "approve"}}};
+    d.mutates = false;
+    d.destructive = false;
+    d.frame_thread = false;
+    d.agents = false;
+    return d;
 }
 
 Table build() {
@@ -2600,6 +2629,7 @@ Table build() {
             d.examples.push_back(parse_or_note(row.example, d.name + " example", t.errors));
             t.commands.push_back(std::move(d));
         }
+        t.commands.push_back(approval_decide_descriptor());
         for (auto& d : history_command_descriptors()) t.commands.push_back(std::move(d));
         for (auto& d : t.commands) {
             const auto* e = std::find_if(std::begin(kEffects), std::end(kEffects),

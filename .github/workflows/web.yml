@@ -53,6 +53,9 @@ jobs:
       CALIPER_REQUIRE_WEB_VIEWS: '1'
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
       # Only the three submodules the module compiles. Their pins are on their
       # remotes, so init-submodules.sh and its fallbacks are not needed here.
       - run: git submodule update --init --depth 1 third_party/imgui third_party/implot third_party/implot3d
@@ -173,6 +176,10 @@ jobs:
             web/playwright-report
             web/test-results
           if-no-files-found: ignore
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
 
   # The wheel, with the views the job above built, as a release would build
   # it: the artifact goes into python/caliper/_web/ first, and the wheel build
@@ -187,8 +194,14 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
       - run: brew install ninja
       # The full set of submodules, as in the Build workflow.
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
       - run: ./init-submodules.sh
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
@@ -225,3 +238,11 @@ jobs:
           if-no-files-found: error
       - if: always()
         run: sccache --show-stats
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save

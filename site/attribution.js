@@ -589,6 +589,19 @@ if (gsap && section) {
 
   // ---- Lazy data behind the loading gate: reveal whole once every asset and GPU object is ready ----
   const imgVp = q('.at-vp');
+  // The tile is the largest square inside the viewport's padding box, measured here so it never depends on container-query units.
+  const tileEl = q('.at-tile');
+  function fitTile() {
+    if (!imgVp || !tileEl) return;
+    const cs = getComputedStyle(imgVp);
+    const w = imgVp.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const h = imgVp.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const side = Math.max(0, Math.floor(Math.min(w, h)));
+    if (side > 0) tileEl.style.setProperty('--at-tile', side + 'px');
+  }
+  if (imgVp && typeof ResizeObserver !== 'undefined') new ResizeObserver(fitTile).observe(imgVp);
+  window.addEventListener('resize', fitTile);
+  fitTile();
   const stageGate = stage3d ? createLoadingGate(stage3d, { total: 3 }) : null;
   const imgGate = imgVp ? createLoadingGate(imgVp, { total: 3, compact: true }) : null;
   let wantData = false;

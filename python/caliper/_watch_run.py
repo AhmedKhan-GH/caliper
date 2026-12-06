@@ -23,6 +23,12 @@ of a learning rate scheduler, so the loss of a closure is the 0-d tensor that it
 A MANAGED RUN (``caliper._managed``) ends at the checkpoint where its stop action ran: the
 pre-hook raises ``SystemExit(0)`` right after caliper.step(), before the weights change.
 
+THE PACE. With ``watch(..., pace=seconds)``, the pre-hook holds the checkpoint for that long right
+after caliper.step(), through ``Controls.hold``. The hold serves model evaluations, actions and
+parameter values as they arrive, as a pause does, so a script slowed for viewing answers a request
+within the hold instead of at the next step. A pause ends the hold, and so do the removal of the
+watch and the stop of a managed run.
+
 LEARNING RATE AND A SCHEDULER. The parameter ``lr`` is the rate of parameter group 0 at the step
 where a new value applies; the other groups move by the same factor. Without a scheduler, the hook
 writes the new rates into the groups, where they stay. A torch learning rate scheduler (it puts
@@ -102,7 +108,7 @@ class RunHooks:
         armed (bool): Whether the next forward pass records the scene's colors.
     """
 
-    def __init__(self, pkg, handle, optimizer, scene: bool, rate=None, managed=None):
+    def __init__(self, pkg, handle, optimizer, scene: bool, rate=None, managed=None, pace=0.0):
         import torch
         if not (hasattr(optimizer, "register_step_pre_hook")
                 and hasattr(optimizer, "param_groups")):
@@ -111,6 +117,8 @@ class RunHooks:
         self.opt = optimizer
         self.rate = rate
         self.managed = managed          # caliper._managed.ManagedRun or None
+        self.pace = float(pace)          # seconds each checkpoint holds while it serves requests
+        self._closed = False
         self.factor = 1.0
         self._saved = None               # the scheduler's rates while the step runs
         self._written = None
@@ -287,6 +295,10 @@ class RunHooks:
             self._failed(e)
         self.pkg.step()
         m = self.managed
+        if self.pace > 0.0:
+            self.pkg._CTL.hold(self.pace, done=self._hold_done)
+            if self._closed:             # the watch was removed during the hold: leave the step alone
+                return
         if m is not None and m.stopping:
             m.exit()                     # SystemExit(0) before the weights change
         try:
@@ -306,6 +318,10 @@ class RunHooks:
         except Exception as e:
             self._failed(e)
 
+    def _hold_done(self) -> bool:
+        """The pace hold ends early when the watch is removed or a managed run stops."""
+        return self._closed or (self.managed is not None and self.managed.stopping)
+
     def _drop_caps(self) -> None:
         if self._caps:
             self._caps = False
@@ -315,6 +331,7 @@ class RunHooks:
         """Put the scheduler's rates back if a step is under way, remove ``lr`` and the loss tap,
         and stop announcing ``programs`` and ``interventions`` when no other watch with an
         optimizer is on."""
+        self._closed = True
         self._drop_caps()
         self._restore()
         if self.lr is not None:

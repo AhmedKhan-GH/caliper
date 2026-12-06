@@ -53,6 +53,7 @@ struct PrepareLimits {
 enum class PanelStateKind {
     ready,        // the data is drawn
     no_blueprint,      // no blueprint, or no such panel
+    waiting,      // the source resolver is busy
     offline,      // a source the app serves, not attached (resolve.unavailable)
     empty,        // the data has no values
     mismatch,     // the data does not fit the slot

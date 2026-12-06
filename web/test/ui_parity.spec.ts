@@ -100,6 +100,8 @@ interface UiStats {
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
   errorCard: boolean;
+  partialFrame?: boolean;
+  heldMark?: boolean;
   stateValues: Record<string, unknown>;
   pickValue?: Record<string, unknown> | null;
   selections?: Record<string, Record<string, unknown>>;
@@ -631,6 +633,7 @@ return { draw = function(ctx: UiContext): ()
     local evaluation = sources.tensor("probs")
     ui.text(if evaluation then "Evaluated" else "Awaiting evaluation")
     state.set("has_evaluation", evaluation ~= nil)
+    state.set("evaluation_value", if evaluation then evaluation.values[1] else -1)
     local left = sources.tensor("left")
     if left then state.set("left_value", left.values[1]) end
     if ui.button("Review step 10") then cursor.set(10) end
@@ -671,6 +674,8 @@ end }`;
     panel.version = 'v3';
     const held = await waitGate('loading', 2, 1);
     expect(held.keptLastGoodFrame).toBe(true);
+    // A newer live step that is still arriving is the normal flow: its frame carries no held mark.
+    expect(held.heldMark).toBe(false);
     expect(held.stateValues.drawn_step).toBe(1);
     expect(held.partialFrame).toBe(false);
     const resume = held.widgets.find((w: any) => w.kind === 'button' && w.label === 'Resume');
@@ -711,16 +716,37 @@ end }`;
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
-    const scrubbed = await waitGate('loading', 2, null);
-    expect(scrubbed.keptLastGoodFrame).toBe(false);
+    const scrubbed = await waitGate('loading', 2, 30);
+    expect(scrubbed.keptLastGoodFrame).toBe(true);
+    // The kept step 30 frame is marked from the first held frame because the cursor asks for step 10.
+    expect(scrubbed.heldMark).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
+    // The evaluation reply carries step 30, the step of the model that answered it. At the held cursor
+    // the host reads the source at step 10, where no reply is kept, so the piece reads nil (-1). The pull
+    // request that makes an evaluation source without a declared history window read its newest reply
+    // at any cursor changes this one line to the reply's value, 1.
+    const evaluationAtHeldCursor = -1;
     panel.data.bound_sources[0].step = 10;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.has_evaluation).toBe(false);
+    expect(retained.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
+    expect(retained.stateValues.has_evaluation).toBe(evaluationAtHeldCursor !== -1);
+    expect(retained.heldMark).toBe(false);
+
+    panel.data.programs = [{ run_attached: true }];
+    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
+    panel.version = 'run-can-evaluate';
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(true);
+    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'disconnected' }; });
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
+
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {

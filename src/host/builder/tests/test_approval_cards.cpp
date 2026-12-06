@@ -388,6 +388,12 @@ TEST_CASE("approval cards: a new panel's card lists its keys, and the origins re
     CHECK(approval_who(inv) == "Caliper AI");
     inv.origin = CommandOrigin::api;
     CHECK(approval_who(inv) == "Caliper API");
+    // The app's own UI, and its browser page (client browser) by the product's name.
+    CommandInvocation person;
+    person.origin = CommandOrigin::ui;
+    CHECK(approval_who(person) == "App");
+    person.client = "browser";
+    CHECK(approval_who(person) == "Caliper Web");
     inv.name = "history.undo";
     inv.args = {{"steps", 2}};
     CHECK(approval_what(inv, nullptr) == "history.undo \xC2\xB7 2 steps");

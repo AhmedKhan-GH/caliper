@@ -34,6 +34,7 @@ struct CommandSource {
     std::string agent_turn;    // opaque, scoped to that token
     std::string group;         // explicit X-Caliper-Group, when present
     std::shared_ptr<const std::atomic<bool>> turn_open;
+    std::string session;       // origin ui: the browser session the token belongs to
 };
 
 // One command request, as the server hands it to the command layer.

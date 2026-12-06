@@ -24,6 +24,7 @@
 #include <caliper/embed.h>
 #include <caliper/live.h>
 #include <caliper/live_views.h>
+#include <caliper_builder/session/history.h>
 #include <caliper_builder/session/session.h>
 
 #include "live/live_views_state.h"   // set_payload_map: a tiled heatmap's payload axes
@@ -925,6 +926,177 @@ TEST_CASE("session: a live source with the entropy transforms, a metric and a fe
     CHECK(s.resolve("curve").error.code == "resolve.unavailable");
     CHECK(ok(s, "catalog.list", json::object())["entries"].empty());
     metrics.close();
+}
+
+// ---- a drawn frame (DataSources::Frame) --------------------------------------------
+
+TEST_CASE("session: two chains of one live view show one generation in a frame, also when the view updates between their reads") {
+    TempDir dir("caliper-catalog-frame");
+    auto opened = Session::open((dir.path / "workspace").string(), SessionOptions{});
+    REQUIRE(opened.error.ok());
+    Session& s = *opened.session;
+    caliper_host::CatalogProviders p = caliper_host::register_catalog_providers(s, nullptr, nullptr);
+    REQUIRE(p.error.ok());
+    REQUIRE(p.live);
+    // [2, 2, 3]: the mean and the max over the last axis are [2, 2] each.
+    std::vector<float> act(12);
+    for (int i = 0; i < 12; ++i) act[i] = static_cast<float>(i);
+    std::uint64_t updates = 0;
+    auto publish = [&] { p.live->apply(true, "clp-frame", {f32_frame("act", CALIPER_LIVE_KIND_HEATMAP, ++updates, {2, 2, 3}, act)}); };
+    publish();
+    ok(s, "blueprint.new", json::object());
+    ok(s, "blueprint.set_text", {{"text", R"(caliper_blueprint = 4
+[[source]]
+id = "raw"
+catalog = "live:act"
+history = 16
+[[source]]
+id = "mean"
+from = "raw"
+transform = [{ op = "reduce", axis = -1, fn = "mean" }]
+[[source]]
+id = "max"
+from = "raw"
+transform = [{ op = "reduce", axis = -1, fn = "max" }]
+[[panel]]
+id = "a"
+primitive = "heatmap"
+bind = { values = "mean" }
+[[panel]]
+id = "b"
+primitive = "heatmap"
+bind = { values = "max" }
+)"}});
+    DataSources& sources = s.data_sources();
+    // The chain of b is in the cache from an earlier frame.
+    const PanelData b_before = s.resolve("b");
+    REQUIRE_MESSAGE(b_before.error.ok(), b_before.error.message);
+    std::vector<double> first_mean, next_mean;
+    for (int r = 0; r < 4; ++r) first_mean.push_back(act[r * 3 + 1]);
+    {
+        const DataSources::Frame frame(sources);
+        const PanelData b = s.resolve("b");
+        REQUIRE_MESSAGE(b.error.ok(), b.error.message);
+        CHECK(values_of(b.slots[0].tensor) == values_of(b_before.slots[0].tensor));
+        // The view updates between the two reads of the frame.
+        for (float& v : act) v += 100.0f;
+        publish();
+        for (int r = 0; r < 4; ++r) next_mean.push_back(act[r * 3 + 1]);
+        // The session worker reads outside the frame: it sees the update and caches the chain of a.
+        PanelData worker;
+        std::thread([&] { worker = s.resolve("a"); }).join();
+        REQUIRE_MESSAGE(worker.error.ok(), worker.error.message);
+        CHECK(values_of(worker.slots[0].tensor) == next_mean);
+        // The frame's chain of a reads the frame's set of copies, not the newer cache entry.
+        const PanelData a = s.resolve("a");
+        REQUIRE_MESSAGE(a.error.ok(), a.error.message);
+        CHECK(values_of(a.slots[0].tensor) == first_mean);
+        CHECK(a.slots[0].generation == b.slots[0].generation);
+        CHECK(a.slots[0].generation != worker.slots[0].generation);
+        // The frame does not hold the cursor: a held cursor moved within the frame reads its kept step.
+        auto filled = [](float v) {
+            std::vector<std::uint8_t> bytes(12 * 4);
+            const std::vector<float> values(12, v);
+            std::memcpy(bytes.data(), values.data(), bytes.size());
+            return TensorData::from_bytes(DType::f32, {2, 2, 3}, std::move(bytes)).tensor;
+        };
+        s.history().append("live:act", 10, filled(10.0f));
+        s.history().append("live:act", 30, filled(30.0f));
+        CursorState held;
+        held.live = false;
+        held.step = 10;
+        s.history().set_cursor(held);
+        const PanelData at_ten = s.resolve("a");
+        REQUIRE_MESSAGE(at_ten.error.ok(), at_ten.error.message);
+        CHECK(values_of(at_ten.slots[0].tensor) == std::vector<double>(4, 10.0));
+        held.step = 30;
+        s.history().set_cursor(held);
+        const PanelData at_thirty = s.resolve("a");
+        REQUIRE_MESSAGE(at_thirty.error.ok(), at_thirty.error.message);
+        CHECK(values_of(at_thirty.slots[0].tensor) == std::vector<double>(4, 30.0));
+        CursorState live;
+        live.live = true;
+        s.history().set_cursor(live);
+    }
+    // After the frame, a read sees the update.
+    const PanelData after = s.resolve("a");
+    REQUIRE_MESSAGE(after.error.ok(), after.error.message);
+    CHECK(values_of(after.slots[0].tensor) == next_mean);
+}
+
+TEST_CASE("live catalog: a frame's reads keep a view copied while frames read it, and not after its panel closes") {
+    FakeClock clock;
+    LiveCatalog::Options o;
+    o.clock = clock.fn();
+    auto live = std::make_shared<LiveCatalog>(o);
+    DataSources sources;
+    REQUIRE(sources.set(CatalogKind::live, live));
+    const std::vector<float> v{1, 2};
+    std::uint64_t updates = 0;
+    auto snapshot = [&] { live->apply(true, "wanted", {f32_frame("act", CALIPER_LIVE_KIND_HEATMAP, ++updates, {2}, v)}); };
+    snapshot();   // the first snapshot is copied
+    CHECK(live->copies() == 1);
+    clock.advance_ms(1);
+    snapshot();   // nobody reads the view: it waits for the idle copy interval
+    CHECK(live->copies() == 1);
+    {
+        const DataSources::Frame frame(sources);
+        const ServedData read = sources.read("live:act", {});
+        REQUIRE_MESSAGE(read.error.ok(), read.error.message);
+    }
+    clock.advance_ms(1);
+    snapshot();   // the frame read it: copied at each snapshot
+    CHECK(live->copies() == 2);
+    // The panel closes and no frame reads the view: after wanted_ns it is copied at the idle rate only.
+    clock.advance_ms(o.wanted_ns / 1000000 + 1);
+    snapshot();
+    CHECK(live->copies() == 3);
+    clock.advance_ms(1);
+    snapshot();
+    CHECK(live->copies() == 3);
+}
+
+TEST_CASE("live catalog: frames share one served state until a view changes, and the next state keeps the unchanged views") {
+    FakeClock clock;
+    LiveCatalog::Options o;
+    o.clock = clock.fn();
+    auto live = std::make_shared<LiveCatalog>(o);
+    DataSources sources;
+    REQUIRE(sources.set(CatalogKind::live, live));
+    constexpr int kViews = 64;
+    std::vector<std::vector<float>> values(kViews, std::vector<float>{1, 2});
+    std::vector<LiveCatalog::ViewFrame> frames;
+    for (int i = 0; i < kViews; ++i)
+        frames.push_back(f32_frame("v" + std::to_string(i), CALIPER_LIVE_KIND_HEATMAP, 1, {2}, values[i]));
+    live->apply(true, "shared-state", frames);
+    const auto first = live->served_state();
+    REQUIRE(first->views.size() == std::size_t(kViews));
+    // Frames with nothing new: each takes the same state object, and reads its copies.
+    for (int frame = 0; frame < 2; ++frame) {
+        clock.advance_ms(16);
+        live->apply(true, "shared-state", frames);
+        const DataSources::Frame drawn(sources);
+        const ServedData read = sources.read("live:v0", {});
+        REQUIRE_MESSAGE(read.error.ok(), read.error.message);
+        CHECK(read.tensor.storage_owner() == first->views.at("v0")->copy.storage_owner());
+        CHECK(live->served_state() == first);
+    }
+    // One view updates: the next state is a new object that keeps every other view's entry.
+    values[3] = {5, 6};
+    frames[3] = f32_frame("v3", CALIPER_LIVE_KIND_HEATMAP, 2, {2}, values[3]);
+    clock.advance_ms(o.idle_copy_ns / 1000000 + 1);
+    live->apply(true, "shared-state", frames);
+    const auto next = live->served_state();
+    CHECK(next != first);
+    CHECK(next->views.at("v3") != first->views.at("v3"));
+    CHECK(next->views.at("v3")->copy.element(0) == 5);
+    for (int i = 0; i < kViews; ++i) {
+        if (i == 3) continue;
+        const std::string name = "v" + std::to_string(i);
+        CAPTURE(name);
+        CHECK(next->views.at(name) == first->views.at(name));
+    }
+    CHECK(live->served_state() == next);
 }
 
 CALIPER_GPU_TEST_MAIN()

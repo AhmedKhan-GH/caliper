@@ -604,6 +604,16 @@ copies = [
     { file = "src/host/api/api_server.h", pattern = 'int frame_timeout_ms = (?P<value>\d+);' },
 ]
 
+[limit.api_launch_code_life_ms]
+summary = "Maximum wait in milliseconds of the launch code of an Open in Browser link before its single exchange at /v0/session."
+source = "Engineering choice of 60 s for a cold browser start, inside the 10-minute maximum that RFC 6749 section 4.1.2 recommends for a single-use authorization code."
+status = "active"
+class = "wait"
+value = 60000
+copies = [
+    { file = "src/host/api/api_server.h", pattern = 'int launch_code_life_ms = (?P<value>\d+);' },
+]
+
 [limit.command_server_head_timeout_ms]
 summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request head."
 source = "Rejects stalled local HTTP request headers with HTTP 408 in CommandServerOptions."
@@ -2287,6 +2297,31 @@ value = 22
 copies = [
     { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalInputChunksMax = (?P<value>\d+);' },
     { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_B64_CHUNKS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_reply_tag_max]
+summary = "Largest tag of a run.eval scores request, which each row of the view eval.reply carries in column 0."
+source = "Float32 holds every integer from 0 to 2^24 exactly, and eval.reply is a float32 view, so 2^24 - 1 = 16,777,215 is the largest tag the view carries exactly."
+status = "active"
+class = "input_safety"
+value = 16777215
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalReplyTagMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalReplyTagMax = (?P<value>\d+);' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"tag": \{"type": "integer", "minimum": 0, "maximum": (?P<value>\d+),' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_REPLY_TAG_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_reply_rows_max]
+summary = "Largest number of rows of a run.eval scores reply, the row count of the view eval.reply."
+source = "Matches the wire's largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT (4,096, limit wire_limit_max_extent): the display budget of eval.reply keeps every row only up to it, and a longer reply would be pooled."
+status = "active"
+class = "input_safety"
+value = 4096
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalReplyRowsMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalReplyRowsMax = (?P<value>\d+);' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_REPLY_ROWS_MAX = (?P<value>\d+)$' },
 ]
 
 [limit.eval_modules_max]
@@ -5312,26 +5347,6 @@ class = "tuning"
 value = 0.25
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextOverlapRatioMin = (?P<value>\d+\.\d+);' },
-]
-
-[limit.blueprint_lint_panels_max]
-summary = "Maximum panels in a blueprint before blueprint UI lint flags a panel wall."
-source = "Cowan, The Magical Number 4 in Short-Term Memory, Behavioral and Brain Sciences 24(1):87-114, 2001, and docs/agents/instrument-design.md#one-question-and-one-decisive-visual."
-status = "active"
-class = "tuning"
-value = 4
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintPanelsMax = (?P<value>\d+);' },
-]
-
-[limit.blueprint_lint_stock_panels_max]
-summary = "Maximum non-UI stock chart or table panels in a blueprint without a scene or UI geometric view before blueprint UI lint warns."
-source = "Estimate of 2 non-UI stock chart or table panels in a blueprint without scene or UI geometry in src/builder/include/caliper_builder/blueprint/limits.h; docs/agents/instrument-design.md#dashboard-patterns-to-avoid."
-status = "active"
-class = "tuning"
-value = 2
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintStockPanelsMax = (?P<value>\d+);' },
 ]
 
 # ===========================================================================

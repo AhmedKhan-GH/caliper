@@ -18,7 +18,7 @@ See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.
 
 ## Group Summary
 
-The command table defines 103 commands across 28 groups: 101 MCP tools for agents and 2 session-only undo commands.
+The command table defines 104 commands across 28 groups: 101 MCP tools for agents and 3 session-only commands.
 
 | Group | Prefix | MCP Tools | Effects |
 |---|---|---:|---|
@@ -264,7 +264,7 @@ Run commands inspect and steer attached scripts and start, fork, or stop managed
 | `run_fork` | `run.fork` | `run` | `frame-thread` | `id` (string), `interventions` (array), `params` (array), `run` (string, required), `step` (integer) | Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs. |
 | `run_stop` | `run.stop` | `run` | `frame-thread` | `kill_after_s` (number), `run` (string, required) | Stops a managed run at its next checkpoint through its caliper.stop action, and ends its process by its id when it has not ended after kill_after_s seconds. The result comes at once, with stopping true; run.list or a run event of change runner says when the run exited. |
 | `run_logs` | `run.logs` | `read` | `read-only`, `frame-thread` | `lines` (integer), `run` (string, required) | Returns the last lines that a managed run wrote to its standard output and standard error, which the runner keeps in the run's output.log. It changes nothing. |
-| `run_eval` | `run.eval` | `read` | `read-only`, `frame-thread` | `request_id` (integer), `shape` (array), `source` (string), `values` (array|object) | Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.&lt;module&gt;.act live sources. |
+| `run_eval` | `run.eval` | `read` | `read-only`, `frame-thread` | `expand` (object), `reply` (enum), `request_id` (integer), `shape` (array), `source` (string), `tag` (integer), `values` (array|object) | Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.&lt;module&gt;.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device. |
 
 ## Event Stream Commands
 
@@ -350,10 +350,11 @@ History commands inspect undo and redo steps in the session journal.
 
 ## Session-Only Commands
 
-Commands with `agents: false` belong to interactive user history in the desktop application.
+Commands with `agents: false` belong to the person: the history moves of the desktop application and the decision on a review card, which the browser session of Caliper Web also sends.
 The `caliper-mcp` server omits them from `tools/list` and refuses them for `mcp` and `agent` origins.
 
 | Command | Effect | Flags | Arguments | Summary |
 |---|---|---|---|---|
+| `approval.decide` | `change` | `read-only` | `approval` (string, required), `decision` (enum, required) | Approves or denies one command that waits for the person's approval on a review card, as the card's Approve and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next frame, and GET /v0/approvals/{id} reads its outcome. Only the person's own UI sends it. |
 | `history.undo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first. |
 | `history.redo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Redoes the step that was undone most recently, or the given number of steps. Any new change to the workspace clears what can be redone. Redo is the person's tool, as undo is: an agent may not redo. |
