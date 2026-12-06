@@ -250,6 +250,21 @@ def _filter_modules(picked_modules) -> list[tuple[str, Any, str]]:
     return selected
 
 
+def _error_of(exc) -> dict:
+    """The error of a refused or failed evaluation: its wire code (``interpret.bad_request`` when it has none)
+    and its message, bounded as a CONTROL_REPLY carries them."""
+    code = getattr(exc, "code", INTERPRET_BAD_REQUEST)
+    if not protocol.text(code, NAME_MAX, False):
+        code = INTERPRET_BAD_REQUEST
+    message = (
+        str(exc)
+        .replace("\0", "")
+        .encode("utf-8", errors="replace")[:TEXT_MAX]
+        .decode("utf-8", errors="ignore")
+    )
+    return {"code": code, "message": message}
+
+
 class _Waiting:
     """The newest request of one key and every caller that waits for its reply."""
 
@@ -370,7 +385,7 @@ class WatchEvalService:
                     f"At most {EVAL_WAITERS_MAX} model evaluation requests can wait for a step.",
                 )
             if key and key not in self._waiting:
-                self._check_view_room(protocol.reply_view(key))
+                self._check_view_room(protocol.reply_view(key), [protocol.reply_view(k) for k in self._waiting if k])
             if acknowledge is not None:
                 acknowledge()
             waiting = self._waiting.get(key)
@@ -383,11 +398,11 @@ class WatchEvalService:
             self._has_pending = True
         return "queued", None
 
-    def _check_view_room(self, view: str) -> None:
-        """Refuse a key whose reply view would pass the views of a session (``wire_max_views``) (under
-        ``_lock``). The view of a key stays for the run, and a session advertises at most ``MAX_VIEWS`` views,
-        so a later view would never reach a viewer. The views that the waiting keys will add count too."""
-        new = {protocol.reply_view(k) for k in self._waiting if k} | {view}
+    def _check_view_room(self, view: str, coming=()) -> None:
+        """Refuse a key whose reply view would pass the views of a session (``wire_max_views``). The view of a
+        key stays for the run, and a session advertises at most ``MAX_VIEWS`` views, so a later view would never
+        reach a viewer. The views in ``coming``, which other keys add first, count too."""
+        new = set(coming) | {view}
         for route in self._pkg._routes:
             ring = getattr(route, "ring", None)
             views = getattr(ring, "views", None)
@@ -429,26 +444,32 @@ class WatchEvalService:
                 ctl._update_busy()
                 ctl.cond.notify_all()
 
-    def _show_views(self, items: list[tuple[str, Any, dict]]) -> None:
+    def _show_views(self, items: list[tuple[str, Any, dict]]) -> dict:
+        """Show ``items`` as one immediate batch; returns the error of each view that could not be shown."""
+        failed: dict = {}
         if not items:
-            return
+            return failed
         pkg = self._pkg
         routes = pkg._routes
         if not routes:
-            return
+            return failed
         with ExitStack() as stack:
             for route in routes:
                 imm = getattr(route.ring, "immediate_publish", None)
                 if imm is not None:
                     stack.enter_context(imm())
             for name, tensor, kwargs in items:
-                if kwargs:
-                    try:
-                        pkg.show(tensor, name, rate=0, **kwargs)
-                    except Exception:
+                try:
+                    if kwargs:
+                        try:
+                            pkg.show(tensor, name, rate=0, **kwargs)
+                        except Exception:
+                            pkg.show(tensor, name, rate=0)
+                    else:
                         pkg.show(tensor, name, rate=0)
-                else:
-                    pkg.show(tensor, name, rate=0)
+                except Exception as exc:
+                    failed.setdefault(name, exc)
+        return failed
 
     def step(self, step_num=None) -> int:
         """Execute the waiting evaluations on the run thread, one for each key, and return their number."""
@@ -466,14 +487,19 @@ class WatchEvalService:
             self._has_pending = False
             cached_views = self._cached_views()
 
-        shown: set = set()
         publications = []
         outcomes = []
+        coming: list[str] = []
         for item in waiting:
+            publication = None
             try:
+                # Views that came while the key waited can take the room of its reply view.
+                key = item.params.get("key", "")
+                if key:
+                    self._check_view_room(protocol.reply_view(key), coming)
+                    coming.append(protocol.reply_view(key))
                 result, publication = self._evaluate(item.params, step_num, section=item.section)
                 publications.append(publication)
-                shown.update(name for name, _, _ in publication[0])
                 if not protocol.bounded(result):
                     raise Refused(
                         INTERPRET_RESULT_LIMIT,
@@ -483,24 +509,19 @@ class WatchEvalService:
             except BaseException as exc:
                 if not isinstance(exc, Exception):
                     raise
-                code = getattr(exc, "code", INTERPRET_BAD_REQUEST)
-                if not protocol.text(code, NAME_MAX, False):
-                    code = INTERPRET_BAD_REQUEST
-                message = (
-                    str(exc)
-                    .replace("\0", "")
-                    .encode("utf-8", errors="replace")[:TEXT_MAX]
-                    .decode("utf-8", errors="ignore")
-                )
-                status, payload, err = "error", None, {"code": code, "message": message}
-            outcomes.append((item.waiters, status, payload, err))
+                status, payload, err = "error", None, _error_of(exc)
+            outcomes.append([item.waiters, status, payload, err, publication])
 
         # One publication after every forward pass: the views of these evaluations, and the cached snapshot
         # of each view that a viewer subscribed to while these requests waited and that no evaluation showed.
-        self._publish_and_show(
-            publications, [item for item in cached_views if item[0] in republish and item[0] not in shown])
+        # A publication that fails is the error reply of its own request, as when each request published alone.
+        failed = self._publish_and_show(publications, [item for item in cached_views if item[0] in republish])
+        for outcome in outcomes:
+            exc = failed.get(id(outcome[4])) if outcome[4] is not None else None
+            if exc is not None:
+                outcome[1:4] = "error", None, _error_of(exc)
 
-        for waiters, status, payload, err in outcomes:
+        for waiters, status, payload, err, _publication in outcomes:
             for reply in waiters:
                 try:
                     reply(status, payload, err)
@@ -522,25 +543,36 @@ class WatchEvalService:
             else None
         )
 
-    def _publish_and_show(self, publications, cached=()) -> None:
+    def _publish_and_show(self, publications, cached=()) -> dict:
         """Publish the tensors of the evaluations of one checkpoint, remember their views for later
-        subscribers, and show them with the ``cached`` snapshots as one immediate batch.
+        subscribers, and show them as one immediate batch with each ``cached`` snapshot that no evaluation shows.
 
-        ``publications`` holds one ``(show_items, pub_tensors, reply)`` for each evaluation."""
+        ``publications`` holds one ``(show_items, pub_tensors, reply)`` for each evaluation. Returns the
+        error of each publication that failed, by its ``id``; a publication whose tensors fail is not shown."""
         from . import _programs, _publish
         model = self._model
         attached_model = _programs._STATE.get("model")
-        show_items: list[tuple[str, Any, dict]] = []
-        for items, pub_tensors, _reply in publications:
+        failed: dict = {}
+        published = []
+        for publication in publications:
+            items, pub_tensors, _reply = publication
             safe_pub = {
                 name: tensor
                 for name, tensor in pub_tensors.items()
                 if (not _publish._model_name(model, name))
                 and (attached_model is None or not _publish._model_name(attached_model, name))
             }
-            if safe_pub:
-                _publish._publish_many(safe_pub)
-            show_items.extend(items)
+            try:
+                if safe_pub:
+                    _publish._publish_many(safe_pub)
+            except Exception as exc:
+                failed[id(publication)] = exc
+                continue
+            published.append(publication)
+        publications = published
+        show_items: list[tuple[str, Any, dict]] = [item for items, _, _ in publications for item in items]
+        shown = {name for name, _, _ in show_items}
+        cached = [item for item in cached if item[0] not in shown]
 
         if publications:
             view_names = tuple(name for name, _, _ in show_items)
@@ -560,7 +592,12 @@ class WatchEvalService:
                     kept = set(self._last_view_names) - set(view_names)
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
-        self._show_views(show_items + list(cached))
+        not_shown = self._show_views(show_items + list(cached))
+        for publication in publications:
+            for name, _, _ in publication[0]:
+                if name in not_shown:
+                    failed.setdefault(id(publication), not_shown[name])
+        return failed
 
     def _evaluate(self, params: dict, step_num, section=None) -> tuple[dict, tuple]:
         """Evaluate one request; returns its result and its publication ``(show_items, pub_tensors, reply)``,
