@@ -1497,6 +1497,9 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
     fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
     request = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=530,
                               expand={"occlude": {"size": 6, "stride": 1, "fill": fill}})
+    grid = {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
+            "angles": [-30 + 2 * i for i in range(31)], "fill": fill}
+    affine = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=776, expand={"affine": grid})
 
     async def go():
         async with Viewer(server, EVAL_CAPS) as v:
@@ -1513,9 +1516,17 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
             assert not any(e["name"].startswith("eval.") and e["name"] != "eval.reply" for e in views.views)
             await v.send(w.Subscribe(1, "eval.reply", 301, max_rate=1000.0))
             assert (await v.expect(w.ViewReply, lambda m: m.sub == 1)).error is None
-            snap = (await v.expect(w.Snapshot, lambda m: m.sub == 1)).data.array()
+            first = await v.expect(w.Snapshot, lambda m: m.sub == 1)
+            snap = first.data.array()
             assert snap.shape == (530, 12)
             assert np.all(snap[:, 0] == 530) and np.all(snap[:, 1] == paused)
+            # A longer reply on the same subscription keeps every row.
+            await v.send(w.Control(42, "interpret", interpretation=affine))
+            reply = await v.expect(w.ControlReply, lambda m: m.request_id == 42 and m.status != "queued")
+            assert reply.status == "ok", reply.error
+            snap = (await v.expect(w.Snapshot, lambda m: m.sub == 1 and m.seq > first.seq)).data.array()
+            assert snap.shape == (776, 12)
+            assert np.all(snap[:, 0] == 776) and np.all(snap[:, 1] == paused)
             assert eval_env.n == paused
             assert (await v.control("resume")).status == "ok"
 
@@ -1579,8 +1590,89 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         assert done.wait(30)
         assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
         assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
+        # A new rate set during the hold does not reach the optimizer once the watch is removed.
+        handle._run.lr.set(0.5)
     finally:
         handle.remove()
         thread.join(30)
     assert stepped.is_set()
     assert _programs._CAD.pace == 0.0
+    assert optimizer.param_groups[0]["lr"] == 0.1
+
+
+def _bilinear(image: np.ndarray, rows: np.ndarray, cols: np.ndarray, fill: float) -> np.ndarray:
+    """Sample ``image`` (C, H, W) at fractional pixel positions; a neighbor outside the image is ``fill``."""
+    _, height, width = image.shape
+    r0, c0 = np.floor(rows), np.floor(cols)
+    out = np.zeros((image.shape[0],) + rows.shape)
+    for dr, wr in ((0, 1 - (rows - r0)), (1, rows - r0)):
+        for dc, wc in ((0, 1 - (cols - c0)), (1, cols - c0)):
+            rr, cc = (r0 + dr).astype(int), (c0 + dc).astype(int)
+            inside = (rr >= 0) & (rr < height) & (cc >= 0) & (cc < width)
+            values = np.where(inside, image[:, np.clip(rr, 0, height - 1), np.clip(cc, 0, width - 1)], fill)
+            out += wr * wc * values
+    return out
+
+
+def _reference_affine(image: np.ndarray, tx: float, ty: float, degrees: float, fill: float, pad: bool):
+    """The two-step procedure of the reference code, computed apart from torch: pad by half the size, rotate
+    about the center (tf.contrib.image.rotate), translate with the matrix [1, 0, -dx, 0, 1, -dy]
+    (tf.contrib.image.transform), each step bilinear, then crop the center."""
+    _, height, width = image.shape
+    ph, pw = (height // 2, width // 2) if pad else (0, 0)
+    canvas = np.pad(image, ((0, 0), (ph, ph), (pw, pw)), constant_values=fill)
+    i, j = np.meshgrid(np.arange(canvas.shape[1], dtype=float), np.arange(canvas.shape[2], dtype=float),
+                       indexing="ij")
+    cy, cx = (canvas.shape[1] - 1) / 2, (canvas.shape[2] - 1) / 2
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    turned = _bilinear(canvas, s * (j - cx) + c * (i - cy) + cy, c * (j - cx) - s * (i - cy) + cx, fill)
+    moved = _bilinear(turned, i - ty, j - tx, fill)
+    return moved[:, ph:ph + height, pw:pw + width]
+
+
+def test_scores_reply_affine_rows_match_two_bilinear_resamples(eval_env):
+    # Engstrom and others' reference code pads, rotates about the center, translates and crops, each
+    # resample bilinear; row 0 is the natural input.
+    torch.manual_seed(11)
+    height, width, fill = 9, 12, -0.3
+    model = _RecordingClassifier(2 * height * width, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        x = torch.rand(1, 2, height, width)
+        x[0, :, 0, width - 1] = 4.0                         # a bright corner, which a rotation moves out
+        grid = {"dx": [1.5, -2.0], "dy": [0.5, 3.0], "angles": [0.0, 30.0], "fill": fill}
+        _serve(eval_env.eval_service, _scores_request(x, reply="scores", expand={"affine": grid}), 1)
+        batch = model.batches[-1].double().numpy()
+    finally:
+        handle.remove()
+    image = x[0].double().numpy()
+    points = [(tx, ty, a) for tx in grid["dx"] for ty in grid["dy"] for a in grid["angles"]]
+    expected = [image] + [_reference_affine(image, tx, ty, a, fill, True) for tx, ty, a in points]
+    np.testing.assert_allclose(batch, np.stack(expected), rtol=0, atol=1e-5)
+    row = 1 + points.index((-2.0, 3.0, 30.0))
+    # Without the padding, the corner that the rotation moved out of the frame does not come back.
+    assert np.abs(batch[row] - _reference_affine(image, -2.0, 3.0, 30.0, fill, False)).max() > 0.1
+    # One composed resample differs from two at a 1.5 pixel shift.
+    _, _, h, w = x.shape
+    i, j = np.meshgrid(np.arange(h, dtype=float), np.arange(w, dtype=float), indexing="ij")
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    u, v = j - 1.5 - (w - 1) / 2, i - 0.5 - (h - 1) / 2
+    composed = _bilinear(image, s * u + c * v + (h - 1) / 2, c * u - s * v + (w - 1) / 2, fill)
+    assert np.abs(batch[1 + points.index((1.5, 0.5, 30.0))] - composed).max() > 1e-2
+
+
+def test_scores_reply_refuses_more_rows_than_its_view_keeps(eval_env):
+    model = nn.Sequential(nn.Flatten(), nn.Linear(1, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        grid = {"dx": list(range(64)), "dy": list(range(64)), "angles": [0], "fill": 0}   # 1 + 4,096 rows
+        with pytest.raises(WE.Refused) as refused:
+            svc.submit(_scores_request(torch.ones(1, 1, 1, 1), reply="scores", expand={"affine": grid}),
+                       lambda *a: None)
+        assert refused.value.code == "interpret.bad_request"
+        assert "eval.reply" not in _publish._TENSORS
+        full = _serve(svc, _eval_request(torch.ones(4097, 1)), 2)       # the full form has no row limit
+        assert full["input_shape"] == [4097, 1]
+    finally:
+        handle.remove()

@@ -14479,11 +14479,11 @@
         "properties": {
           "expand": {
             "additionalProperties": false,
-            "description": "With reply scores and a [1, C, H, W] input, one of occlude or affine, which builds the evaluated batch on the model device; the batch holds at most 4,194,304 values.",
+            "description": "With reply scores and a [1, C, H, W] input, one of occlude or affine, which builds the evaluated batch on the model device; the batch holds at most 4,194,304 values, and a scores reply at most 4,096 rows.",
             "properties": {
               "affine": {
                 "additionalProperties": false,
-                "description": "Row 0 is the input, then one row for each grid point, dx outer, dy middle and angles inner: a rotation about the center, then a translation, with one bilinear resample.",
+                "description": "Row 0 is the natural input, then one row for each grid point, dx outer, dy middle and angles inner: the image padded by half its size, a bilinear rotation about the center, a separate bilinear translation and a crop to the center, as in the reference code of Engstrom and others.",
                 "properties": {
                   "angles": {
                     "description": "Rotations about the center in degrees; positive turns counterclockwise as displayed.",

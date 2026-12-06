@@ -356,17 +356,18 @@ def trace_cases():
 
 def eval_reply_cases():
     """Shared accepted and refused run.eval requests with the scores reply keys (reply, tag, expand)."""
-    zeros = base64.b64encode(bytes(16)).decode("ascii")       # a [1, 1, 2, 2] input of zeros
-
     def req(shape=(1, 1, 2, 2), **options):
-        data = base64.b64encode(bytes(4 * math.prod(shape))).decode("ascii") if shape != (1, 1, 2, 2) else zeros
+        raw = bytes(4 * math.prod(shape))
+        data = [base64.b64encode(raw[i:i + 3072]).decode("ascii") for i in range(0, len(raw), 3072)]
         return {"version": 1, "method": "run.eval",
-                "params": {"shape": list(shape), "data_b64": [data], **options}}
+                "params": {"shape": list(shape), "data_b64": data, **options}}
 
     occlude = {"size": 1, "stride": 1, "fill": -0.4242}
     affine = {"dx": [-1.5, 0, 1.5], "dy": [0], "angles": [-90, 90], "fill": 0}
     # 341 * 123 * 25 = 2^20 - 1 grid rows, plus row 0, fill exactly 4,194,304 values of a [1, 1, 2, 2] input.
     largest = {"dx": list(range(341)), "dy": list(range(123)), "angles": list(range(25)), "fill": 0}
+    # 63 * 65 = 4,095 grid rows, plus row 0, are the 4,096 rows that a scores reply holds at most.
+    most_rows = {"dx": list(range(63)), "dy": list(range(65)), "angles": [0], "fill": 0}
     return [
         {"name": "no options", "accepted": True, "request": req()},
         {"name": "reply full", "accepted": True, "request": req(reply="full")},
@@ -378,8 +379,10 @@ def eval_reply_cases():
         {"name": "occlude whole side and long stride", "accepted": True, "request": req(
             reply="scores", expand={"occlude": {"size": 2, "stride": 2, "fill": 0}})},
         {"name": "affine", "accepted": True, "request": req(reply="scores", expand={"affine": affine})},
-        {"name": "affine at the element limit", "accepted": True, "request": req(
-            reply="scores", expand={"affine": largest})},
+        {"name": "affine at the row limit", "accepted": True, "request": req(
+            reply="scores", expand={"affine": most_rows})},
+        {"name": "batch scores at the row limit", "accepted": True, "request": req((4096, 1), reply="scores")},
+        {"name": "full batch past the row limit", "accepted": True, "request": req((4097, 1), reply="full")},
         {"name": "unknown reply", "accepted": False, "request": req(reply="logits")},
         {"name": "reply not text", "accepted": False, "request": req(reply=1)},
         {"name": "reply null", "accepted": False, "request": req(reply=None)},
@@ -422,8 +425,18 @@ def eval_reply_cases():
             reply="scores", expand={"affine": {**affine, "angles": [True]}})},
         {"name": "affine without fill", "accepted": False, "request": req(
             reply="scores", expand={"affine": {"dx": [0], "dy": [0], "angles": [0]}})},
-        {"name": "affine past the element limit", "accepted": False, "request": req(
-            reply="scores", expand={"affine": {**largest, "angles": list(range(26))}})},
+        {"name": "affine at the element limit", "accepted": False, "request": req(
+            reply="scores", expand={"affine": largest})},
+        # 1 + 93 * 43 = 4,000 rows stay under the row limit, but 4,000 rows of 33 by 32 make 4,224,000 values.
+        {"name": "affine past the element limit alone", "accepted": False, "request": req(
+            (1, 1, 33, 32), reply="scores",
+            expand={"affine": {"dx": list(range(93)), "dy": list(range(43)), "angles": [0], "fill": 0}})},
+        {"name": "affine under the element limit", "accepted": True, "request": req(
+            (1, 1, 32, 32), reply="scores",
+            expand={"affine": {"dx": list(range(93)), "dy": list(range(43)), "angles": [0], "fill": 0}})},
+        {"name": "affine past the row limit", "accepted": False, "request": req(
+            reply="scores", expand={"affine": {**most_rows, "dx": list(range(64)), "dy": list(range(64))}})},
+        {"name": "batch scores past the row limit", "accepted": False, "request": req((4097, 1), reply="scores")},
     ]
 
 

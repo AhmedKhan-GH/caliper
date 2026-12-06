@@ -300,6 +300,8 @@ class RunHooks:
         m = self.managed
         if self.pace > 0.0:
             self.pkg._CTL.hold(self.pace, done=self._hold_done)
+            if self._closed:             # the watch was removed during the hold: leave the step alone
+                return
         if m is not None and m.stopping:
             m.exit()                     # SystemExit(0) before the weights change
         try:

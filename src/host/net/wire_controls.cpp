@@ -108,6 +108,8 @@ constexpr size_t kEvalB64ElementsMax = 16384;
 constexpr size_t kEvalInputRankMax = 8;
 constexpr size_t kEvalInputChunksMax = 22;
 constexpr uint64_t kEvalReplyTagMax = 16777215;
+// A scores reply keeps every row in its view only up to the largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT.
+constexpr uint64_t kEvalReplyRowsMax = 4096;
 
 int eval_b64_value(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -190,6 +192,7 @@ bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     const Json* expand = params.find("expand");
     if (!scores && (tag || expand)) return false;
     if (tag && !int_in(*tag, 0, kEvalReplyTagMax)) return false;
+    if (scores && !expand && uint64_t(dims.front()) > kEvalReplyRowsMax) return false;
     if (!expand) return true;
     if (!expand->is_object() || expand->size() != 1 || dims.size() != 4 || dims[0] != 1) return false;
     const uint64_t channels = uint64_t(dims[1]), height = uint64_t(dims[2]), width = uint64_t(dims[3]);
@@ -220,7 +223,7 @@ bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     } else {
         return false;
     }
-    return rows <= kEvalInputElementsMax / (channels * height * width);
+    return rows <= kEvalReplyRowsMax && rows <= kEvalInputElementsMax / (channels * height * width);
 }
 
 bool intervention_number(const Json& value) {

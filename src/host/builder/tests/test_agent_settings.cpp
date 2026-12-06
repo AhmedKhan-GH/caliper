@@ -202,6 +202,19 @@ void write_executable_script(const fs::path& path, const std::string& content) {
                         fs::perms::others_read | fs::perms::others_exec,
                     fs::perm_options::replace);
 }
+
+// The interpreter for a test that runs write_fake_probe()'s package. The probe runs as `python -P -m caliper.agent`
+// with PYTHONPATH set to the fake, but a test Python with an editable install of caliper (a worktree's venv) has an
+// import hook in its site packages that comes before PYTHONPATH, thus the real probe would run and the fake would
+// not. A wrapper that adds -S starts the interpreter without the site packages, so no hook loads and the fake wins
+// whatever the test Python has installed. The fake needs only the standard library.
+std::string fake_probe_python(const std::string& dir, const std::string& python) {
+    const fs::path wrapper = fs::path(dir) / "python-without-site";
+    write_executable_script(wrapper, "#!/bin/sh\nexec '" + python + "' -S \"$@\"\n");
+    return wrapper.string();
+}
+#else
+std::string fake_probe_python(const std::string&, const std::string& python) { return python; }
 #endif
 
 // Waits until `ready()` is true, at most `limit`.
@@ -2189,7 +2202,7 @@ TEST_CASE("agent settings: the probe's child ends when the app shuts the setting
         const std::string pid_file = dir + (destroy ? "/destroy.pid" : "/shutdown.pid");
         auto s = std::make_unique<AgentSettings>();
         AgentSettings::Options o = options_in(dir, &keys);
-        o.python = python;
+        o.python = fake_probe_python(dir, python);
         o.source = dir + "/src";
         o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}, {"FAKE_PROBE_PID_FILE", pid_file},
                        {"FAKE_PROBE_GATE", dir + "/never"}};
@@ -2227,7 +2240,7 @@ TEST_CASE("agent settings: a late answer for a model no longer chosen leaves the
     agent::MemoryKeyStore keys;
     AgentSettings s;
     AgentSettings::Options o = options_in(dir, &keys);
-    o.python = python;
+    o.python = fake_probe_python(dir, python);
     o.source = dir + "/src";
     const std::string gate = dir + "/gate";
     o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"},
@@ -2358,7 +2371,7 @@ else:
     {
         AgentSettings s;
         AgentSettings::Options o = options_in(tmp_dir("probe-watchdog-live"), &keys);
-        o.python = python;
+        o.python = fake_probe_python(dir, python);
         o.source = dir + "/src";
         o.probe_timeout_ms = 500;
         o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}, {"FAKE_WATCHDOG_MODE", "heartbeat"}};
@@ -2368,14 +2381,14 @@ else:
         s.probe(true);
         settle(s);
         CHECK(s.probe_answer().ran);
-        CHECK(s.probe_answer().failure.empty());
+        CHECK_MESSAGE(s.probe_answer().failure.empty(), "failure: ", s.probe_answer().failure);
         CHECK(s.capabilities().tools == std::optional<bool>(true));
     }
     // Complete silence past probe_timeout_ms times out cleanly.
     {
         AgentSettings s;
         AgentSettings::Options o = options_in(tmp_dir("probe-watchdog-stall"), &keys);
-        o.python = python;
+        o.python = fake_probe_python(dir, python);
         o.source = dir + "/src";
         o.probe_timeout_ms = 250;
         o.probe_env = {{"CALIPER_AGENT_OFFLINE", "1"}, {"FAKE_WATCHDOG_MODE", "stall"}};
