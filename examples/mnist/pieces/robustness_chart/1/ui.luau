@@ -5,12 +5,12 @@
 -- Engstrom, Tran, Tsipras, Schmidt and Madry (ICML 2019), Sections 3 and 4: the random transform is one uniform
 -- draw of the attack space for each digit, and worst-of-10 keeps one of ten draws by the rule of perturb_grid in the
 -- reference code (a wrong draw first, then the highest loss). The script logs all three at step 0 for the untrained
--- model. The grid accuracy (a digit is right only when it is right at all 775 grid points) is one value, which the
--- script computes once at the end of the run, and the chart shows it as one mark. The step scrub moves the cursor on
--- this chart, and the values at that step go to the measures.
+-- model. The grid accuracy (a digit is right only when it is right at all 775 grid points) is measured by the Scores
+-- panel while the run is paused or finished (states sr_grid_step and sr_grid_value), and the chart marks it at its
+-- step. The step scrub moves the cursor on this chart, and the values at that step go to the measures.
 
 local NAMES: { string } = { "Natural", "Random", "Worst Of 10", "Grid" }
-local SOURCES: { string } = { "natural", "random", "worst", "grid" }
+local SOURCES: { string } = { "natural", "random", "worst" } -- the grid comes from the Scores panel, not a source
 local STATES: { string } = { "sr_acc_natural", "sr_acc_random", "sr_acc_worst", "sr_acc_grid" }
 
 local cached_key = ""
@@ -35,6 +35,14 @@ return {
 		local points = 0
 		for k, name in SOURCES do
 			all[k] = sources.series(name)
+		end
+		-- The newest grid pass of the Scores panel is one point at its step.
+		local pass_step = state_typed.int("sr_grid_step", -1)
+		local pass_value = state_typed.number("sr_grid_value", -1)
+		if pass_step >= 0 and pass_value >= 0 then
+			all[4] = { x = { pass_step }, y = { pass_value } }
+		end
+		for k = 1, #NAMES do
 			local series = all[k]
 			if series ~= nil then
 				points += #series.x
@@ -42,11 +50,11 @@ return {
 		end
 
 		-- Computed when the cursor step or the number of points changes, not in every frame.
-		local key = string.format("%d:%d:%d", cur.step, points, if cur.live then 1 else 0)
+		local key = string.format("%d:%d:%d:%d:%g", cur.step, points, if cur.live then 1 else 0, pass_step, pass_value)
 		if key ~= cached_key then
 			cached_key = key
 			local shown_step = -1
-			for k = 1, #SOURCES do
+			for k = 1, #NAMES do
 				local value, at = value_at(all[k], cur.step)
 				state.set(STATES[k], value)
 				shown_step = math.max(shown_step, at)
@@ -63,7 +71,7 @@ return {
 			y_max = 1.02,
 			legend = true,
 		}) then
-			for k = 1, #SOURCES do
+			for k = 1, #NAMES do
 				local series = all[k]
 				if series ~= nil and #series.x > 0 then
 					plot.line(NAMES[k], series.x, series.y, { color = theme.series_color(k), line_weight = 1.6 })

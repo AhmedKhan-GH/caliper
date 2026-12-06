@@ -120,7 +120,9 @@ TEST_CASE("robustness chart: it draws one line for each series that has points")
     Chart c;
     c.frame();
     CHECK(c.backend.lines == 3);
-    c.input.series["grid"] = caliper_ui::UiSeriesData{{400.0}, {0.35}};
+    // The grid accuracy is the Scores panel's pass, published as two states.
+    c.input.states["sr_grid_step"] = 400;
+    c.input.states["sr_grid_value"] = 0.35;
     c.frame();
     CHECK(c.backend.lines == 4);
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);  // the grid point is after step 100
@@ -136,31 +138,30 @@ TEST_CASE("robustness chart: before any series has a point it draws no line") {
     CHECK(c.backend.lines == 0);
 }
 
-TEST_CASE("robustness chart: the grid accuracy of the pause joins the grid series as a point, and the value at the cursor follows") {
+TEST_CASE("robustness chart: the grid accuracy of the pass is one point at its step, and the value at the cursor follows") {
     Chart c;
-    // The grid pass of the Scores panel published its value at step 200, and the script logged the end of the run.
+    // The grid pass of the Scores panel published its value at step 200. A grid series of the script is not bound.
     c.input.series["grid"] = caliper_ui::UiSeriesData{{400.0}, {0.35}};
     c.input.states["sr_grid_step"] = 200;
     c.input.states["sr_grid_value"] = 0.4;
     c.frame();
     CHECK(c.backend.lines == 4);
-    // The grid series is drawn with both points.
     bool grid_line = false;
     for (const auto& [name, n] : c.backend.points) {
         if (name.find("rid") != std::string::npos) {
             grid_line = true;
-            CHECK_MESSAGE(n == 2u, name << " has " << n << " points");
+            CHECK_MESSAGE(n == 1u, name << " has " << n << " points");
         }
     }
     CHECK(grid_line);
-    // The cursor at step 100 is before both points, at 300 after the first, at 400 at the second.
+    // The cursor at step 100 is before the point, at 300 and 400 after it.
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);
     c.input.cursor.step = 300;
     c.frame();
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.4));
     c.input.cursor.step = 400;
     c.frame();
-    CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.35));
+    CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.4));
     c.input.cursor.step = 100;
     c.frame();
     CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);

@@ -1,7 +1,7 @@
 name = "robustness_chart"
 version = 1
 description = "Natural, random and worst-of-10 accuracy over the training steps, from the demo script, with the step cursor"
-hash = "sha256:772782cd638bbce680f12f5e9d4f23bae1f41dce1d1aa53bd1827238b14d62c9"
+hash = "sha256:2e9227860fc1c8ff1b01aca2dd67d99499a1366a7e8834ff58d8571c419942eb"
 
 [ui]
 frame_ms = 16

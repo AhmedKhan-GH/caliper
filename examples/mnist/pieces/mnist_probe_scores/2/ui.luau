@@ -10,6 +10,12 @@
 -- The scan sends scores requests (key scan), each with whole digits (nine shifts each), so that each digit's
 -- measures come from one model state. The shown scan, its step label and its measures stay until a newer scan is
 -- complete, and the measures are computed once when a scan is complete.
+-- The grid pass measures grid accuracy (Engstrom and others, Section 3): a digit counts as right only when it is
+-- right at every one of the 775 grid points of Section 5 (5 left-right shifts and 5 up-down shifts of at most 3
+-- pixels, 31 angles of at most 30 degrees, equally spaced). It sends one scores request for each digit, with the
+-- affine expansion of the grid, on its own key (grid). It runs only while the run is paused or finished
+-- (ctx.run_state), because only then does one model state answer every request, and a change of the run state or of
+-- the step drops it. Its newest result goes to the states sr_grid_step and sr_grid_value, which the chart marks.
 
 local MEAN, STD = 0.1307, 0.3081
 -- Rows of one scores reply, registry/limits.toml eval_reply_rows_max. A piece cannot read the registry, thus the
@@ -28,12 +34,25 @@ local bank: { TensorData } = {}
 local scan: Scan? = nil
 local shown: Shown? = nil
 local pending: Pending? = nil
-local age, delay = 0.0, 1.0
+local last_run_state: string? = nil
 local next_tag = math.random(1, TAG_MAX)
 local rescan_wanted = false
 local normalized_digits: { [number]: buffer } = {}
 local fill_image: buffer? = nil
 local last_digits = 0
+
+local FILL = (0.0 - MEAN) / STD -- a black pixel in the normalized input of the model
+local GRID_SHIFTS: { number } = { -3.0, -1.5, 0.0, 1.5, 3.0 }
+local GRID_ANGLES: { number } = {}
+for k = 0, 30 do
+	table.insert(GRID_ANGLES, -30 + 2 * k)
+end
+local GRID_ROWS = 1 + #GRID_SHIFTS * #GRID_SHIFTS * #GRID_ANGLES -- the natural digit, then the 775 grid points
+type GridPass = { step: number, digit: number, right: number, tag: number, generation: number, reply_step: number }
+local grid_pass: GridPass? = nil
+local grid_step, grid_value = -1, -1.0 -- the newest complete pass: the step of its replies and its accuracy
+local grid_done_step = -1 -- the model step at which that pass started
+local grid_published = false -- true from the first complete pass on
 
 local function top_class(p: { number }): number
 	local best = 1
@@ -125,7 +144,6 @@ local function scan_send(): ()
 	local pend: Pending = { tag = next_tag, first = req.first, last = req.last, generation = if reply then reply.generation or 0 else 0, values = request }
 	next_tag = if next_tag >= TAG_MAX then 1 else next_tag + 1
 	pending = pend
-	age, delay = 0.0, 1.0
 	send_request(pend)
 end
 
@@ -188,7 +206,7 @@ end
 
 -- One scan is in flight at a time. A scan starts when the model has a newer step than the shown scan, with the
 -- newest step at that moment, and it never clears the shown scan.
-local function scan_update(dt: number, count: number, model_step: number, viewer_only: boolean): ()
+local function scan_update(count: number, model_step: number, viewer_only: boolean): ()
 	scan_receive()
 	local current = scan
 	if current and current.nextreq > #current.reqs then
@@ -208,12 +226,6 @@ local function scan_update(dt: number, count: number, model_step: number, viewer
 	end
 	if scan and not pending then
 		scan_send()
-	elseif pending then
-		age += dt
-		if age >= delay then
-			send_request(pending)
-			age, delay = 0, math.min(delay * 2, 30)
-		end
 	end
 end
 
@@ -249,6 +261,100 @@ local function take_stored_scan(count: number): ()
 	end
 	local n, top1, consistency = measure_scan(all_scores, count)
 	shown = { step_lo = v[2], step_hi = v[2], digits = n, top1 = top1, consistency = consistency }
+end
+
+-- One request of the grid pass: the digit of the pass with the affine expansion of the grid. The request gets its
+-- own copy of the cached digit.
+local function grid_send(pass: GridPass): ()
+	local image = normalized_digit(pass.digit)
+	if not image then
+		return
+	end
+	local request = buffer.create(784 * 4)
+	buffer.copy(request, 0, image, 0, 784 * 4)
+	local reply = sources.tensor("grid_reply")
+	pass.generation = if reply then reply.generation or 0 else 0
+	pass.tag = next_tag
+	next_tag = if next_tag >= TAG_MAX then 1 else next_tag + 1
+	cmd.run("run.eval", {
+		shape = { 1, 1, 28, 28 },
+		values = request,
+		reply = "scores",
+		key = "grid",
+		tag = pass.tag,
+		expand = { affine = { dx = GRID_SHIFTS, dy = GRID_SHIFTS, angles = GRID_ANGLES, fill = FILL } },
+	})
+end
+
+-- Takes the reply of the digit in flight when its tag, shape and values are right: the digit is right when every
+-- grid point (every row after the natural digit) predicts its label.
+local function grid_receive(pass: GridPass, labels: TensorData): boolean
+	local t = sources.tensor("grid_reply")
+	if t == nil or t.truncated or (t.generation or 0) <= pass.generation then
+		return false
+	end
+	local v = t.values
+	if #t.shape ~= 2 or t.shape[1] ~= GRID_ROWS or t.shape[2] ~= REPLY_COLS or #v ~= GRID_ROWS * REPLY_COLS or v[1] ~= pass.tag then
+		return false
+	end
+	for k = 1, #v do
+		local x = v[k]
+		if x ~= x or x == math.huge or x == -math.huge then
+			return false
+		end
+	end
+	local label = math.floor((labels.values[pass.digit + 1] or -1) + 0.5)
+	local right = true
+	for row = 1, GRID_ROWS - 1 do
+		local base = row * REPLY_COLS + 2
+		local best = 0
+		for c = 1, 9 do
+			if v[base + c + 1] > v[base + best + 1] then
+				best = c
+			end
+		end
+		if best ~= label then
+			right = false
+			break
+		end
+	end
+	if right then
+		pass.right += 1
+	end
+	pass.reply_step = v[2]
+	pass.digit += 1
+	return true
+end
+
+-- The grid pass of the present step while the run is paused or finished; nothing in any other run state.
+local function grid_update(run_state: string?, can_evaluate: boolean, count: number, model_step: number, labels: TensorData): ()
+	if not can_evaluate or (run_state ~= "paused" and run_state ~= "finished") then
+		grid_pass = nil
+		return
+	end
+	local pass = grid_pass
+	if pass ~= nil and pass.step ~= model_step then
+		grid_pass = nil
+		pass = nil
+	end
+	if pass == nil then
+		if grid_done_step == model_step then
+			return
+		end
+		local fresh: GridPass = { step = model_step, digit = 0, right = 0, tag = 0, generation = 0, reply_step = model_step }
+		grid_pass = fresh
+		grid_send(fresh)
+		return
+	end
+	if grid_receive(pass, labels) then
+		if pass.digit >= count then
+			grid_step, grid_value, grid_done_step = pass.reply_step, pass.right / count, pass.step
+			grid_pass = nil
+			grid_published = true
+		else
+			grid_send(pass)
+		end
+	end
 end
 
 -- A value that does not exist yet shows as a dash, as a table cell without a value does.
@@ -292,7 +398,29 @@ return {
 		if count ~= last_digits then
 			last_digits, scan, shown, pending, rescan_wanted = count, nil, nil, nil, false
 		end
-		scan_update(ctx.dt, count, model_step, not ctx.can_evaluate)
+		-- A request gets no reply when the run detaches (run state nil) or a new run starts (run state none, before
+		-- its first step). Those facts end the scan in flight, as a front end of the Jupyter kernel protocol drops
+		-- its pending requests when the kernel restarts. A new run is also a new input, so its measures go too. No
+		-- request is sent again because of time alone.
+		local run_state = ctx.run_state
+		if run_state ~= last_run_state then
+			if run_state == nil or run_state == "none" then
+				scan, pending = nil, nil
+			end
+			if run_state == "none" then
+				shown = nil
+				grid_step, grid_value, grid_done_step = -1, -1.0, -1
+			end
+			last_run_state = run_state
+		end
+		scan_update(count, model_step, not ctx.can_evaluate)
+		grid_update(ctx.run_state, ctx.can_evaluate, count, cur.latest, labels)
+		-- From the first complete pass on, every frame writes the newest result (or -1 after a new run), so that a
+		-- frame whose writes the host drops while it holds the panel loses nothing. Before it, nothing is written.
+		if grid_published then
+			state.set("sr_grid_step", grid_step)
+			state.set("sr_grid_value", grid_value)
+		end
 		if shown == nil and not ctx.can_evaluate then
 			take_stored_scan(count)
 		end
@@ -313,10 +441,11 @@ return {
 		local wrong = if scored then state_typed.int("sr_wrong", -1) else -1
 		local _, panel_h = ui.avail_size()
 		-- A small panel keeps the three areas inside it: the head and the tail take what they need, and the
-		-- probabilities take what is left, which may be nothing. The tail holds 14 rows: two for this digit, five
-		-- for the accuracy, three for the shift scan, two notes, the citation and Rescan.
+		-- probabilities take what is left, which may be nothing. The tail holds 15 rows: two for this digit, six
+		-- for the accuracy (the grid takes two while its pass runs), three for the shift scan, two notes, the
+		-- citation and Rescan.
 		local head_h = math.min(1, (theme.row_height * 3 + theme.space_2) / panel_h)
-		local tail_h = math.min(1 - head_h, (theme.row_height * 14 + theme.space_2 * 2) / panel_h)
+		local tail_h = math.min(1 - head_h, (theme.row_height * 15 + theme.space_2 * 2) / panel_h)
 		local gap = theme.space_2 / panel_h
 		ui.area("transform", 0, 0, 1, head_h, function()
 			ui.text(string.format("Probe %d  /  True Class %d", digit, label))
@@ -361,7 +490,11 @@ return {
 			ui.text(accuracy_line("Random", state_typed.number("sr_acc_random", -1)))
 			ui.text(accuracy_line("Worst of 10", state_typed.number("sr_acc_worst", -1)))
 			local grid = state_typed.number("sr_acc_grid", -1)
-			if grid >= 0 then
+			local running_grid = grid_pass
+			if running_grid ~= nil then
+				-- The grid pass of the paused or finished run: its real progress in whole digits.
+				progress(running_grid.digit, count, "digits")
+			elseif grid >= 0 then
 				ui.text(string.format("Grid: %.1f%%  (%d of %d digits wrong at some point)", grid * 100, math.floor((1 - grid) * last_digits + 0.5), last_digits))
 			else
 				ui.text(accuracy_line("Grid", -1))

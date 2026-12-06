@@ -12,6 +12,10 @@ catalog = "live:eval.reply.scan"
 id = "eval_reply_landscape"
 catalog = "live:eval.reply.landscape"
 
+[[source]]
+id = "eval_reply_grid"
+catalog = "live:eval.reply.grid"
+
 # The script publishes the draws as a tensor for programs, thus a copy program makes them a view.
 [[source]]
 id = "robust_draws"
@@ -19,17 +23,6 @@ catalog = "live:program.robust_draws"
 history = 1024
 
 # Each accuracy series keeps its value at each kept step, and a window of those steps is the line of the chart.
-[[source]]
-id = "robust_grid"
-catalog = "live:robust.grid"
-history = 1024
-
-[[source]]
-id = "robust_grid_steps"
-from = "robust_grid"
-  [[source.transform]]
-  op = "window"
-
 [[source]]
 id = "robust_natural"
 catalog = "live:robust.natural"
@@ -323,6 +316,18 @@ type = "integer"
 default = 13
 
 [[state]]
+id = "sr_grid_step"
+title = "Grid Pass Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_grid_value"
+title = "Grid Pass Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
 id = "sr_step_lo"
 title = "Landscape First Step"
 type = "integer"
@@ -344,30 +349,30 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:19ae107a4ae54e28985fc00aa5b83505d0d48912c8e284e93ce40c860cffce25" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:cf6c32cc751477a3e82412d99f09689385f41766a54cd7e2a40b160e65e83b5d" }
 
 [[panel]]
 id = "probe_scores"
 primitive = "ui"
 title = "Scores And Measures"
-bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_scan" }
+bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_scan", grid_reply = "eval_reply_grid" }
 
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:ccf2e32d4458642980dc1b9c45f1d8b990938a9319cc4b449cf815ba5aebbad7" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:3669740770850c0871e7781195384564762fdf7f685bd41116534e4d5e9c5a30" }
 
 [[panel]]
 id = "robustness_chart"
 primitive = "ui"
 title = "Accuracy Over Training"
-bind = { natural = "robust_natural_steps", random = "robust_random_steps", worst = "robust_worst_steps", grid = "robust_grid_steps" }
+bind = { natural = "robust_natural_steps", random = "robust_random_steps", worst = "robust_worst_steps" }
 
 [[program]]
 id = "robustness_chart_ui"
 title = "Accuracy Over Training UI"
 panel = "robustness_chart"
-piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:772782cd638bbce680f12f5e9d4f23bae1f41dce1d1aa53bd1827238b14d62c9" }
+piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:2e9227860fc1c8ff1b01aca2dd67d99499a1366a7e8834ff58d8571c419942eb" }
 
 [[control]]
 id = "step_transport"

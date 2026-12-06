@@ -32,11 +32,6 @@ local PAPER_GRID_POINTS = 5 * 5 * ANGLE_COUNT -- 775
 local ONE_PIXEL: { number } = { 4, 6, 8 }
 local ANGLE_ZERO = 15 -- the index of 0 degrees
 local TAG_MAX = 16777215
--- Last hang guard only. A request that no reply answers (a dropped command) would hold the single request in
--- flight for good. The run answers a request at once while it is paused or finished and at the next checkpoint
--- while it trains, thus 10 s is far above any normal wait. The value is an estimate, with no published source.
--- The runtime gives a piece no run identity, thus a new run is left to this guard.
-local HANG_GUARD_SECONDS = 10.0
 local MAX_DIGITS = 512
 local PAGE_DIGITS = 64
 local COLOR_ITEMS: { string } = { "Loss", "True-Class P", "Top Class" }
@@ -62,8 +57,6 @@ type Job = {
 	tag: number,
 	generation: number,
 	waiting: boolean,
-	age: number,
-	delay: number,
 	loss: { number },
 	ptrue: { number },
 	probs: { number }, -- all ten class probabilities for each cell, cell * 10 + class + 1
@@ -92,6 +85,7 @@ local job: Job? = nil
 local frame_shown: Frame? = nil
 local next_tag = math.random(1, TAG_MAX)
 local last_latest_sent = -1
+local last_run_state: string? = nil
 
 local pages: { TensorData } = {}
 local image_digit = -1
@@ -253,8 +247,6 @@ local function send_chunk(current: Job): ()
 	next_tag = if next_tag >= TAG_MAX then 1 else next_tag + 1
 	current.generation = reply_generation()
 	current.waiting = true
-	current.age = 0.0
-	current.delay = HANG_GUARD_SECONDS
 	cmd.run("run.eval", {
 		shape = { 1, 1, 28, 28 },
 		values = request,
@@ -412,8 +404,6 @@ local function new_job(digit: number, label: number): Job
 		tag = 0,
 		generation = 0,
 		waiting = false,
-		age = 0.0,
-		delay = HANG_GUARD_SECONDS,
 		loss = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0.0),
 		ptrue = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0.0),
 		probs = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT * CLASSES, 0.0),
@@ -539,6 +529,22 @@ return {
 			job = nil
 		end
 
+		-- A request gets no reply when the run detaches (run state nil) or a new run starts (run state none, before
+		-- its first step). Those facts end the job, as a front end of the Jupyter kernel protocol drops its pending
+		-- requests when the kernel restarts; a new run is also a new input, so the frame of the old run goes too.
+		-- No request is sent again because of time alone.
+		local run_state = ctx.run_state
+		if run_state ~= last_run_state then
+			if run_state == nil or run_state == "none" then
+				job = nil
+			end
+			if run_state == "none" then
+				frame_shown = nil
+				last_latest_sent = -1
+			end
+			last_run_state = run_state
+		end
+
 		running = job
 		if running ~= nil then
 			receive_chunk(running)
@@ -546,28 +552,26 @@ return {
 				if running.chunk >= #CHUNKS then
 					frame_shown = finish_job(running)
 					job = nil
-				else
+				elseif ctx.can_evaluate then
 					running.chunk += 1
-					if ctx.can_evaluate then
-						send_chunk(running)
-					end
-				end
-			elseif ctx.can_evaluate then
-				running.age += ctx.dt
-				if running.age >= running.delay then
 					send_chunk(running)
+				else
+					job = nil
 				end
 			end
 		end
 
 		-- One job is in flight, and the latest input wins. A job starts when none is in flight and the digit has
-		-- no frame, or the model has a newer step than the shown frame. The step is a trigger only.
+		-- no frame, or the model has a newer step than the shown frame while the cursor follows the run. At a held
+		-- step the shown frame stays with its own step label, because no past model can be evaluated before
+		-- checkpoints exist; a new digit is evaluated on the present model and labelled with its step. The step is
+		-- a trigger only.
 		local label = label_of(sel)
 		local current_frame: Frame? = frame_shown
 		-- A panel that cannot evaluate (a read-only view, or a host that cannot answer) sends nothing and shows no
 		-- loading state, because that wait would never end.
 		if job == nil and ctx.can_evaluate and image_digit == sel and label ~= nil then
-			if current_frame == nil or cur.latest ~= last_latest_sent then
+			if current_frame == nil or (cur.live and cur.latest ~= last_latest_sent) then
 				local fresh = new_job(sel, label)
 				job = fresh
 				last_latest_sent = cur.latest
@@ -630,10 +634,11 @@ return {
 		local _, th = canvas.text_size("Ag", true)
 		local head_h = th * 2 + gap
 		local top = head_h + gap
-		local body_h = math.max(60, ah - top)
+		-- No part has a minimum size: in a small panel every part shrinks, and nothing is drawn outside the panel.
+		local body_h = math.max(0, ah - top)
 		local lw = math.floor(aw * 0.36)
-		local ring_r = math.max(20, math.min(lw, body_h) / 2 - pad)
-		local img_s = math.max(28, math.floor((ring_r - 8) * 1.4142))
+		local ring_r = math.max(0, math.min(lw, body_h) / 2 - pad)
+		local img_s = math.max(0, math.floor((ring_r - 8) * 1.4142))
 		local img_cx = lw / 2
 		local img_cy = top + body_h / 2
 		local cell_px = img_s / 28
@@ -641,20 +646,23 @@ return {
 		local axis_w = canvas.text_size("-30", true) + 6
 		local rx = lw + gap * 2
 		local map_x = rx + axis_w
-		local map_w = math.max(60, aw - map_x)
+		local map_w = math.max(0, aw - map_x)
 		local cell_w = map_w / SHIFT_COUNT
 		local strip_h = th + 6
 		local strip_y = ah - strip_h
 		local scale_y = strip_y - gap - th
 		local legend_y = scale_y - th -- the digits of the top class legend
 		local map_y = top + th * 2 + 4
-		local map_h = math.max(60, legend_y - gap - map_y)
+		local map_h = math.max(0, legend_y - gap - map_y)
 		local cell_h = map_h / ANGLE_COUNT
+		-- The map needs one pixel for each row and each column to show all of them; a smaller panel shows the digit
+		-- and the header only.
+		local map_shown = cell_w >= 1 and cell_h >= 1
 
 		local inp = canvas.begin("spatial_robustness", aw, ah)
 
 		-- A press on the landscape or the strip sets the transform, and the grab stays until release.
-		if inp.pressed and frame ~= nil then
+		if inp.pressed and frame ~= nil and map_shown then
 			if inp.x >= map_x and inp.x < map_x + map_w and inp.y >= map_y and inp.y < map_y + map_h then
 				grab = "land"
 			elseif inp.x >= map_x and inp.x < map_x + map_w and inp.y >= strip_y and inp.y < strip_y + strip_h then
@@ -674,23 +682,25 @@ return {
 			next_dy = clamp(math.floor((inp.x - map_x) / cell_w), 0, SHIFT_COUNT - 1)
 		end
 
-		-- A drag on the digit moves the shift in snaps of half a pixel.
-		canvas.push_transform()
-		canvas.translate(img_cx, img_cy)
-		canvas.scale(cell_px)
-		local hx, hy, shift_drag = canvas.drag("shift", SHIFTS[next_dx + 1], SHIFTS[next_dy + 1], {
-			radius = img_s * 0.4,
-			min_x = -3.0,
-			max_x = 3.0,
-			min_y = -3.0,
-			max_y = 3.0,
-			snap_x = SHIFT_STEP,
-			snap_y = SHIFT_STEP,
-		})
-		canvas.pop_transform()
-		if shift_drag.changed then
-			next_dx = shift_index(hx)
-			next_dy = shift_index(hy)
+		-- A drag on the digit moves the shift in snaps of half a pixel. A digit too small for a pixel has no drag.
+		if img_s >= 28 then
+			canvas.push_transform()
+			canvas.translate(img_cx, img_cy)
+			canvas.scale(cell_px)
+			local hx, hy, shift_drag = canvas.drag("shift", SHIFTS[next_dx + 1], SHIFTS[next_dy + 1], {
+				radius = img_s * 0.4,
+				min_x = -3.0,
+				max_x = 3.0,
+				min_y = -3.0,
+				max_y = 3.0,
+				snap_x = SHIFT_STEP,
+				snap_y = SHIFT_STEP,
+			})
+			canvas.pop_transform()
+			if shift_drag.changed then
+				next_dx = shift_index(hx)
+				next_dy = shift_index(hy)
+			end
 		end
 
 		-- A drag on the ring sets the angle in snaps of 2 degrees, positive counterclockwise from the top.
@@ -759,7 +769,7 @@ return {
 			-- when there is none, and once as a small note beside a stored result.
 			canvas.text(if frame == nil then rx else rx + 170, top, "Read-only view: model evaluation is unavailable.", theme.secondary, true)
 		end
-		if frame ~= nil then
+		if frame ~= nil and map_shown then
 			-- The loss landscape at the up-down shift of the cursor: rotation down the rows, left-right shift
 			-- across the columns.
 			canvas.text(rx, top, string.format("%s at dy %+.1f", COLOR_ITEMS[color_mode], dy), theme.text, true)
@@ -792,7 +802,7 @@ return {
 			for dxi = 0, SHIFT_COUNT - 1 do
 				for a = 0, ANGLE_COUNT - 1 do
 					if frame.pred[cell(dxi, dy_index, a)] ~= frame.label then
-						canvas.rect(map_x + dxi * cell_w + 1, map_y + (ANGLE_COUNT - 1 - a) * cell_h + 1, cell_w - 2, cell_h - 2, theme.text, 1.0)
+						canvas.rect(map_x + dxi * cell_w + 1, map_y + (ANGLE_COUNT - 1 - a) * cell_h + 1, math.max(0, cell_w - 2), math.max(0, cell_h - 2), theme.text, 1.0)
 					end
 				end
 			end
@@ -817,15 +827,15 @@ return {
 			-- The scale: a color bar for the loss and for the true-class probability, ten class colors with
 			-- their digits for the top class.
 			if color_mode == 3 then
-				local swatch = math.max(8, (map_w - 8) / CLASSES)
+				local swatch = map_w / CLASSES
 				for c = 0, CLASSES - 1 do
-					canvas.rect_filled(map_x + c * swatch, scale_y + 2, swatch - 2, th - 4, theme.series_color(c + 1))
+					canvas.rect_filled(map_x + c * swatch, scale_y + 2, math.max(0, swatch - 2), th - 4, theme.series_color(c + 1))
 					canvas.text(map_x + c * swatch + swatch / 2 - 4, legend_y, tostring(c), theme.text, true)
 				end
 			else
 				local steps = 32
 				local scale_x = map_x + 24
-				local scale_w = math.max(20, map_w - 48)
+				local scale_w = math.max(0, map_w - 48)
 				for k = 0, steps - 1 do
 					canvas.rect_filled(scale_x + k * scale_w / steps, scale_y + 2, scale_w / steps + 1, th - 4, theme.colormap("viridis", (k + 0.5) / steps))
 				end
@@ -836,9 +846,9 @@ return {
 			-- The worst loss for each up-down shift. A click chooses the slice.
 			for dyi = 0, SHIFT_COUNT - 1 do
 				local sx = map_x + dyi * cell_w
-				canvas.rect_filled(sx + 1, strip_y, cell_w - 2, strip_h, theme.colormap("viridis", clamp(frame.strip[dyi + 1] / frame.loss_max, 0.0, 1.0)))
+				canvas.rect_filled(sx + 1, strip_y, math.max(0, cell_w - 2), strip_h, theme.colormap("viridis", clamp(frame.strip[dyi + 1] / frame.loss_max, 0.0, 1.0)))
 				if dyi == dy_index then
-					canvas.rect(sx + 1, strip_y, cell_w - 2, strip_h, theme.accent, 2.0)
+					canvas.rect(sx + 1, strip_y, math.max(0, cell_w - 2), strip_h, theme.accent, 2.0)
 				end
 			end
 			canvas.text(rx, strip_y + 2, "dy", theme.secondary, true)
@@ -851,7 +861,8 @@ return {
 				local cy = map_y + (ANGLE_COUNT - 0.5 - (draw.angle + ANGLE_MAX) / ANGLE_STEP) * cell_h
 				canvas.circle(cx, cy, math.max(3, cell_w * 0.3), if draw.wrong then theme.warning else theme.text, if k == draws_worst then 2.5 else 1.2)
 			end
-
+		end
+		if frame ~= nil then
 			-- The values that the measures panel shows for the transform on screen, with the digit they belong to.
 			state.set("sr_digit", frame.digit)
 			for c = 0, CLASSES - 1 do
@@ -882,7 +893,7 @@ return {
 		-- Until the first complete frame of this digit, the landscape area shows the standard progress bar with the
 		-- real fraction and one line with the counts. The canvas starts below the controls, thus its origin is the
 		-- height that the controls took.
-		if frame == nil and ctx.can_evaluate then
+		if frame == nil and ctx.can_evaluate and map_shown then
 			local origin_y = panel_h - ah
 			ui.set_cursor_pos(map_x, origin_y + map_y)
 			ui.set_next_width(map_w)

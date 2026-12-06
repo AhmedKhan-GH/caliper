@@ -336,10 +336,8 @@ def train(
 
     step = 0
     # The untrained model at step 0, before the first checkpoint: the three accuracy series and the draws exist from
-    # the start of the run, while the app still waits for the run's first views. The grid accuracy has no value until
-    # the end of the run; NaN marks that, and the app draws no point for it.
+    # the start of the run, while the app still waits for the run's first views.
     publish_robustness()
-    caliper.series(float("nan"), "robust.grid")
     last_loss = float("nan")
     last_lr: float | None = None
     t0 = time.perf_counter()
@@ -398,8 +396,8 @@ def train(
         h_conv1.remove()
         h_fc1.remove()
 
-    # Grid accuracy over all 775 grid points of all probe digits, once at the end of the run, so that the chart
-    # shows its mark at the last step. The library evaluates no offered callable while a run is paused.
+    # Grid accuracy over all 775 grid points of all probe digits, once at the end of the run, as a series that an
+    # agent or a notebook reads. The instrument measures the same accuracy itself while the run is paused or finished.
     caliper.series(grid_accuracy(model, probe_x, probe_y), "robust.grid")
 
     if device.type == "mps":
@@ -481,6 +479,12 @@ def main(argv: list[str] | None = None) -> int:
     publish_tensor(
         "probe.logits",
         torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
+    )
+    # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
+    # the script has not published. NaN marks that no draw exists yet; the instrument draws none for it.
+    publish_tensor(
+        "robust.draws",
+        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS), float("nan"), dtype=torch.float32),
     )
 
     # --8<-- [start:setup]
