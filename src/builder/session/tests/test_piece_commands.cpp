@@ -917,7 +917,7 @@ TEST_CASE("pieces: program.create and program.patch target ui panels with at mos
                {"bind", {{"w", "live:w"}}}}) == programs::kProgramBadTarget);
 }
 
-TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and Morph and flag mnist_dashboard and panel walls") {
+TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and instruments and flag mnist_dashboard and panel walls") {
     const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
     const fs::path mnist_ws = repo_root / "examples" / "mnist";
     const fs::path dash_ws = repo_root / "tests" / "fixtures" / "mnist_dashboard";
@@ -954,7 +954,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         return j;
     };
 
-    // 1. All 8 Grand Tour, Draw, and Morph pieces pass piece.check with ok == true and zero warnings.
+    // 1. All Grand Tour and Draw pieces pass piece.check with ok == true and zero warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -962,8 +962,6 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         "conv_layer_maps",
         "pool_and_channel_detail",
         "dense_layer_response",
-        "morph_boundary_stage",
-        "morph_digit_selector",
         "mnist_transform_probe",
         "mnist_probe_scores",
     };
@@ -1010,7 +1008,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
 #endif
     }
 
-    // 3. Grand Tour, Draw, and Morph blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. The Grand Tour, Draw, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
@@ -1018,7 +1016,6 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
         mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
-        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
     };

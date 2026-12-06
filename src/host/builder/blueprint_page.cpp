@@ -222,6 +222,25 @@ struct BlueprintPage::Impl {
     std::unique_ptr<PageSource> source;
     cb::Session* bound = nullptr;   // the session `source` reads
 
+    // A command that a piece sent, until the queue completes its result: the frame thread looks at
+    // each one once a frame without waiting, and the runtime shows a refusal in the panel's notice.
+    struct PieceCommand {
+        std::string panel, name;
+        std::uint64_t generation = 0;
+        std::future<cb::CommandResult> result;
+    };
+    std::vector<PieceCommand> piece_commands;
+    void note_piece_commands() {
+        for (auto it = piece_commands.begin(); it != piece_commands.end();) {
+            if (it->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                ++it;
+                continue;
+            }
+            runtime->note_command_result(it->panel, it->name, it->result.get(), it->generation);
+            it = piece_commands.erase(it);
+        }
+    }
+
     uint64_t opens_taken = 0;               // AppSession::blueprints_opened() at the last take_open()
     uint64_t agent_opens_taken = 0;         // AppSession::agent_blueprints_opened() then
     bool opened_by_agent = false;           // every open the last take_open() took was an agent's
@@ -1017,9 +1036,11 @@ struct BlueprintPage::Impl {
                         inv.buffers = std::move(uc.command.buffers);
                         inv.origin = cb::CommandOrigin::agent;
                         inv.client = "piece";
-                        inv.source_panel = std::move(uc.panel_id);
-                        ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
+                        inv.source_panel = uc.panel_id;
+                        piece_commands.push_back({std::move(uc.panel_id), inv.name, runtime->blueprint_generation(),
+                                                  ses->queue().submit(std::move(inv), cb::SubmitOptions{false})});
                     }
+                    note_piece_commands();
                     for (auto& fa : runtime->take_foreign_piece_approvals()) {
                         ses->submit_approve_foreign_piece(fa.target, fa.sha256);
                     }

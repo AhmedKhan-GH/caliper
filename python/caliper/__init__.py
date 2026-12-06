@@ -522,7 +522,7 @@ def series(value, name: str = "series", rate=None, *, items=None):
 
 
 def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = False,
-          every: int = 1, include=None, rate=None, groups=True, scene: bool = True):
+          every: int = 1, include=None, rate=None, groups=True, scene: bool = True, pace: float = 0.0):
     """Hook a module so that `show` displays its outputs and gradients, and with an optimizer, the run.
 
     The call returns a [`WatchHandle`][caliper._watch.WatchHandle]. The root module is labeled with
@@ -623,6 +623,11 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
             `<string>.`, and `False` offers none.
         scene (bool): With an optimizer, also publish the scene `model`. Without one, it does
             nothing.
+        pace (float): With an optimizer, hold each checkpoint for this many seconds before the
+            weights change, in place of a `time.sleep` in the training loop. During the hold the
+            run serves model evaluations, actions and new parameter values as it does in a pause,
+            so a viewer gets its reply without waiting for the next step. A pause that arrives ends
+            the hold. `0`, the default, holds nothing.
 
     Returns:
         WatchHandle: The handle of the hooks. Its `remove()` takes them off, with the parameter
@@ -630,7 +635,8 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
 
     Raises:
         TypeError: When `model` is not a `torch.nn.Module`, or `optimizer` is not an optimizer.
-        ValueError: When `every` is below 1.
+        ValueError: When `every` is below 1, or `pace` is negative, not finite, or set without an
+            optimizer.
     """
     from ._watch import watch as _w
     from . import _net_programs
@@ -650,7 +656,7 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
         capabilities = InferenceCapabilities()
     try:
         h = _w(model, optimizer, activations=activations, gradients=gradients, every=every,
-               include=include, rate=rate, groups=groups, scene=scene)
+               include=include, rate=rate, groups=groups, scene=scene, pace=pace)
         if capabilities is not None:
             h._handles.append(capabilities)
         _programs.attach(model, optimizer, h)

@@ -4,7 +4,7 @@ An agent that uses only Caliper MCP (`caliper-mcp`) can write the graphics of an
 
 The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses. [Piece Format Reference](../reference/piece-format.md) lists the generated manifest schema, resource limits, and check codes.
 
-A piece can add `ui.luau` for interactive panels over Dear ImGui, ImPlot, and a 2-D vector surface through `canvas` ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`.
+A piece can add `ui.luau` for interactive panels over Dear ImGui, ImPlot, and a 2-D vector surface through `canvas` ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`. A panel that needs only class scores sends `reply = "scores"` and reads the one source `live:eval.reply` ([Scores Reply](../development/ui-pieces.md#scores-reply)).
 
 ## Piece Folder
 

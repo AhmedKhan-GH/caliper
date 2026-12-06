@@ -23,6 +23,7 @@ inline constexpr char kSdkDir[] = "CALIPER_SDK_DIR";
 inline constexpr char kCmake[] = "CALIPER_CMAKE";
 inline constexpr char kTorchDir[] = "CALIPER_TORCH_DIR";
 inline constexpr char kLibtorchCacheDir[] = "CALIPER_LIBTORCH_CACHE_DIR";
+inline constexpr char kSourceCacheDir[] = "CALIPER_SOURCE_CACHE_DIR";
 inline constexpr char kAgentPython[] = "CALIPER_AGENT_PYTHON";
 inline constexpr char kAgentSource[] = "CALIPER_AGENT_SOURCE";
 inline constexpr char kModelApiKey[] = "CALIPER_MODEL_API_KEY";

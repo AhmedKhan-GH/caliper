@@ -112,9 +112,17 @@ Copy, rename, remove, and save require valid UTF-8 in both saved files. An agent
 
 ### Bundled Originals
 
-When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
+When the app materializes a built-in or installed demo workspace, it refreshes the bundled files. It then writes their relative paths and SHA-256 digests to `.caliper-bundled-files.json`. An update replaces a bundled file only when the file still has its listed digest, or when it holds the new bundled bytes already because an earlier update stopped before it wrote the list. A file with other content is your change, and the update skips the instrument or piece version that holds it. The instrument folder determines protection even if a file changes on disk. Save, rename, and remove refuse a bundled original with `instrument.read_only`. Copy the original to an unused ID to keep your changes across demo launches.
 
 Each row of `instrument.list` has an `origin` of `bundled` or `user`. The `read_only` field is true for a bundled original. The `dirty` field is true when that instrument is open and has unsaved edits. A workspace without the bundled file list treats its instruments as user files. An unreadable or invalid list prevents the session from listing or changing saved instruments.
+
+An update of the app can remove an instrument from a demo. When you open the demo after the update, Caliper compares the folder of that instrument with the list. If the folder holds exactly the listed files, each with its listed digest, the folder is only a copy of bundled files, and Caliper deletes it. The files `.DS_Store`, `Thumbs.db` and `desktop.ini`, which a file browser writes, do not count as changes. Caliper deletes nothing if a file differs, if the folder has an extra file, a link or an entry that Caliper cannot read, or if Caliper cannot check the folder.
+
+Caliper never shows a partial instrument. It first renames the folder to `instruments/.staging/caliper-removing-<id>`, which the instrument scan does not read, and checks it again. A folder that changed in that time moves back. Only then does Caliper delete the files that still have their listed digest. If the app stops in the middle, the next start of the app or the next publish of the demo resolves the folder in staging: a folder that matches its listed digests is deleted, and any other folder moves back to `instruments/<id>` as your own instrument. The list keeps the entries of the instrument until the delete has finished.
+
+If you changed, added or removed a file in the folder before the update, the folder stays in place as your own instrument. Activity shows each folder that Caliper deleted and each folder that stayed. A workspace without the bundled file list deletes no folder.
+
+Caliper records each deleted instrument as a member of the list named `.caliper-removed/<id>`, with the SHA-256 digest of the ID as its value. Older builds read this member as a file entry and ignore it. When a saved session restarts, an open blueprint of such an instrument that has no unsaved edits does not return, and its undo and redo steps are removed. If you delete an instrument folder yourself, the open blueprint stays as an unsaved document that you can save again. Caliper removes the member when the folder exists again or when the demo has the instrument again.
 
 ### Blueprint Search Order
 

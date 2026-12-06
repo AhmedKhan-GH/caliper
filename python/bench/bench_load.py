@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure hidden MNIST tab switches or the shared 15-program training rate."""
+"""Measure hidden MNIST tab switches or the shared 12-program training rate."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from grand_tour_instrument import (  # noqa: E402
     stop_proc,
 )
 
-TABS = ("digit_occlusion", "draw", "morph", "spatial_invariance", "grand_tour")
+TABS = ("digit_occlusion", "draw", "spatial_invariance", "grand_tour")
 # The first five live passes recorded publications up to 6.10 seconds after a switch.
 # Ten seconds is an observation window estimate and carries no readiness requirement.
 OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}
@@ -544,7 +544,7 @@ def report(stream, mode, metadata, rows):
             print(f"| {label} | {row['pass']} | {row['from']} | {row['tab']} | {row['view']} | "
                   f"{row['stage']} | {ms} | {row['count']} | {status} | {row['detail']} |", file=stream)
     else:
-        print("\nThe shared blueprint runs all 15 distinct script programs. "
+        print("\nThe shared blueprint runs all 12 distinct script programs. "
               "The interval uses producer checkpoints after all programs run. "
               "The synchronized MNIST loop rate includes initial program warm-up.", file=stream)
         print("\n| Pass | Start Step | End Step | Interval s | Interval steps/s | MNIST Loop steps/s |", file=stream)

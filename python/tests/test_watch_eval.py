@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import math
 import os
 import pathlib
@@ -1336,3 +1337,325 @@ def test_classification_snapshot_pairs_inputs_scores_and_model_step():
     assert WE._classification_snapshot(x, None, 123) is None
     assert WE._classification_snapshot(x, probabilities[:1], 123) is None
     assert torch.equal(WE._classification_snapshot(x, probabilities, None)[:, 0], torch.full((3,), -1.0))
+
+
+# ---------------------------------------------------------------------------
+# 5. Scores reply (reply, tag, expand) and the pace hold of caliper.watch
+# ---------------------------------------------------------------------------
+EVAL_REPLY_CASES = json.loads(
+    (pathlib.Path(__file__).resolve().parents[2] / "tests/fixtures/wire_v3/eval_reply.json").read_text())
+
+
+@pytest.mark.parametrize("case", EVAL_REPLY_CASES, ids=lambda c: c["name"])
+def test_protocol_scores_reply_keys_match_shared_cases(case):
+    req = case["request"]
+    assert protocol.request(req) is case["accepted"]
+    if case["accepted"]:
+        assert w.decode(w.encode(w.Control(1, "interpret", interpretation=req))).interpretation == req
+    else:
+        with pytest.raises(w.MessageError):
+            w.encode(w.Control(1, "interpret", interpretation=req))
+
+
+class _RecordingClassifier(nn.Module):
+    """Records each batch it sees and how many forward hooks its head carries during the pass."""
+
+    def __init__(self, inputs: int, classes: int):
+        super().__init__()
+        self.head = nn.Linear(inputs, classes)
+        self.batches = []
+        self.head_hooks = []
+
+    def forward(self, x):
+        self.batches.append(x.detach().clone())
+        self.head_hooks.append(len(self.head._forward_hooks))
+        return self.head(x.flatten(1))
+
+
+def _scores_request(x, **options):
+    req = _eval_request(x)
+    req["params"].update(options)
+    return req
+
+
+def _serve(svc, request, step):
+    replies = []
+    svc.submit(request, lambda *args: replies.append(args))
+    assert svc.step(step) == 1
+    assert len(replies) == 1 and replies[0][0] == "ok", replies
+    return replies[0][1]
+
+
+def test_scores_reply_occlusion_rows_tag_step_and_no_other_publication(eval_env):
+    torch.manual_seed(3)
+    model = _RecordingClassifier(2 * 5 * 6, 4)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        hooks = len(model.head._forward_hooks)              # the watch's own hooks
+        x = torch.randn(1, 2, 5, 6)
+        full = _serve(svc, _eval_request(x), 8)
+        assert _serve(svc, _scores_request(x, reply="full"), 8) == full
+        assert model.head_hooks[-1] == hooks + 1            # the full form hooks each picked module
+        versions = {name: v for name, v in _publish._VERSIONS.items() if name != WE.REPLY_VIEW}
+
+        # A newer request replaces the waiting one: both callers get the reply of tag 22.
+        fill = -0.25
+        expand = {"occlude": {"size": 2, "stride": 2, "fill": fill}}
+        replies = []
+        svc.submit(_scores_request(x, reply="scores", tag=21, expand=expand), lambda *a: replies.append(a))
+        svc.submit(_scores_request(x, reply="scores", tag=22, expand=expand), lambda *a: replies.append(a))
+        assert svc.step(9) == 1
+        assert [r[0] for r in replies] == ["ok", "ok"] and replies[0][1] == replies[1][1]
+        result = replies[0][1]
+        assert model.head_hooks[-1] == hooks                # the scores form hooks nothing
+
+        expected = [x.clone()]
+        for oy in range(0, 5 - 2 + 1, 2):
+            for ox in range(0, 6 - 2 + 1, 2):
+                row = x.clone()
+                row[:, :, oy:oy + 2, ox:ox + 2] = fill
+                expected.append(row)
+        expected = torch.cat(expected)
+        assert torch.equal(model.batches[-1], expected)
+
+        assert result == {"step": 9, "input_shape": [7, 2, 5, 6], "output_shape": [7, 4],
+                          "prediction": result["prediction"], "sources": ["eval.reply"], "tag": 22}
+        reply = _publish._TENSORS["eval.reply"]
+        assert reply.shape == (7, 6) and reply.dtype == torch.float32
+        assert torch.all(reply[:, 0] == 22) and torch.all(reply[:, 1] == 9)
+        with torch.no_grad():
+            np.testing.assert_allclose(reply[:, 2:].numpy(), torch.log_softmax(model.head(expected.flatten(1)), 1).numpy(),
+                                       rtol=0, atol=1e-6)
+        assert result["prediction"] == int(reply[0, 2:].argmax())
+        assert {name: v for name, v in _publish._VERSIONS.items() if name != WE.REPLY_VIEW} == versions
+
+        # Before the first checkpoint there is no model step: column 1 holds -1.
+        with eval_env.lock:
+            eval_env.state = C.RUN_NONE
+        none = _serve(svc, _scores_request(x, reply="scores"), 0)
+        assert none["step"] is None and none["tag"] == 0
+        assert torch.all(_publish._TENSORS["eval.reply"][:, :2] == torch.tensor([0.0, -1.0]))
+    finally:
+        handle.remove()
+
+
+def test_scores_reply_of_probability_output_takes_the_floored_log(eval_env):
+    model = nn.Sequential(nn.Flatten(), nn.Linear(4, 3), nn.Softmax(dim=1))
+    with torch.no_grad():
+        model[1].weight.zero_()
+        model[1].bias.copy_(torch.tensor([0.0, 0.0, -200.0]))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        _serve(eval_env.eval_service, _scores_request(torch.ones(1, 4), reply="scores", tag=5), 1)
+        scores = _publish._TENSORS["eval.reply"][0, 2:]
+        assert scores[0].item() == pytest.approx(math.log(0.5), abs=1e-6)
+        assert scores[2].item() == pytest.approx(math.log(1.17549435e-38), rel=1e-6)
+    finally:
+        handle.remove()
+
+
+def test_scores_reply_affine_grid_order_and_signs(eval_env):
+    model = _RecordingClassifier(28 * 28, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        x = torch.zeros(1, 1, 28, 28)
+        x[0, 0, 13, 20] = 1.0                               # right of the center at 13.5, 13.5
+        expand = {"affine": {"dx": [0, 3], "dy": [0, 2], "angles": [0, 90], "fill": 0.0}}
+        result = _serve(eval_env.eval_service, _scores_request(x, reply="scores", tag=4, expand=expand), 1)
+        assert result["input_shape"] == [9, 1, 28, 28]
+        batch = model.batches[-1]
+        assert torch.equal(batch[0], x[0])
+        peaks = [divmod(int(row.argmax()), 28) for row in batch[1:]]
+        # dx outer, dy middle, angles inner. +90 degrees turns the pixel counterclockwise as displayed,
+        # to above the center, +dx moves it right and +dy moves it down.
+        assert peaks == [(13, 20), (7, 13), (15, 20), (9, 13),
+                         (13, 23), (7, 16), (15, 23), (9, 16)]
+        assert all(float(row.max()) == pytest.approx(1.0, abs=1e-5) for row in batch[1:])
+    finally:
+        handle.remove()
+
+
+def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
+    torch.manual_seed(5)
+    model = MnistNet()
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    server = caliper._server
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            loss = F.nll_loss(model(torch.randn(4, 1, 28, 28)), torch.randint(0, 10, (4,)))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    request = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=530,
+                              expand={"occlude": {"size": 6, "stride": 1, "fill": fill}})
+    grid = {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
+            "angles": [-30 + 2 * i for i in range(31)], "fill": fill}
+    affine = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=776, expand={"affine": grid})
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as v:
+            thread.start()
+            await v.state(lambda m: m.run["state"] == "running")
+            assert (await v.control("pause")).status == "ok"
+            paused = (await v.state(lambda m: m.run["state"] == "paused")).run["step"]
+            await v.send(w.Control(41, "interpret", interpretation=request))
+            reply = await v.expect(w.ControlReply, lambda m: m.request_id == 41 and m.status != "queued")
+            assert reply.status == "ok", reply.error
+            assert reply.result["tag"] == 530 and reply.result["step"] == paused
+            assert reply.result["sources"] == ["eval.reply"] and reply.result["input_shape"] == [530, 1, 28, 28]
+            views = await v.expect(w.Views, lambda m: "eval.reply" in {e["name"] for e in m.views})
+            assert not any(e["name"].startswith("eval.") and e["name"] != "eval.reply" for e in views.views)
+            await v.send(w.Subscribe(1, "eval.reply", 301, max_rate=1000.0))
+            assert (await v.expect(w.ViewReply, lambda m: m.sub == 1)).error is None
+            first = await v.expect(w.Snapshot, lambda m: m.sub == 1)
+            snap = first.data.array()
+            assert snap.shape == (530, 12)
+            assert np.all(snap[:, 0] == 530) and np.all(snap[:, 1] == paused)
+            # A longer reply on the same subscription keeps every row.
+            await v.send(w.Control(42, "interpret", interpretation=affine))
+            reply = await v.expect(w.ControlReply, lambda m: m.request_id == 42 and m.status != "queued")
+            assert reply.status == "ok", reply.error
+            snap = (await v.expect(w.Snapshot, lambda m: m.sub == 1 and m.seq > first.seq)).data.array()
+            assert snap.shape == (776, 12)
+            assert np.all(snap[:, 0] == 776) and np.all(snap[:, 1] == paused)
+            assert eval_env.n == paused
+            assert (await v.control("resume")).status == "ok"
+
+    try:
+        run(go())
+    finally:
+        stop.set()
+        eval_env._release()
+        if thread.is_alive():
+            thread.join(10)
+        handle.remove()
+
+
+def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
+    model = _RecordingClassifier(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    with pytest.raises(ValueError):
+        caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=-1.0)
+    with pytest.raises(ValueError):
+        caliper.watch(model, activations=False, groups=False, pace=1.0)
+    # The hold outlasts every wait of this test; removing the watch ends it.
+    handle = caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=3600.0)
+    stepped = threading.Event()
+    weight = model.head.weight.detach().clone()
+
+    def one_step():
+        model(torch.ones(1, 4)).sum().backward()
+        optimizer.step()
+        stepped.set()
+
+    thread = threading.Thread(target=one_step, daemon=True)
+    try:
+        thread.start()
+        until_ok = time.monotonic() + 30
+        while eval_env.n < 1 and time.monotonic() < until_ok:
+            time.sleep(0.01)
+        assert eval_env.n == 1
+        replies = []
+        done = threading.Event()
+        eval_env.eval_service.submit(_scores_request(torch.ones(1, 4), reply="scores", tag=3),
+                                     lambda *a: (replies.append(a), done.set()))
+        with eval_env.lock:
+            eval_env._update_busy()
+            eval_env.cond.notify_all()
+        assert done.wait(30)
+        assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
+        assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
+        # A new rate set during the hold does not reach the optimizer once the watch is removed.
+        handle._run.lr.set(0.5)
+    finally:
+        handle.remove()
+        thread.join(30)
+    assert stepped.is_set()
+    assert optimizer.param_groups[0]["lr"] == 0.1
+
+
+def _bilinear(image: np.ndarray, rows: np.ndarray, cols: np.ndarray, fill: float) -> np.ndarray:
+    """Sample ``image`` (C, H, W) at fractional pixel positions; a neighbor outside the image is ``fill``."""
+    _, height, width = image.shape
+    r0, c0 = np.floor(rows), np.floor(cols)
+    out = np.zeros((image.shape[0],) + rows.shape)
+    for dr, wr in ((0, 1 - (rows - r0)), (1, rows - r0)):
+        for dc, wc in ((0, 1 - (cols - c0)), (1, cols - c0)):
+            rr, cc = (r0 + dr).astype(int), (c0 + dc).astype(int)
+            inside = (rr >= 0) & (rr < height) & (cc >= 0) & (cc < width)
+            values = np.where(inside, image[:, np.clip(rr, 0, height - 1), np.clip(cc, 0, width - 1)], fill)
+            out += wr * wc * values
+    return out
+
+
+def _reference_affine(image: np.ndarray, tx: float, ty: float, degrees: float, fill: float, pad: bool):
+    """The two-step procedure of the reference code, computed apart from torch: pad by half the size, rotate
+    about the center (tf.contrib.image.rotate), translate with the matrix [1, 0, -dx, 0, 1, -dy]
+    (tf.contrib.image.transform), each step bilinear, then crop the center."""
+    _, height, width = image.shape
+    ph, pw = (height // 2, width // 2) if pad else (0, 0)
+    canvas = np.pad(image, ((0, 0), (ph, ph), (pw, pw)), constant_values=fill)
+    i, j = np.meshgrid(np.arange(canvas.shape[1], dtype=float), np.arange(canvas.shape[2], dtype=float),
+                       indexing="ij")
+    cy, cx = (canvas.shape[1] - 1) / 2, (canvas.shape[2] - 1) / 2
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    turned = _bilinear(canvas, s * (j - cx) + c * (i - cy) + cy, c * (j - cx) - s * (i - cy) + cx, fill)
+    moved = _bilinear(turned, i - ty, j - tx, fill)
+    return moved[:, ph:ph + height, pw:pw + width]
+
+
+def test_scores_reply_affine_rows_match_two_bilinear_resamples(eval_env):
+    # Engstrom and others' reference code pads, rotates about the center, translates and crops, each
+    # resample bilinear; row 0 is the natural input.
+    torch.manual_seed(11)
+    height, width, fill = 9, 12, -0.3
+    model = _RecordingClassifier(2 * height * width, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        x = torch.rand(1, 2, height, width)
+        x[0, :, 0, width - 1] = 4.0                         # a bright corner, which a rotation moves out
+        grid = {"dx": [1.5, -2.0], "dy": [0.5, 3.0], "angles": [0.0, 30.0], "fill": fill}
+        _serve(eval_env.eval_service, _scores_request(x, reply="scores", expand={"affine": grid}), 1)
+        batch = model.batches[-1].double().numpy()
+    finally:
+        handle.remove()
+    image = x[0].double().numpy()
+    points = [(tx, ty, a) for tx in grid["dx"] for ty in grid["dy"] for a in grid["angles"]]
+    expected = [image] + [_reference_affine(image, tx, ty, a, fill, True) for tx, ty, a in points]
+    np.testing.assert_allclose(batch, np.stack(expected), rtol=0, atol=1e-5)
+    row = 1 + points.index((-2.0, 3.0, 30.0))
+    # Without the padding, the corner that the rotation moved out of the frame does not come back.
+    assert np.abs(batch[row] - _reference_affine(image, -2.0, 3.0, 30.0, fill, False)).max() > 0.1
+    # One composed resample differs from two at a 1.5 pixel shift.
+    _, _, h, w = x.shape
+    i, j = np.meshgrid(np.arange(h, dtype=float), np.arange(w, dtype=float), indexing="ij")
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    u, v = j - 1.5 - (w - 1) / 2, i - 0.5 - (h - 1) / 2
+    composed = _bilinear(image, s * u + c * v + (h - 1) / 2, c * u - s * v + (w - 1) / 2, fill)
+    assert np.abs(batch[1 + points.index((1.5, 0.5, 30.0))] - composed).max() > 1e-2
+
+
+def test_scores_reply_refuses_more_rows_than_its_view_keeps(eval_env):
+    model = nn.Sequential(nn.Flatten(), nn.Linear(1, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        grid = {"dx": list(range(64)), "dy": list(range(64)), "angles": [0], "fill": 0}   # 1 + 4,096 rows
+        with pytest.raises(WE.Refused) as refused:
+            svc.submit(_scores_request(torch.ones(1, 1, 1, 1), reply="scores", expand={"affine": grid}),
+                       lambda *a: None)
+        assert refused.value.code == "interpret.bad_request"
+        assert "eval.reply" not in _publish._TENSORS
+        full = _serve(svc, _eval_request(torch.ones(4097, 1)), 2)       # the full form has no row limit
+        assert full["input_shape"] == [4097, 1]
+    finally:
+        handle.remove()

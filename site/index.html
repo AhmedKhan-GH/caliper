@@ -30,7 +30,7 @@ img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="site.css?v=202612022400">
-<link rel="stylesheet" href="landing.css?v=202612022400">
+<link rel="stylesheet" href="landing.css?v=202612052300">
 <link rel="stylesheet" href="finetune.css?v=202612022400">
 <link rel="stylesheet" href="player.css?v=202612022400">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
@@ -43,7 +43,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 <script src="vendor/gsap-3.15.1/gsap.min.js" defer></script>
 <script src="editor.js?v=202612022400" defer></script>
 <script type="module" src="unet.js?v=202612031600"></script>
-<script type="module" src="notebook.js?v=202612031600"></script>
+<script type="module" src="notebook.js?v=202612052300"></script>
 <script type="module" src="attribution.js?v=202612031600"></script>
 <script type="module" src="player.js?v=202612022400"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
@@ -72,16 +72,14 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
   </nav-group>
   <nav-group label="Offerings">
     <a href="offerings/#caliper-local" data-summary="On your own machine and GPU">Caliper Local</a>
-    <a href="offerings/#caliper-compute" data-summary="Sessions on Sternbild&#x27;s GPUs" data-status="Planned">Caliper Compute</a>
-    <a href="offerings/#caliper-cloud" data-summary="Your workflows stored in the cloud" data-status="Planned">Caliper Cloud</a>
+    <a href="offerings/#caliper-cloud" data-summary="Sessions on Sternbild&#x27;s GPUs, with storage and sync" data-status="Planned">Caliper Cloud</a>
     <a href="offerings/#caliper-bench" data-summary="Robot and instrument telemetry" data-status="Planned">Caliper Bench</a>
     <a href="offerings/#caliper-lab" data-summary="Biological models and lab data" data-status="Planned">Caliper Lab</a>
     <a href="offerings/#caliper-fab" data-summary="Chip design and hardware pipelines" data-status="Planned">Caliper Fab</a>
     <a href="offerings/#caliper-quant" data-summary="Quantitative finance models" data-status="Planned">Caliper Quant</a>
     <a href="offerings/#caliper-cyber" data-summary="Cryptography and network models" data-status="Planned">Caliper Cyber</a>
     <a href="offerings/#caliper-hub" data-summary="Exchange for instruments and widgets" data-status="Planned">Caliper Hub</a>
-    <a href="offerings/#caliper-node" data-summary="Run your own compute node" data-status="Planned">Caliper Node</a>
-    <a href="offerings/#caliper-router" data-summary="Use other people&#x27;s compute nodes" data-status="Planned">Caliper Router</a>
+    <a href="offerings/#caliper-node" data-summary="Run or use compute nodes" data-status="Planned">Caliper Node</a>
     <a href="offerings/" data-all>All offerings →</a>
   </nav-group>
   <nav-group label="Examples">
@@ -310,14 +308,16 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
                 <div class="nb-prompt" data-nb-prompt="5">[5]:</div>
                 <div class="nb-cell-main">
                   <div class="nb-input" data-nb-code="5">
-                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">points</span><span class="p">(</span>latent_pca<span class="p">,</span> <span class="a">labels</span><span class="p">=</span>steps<span class="p">,</span> <span class="a">name</span><span class="p">=</span><span class="s">"latent_path"</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
-                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">widget</span><span class="p">(</span><span class="s">"latent_path"</span><span class="p">,</span> <span class="s">"points"</span><span class="p">,</span> <span class="a">height</span><span class="p">=</span><span class="n">180</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty">z <span class="p">=</span> <span class="m">torch</span><span class="p">.</span><span class="f">stack</span><span class="p">(</span>latents<span class="p">).</span><span class="f">flatten</span><span class="p">(</span><span class="n">1</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty">u<span class="p">,</span> s<span class="p">,</span> _ <span class="p">=</span> <span class="m">torch</span><span class="p">.</span><span class="m">linalg</span><span class="p">.</span><span class="f">svd</span><span class="p">(</span>z <span class="p">-</span> z<span class="p">.</span><span class="f">mean</span><span class="p">(</span><span class="n">0</span><span class="p">),</span> <span class="n">False</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">points</span><span class="p">(</span>u<span class="p">[:,</span> :<span class="n">3</span><span class="p">],</span> <span class="a">name</span><span class="p">=</span><span class="s">"latent_path"</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
+                    <div class="cl cl-new"><span class="cl-d"><i></i></span><span class="cl-c"><span class="cl-t"><span class="ty"><span class="m">caliper</span><span class="p">.</span><span class="f">widget</span><span class="p">(</span><span class="s">"latent_path"</span><span class="p">,</span> <span class="s">"points"</span><span class="p">,</span> <span class="a">height</span><span class="p">=</span><span class="n">250</span><span class="p">)</span></span><i class="cur cur-ty"></i></span></span></div>
                   </div>
                   <div class="nb-out" data-nb-out="5">
                     <div class="nb-wplate nb-wplate-3d" data-nb-3d-plate>
-                      <div class="nb-whead"><span class="nb-wname">latent_path</span><span class="nb-winfo" data-nb-info="latent_path">51 evals · PC1–3 · Drag to orbit</span><span class="nb-wdot" data-nb-dot="latent_path" data-state="connected"></span></div>
+                      <div class="nb-whead"><span class="nb-wname">latent_path</span><span class="nb-winfo" data-nb-info="latent_path">51 latents · PC1–3 · Drag to orbit</span><span class="nb-wdot" data-nb-dot="latent_path" data-state="connected"></span></div>
                       <div class="nb-wbody nb-wbody-3d" data-nb-3d-wrap>
-                        <canvas class="nb-3d-canvas" data-nb-3d aria-label="Interactive 3D latent denoising trajectory across 51 Stable Diffusion evaluations projected onto PC1, PC2, and PC3. Drag to orbit."></canvas>
+                        <canvas class="nb-3d-canvas" data-nb-3d aria-label="3D path of the 51 U-Net input latents of one Stable Diffusion run, projected onto their first three principal components. The view turns as the page scrolls. Drag to orbit."></canvas>
                         <div class="nb-3d-legend" aria-hidden="true"><span>t = 981</span><span class="nb-3d-bar"></span><span>t = 1</span></div>
                       </div>
                     </div>
@@ -404,32 +404,32 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
       <div class="feat-grid">
         <article class="feat">
           <h3>Live GPU Views</h3>
-          <p>Caliper draws MPS and CUDA tensors from GPU memory while the model runs. On its Metal and Vulkan paths, the tensor bytes do not copy through the CPU.</p>
+          <p>Caliper draws tensors straight from GPU memory while the model runs. You see activations, weights and gradients as they change.</p>
           <a class="feat-link" href="docs/python/zero-copy-tensors/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Agent-Built Instruments</h3>
-          <p>You ask a question in the side chat, and an agent builds live panels and controls on the running model.</p>
+          <p>An agent builds live panels and controls on the running model. You describe what you want to see, and the instrument appears beside the run.</p>
           <a class="feat-link" href="docs/agents/">Docs →</a>
         </article>
         <article class="feat">
           <h3>GPU Programs</h3>
-          <p>Agents write sandboxed WGSL compute programs that run on the GPU over live model tensors and produce scene geometry, image pixels, or derived tensors.</p>
+          <p>Sandboxed GPU programs compute new views from live model tensors. Projections, filters and derived measures run on the GPU, next to the data.</p>
           <a class="feat-link" href="docs/agents/gpu-programs/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Steering and Intervention</h3>
-          <p>Caliper clamps features, patches activations, and runs attribution traces while a TransformerLens or ReplacementModel session runs.</p>
+          <p>Clamp features, patch activations and trace attributions on the running model. You change what the model computes and see the effect at once.</p>
           <a class="feat-link" href="docs/agents/interpretation/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Managed Runs</h3>
-          <p>You start, fork, and stop local model runs from Caliper App or over Caliper MCP. A fork starts from a checkpoint with changed parameters.</p>
+          <p>Start, pause, fork and stop model runs. Each run keeps its history, so you can scrub back through what happened.</p>
           <a class="feat-link" href="docs/agents/managed-runs/">Docs →</a>
         </article>
         <article class="feat">
           <h3>Linked Views</h3>
-          <p>UI pieces update GPU views in the same frame in Caliper App, as in the Grand Tour of the MNIST demo.</p>
+          <p>Controls and GPU views update together in the same frame. A selection or a scrub in one view moves every linked view with it.</p>
           <a class="feat-link" href="docs/examples/mnist/">Docs →</a>
         </article>
       </div>
@@ -506,6 +506,53 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
         </div>
       </div>
       <p class="dl-more">The release also holds the <a href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/Caliper-macos-arm64.tar.gz">app archive</a> (61 MB) and the <a href="https://github.com/AhmedKhan-GH/caliper/releases/download/v0.1.0/SHA256SUMS">checksums</a>, on its <a href="https://github.com/AhmedKhan-GH/caliper/releases/tag/v0.1.0">release page</a>. The <a href="https://ahmedkhan-gh.github.io/caliper/docs/introduction/installation/">installation guide</a> covers every option.</p>
+    </div>
+  </section>
+
+  <section class="features gpu" id="gpu-support" aria-labelledby="gpu-support-title">
+    <div class="inner">
+      <h2 class="start-title" id="gpu-support-title">GPU Support</h2>
+      <p class="sec-lead">Caliper runs on the GPU. These platforms work today, these are in development, and the rest are on the roadmap.</p>
+      <div class="gpu-groups">
+        <div>
+          <h3 class="gpu-group">Supported</h3>
+          <ul class="gpu-list">
+          <li class="gpu-tile dl-card"><span class="gpu-logo" role="img" aria-label="Apple Silicon" style="--logo:url(assets/platforms/apple.svg)"></span><span class="gpu-name">Apple Silicon</span><span class="gpu-note">macOS · Metal</span></li>
+          <li class="gpu-tile dl-card"><span class="gpu-logo" role="img" aria-label="Web Browser" style="--logo:url(assets/platforms/web.svg)"></span><span class="gpu-name">Web Browser</span><span class="gpu-note">WebGPU viewer</span></li>
+          </ul>
+        </div>
+        <div>
+          <h3 class="gpu-group">In Development</h3>
+          <ul class="gpu-list gpu-row">
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA DGX Spark" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA DGX Spark</span><span class="gpu-note">Linux on Arm · CUDA · unified memory</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX on Linux" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX on Linux</span><span class="gpu-note">CUDA</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX on Windows" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX on Windows</span><span class="gpu-note">CUDA</span></li>
+          </ul>
+        </div>
+        <div>
+          <h3 class="gpu-group">Roadmap</h3>
+          <div class="gpu-vendors">
+            <p class="gpu-vendor">NVIDIA</p>
+            <ul class="gpu-list gpu-row">
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA RTX Spark" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA RTX Spark</span><span class="gpu-note">Windows on Arm · CUDA · unified memory</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="NVIDIA Clusters" style="--logo:url(assets/platforms/nvidia.svg)"></span><span class="gpu-name">NVIDIA Clusters</span><span class="gpu-note">Linux · HGX and NVL72</span></li>
+            </ul>
+            <p class="gpu-vendor">AMD</p>
+            <ul class="gpu-list gpu-row">
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="AMD Radeon on Linux" style="--logo:url(assets/platforms/amd.svg)"></span><span class="gpu-name">AMD Radeon on Linux</span><span class="gpu-note">ROCm</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="AMD Radeon on Windows" style="--logo:url(assets/platforms/amd.svg)"></span><span class="gpu-name">AMD Radeon on Windows</span><span class="gpu-note">ROCm</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="AMD Ryzen AI Max on Linux" style="--logo:url(assets/platforms/amd.svg)"></span><span class="gpu-name">AMD Ryzen AI Max on Linux</span><span class="gpu-note">ROCm · unified memory</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="AMD Ryzen AI Max on Windows" style="--logo:url(assets/platforms/amd.svg)"></span><span class="gpu-name">AMD Ryzen AI Max on Windows</span><span class="gpu-note">ROCm · unified memory</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="AMD Clusters" style="--logo:url(assets/platforms/amd.svg)"></span><span class="gpu-name">AMD Clusters</span><span class="gpu-note">Linux · Instinct and Helios</span></li>
+            </ul>
+            <p class="gpu-vendor">Intel</p>
+            <ul class="gpu-list gpu-row">
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="Intel Arc on Linux" style="--logo:url(assets/platforms/intel.svg)"></span><span class="gpu-name">Intel Arc on Linux</span><span class="gpu-note">XPU</span></li>
+            <li class="gpu-tile dl-card is-soon"><span class="gpu-logo" role="img" aria-label="Intel Arc on Windows" style="--logo:url(assets/platforms/intel.svg)"></span><span class="gpu-name">Intel Arc on Windows</span><span class="gpu-note">XPU</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </main>
