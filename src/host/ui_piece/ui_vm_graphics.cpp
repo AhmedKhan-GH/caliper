@@ -3237,7 +3237,7 @@ int l_canvas_push_transform(lua_State* state) {
 
     std::string err;
     const bool ok = self->active_backend->canvas_push_transform(&err);
-    check_canvas_backend_ok(state, ok, err, "vector transform stack limit exceeded");
+    check_canvas_backend_ok(state, ok, err, "canvas.push_transform failed");
     ++self->canvas_transform_depth;
     return 0;
 }
