@@ -501,6 +501,7 @@ std::string probed_morph_source() {
         source.replace(at, from.size(), to);
     };
     replace_once("class_bars.draw(0, 0, cw, bars_h,", "observe_bars(0, 0, cw, bars_h,");
+    replace_once("ui.progress_bar(rows / SCAN_ROWS_MAX,", "observe_progress(rows / SCAN_ROWS_MAX,");
     replace_once("    scored_step = result.values[1]\n",
                  "    scored_step = result.values[1]\n    state.set(\"test_scored_alpha\", alpha)\n");
     replace_once("    curve_step = result.values[1]\n    curve_version += 1\n",
@@ -513,6 +514,14 @@ local function observe_bars(x: number, y: number, w: number, h: number, values: 
     state.set("bars_drawn", bars_count)
     state.set("bars_pred", opts.pred_class or -1)
     class_bars.draw(x, y, w, h, values, opts)
+end
+local progress_count = 0
+local function observe_progress(fraction: number, label: string): ()
+    progress_count += 1
+    state.set("progress_drawn", progress_count)
+    state.set("progress_fraction", fraction)
+    state.set("progress_label", label)
+    ui.progress_bar(fraction, label)
 end
 )");
     return source;
@@ -769,6 +778,41 @@ TEST_CASE("Morph sends nothing while the cursor is held") {
         run.frame();
         CHECK(run.sent.empty());
     }
+}
+
+
+TEST_CASE("Morph shows the standard progress bar with the rows of the scan until the first reply of a new input") {
+    MorphRun run;
+    run.frame();
+    const auto& out = run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    // No result of this input exists: the known parts are drawn, the progress bar names the rows, and no bars show.
+    CHECK(out.canvas_primitives_drawn > 0u);
+    CHECK(run.in.states.value("progress_drawn", 0) >= 1);
+    CHECK(run.in.states.value("progress_fraction", 0.0) == doctest::Approx(16.0 / 39.0));
+    CHECK(run.in.states.value("progress_label", std::string()) == "Scanning 16 of 39");
+    CHECK(run.in.states.value("bars_drawn", 0) == 0);
+    const int drawn = run.in.states.value("progress_drawn", 0);
+    run.reply(MorphRun::sent_values(run.sent[0]), 100, 8);
+    run.frame();
+    run.frame();
+    // The first complete reply replaces the bar with the curve and the bars in one step.
+    CHECK(run.in.states.value("test_samples", 0) == 15);
+    CHECK(run.in.states.value("bars_drawn", 0) >= 1);
+    CHECK(run.in.states.value("progress_drawn", 0) <= drawn + 1);
+    // A new pair removes the old result again, and the bar comes back.
+    run.in.states["digit_b"] = 33;
+    const int before = run.in.states.value("progress_drawn", 0);
+    run.frame();
+    run.frame();
+    CHECK(run.in.states.value("progress_drawn", 0) > before);
+}
+
+TEST_CASE("Morph source has no piece-drawn waiting text") {
+    const std::string source = probed_morph_source();
+    CHECK(source.find("Evaluating") == std::string::npos);
+    CHECK(source.find("Waiting for") == std::string::npos);
+    CHECK(source.find("Waiting for live probabilities") == std::string::npos);
 }
 
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {

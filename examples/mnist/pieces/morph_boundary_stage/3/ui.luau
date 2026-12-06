@@ -72,6 +72,7 @@ local ROWS_PER_FRAME = 15 -- the largest number of new rows of one stage, as the
 local COARSE_COUNT = 15
 local FINE_ONE_COUNT = 12
 local FINE_TWO_COUNT = 11
+local SCAN_ROWS_MAX = 1 + COARSE_COUNT + FINE_ONE_COUNT + FINE_TWO_COUNT
 local scan_stage = 1 -- stage of the next request: 1 coarse, 2 first refinement, 3 second refinement, 4 complete
 local scan_alphas: { number } = {}
 local scan_brackets: { { number } } = {}
@@ -1235,7 +1236,7 @@ return {
             then string.format("a* = %.4f", active_flip.alpha)
             elseif flip_img_alpha >= 0.0 then string.format("a = %.3f", flip_img_alpha)
             elseif not evaluable then "--"
-            else "scanning"
+            else "--"
         canvas.text(x_flip + box_s * 0.5, top_y + box_s + 3.0, flip_sub, theme.accent, {
             mono = true, size = 10, align_x = 0.5, align_y = 0.0,
         })
@@ -1443,126 +1444,134 @@ return {
             plot_title = "Hidden Layer (fc1) Representation Drift"
         end
 
-        if plot.begin(plot_title, {
-            width = cw,
-            height = plot_h,
-            x_label = "Morph alpha (0 = Start A, 1 = Target B)",
-            y_label = y_lbl,
-            x_min = x_lo,
-            x_max = x_hi,
-            y_min = y_lo,
-            y_max = y_hi,
-            legend = true,
-        }) then
-            if #samples >= 2 then
-                local pc = plot_cache_for(plot_mode, active_flip, ta, tb)
-                local xs = pc.xs
+        if #samples < 2 and evaluable and live_cursor.live then
+            -- No result of this input yet: the standard progress bar names the rows of the scan.
+            local rows = if request then request.rows elseif prep then #prep.alphas + 1 else COARSE_COUNT + 1
+            ui.progress_bar(rows / SCAN_ROWS_MAX, string.format("Scanning %d of %d", rows, SCAN_ROWS_MAX))
+        else
+            if plot.begin(plot_title, {
+                width = cw,
+                height = plot_h,
+                x_label = "Morph alpha (0 = Start A, 1 = Target B)",
+                y_label = y_lbl,
+                x_min = x_lo,
+                x_max = x_hi,
+                y_min = y_lo,
+                y_max = y_hi,
+                legend = true,
+            }) then
+                if #samples >= 2 then
+                    local pc = plot_cache_for(plot_mode, active_flip, ta, tb)
+                    local xs = pc.xs
 
-                if plot_mode == 1 then
-                    plot.hline("50%", { 0.5 }, { color = theme.rule, line_weight = 1.0 })
-                    for c = 0, 9 do
-                        local ys = pc.class_ys[c + 1]
-                        if ys then
-                            local is_end = (c == ta or c == tb)
-                            plot.line(string.format("digit %d", c), xs, ys, {
-                                color = class_color(c),
-                                line_weight = if is_end then 2.6 else 1.8,
-                            })
-                        end
-                    end
-                elseif plot_mode == 2 then
-                    plot.hline("margin = 0", { 0.0 }, { color = theme.rule, line_weight = 1.2 })
-                    plot.line(string.format("log p(%d)", pc.from_c), xs, pc.y_from, {
-                        color = class_color(pc.from_c), line_weight = 1.8,
-                    })
-                    plot.line(string.format("log p(%d)", pc.to_c), xs, pc.y_to, {
-                        color = class_color(pc.to_c), line_weight = 1.8,
-                    })
-                    plot.line(string.format("margin %d - %d", pc.from_c, pc.to_c), xs, pc.y_margin, {
-                        color = theme.accent, line_weight = 2.6,
-                    })
-                else
-                    plot.line(string.format("cos(fc1, A:%d)", ta), xs, pc.y_ca, {
-                        color = class_color(ta), line_weight = 2.4,
-                    })
-                    plot.line(string.format("cos(fc1, B:%d)", tb), xs, pc.y_cb, {
-                        color = class_color(tb), line_weight = 2.4,
-                    })
-                    plot.line("norm ||d(fc1)/da||", xs, pc.y_spd, {
-                        color = theme.secondary, line_weight = 1.6,
-                    })
-                end
-
-                local lim = plot.limits()
-                local flip_xs: { number } = {}
-                for fi = 1, #flips do
-                    flip_xs[fi] = flips[fi].alpha
-                end
-                if #flip_xs > 0 then
-                    plot.vline("Flip alpha*", flip_xs, { color = theme.accent, line_weight = 2.0 })
-                end
-
-                for fi = 1, #flips do
-                    local f = flips[fi]
-                    if f.alpha >= lim.x_min and f.alpha <= lim.x_max then
-                        local mark_y = if plot_mode == 1 then f.prob elseif plot_mode == 2 then 0.0 else 0.5
-                        local px, py = plot.plot_to_pixels(f.alpha, mark_y)
-                        canvas.circle_filled(px, py, 5.0, theme.accent)
-                        canvas.circle(px, py, 7.5, theme.text, 1.5)
-
-                        local lbl = string.format("FLIP %d->%d @ %.4f", f.from_c, f.to_c, f.alpha)
-                        local box_w = math.max(146.0, #lbl * 7.4 + 12.0)
-                        local top_px, top_py = plot.plot_to_pixels(f.alpha, lim.y_max)
-                        local on_right = f.alpha < (lim.x_min + lim.x_max) * 0.58
-                        local tx = if on_right then top_px + 6.0 else top_px - box_w - 6.0
-                        local ty = top_py + 6.0 + (fi - 1) * 19.0
-                        canvas.rect_filled(tx - 3.0, ty - 2.0, box_w, 16.0, theme.with_alpha(theme.ground, 225))
-                        canvas.rect(tx - 3.0, ty - 2.0, box_w, 16.0, theme.accent, 1.0)
-                        canvas.text(tx, ty, lbl, theme.accent, true)
-                    end
-                end
-
-                if scored_alpha >= 0 and scored_alpha >= lim.x_min and scored_alpha <= lim.x_max then
                     if plot_mode == 1 then
-                        local lx, ly = plot.plot_to_pixels(scored_alpha, pred_p)
-                        canvas.circle_filled(lx, ly, 4.5, pred_col)
-                        canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                        plot.hline("50%", { 0.5 }, { color = theme.rule, line_weight = 1.0 })
+                        for c = 0, 9 do
+                            local ys = pc.class_ys[c + 1]
+                            if ys then
+                                local is_end = (c == ta or c == tb)
+                                plot.line(string.format("digit %d", c), xs, ys, {
+                                    color = class_color(c),
+                                    line_weight = if is_end then 2.6 else 1.8,
+                                })
+                            end
+                        end
                     elseif plot_mode == 2 then
-                        local c_from = if active_flip then active_flip.from_c else ta
-                        local c_to = if active_flip then active_flip.to_c else tb
-                        if live_probs[c_from + 1] > 0 and live_probs[c_to + 1] > 0 then
-                            local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
-                            local lx, ly = plot.plot_to_pixels(scored_alpha, cur_m)
-                            canvas.circle_filled(lx, ly, 4.5, theme.accent)
+                        plot.hline("margin = 0", { 0.0 }, { color = theme.rule, line_weight = 1.2 })
+                        plot.line(string.format("log p(%d)", pc.from_c), xs, pc.y_from, {
+                            color = class_color(pc.from_c), line_weight = 1.8,
+                        })
+                        plot.line(string.format("log p(%d)", pc.to_c), xs, pc.y_to, {
+                            color = class_color(pc.to_c), line_weight = 1.8,
+                        })
+                        plot.line(string.format("margin %d - %d", pc.from_c, pc.to_c), xs, pc.y_margin, {
+                            color = theme.accent, line_weight = 2.6,
+                        })
+                    else
+                        plot.line(string.format("cos(fc1, A:%d)", ta), xs, pc.y_ca, {
+                            color = class_color(ta), line_weight = 2.4,
+                        })
+                        plot.line(string.format("cos(fc1, B:%d)", tb), xs, pc.y_cb, {
+                            color = class_color(tb), line_weight = 2.4,
+                        })
+                        plot.line("norm ||d(fc1)/da||", xs, pc.y_spd, {
+                            color = theme.secondary, line_weight = 1.6,
+                        })
+                    end
+
+                    local lim = plot.limits()
+                    local flip_xs: { number } = {}
+                    for fi = 1, #flips do
+                        flip_xs[fi] = flips[fi].alpha
+                    end
+                    if #flip_xs > 0 then
+                        plot.vline("Flip alpha*", flip_xs, { color = theme.accent, line_weight = 2.0 })
+                    end
+
+                    for fi = 1, #flips do
+                        local f = flips[fi]
+                        if f.alpha >= lim.x_min and f.alpha <= lim.x_max then
+                            local mark_y = if plot_mode == 1 then f.prob elseif plot_mode == 2 then 0.0 else 0.5
+                            local px, py = plot.plot_to_pixels(f.alpha, mark_y)
+                            canvas.circle_filled(px, py, 5.0, theme.accent)
+                            canvas.circle(px, py, 7.5, theme.text, 1.5)
+
+                            local lbl = string.format("FLIP %d->%d @ %.4f", f.from_c, f.to_c, f.alpha)
+                            local box_w = math.max(146.0, #lbl * 7.4 + 12.0)
+                            local top_px, top_py = plot.plot_to_pixels(f.alpha, lim.y_max)
+                            local on_right = f.alpha < (lim.x_min + lim.x_max) * 0.58
+                            local tx = if on_right then top_px + 6.0 else top_px - box_w - 6.0
+                            local ty = top_py + 6.0 + (fi - 1) * 19.0
+                            canvas.rect_filled(tx - 3.0, ty - 2.0, box_w, 16.0, theme.with_alpha(theme.ground, 225))
+                            canvas.rect(tx - 3.0, ty - 2.0, box_w, 16.0, theme.accent, 1.0)
+                            canvas.text(tx, ty, lbl, theme.accent, true)
+                        end
+                    end
+
+                    if scored_alpha >= 0 and scored_alpha >= lim.x_min and scored_alpha <= lim.x_max then
+                        if plot_mode == 1 then
+                            local lx, ly = plot.plot_to_pixels(scored_alpha, pred_p)
+                            canvas.circle_filled(lx, ly, 4.5, pred_col)
                             canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                        elseif plot_mode == 2 then
+                            local c_from = if active_flip then active_flip.from_c else ta
+                            local c_to = if active_flip then active_flip.to_c else tb
+                            if live_probs[c_from + 1] > 0 and live_probs[c_to + 1] > 0 then
+                                local cur_m = math.clamp((live_logits[c_from + 1] or 0.0) - (live_logits[c_to + 1] or 0.0), -13.5, 13.5)
+                                local lx, ly = plot.plot_to_pixels(scored_alpha, cur_m)
+                                canvas.circle_filled(lx, ly, 4.5, theme.accent)
+                                canvas.circle(lx, ly, 6.0, theme.text, 1.5)
+                            end
                         end
                     end
                 end
-            end
 
-            local drag_a, dragged = plot.drag_line_x(1, cur_alpha, { color = theme.text, thickness = 2.0 })
-            if dragged then
-                playing = false
-                state.set("morph_alpha", math.clamp(drag_a, 0.0, 1.0))
-            end
+                local drag_a, dragged = plot.drag_line_x(1, cur_alpha, { color = theme.text, thickness = 2.0 })
+                if dragged then
+                    playing = false
+                    state.set("morph_alpha", math.clamp(drag_a, 0.0, 1.0))
+                end
 
-            local clicked, click_x, _click_y = plot.clicked(0)
-            if clicked and not dragged then
-                playing = false
-                state.set("morph_alpha", math.clamp(click_x, 0.0, 1.0))
-            end
+                local clicked, click_x, _click_y = plot.clicked(0)
+                if clicked and not dragged then
+                    playing = false
+                    state.set("morph_alpha", math.clamp(click_x, 0.0, 1.0))
+                end
 
-            plot.finish()
+                plot.finish()
+            end
         end
 
         -- The bars belong to the last scored image. Before the first score, the blend on show names the label.
         local label_alpha = if scored_alpha >= 0 then scored_alpha else cur_alpha
-        canvas.begin("prob_bars", cw, bars_h)
-        class_bars.draw(0, 0, cw, bars_h, live_probs, {
-            index_base = 0, true_class = if label_alpha == 0 then ta elseif label_alpha == 1 then tb else nil,
-            pred_class = if scored_alpha >= 0 then pred_c else nil, title = "Live Probabilities", orientation = "vertical",
-        })
-        canvas.finish()
+        if scored_alpha >= 0 then
+            canvas.begin("prob_bars", cw, bars_h)
+            class_bars.draw(0, 0, cw, bars_h, live_probs, {
+                index_base = 0, true_class = if label_alpha == 0 then ta elseif label_alpha == 1 then tb else nil,
+                pred_class = pred_c, title = "Live Probabilities", orientation = "vertical",
+            })
+            canvas.finish()
+        end
         if mode == "linear" then
             ui.text_muted("Linear blend: mixup, Zhang et al. (ICLR 2018)")
         end
