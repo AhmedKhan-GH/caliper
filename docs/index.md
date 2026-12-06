@@ -4,7 +4,14 @@ Caliper produces live visualizations of machine learning models and draws tensor
 
 Caliper works through several interfaces: the desktop app and the browser, libraries for Python, C++ and JavaScript, and interfaces for agents and tools. The [Interfaces](https://ahmedkhan-gh.github.io/caliper/interfaces/) page lists every one with its documentation.
 
-A training script calls `caliper.show()`, `caliper.points()`, `caliper.series()`, `caliper.histogram()`, and `caliper.watch()` directly on model tensors. Each call captures a snapshot at a bounded rate while the script keeps full speed. This repository builds Caliper App `0.6.0`, Caliper SDK `0.3.0`, Instrument ABI epoch `4`, and Caliper Py `0.1.0`.
+A training script calls `caliper.show()`, `caliper.points()`, `caliper.series()`, `caliper.histogram()`, and `caliper.watch()` directly on model tensors. Each call captures a snapshot at a bounded rate while the script keeps full speed.
+
+This repository builds Caliper `0.1.0`. The build also has these technical versions:
+
+- Caliper SDK `0.3.0`.
+- Instrument ABI epoch `4`.
+- Host compatibility version `0.6.0`. The `[compat].min_host` key of an instrument manifest checks this version, not the Caliper version.
+- Caliper Py `0.1.0`.
 
 ```mermaid
 flowchart LR

@@ -154,7 +154,7 @@ Modes do not govern Caliper AI in its widget role, your session token, or the vi
 
 ### `GET /v0/info`
 
-Returns what `caliper info` prints as JSON. `sdk`, `libtorch`, and `ui_stack` are `null` when unknown or absent.
+Returns what `caliper info` prints as JSON. `host` gives the app's host compatibility version, which `[compat].min_host` checks. It is not the Caliper version. `sdk`, `libtorch`, and `ui_stack` are `null` when unknown or absent.
 
 ```json
 {"abi_epoch":4,"host":"0.6.0","libtorch":"2.5.1","sdk":"0.3.0","services":["caliper.artifacts.v1","caliper.data.v1","caliper.log.v1","caliper.ui.v1"],"ui_stack":"03c557182adc5cd9"}

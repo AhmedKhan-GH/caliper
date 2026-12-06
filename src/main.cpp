@@ -722,7 +722,6 @@ public:
                     return caliper_host::BlueprintPage::facts(e.blueprint_path, f);
                 };
                 ctx.shown_path = [this](const std::string& p) { return workspace_relative(p); };
-                ctx.version = caliper_host::kHostVersionStr;
                 // Projects: the recent projects, the open one, and Open
                 // Project, New Project and Remove from Recent Projects.
                 ctx.recent = &recent_projects_.projects();

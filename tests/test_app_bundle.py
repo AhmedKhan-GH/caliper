@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -203,6 +204,13 @@ class AppBundleTest(unittest.TestCase):
             value = info.get(key)
             self.assertIsInstance(value, str, f"{key} must be a string")
             self.assertTrue(value and "@" not in value, f"invalid {key}: {value!r}")
+
+        # The bundle shows the release version from registry/versions.toml, not
+        # the host compatibility version that an instrument's min_host checks.
+        registry = tomllib.loads((REPO_ROOT / "registry" / "versions.toml").read_text(encoding="utf-8"))
+        product = registry["entries"]["product"]["value"]
+        self.assertEqual(info.get("CFBundleShortVersionString"), product)
+        self.assertEqual(info.get("CFBundleVersion"), product)
 
     def test_demos_catalog(self) -> None:
         demos_path = self.bundle_path / "Contents" / "Resources" / "demos.json"

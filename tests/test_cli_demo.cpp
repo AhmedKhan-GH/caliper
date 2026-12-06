@@ -641,7 +641,7 @@ TEST_CASE("cli demo: offline install, license gating, pin checks, update, and cl
         fx.write_catalog(fx.commit_a, "dist/fixture_demo-0.1.0-py3-none-any.whl", "99.0.0");
         const RunResult r_bad_ver = run_cli({"demo", "install", "fixture-demo", "--accept-license"}, ctx);
         CHECK(r_bad_ver.code == 1);
-        CHECK(r_bad_ver.err.find("requires Caliper 99.0.0") != std::string::npos);
+        CHECK(r_bad_ver.err.find("requires host compatibility version 99.0.0") != std::string::npos);
         CHECK_FALSE(fs::exists(fx.runtime_dir / "demos"));
 
         // Restore valid commit A catalog.

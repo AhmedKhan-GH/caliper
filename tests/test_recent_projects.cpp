@@ -550,3 +550,11 @@ TEST_CASE("landing screen: the start screen draws with Caliper's teal accent rol
     CHECK(sternbild::accent().focus == sternbild::kHouseAccent.focus);
     CHECK(sternbild::accent().mark == sternbild::kHouseAccent.mark);
 }
+
+// The rail shows the release version from registry/versions.toml, not the host
+// compatibility version that a manifest's min_host checks (VS Code shows its
+// product version while extensions check a separate engines.vscode range).
+TEST_CASE("landing screen: the rail shows the product version from the registry") {
+    LandingScreen::Context ctx;
+    CHECK(std::string(ctx.version) == CALIPER_VERSION_PRODUCT);
+}

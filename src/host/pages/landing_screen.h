@@ -41,6 +41,7 @@
 #include "demo_workspace.h"
 #include "folder_picker.h"
 #include "pages/recent_projects.h"
+#include "../../caliper_versions.gen.h"
 
 #include <cstddef>
 #include <functional>
@@ -109,7 +110,9 @@ public:
         std::string saved_error;
         std::function<void(FileAction, const std::string&)> file_action;
         const char* renderer_name = "";          // "metal" / "vulkan"
-        const char* version = "";                // the app's version, under the rail's wordmark
+        // The release version under the rail's wordmark, from registry/versions.toml.
+        // It is not the host compatibility version that min_host checks.
+        const char* version = CALIPER_VERSION_PRODUCT;
         std::function<void(int)> launch;         // launch instrument by loader index
         // Unload and relaunch a quarantined instrument (loader index); offered
         // only when InstrumentLoader::restartable says so.

@@ -653,7 +653,7 @@ TEST_CASE("cli: check passes a good folder and fails a bad one") {
     const Run no = run({"check", bad.c_str()}, pinned);
     CHECK(no.code == 1);
     CHECK(no.out.find("REFUSED  x.a") != std::string::npos);
-    CHECK(no.out.find("Requires host 9.0.0 or newer; this host is 0.6.0.") != std::string::npos);
+    CHECK(no.out.find("Requires host compatibility version 9.0.0 or newer; this Caliper App has 0.6.0.") != std::string::npos);
     CHECK(no.out.find("REFUSED  x.b") != std::string::npos);
     CHECK(no.out.find("Built against UI stack ffff; this host uses 0000") != std::string::npos);
     CHECK(no.out.find("FAILED   c.caliper.toml") != std::string::npos);

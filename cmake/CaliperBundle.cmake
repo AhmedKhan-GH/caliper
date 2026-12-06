@@ -13,15 +13,13 @@ if(TARGET caliper-bundle)
     return()
 endif()
 
-set(CALIPER_HOST_VERSION "0.6.0")
-set(_bundle_version_header "${CMAKE_SOURCE_DIR}/src/host/host_version.h")
-if(EXISTS "${_bundle_version_header}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bundle_version_header}")
-    file(READ "${_bundle_version_header}" _bundle_version_text)
-    if(_bundle_version_text MATCHES "kHostVersionStr[ \t]*=[ \t]*\"([0-9.]+)\"")
-        set(CALIPER_HOST_VERSION "${CMAKE_MATCH_1}")
-    endif()
+# The release version from registry/versions.toml (cmake/caliper_versions.gen.cmake,
+# included by the top CMakeLists.txt), not the host compatibility version that
+# an instrument's min_host checks.
+if(NOT CALIPER_VERSION_PRODUCT)
+    message(FATAL_ERROR "CaliperBundle: CALIPER_VERSION_PRODUCT is not set; include cmake/caliper_versions.gen.cmake first")
 endif()
+set(CALIPER_PRODUCT_VERSION "${CALIPER_VERSION_PRODUCT}")
 
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     if(NOT "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
