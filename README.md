@@ -110,6 +110,9 @@ model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(784, 128),
                             torch.nn.ReLU(), torch.nn.Linear(128, 10)).to("mps")
 optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
 
+session = caliper.session()
+session.wait_attached(120)  # attach from Caliper App with F4
+
 for epoch in range(10):
     for x, y in loader:
         x, y = x.to("mps"), y.to("mps")
@@ -130,9 +133,7 @@ caliper setup examples
 "$(caliper setup --python)" quickstart.py
 ```
 
-While the script trains, open Caliper App. On the landing screen, press `F4` (**Attach to process**), select the session of the script, and press Enter. [Script Attachment](docs/python/script-attachment.md) gives the details. A view call does no GPU work while no viewer is attached.
-
-To see the same views in Caliper Web, add `caliper.serve()` before the loop. It prints a link to a local page, which opens in a browser on the same Mac.
+The script opens a live session and waits up to two minutes for a viewer. Open Caliper App, press `F4` (**Attach to process**) on the landing screen, select the session of the script, and press Enter. Training then starts, and the views update at each step. [Script Attachment](docs/python/script-attachment.md) gives the details, and [Network Streaming](docs/python/network-streaming.md) shows how to send the same views to Caliper Web.
 
 ## Examples
 
