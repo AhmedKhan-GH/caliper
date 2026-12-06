@@ -18,6 +18,13 @@
       "reference": "exemplars/draw.png"
     },
     {
+      "id": "exemplars/morph",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/morph/morph.blueprint.toml",
+      "reference": "exemplars/morph.png"
+    },
+    {
       "id": "exemplars/spatial_invariance",
       "kind": "exemplar",
       "workspace": "examples/mnist",

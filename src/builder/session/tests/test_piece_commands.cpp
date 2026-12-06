@@ -954,7 +954,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         return j;
     };
 
-    // 1. All Grand Tour and Draw pieces pass piece.check with ok == true and zero warnings.
+    // 1. All Grand Tour, Draw, Morph, Digit Occlusion, and Spatial Invariance pieces pass piece.check with ok == true and zero warnings.
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -962,6 +962,8 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         "conv_layer_maps",
         "pool_and_channel_detail",
         "dense_layer_response",
+        "morph_boundary_stage",
+        "morph_digit_selector",
         "mnist_transform_probe",
         "mnist_probe_scores",
     };
@@ -1008,7 +1010,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
 #endif
     }
 
-    // 3. The Grand Tour, Draw, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. The Grand Tour, Draw, Morph, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
@@ -1016,6 +1018,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
         mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
+        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
     };

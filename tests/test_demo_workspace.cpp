@@ -234,10 +234,10 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK_FALSE(it->summary.empty());
     CHECK(it->python_features == std::vector<std::string>{"examples"});
     CHECK(it->default_instrument == "grand_tour");
-    REQUIRE(it->part_names.size() == 4u);
+    REQUIRE(it->part_names.size() == 5u);
     CHECK(it->part_names.front() == "Grand Tour");
-    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_invariance"});
-    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Invariance"});
+    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "morph", "spatial_invariance"});
+    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Morph", "Spatial Invariance"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -297,20 +297,22 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.blueprint.toml");
 
     for (const std::string name : {"digit_occlusion", "spatial_invariance"}) {
         require_regular_non_symlink(ws / "instruments" / name / (name + ".caliper.toml"));
         require_regular_non_symlink(ws / "instruments" / name / (name + ".blueprint.toml"));
     }
 
-    // Verify pieces/ contents were copied as regular non-symlink files (all 8 workspace pieces).
+    // Verify pieces/ contents were copied as regular non-symlink files (all 10 workspace pieces).
     const fs::path pieces_dir = ws / "pieces";
     REQUIRE(fs::is_directory(pieces_dir));
     int piece_dirs = 0;
     for (const auto& entry : fs::directory_iterator(pieces_dir)) {
         if (entry.is_directory()) ++piece_dirs;
     }
-    CHECK(piece_dirs == 8);
+    CHECK(piece_dirs == 10);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;

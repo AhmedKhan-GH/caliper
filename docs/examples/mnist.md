@@ -32,7 +32,7 @@ Open **MNIST** under **Projects** on Home, then approve its run review card.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Grand Tour, Draw, Digit Occlusion, and Spatial Invariance.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Grand Tour, Draw, Morph, Digit Occlusion, and Spatial Invariance.
 
 ## Grand Tour
 
@@ -143,7 +143,7 @@ Compute bridges expose the 512 probe images and labels through the live catalog.
 
 A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
 
-## Draw
+## Draw and Morph
 
 Start `python/caliper/examples/mnist.py` in `--mode app`, then open Caliper App with `--workspace examples/mnist` and attach to the run:
 
@@ -152,7 +152,10 @@ python -m caliper.examples.mnist --mode app
 caliper --workspace examples/mnist
 ```
 
-One additional part in `examples/mnist/instruments/`, **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`), evaluates custom inputs through `run.eval` with four versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
+Two additional parts in `examples/mnist/instruments/` evaluate custom inputs through `run.eval` with six versioned pieces in `examples/mnist/pieces/`:
+
+1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
+2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects source and target digits from the 512-digit probe set through `morph_digit_selector@1` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@2` interpolates between those digits across linear, aligned, or sharp modes. It evaluates the sweep through read-only `run.eval` with no review cards and marks the exact `alpha` value where the predicted class flips. The blend image, prediction, and score bars use one alpha per frame. The score panel shows a progress bar until a reply matches the displayed blend.
 
 ## Execution Modes
 
@@ -230,7 +233,7 @@ After 80 training steps, the script pauses the run and captures the baseline ins
 
 ## Visual Signals
 
-Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Grand Tour, Draw, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
+Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Grand Tour, Draw, Morph, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
 
 During the agent intervention, watch the confusion matrix diagonal and off-diagonal cells when `conv1#3` switches off. Digits that rely on the stroke direction of that filter lose recall on the diagonal. Off-diagonal confusion cells grow, and new wrong predictions appear in the `image_grid@1` panel. After the script clears `conv1#3`, diagonal values recover and those added errors disappear.
 
@@ -249,6 +252,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `class_projection` | `mnist_class_axes@2` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@2` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@3`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
+| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@1`, `morph_boundary_stage@2` (`run.eval`) | Sweep between two probe digits across linear, aligned, or sharp modes. Marks the exact `alpha` value where the predicted class flips. |
 
 ## Training Script Source
 
