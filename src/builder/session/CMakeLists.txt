@@ -25,6 +25,7 @@ add_library(caliper_builder_session STATIC
     session_instrument_files.cpp
     context_bundle.cpp
     control_edit.cpp
+    event.cpp
     event_ring.cpp
     intervene_commands.cpp
     line_diff.cpp

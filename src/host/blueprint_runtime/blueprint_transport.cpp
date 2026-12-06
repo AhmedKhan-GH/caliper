@@ -7,7 +7,7 @@
 #include "blueprint_runtime/component_kit.h"
 #include "ui/sternbild_theme.h"
 
-#include <caliper_builder/session/events.h>
+#include <caliper_builder/session/event.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>

@@ -17,7 +17,7 @@
 // defines them.
 #include "blueprint_runtime/blueprint_runtime.h"
 
-#include <caliper_builder/session/events.h>
+#include <caliper_builder/session/event.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>
