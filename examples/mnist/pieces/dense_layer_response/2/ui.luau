@@ -60,19 +60,40 @@ local function tensor_sig(t: TensorData?, min_len: number): string
     return string.format("1:%d:%.5f:%.5f:%.5f:%.5f:%.5f", n, v[1], v[i1], v[i2], v[i3], v[n])
 end
 
+-- Results count only for the ink that the pad sent since the last Clear. The pad publishes the hashes of
+-- those inputs in `draw_inputs`, and a result carries its input, thus a result of an older input never shows.
+local function input_hash(values: { number }): number
+    local h = 7
+    for i = 2, 785 do h = (h * 31 + math.floor(values[i] * 1000 + 0.5)) % 2147483629 end
+    return h
+end
+
+local function current_input(): boolean
+    local list = state_typed.str("draw_inputs", "")
+    if list == "" then return false end
+    local result = sources.tensor("eval_result")
+    if not result or result.truncated or #result.values < 795 then return false end
+    return string.find("," .. list .. ",", "," .. string.format("%d", input_hash(result.values)) .. ",", 1, true) ~= nil
+end
+
 return {
     draw = function(_ctx: UiContext): ()
+        local current = current_input()
+        local function pick(id: string): TensorData?
+            if current then return sources.tensor(id) end
+            return nil
+        end
         local act_mode = state_typed.str("act_mode", "relu")
         local cmap = state_typed.str("colormap", "magma")
         local sel_layer = state_typed.str("selected_layer", "conv1")
 
-        local c1 = sources.tensor("eval_conv1")
-        local c2 = sources.tensor("eval_conv2")
-        local p1 = sources.tensor("eval_pool1")
-        local fc1_post = sources.tensor("eval_fc1")
-        local fc1_pre = sources.tensor("eval_fc1_pre")
-        local fc2 = sources.tensor("eval_fc2")
-        local probs = sources.tensor("eval_probs")
+        local c1 = pick("eval_conv1")
+        local c2 = pick("eval_conv2")
+        local p1 = pick("eval_pool1")
+        local fc1_post = pick("eval_fc1")
+        local fc1_pre = pick("eval_fc1_pre")
+        local fc2 = pick("eval_fc2")
+        local probs = pick("eval_probs")
 
         local has_fc1 = fc1_post ~= nil and fc1_post.values ~= nil and #fc1_post.values >= 128
         local has_fc1_pre = fc1_pre ~= nil and fc1_pre.values ~= nil and #fc1_pre.values >= 128

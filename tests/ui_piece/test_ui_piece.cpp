@@ -6168,6 +6168,11 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
     const fs::path repo_root = find_repo_root();
 
     // All eight pieces of the MNIST workspace must compile without lint warnings.
+    auto piece_version = [](std::string_view name) -> const char* {
+        if (name == "digit_draw_pad") return "4";
+        if (name == "conv_layer_maps" || name == "pool_and_channel_detail" || name == "dense_layer_response") return "2";
+        return "1";
+    };
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -6180,7 +6185,7 @@ TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mni
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));
-        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / "1" / "ui.luau");
+        const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name / piece_version(name) / "ui.luau");
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
         REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
         CHECK_FALSE(res.bytecode.empty());
@@ -6910,7 +6915,7 @@ caliper_ui::UiTensorData mnist_classification_reply(
 
 TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained history") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/digit_draw_pad/3/ui.luau";
+        / "examples/mnist/pieces/digit_draw_pad/4/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
 
@@ -7009,6 +7014,127 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     input.tensors["eval_result"] = std::move(repeated);
     frame();
     CHECK(displays("62.5%"));
+}
+
+TEST_CASE("ui_piece: Draw Clear removes every result of the old ink in the same frame") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/4/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct ClearBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        bool click_clear = false;
+        bool button(std::string_view label, float, float) override { return click_clear && label == "Clear"; }
+        void progress_bar(float, std::optional<std::string_view>) override {}
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            labels.emplace_back(text);
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.step = 12;
+    auto frame = [&]() {
+        backend.labels.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto displays = [&](std::string_view text) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label.find(text) != std::string::npos; });
+    };
+
+    input.states["stamp_digit"] = 3;
+    auto request = frame();
+    auto reply = mnist_classification_reply(request, 12, 3, 0.75, 1);
+    input.tensors["eval_result"] = reply;
+    frame();
+    CHECK(displays("75.0%"));
+    CHECK(input.states.at("draw_inputs") != "");
+
+    // Clear: no request for the blank canvas, and the old prediction goes in the same frame.
+    backend.click_clear = true;
+    auto cleared = frame();
+    backend.click_clear = false;
+    CHECK(cleared.commands.empty());
+    frame();
+    CHECK_FALSE(displays("75.0%"));
+    CHECK(displays("Awaiting eval"));
+    CHECK(input.states.at("draw_inputs") == "");
+
+    // A reply of the old ink that arrives after Clear is dropped.
+    reply.generation = 2;
+    input.tensors["eval_result"] = reply;
+    frame();
+    CHECK_FALSE(displays("75.0%"));
+    CHECK(input.states.at("draw_inputs") == "");
+}
+
+TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the pad sent") {
+    struct Panel { const char* piece; const char* version; std::vector<std::pair<const char*, std::int64_t>> sources; };
+    const Panel panels[] = {
+        {"conv_layer_maps", "2", {{"eval_conv1", 21632}, {"eval_conv2", 36864}, {"eval_probs", 10}}},
+        {"pool_and_channel_detail", "2", {{"eval_pool1", 9216}, {"eval_conv1", 21632}, {"eval_conv2", 36864},
+                                            {"conv1_filters", 288}, {"eval_probs", 10}}},
+        {"dense_layer_response", "2", {{"eval_conv1", 21632}, {"eval_conv2", 36864}, {"eval_pool1", 9216},
+                                         {"eval_fc1", 128}, {"eval_fc1_pre", 128}, {"eval_fc2", 10}, {"eval_probs", 10}}},
+    };
+    // The hash of the input in a classification row, as the pieces compute it.
+    auto hash = [](const std::vector<double>& row) {
+        double h = 7;
+        for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(row[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
+        return static_cast<long long>(h);
+    };
+    for (const Panel& panel : panels) {
+        CAPTURE(panel.piece);
+        const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+            / "examples/mnist/pieces" / panel.piece / panel.version / "ui.luau";
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+        struct TextBackend final : RecordingBackend {
+            std::vector<std::string> labels;
+            void text(std::string_view t, bool, bool) override { labels.emplace_back(t); }
+            void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+        } backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 900;
+        input.height = 500;
+        std::vector<double> row(795, 0.0);
+        for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
+        for (int c = 0; c < 10; ++c) row[785 + c] = c == 4 ? 0.9 : 0.1 / 9;
+        input.tensors["eval_result"] = {{1, 795}, "f32", row};
+        for (const auto& [name, count] : panel.sources) {
+            std::vector<double> values(static_cast<std::size_t>(count));
+            for (std::size_t i = 0; i < values.size(); ++i) values[i] = std::sin(0.3 * static_cast<double>(i)) + 1.0;
+            input.tensors[name] = {{count}, "f32", values};
+        }
+        auto frame = [&]() {
+            backend.labels.clear();
+            ++input.frame;
+            auto out = vm.frame(input, backend);
+            REQUIRE_MESSAGE(out.ok(), out.error.message);
+        };
+        auto waiting = [&]() {
+            return std::any_of(backend.labels.begin(), backend.labels.end(),
+                               [](const std::string& t) { return t.find("waiting") != std::string::npos; });
+        };
+        // The pad sent no such input, so nothing shows.
+        input.states["draw_inputs"] = "";
+        frame();
+        CHECK(waiting());
+        input.states["draw_inputs"] = "1,2,3";
+        frame();
+        CHECK(waiting());
+        // The pad sent this input, so its result shows.
+        input.states["draw_inputs"] = "5," + std::to_string(hash(row));
+        frame();
+        CHECK_FALSE(waiting());
+    }
 }
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {

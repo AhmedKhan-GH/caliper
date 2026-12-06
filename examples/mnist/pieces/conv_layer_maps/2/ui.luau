@@ -262,8 +262,29 @@ local function draw_mosaic_band(
     canvas.finish()
 end
 
+-- Results count only for the ink that the pad sent since the last Clear. The pad publishes the hashes of
+-- those inputs in `draw_inputs`, and a result carries its input, thus a result of an older input never shows.
+local function input_hash(values: { number }): number
+    local h = 7
+    for i = 2, 785 do h = (h * 31 + math.floor(values[i] * 1000 + 0.5)) % 2147483629 end
+    return h
+end
+
+local function current_input(): boolean
+    local list = state_typed.str("draw_inputs", "")
+    if list == "" then return false end
+    local result = sources.tensor("eval_result")
+    if not result or result.truncated or #result.values < 795 then return false end
+    return string.find("," .. list .. ",", "," .. string.format("%d", input_hash(result.values)) .. ",", 1, true) ~= nil
+end
+
 return {
     draw = function(_ctx: UiContext): ()
+        local current = current_input()
+        local function pick(id: string): TensorData?
+            if current then return sources.tensor(id) end
+            return nil
+        end
         local act_mode = state_typed.str("act_mode", "relu")
         local sort_mode = state_typed.str("sort_mode", "index")
         local cmap = state_typed.str("colormap", "magma")
@@ -301,9 +322,9 @@ return {
 
         ui.separator()
 
-        local c1 = sources.tensor("eval_conv1")
-        local c2 = sources.tensor("eval_conv2")
-        local probs = sources.tensor("eval_probs")
+        local c1 = pick("eval_conv1")
+        local c2 = pick("eval_conv2")
+        local probs = pick("eval_probs")
         local has_c1 = c1 ~= nil and c1.values ~= nil and #c1.values >= 21632
         local has_c2 = c2 ~= nil and c2.values ~= nil and #c2.values >= 36864
 

@@ -97,6 +97,12 @@ default = -1
 min = -1.0
 max = 9.0
 
+[[state]]
+id = "draw_inputs"
+title = "Drawn Inputs"
+type = "text"
+default = ""
+
 [[panel]]
 id = "draw_pad"
 primitive = "ui"
@@ -107,42 +113,42 @@ bind = { eval_input = "eval_input", eval_probs = "eval_probs", eval_result = "ev
 id = "conv_layers"
 primitive = "ui"
 title = "Convolutional Layers"
-bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_probs = "eval_probs" }
+bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_probs = "eval_probs", eval_result = "eval_result" }
 
 [[panel]]
 id = "pool_inspector"
 primitive = "ui"
 title = "MaxPool & Channel Detail"
-bind = { conv1_filters = "conv1_filters", eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs" }
+bind = { conv1_filters = "conv1_filters", eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs", eval_result = "eval_result" }
 
 [[panel]]
 id = "dense_layers"
 primitive = "ui"
 title = "Dense Layers & Profile"
-bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_fc1", eval_fc1_pre = "eval_fc1_pre", eval_fc2 = "eval_fc2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs" }
+bind = { eval_conv1 = "eval_conv1", eval_conv2 = "eval_conv2", eval_fc1 = "eval_fc1", eval_fc1_pre = "eval_fc1_pre", eval_fc2 = "eval_fc2", eval_pool1 = "eval_pool1", eval_probs = "eval_probs", eval_result = "eval_result" }
 
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:c429cf33d2d69433f126a8ae9f64fec374063ebb1859f67a6a3c2f32266e6108", name = "digit_draw_pad", version = 3 }
+piece = { from = "workspace", hash = "sha256:92fb17ef6d1d2d3001f4998399f57c979091cb211acab0e117f4030137a67ef2", name = "digit_draw_pad", version = 4 }
 panel = "draw_pad"
 
 [[program]]
 id = "conv_layers_ui"
 title = "Convolutional Layers"
-piece = { from = "workspace", hash = "sha256:8f48909a2fc90d59f40d96d937de2385252c5d7b752ca9780355422cf82cf450", name = "conv_layer_maps", version = 1 }
+piece = { from = "workspace", hash = "sha256:d2a267f3753de6557599b8961dccbad4dab7f9ac91da4948d89d711089111237", name = "conv_layer_maps", version = 2 }
 panel = "conv_layers"
 
 [[program]]
 id = "pool_inspector_ui"
 title = "MaxPool & Channel Detail"
-piece = { from = "workspace", hash = "sha256:36d8dcbc005ccd08ff586dfe4c1d44a554f7be59ea570ce87eb80d13a4ecc1e0", name = "pool_and_channel_detail", version = 1 }
+piece = { from = "workspace", hash = "sha256:e08381c9d2d2c2e7ad83c2ab77065a037f9a9b6320201484877a41f826437201", name = "pool_and_channel_detail", version = 2 }
 panel = "pool_inspector"
 
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:f4f0ea7420bc8ef65175b84ac8484853527397b21dacddb9c0216da2c04790bf", name = "dense_layer_response", version = 1 }
+piece = { from = "workspace", hash = "sha256:d3cfbb0033a163a61bbe3750f0fccbed1f647bf4013b30e215d70a720da4928a", name = "dense_layer_response", version = 2 }
 panel = "dense_layers"
 
 [layout]

@@ -955,6 +955,11 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     };
 
     // 1. All Grand Tour and Draw pieces pass piece.check with ok == true and zero warnings.
+    auto piece_version = [](std::string_view name) -> const char* {
+        if (name == "digit_draw_pad") return "4";
+        if (name == "conv_layer_maps" || name == "pool_and_channel_detail" || name == "dense_layer_response") return "2";
+        return "1";
+    };
     const char* kGoodPieces[] = {
         "mnist_class_axes",
         "mnist_digit_inspector",
@@ -967,7 +972,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     };
     for (const char* name : kGoodPieces) {
         CAPTURE(name);
-        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / "1"), false, nullptr);
+        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / piece_version(name)), false, nullptr);
         CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
         CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
     }

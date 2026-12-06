@@ -18,6 +18,33 @@ local eval_count = 0
 local result_generation = 0
 local generation_at_request = 0
 local step_at_request = 0
+local was_held = false
+local live_pixels = table.create(784, 0.0)
+-- The hashes of the inputs sent since the last Clear. The layer panels show a result only if its input is in
+-- this list (`draw_inputs`), and an empty list is the state before the first evaluation.
+local sent_inputs: { number } = {}
+local empty_canvas = false
+local adopted_hash = -1
+local SENT_KEPT = 16
+
+local function input_hash_of_buffer(): number
+    local h = 7
+    for i = 0, 783 do h = (h * 31 + math.floor(buffer.readf32(normalized, i * 4) * 1000 + 0.5)) % 2147483629 end
+    return h
+end
+
+local function publish_inputs(): ()
+    local parts: { string } = {}
+    for _, h in sent_inputs do table.insert(parts, string.format("%d", h)) end
+    state.set("draw_inputs", table.concat(parts, ","))
+end
+
+local function canvas_is_empty(): boolean
+    for i = 1, 784 do
+        if pixels[i] > 0.0 then return false end
+    end
+    return true
+end
 
 local function center_offset(): (number, number)
     local sum_w = 0.0
@@ -45,6 +72,14 @@ end
 local centered = table.create(784, 0.0)
 
 local function submit_eval(center_pad: boolean?): ()
+    if canvas_is_empty() then
+        -- An empty canvas is not evaluated. Every result of the old ink leaves in this frame.
+        empty_canvas = true
+        sent_inputs = {}
+        publish_inputs()
+        return
+    end
+    empty_canvas = false
     local dx, dy = center_offset()
     for y = 0, 27 do
         for x = 0, 27 do
@@ -56,6 +91,9 @@ local function submit_eval(center_pad: boolean?): ()
         end
     end
     if center_pad then table.move(centered, 1, 784, 1, pixels) end
+    table.insert(sent_inputs, input_hash_of_buffer())
+    if #sent_inputs > SENT_KEPT then table.remove(sent_inputs, 1) end
+    publish_inputs()
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
     eval_count += 1
     generation_at_request = result_generation
@@ -179,10 +217,12 @@ end
 
 -- The classification row contains the model step, the normalized input, and ten scores.
 local function scores_for_pad(result: TensorData?): { number }?
+    if empty_canvas then return nil end
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
     local row = result.values
-    if eval_count > 0 then
+    local held = not cursor.get().live
+    if eval_count > 0 and not held then
         if result_generation <= generation_at_request or row[1] < step_at_request then return nil end
         for i = 1, 784 do
             if row[i + 1] ~= buffer.readf32(normalized, (i - 1) * 4) then return nil end
@@ -194,9 +234,17 @@ local function scores_for_pad(result: TensorData?): { number }?
         if prob ~= prob or prob < 0 or prob > 1 then return nil end
         scores[c] = prob
     end
-    if eval_count == 0 then
+    if held or eval_count == 0 then
         for i = 1, 784 do
             pixels[i] = math.clamp(row[i + 1] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
+        end
+        -- The adopted result belongs to the pad now, so the layer panels show it too.
+        local h = 7
+        for i = 2, 785 do h = (h * 31 + math.floor(row[i] * 1000 + 0.5)) % 2147483629 end
+        if h ~= adopted_hash then
+            adopted_hash = h
+            sent_inputs = { h }
+            publish_inputs()
         end
     end
     return scores
@@ -212,6 +260,15 @@ return {
             stamp_digit_strokes(stamp)
         end
 
+        local held = not cursor.get().live
+        if held ~= was_held then
+            if held then
+                table.move(pixels, 1, 784, 1, live_pixels)
+            else
+                table.move(live_pixels, 1, 784, 1, pixels)
+            end
+            was_held = held
+        end
         local probs = scores_for_pad(result)
         local top_digit = -1
         local top_prob = 0.0
@@ -301,7 +358,14 @@ return {
         canvas.finish()
 
         -- The banner and pad above show the same frame. Apply edits to the next one.
-        if gesture.started then table.move(pixels, 1, 784, 1, stroke_pixels) end
+        if gesture.started then
+            cursor.follow()
+            if was_held then
+                table.move(live_pixels, 1, 784, 1, pixels)
+                was_held = false
+            end
+            table.move(pixels, 1, 784, 1, stroke_pixels)
+        end
         if gesture.cancelled then
             table.move(stroke_pixels, 1, 784, 1, pixels)
             submit_eval()

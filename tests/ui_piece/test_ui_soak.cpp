@@ -372,7 +372,9 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         CAPTURE(name);
         const bool probe = name == "digit_occlusion" || name == "spatial_invariance";
         const std::string piece = probe ? "mnist_transform_probe" : name;
-        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / "1" / "ui.luau";
+        const char* version = piece == "digit_draw_pad" ? "4"
+            : (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response") ? "2" : "1";
+        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 
         caliper_ui::UiPanelHost host;
