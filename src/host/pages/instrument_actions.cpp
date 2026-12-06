@@ -60,6 +60,7 @@ bool InstrumentActions::refresh(AppSession& app) {
                         item.at("origin") == "bundled", item.at("read_only").get<bool>(), item.at("dirty").get<bool>()});
                 }
                 occupied_ = list.result.at("occupied_ids").get<std::set<std::string>>();
+                listed_ = true;
             }
             journal_ = version;
         }
@@ -105,8 +106,8 @@ const LandingScreen::SavedRows* InstrumentActions::saved_rows(AppSession& app) {
     // worker busy and delay the tab that the person opens. The other readers
     // (the start screen, the dialogs) keep the list fresh; the open
     // instrument's unsaved mark comes from the page.
-    if (!journal_) refresh(app);
-    if (!journal_ || !scan_error_.empty()) return nullptr;
+    if (!listed_) refresh(app);
+    if (!listed_ || !scan_error_.empty()) return nullptr;
     return &rows_;
 }
 

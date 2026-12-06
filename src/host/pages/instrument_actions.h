@@ -57,6 +57,7 @@ private:
     void begin(Action action, const std::string& id);
     bool apply(AppSession& app);
     std::optional<std::uint64_t> journal_;
+    bool listed_ = false;   // a list was read in this workspace (set_catalog keeps it; reset() clears it)
     std::uint64_t scan_version_ = 0;
     std::optional<std::future<caliper_builder::CommandResult>> scan_;
     std::string scan_error_;
