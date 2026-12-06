@@ -272,9 +272,8 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.ui_lint_text_clipped` | `kPieceUiLintTextClipped` | UI offscreen layout check | rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance |
 | `piece.ui_lint_text_overlap` | `kPieceUiLintTextOverlap` | UI offscreen layout check | two distinct rendered text items in a UI panel collide with overlapping bounding boxes |
 | `piece.ui_lint_heap_growth` | `kPieceUiLintHeapGrowth` | UI offscreen quality check | sustained post-GC heap growth across settle frames |
-| `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget below the 100 ms runaway guard |
+| `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget |
 | `program.ui_error` | `kProgramUiError` | Host runtime | runtime Luau error or missing draw export |
 | `program.ui_over_memory` | `kProgramUiOverMemory` | Host runtime | Luau VM heap allocation exceeded its memory limit |
 | `program.ui_over_steps` | `kProgramUiOverSteps` | Host runtime | UI piece frame exceeded its step limit |
-| `program.ui_over_time` | `kProgramUiOverTime` | Host runtime | UI piece frame exceeded its frame_ms watchdog |
 | `program.ui_over_limits` | `kProgramUiOverLimits` | Host runtime | UI piece frame exceeded widget, plot-point or command cap |

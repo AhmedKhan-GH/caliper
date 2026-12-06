@@ -58,8 +58,6 @@ const std::map<ComponentKey, LibraryUiComponent>& builtin_ui_components() {
             comp.version = piece.version;
             comp.hash = piece.hash;
             comp.ui_source = it->second;
-            const double raw_ms = piece.ui->frame_ms.value_or(caliper_ui::limits::kFrameMsDefault);
-            comp.frame_ms = std::clamp(raw_ms, 0.5, caliper_ui::limits::kFrameMsMax);
             out.emplace(ComponentKey{comp.name, comp.version}, std::move(comp));
         }
         return out;
@@ -316,7 +314,6 @@ caliper_ui::UiPanelHost* acquire_component_host(
     entry.host->set_scene_provider(scene_provider ? scene_provider : store->scene_provider);
 
     caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, component.frame_ms);
     lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
     const std::string prog_id = instance_id.empty() ? component.name : std::string(instance_id);
     entry.host->set_piece(prog_id, component.hash, component.ui_source, lim);

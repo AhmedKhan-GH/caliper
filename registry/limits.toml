@@ -835,16 +835,6 @@ copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kQualityFrameMs = (?P<value>\d+)\.0;' },
 ]
 
-[limit.piece_ui_runaway_frame_ms]
-summary = "Runtime runaway watchdog ceiling in milliseconds for one UI piece panel frame."
-source = "Measured 100 ms single-panel runaway budget for native arm64 and browser wasm32 builds in src/host/ui_piece/ui_limits.h."
-status = "active"
-class = "wait"
-value = 100
-copies = [
-    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kRunawayFrameMs = (?P<value>\d+)\.0;' },
-]
-
 [limit.piece_ui_typecheck_ms_max]
 summary = "Maximum wall-clock time in milliseconds for Luau strict static type checking of one ui.luau file."
 source = "Measured via tests/ui_piece/bench_ui_guards.cpp (load avg 3.59-4.82 Mac, 3.28-3.51 WASM): 256 KiB source checks in ~70 ms and 966 KiB (Mac) / 1,015 KiB (WASM) checks within 500 ms."

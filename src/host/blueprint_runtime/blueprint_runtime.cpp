@@ -689,7 +689,6 @@ struct ResolvedUiProgram {
     std::string piece_hash;
     std::string piece_hash_hex;
     std::string source;
-    double frame_ms = blueprint::piece_limits::kFrameMsDefault;
     std::optional<double> declared_frame_ms;
     std::vector<blueprint::PieceParam> piece_params;
     caliper_ui::UiDiagnostic refusal;
@@ -770,7 +769,6 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
     out.piece_hash_hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
     out.source = ui_it->second;
     out.declared_frame_ms = f.piece.ui->frame_ms;
-    out.frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
     out.piece_params = f.piece.params;
     return out;
 }
@@ -1681,7 +1679,6 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             host.set_refused(resolved.program_id, resolved.refusal);
                         } else {
                             caliper_ui::UiFrameLimits lim;
-                            lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
                             lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                             host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
                         }
@@ -3871,7 +3868,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         host->set_refused(ce.resolved.program_id, ce.resolved.refusal);
                     } else {
                         caliper_ui::UiFrameLimits lim;
-                        lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, ce.resolved.frame_ms);
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
@@ -4379,7 +4375,6 @@ struct OffscreenUiSession::Impl {
             ui_host.set_refused(resolved.program_id, resolved.refusal);
         } else {
             caliper_ui::UiFrameLimits lim;
-            lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
             lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
             ui_host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
         }

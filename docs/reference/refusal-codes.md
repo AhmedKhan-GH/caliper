@@ -641,7 +641,7 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.ui_lint_button_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry. |
 | `piece.ui_lint_discrete_filter_table` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view. |
 | `piece.ui_lint_empty_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script renders no widgets, plots, canvas primitives, or scene geometry. |
-| `piece.ui_lint_slow_frame` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms) while remaining below the 100 ms runaway guard. |
+| `piece.ui_lint_slow_frame` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms). The frame still draws. |
 | `piece.ui_lint_stock_chart_stack` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry. |
 | `piece.ui_lint_text_clipped` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance. |
 | `piece.ui_lint_text_overlap` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Two distinct rendered text items in a UI panel collide with overlapping bounding boxes. |
@@ -749,7 +749,6 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
 | `program.ui_over_memory` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`. |
 | `program.ui_over_steps` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget. |
-| `program.ui_over_time` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the 100 ms wall-clock runaway watchdog. |
 | `program.unavailable` | `src/builder/include/caliper_builder/programs/sandbox.h` | The producer GPU program runtime is closed, unsupported on this platform, or not announced. |
 | `program.unknown_input` | `src/builder/include/caliper_builder/programs/sandbox.h` | A program names an input tensor handle or live name absent from the producer runtime. |
 | `program.unknown_resource` | `src/builder/include/caliper_builder/programs/pieces.h` | A pass, pick map, or text table names a resource or target ID absent from the piece. |

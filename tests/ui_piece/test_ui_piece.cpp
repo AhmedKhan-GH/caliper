@@ -478,7 +478,6 @@ return {
         caliper_ui::UiVm vm;
         caliper_ui::UiFrameLimits lim;
         lim.max_steps = 5000;
-        lim.max_frame_ms = 5000.0;
         REQUIRE(vm.load(src, lim));
 
         RecordingBackend backend;
@@ -505,7 +504,6 @@ return {
         caliper_ui::UiVm vm;
         caliper_ui::UiFrameLimits lim;
         lim.max_steps = 5000;
-        lim.max_frame_ms = 5000.0;
         REQUIRE(vm.load(src, lim));
 
         RecordingBackend backend;
@@ -573,31 +571,6 @@ return {
         CHECK(r_cmd.error.code == caliper_codes::kProgramUiOverLimits);
     }
 
-    SUBCASE("wall-clock watchdog stops with program.ui_over_time") {
-        ScopedUiClock clock(1);
-        const std::string src = R"luau(
-return {
-    draw = function(ctx: UiContext): ()
-        local acc: number = 0
-        while true do
-            acc += 1
-        end
-    end,
-}
-)luau";
-        caliper_ui::UiVm vm;
-        caliper_ui::UiFrameLimits lim;
-        lim.max_steps = 1000000000ULL;
-        lim.max_frame_ms = 2.0;
-        REQUIRE(vm.load(src, lim));
-
-        RecordingBackend backend;
-        caliper_ui::UiFrameInput input;
-        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
-        CHECK_FALSE(res.ok());
-        CHECK(res.error.code == caliper_codes::kProgramUiOverTime);
-    }
-
     SUBCASE("missing draw export fails load with program.ui_error") {
         const std::string src = "return { not_draw = 1 }\n";
         caliper_ui::UiVm vm;
@@ -622,7 +595,6 @@ return {
     caliper_ui::UiVm vm;
     caliper_ui::UiFrameLimits lim;
     lim.max_steps = 500000;
-    lim.max_frame_ms = 5000.0;
 
     REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
     const std::size_t loaded_heap = vm.current_memory_bytes();
@@ -673,7 +645,6 @@ return {
     caliper_ui::UiVm vm;
     caliper_ui::UiFrameLimits lim;
     lim.max_memory_bytes = caliper_ui::limits::kMemoryBytesMax;
-    lim.max_frame_ms = 5000.0;
 
     REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
     CHECK(vm.current_memory_bytes() >= 2 * 1024 * 1024);
@@ -1284,7 +1255,6 @@ return {
             "}\n";
         caliper_ui::UiFrameLimits lim;
         lim.max_steps = 500000;
-        lim.max_frame_ms = 5000.0;
         host.set_piece("prog_canvas_cap", "sha256:canvas_cap", src, lim);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
 
@@ -2853,7 +2823,6 @@ return {
 )luau";
         caliper_ui::UiVm vm;
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 5000.0;
         lim.max_heatmap_cells = 64;
         REQUIRE_MESSAGE(vm.load(over_src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
@@ -2939,7 +2908,6 @@ return {
 
         caliper_ui::UiPanelHost host;
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 5000.0;
         host.set_piece("prog_images", "sha256:images", src, lim);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
 
@@ -3195,7 +3163,6 @@ return {
 )luau";
         caliper_ui::UiVm vm;
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 5000.0;
         lim.max_image_pixels = 16384;
         REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
@@ -4784,7 +4751,6 @@ return {
             caliper_ui::UiVm vm;
             caliper_ui::UiFrameLimits lim;
             lim.max_steps = 200000;
-            lim.max_frame_ms = 5000.0;
             lim.max_vector_transform_depth = 64;
             lim.max_vector_subpaths = 256;
             lim.max_vector_path_points = 16384;
@@ -5011,7 +4977,6 @@ return {
 }
 )luau";
         caliper_ui::UiFrameLimits lim_20k;
-        lim_20k.max_frame_ms = 0.0;
         lim_20k.max_vector_subpaths = 20000;
         caliper_ui::UiPanelHost host_20k;
         host_20k.set_piece("prog_vec_20k", "sha256:vec_20k", ok_20k_src, lim_20k);
@@ -5044,7 +5009,6 @@ return {
             "        end\n        canvas.finish()\n    end,\n}\n";
         caliper_ui::UiFrameLimits lim_65k;
         lim_65k.max_steps = 500000;
-        lim_65k.max_frame_ms = 5000.0;
         caliper_ui::UiPanelHost host_65k;
         host_65k.set_piece("prog_vec_65k", "sha256:vec_65k", over_65k_src, lim_65k);
         REQUIRE_MESSAGE(host_65k.diagnostic().ok(), host_65k.diagnostic().code << ": " << host_65k.diagnostic().message);
@@ -6067,9 +6031,6 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
         CHECK(source.rfind("--!strict", 0) == 0);
 
         caliper_ui::UiFrameLimits lim;
-        double declared_frame_ms = 0.0;
-        if (extract_number_field(piece_toml, "frame_ms", &declared_frame_ms) && declared_frame_ms > 0.0)
-            lim.max_frame_ms = declared_frame_ms;
 
         const caliper_ui::UiCheckResult checked = caliper_ui::check_and_compile_ui_piece(source);
         REQUIRE_MESSAGE(checked.ok(), checked.diagnostic.code << ": " << checked.diagnostic.message);

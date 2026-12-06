@@ -4320,8 +4320,6 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
 
     if (self->steps_exceeded)
         luaL_error(state, "UI piece exceeded per-frame step limit");
-    if (self->time_exceeded)
-        luaL_error(state, "UI piece exceeded per-frame time budget");
     if (self->limits_exceeded)
         luaL_error(state, "%s", self->limits_error_msg.c_str());
 
@@ -4330,22 +4328,6 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
         self->steps_exceeded = true;
         luaL_error(state, "UI piece exceeded per-frame step limit (%llu)",
                    static_cast<unsigned long long>(self->limits.max_steps));
-    }
-
-    if ((self->steps & 255u) == 0u && self->limits.max_frame_ms > 0.0) {
-        const auto now = caliper_ui::UiClock::now();
-        const auto elapsed = now - self->frame_start;
-        const auto script_elapsed =
-            elapsed > self->host_gpu_duration
-                ? (elapsed - self->host_gpu_duration)
-                : std::chrono::steady_clock::duration::zero();
-        const double elapsed_ms =
-            std::chrono::duration<double, std::milli>(script_elapsed).count();
-        if (elapsed_ms > self->limits.max_frame_ms) {
-            self->time_exceeded = true;
-            luaL_error(state, "UI piece exceeded per-frame time budget (%.2f ms)",
-                       self->limits.max_frame_ms);
-        }
     }
 }
 
@@ -4368,11 +4350,6 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
         d.code = caliper_codes::kProgramUiOverSteps;
         d.message = raw_msg.empty()
             ? ("UI piece exceeded per-frame step limit (" + std::to_string(limits.max_steps) + ").")
-            : raw_msg;
-    } else if (time_exceeded) {
-        d.code = caliper_codes::kProgramUiOverTime;
-        d.message = raw_msg.empty()
-            ? "UI piece exceeded per-frame time budget."
             : raw_msg;
     } else if (limits_exceeded) {
         d.code = caliper_codes::kProgramUiOverLimits;
@@ -4450,18 +4427,16 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
 
     impl_->steps = 0;
     impl_->steps_exceeded = false;
-    impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->frame_start = caliper_ui::UiClock::now();
-    impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
     lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
 
     rc = lua_pcall(impl_->T, 0, 1, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
 
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
-        impl_->time_exceeded || impl_->limits_exceeded) {
+        impl_->limits_exceeded) {
         impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->T);
         impl_->close();
         return false;
@@ -4537,7 +4512,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     impl_->steps = 0;
     impl_->steps_exceeded = false;
-    impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->widgets_drawn = 0;
@@ -4611,7 +4585,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->anim.begin_frame(static_cast<double>(input.dt));
     backend.set_key_space_view(&impl_->working_key_spaces);
     impl_->frame_start = caliper_ui::UiClock::now();
-    impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
 
     CursorFrameState cursor_frame;
     cursor_frame.owner = impl_.get();
@@ -4705,7 +4678,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     }
     check_mask_bytes();
     if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
-        impl_->time_exceeded || impl_->limits_exceeded) {
+        impl_->limits_exceeded) {
         if (impl_->scene_open) {
             backend.scene_abort();
             impl_->scene_open = false;
@@ -5095,7 +5068,6 @@ nlohmann::json ui_pick_data_to_json(const UiPickData& pick) {
 bool is_ui_runaway_guard_code(std::string_view code) {
     return code == caliper_codes::kProgramUiOverMemory ||
            code == caliper_codes::kProgramUiOverSteps ||
-           code == caliper_codes::kProgramUiOverTime ||
            code == caliper_codes::kProgramUiOverLimits;
 }
 
@@ -5123,7 +5095,6 @@ bool UiVm::collect_garbage_and_recover() {
     impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
     impl_->steps = 0;
     impl_->steps_exceeded = false;
-    impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->diagnostic = UiDiagnostic{};

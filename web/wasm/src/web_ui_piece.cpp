@@ -401,14 +401,6 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
     const std::string state = string_field(j, "state", "ready");
     const std::string source = string_field(j, "source");
 
-    double frame_ms = caliper_ui::limits::kFrameMsDefault;
-    if (const auto fit = j.find("frame_ms"); fit != j.end() && fit->is_number()) {
-        const double raw = fit->get<double>();
-        if (std::isfinite(raw)) {
-            frame_ms = std::clamp(raw, 0.1, caliper_ui::limits::kFrameMsMax);
-        }
-    }
-
     params_.clear();
     if (const auto pmit = j.find("params"); pmit != j.end() && pmit->is_object()) {
         for (const auto& [k, v] : pmit->items()) {
@@ -446,7 +438,6 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
         host_.set_refused(id, std::move(diag));
     } else {
         caliper_ui::UiFrameLimits limits{};
-        limits.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, frame_ms);
         limits.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
         host_.set_piece(id, hash, source, limits);
     }

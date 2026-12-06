@@ -3340,7 +3340,7 @@ copies = [
 ]
 
 [entries."piece.ui_lint_slow_frame"]
-summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms) while remaining below the 100 ms runaway guard."
+summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms). The frame still draws."
 source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
 status = "active"
 copies = [
@@ -4021,15 +4021,6 @@ status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
-]
-
-[entries."program.ui_over_time"]
-summary = "A sandboxed UI piece frame exceeds the 100 ms wall-clock runaway watchdog."
-source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
 ]
 
 [entries."program.unavailable"]

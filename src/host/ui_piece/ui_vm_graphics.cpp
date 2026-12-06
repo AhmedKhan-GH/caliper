@@ -6203,7 +6203,6 @@ int l_scene_finish(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     require_scene_open(state, self, "finish");
 
-    const auto gpu_t0 = caliper_ui::UiClock::now();
     self->notify_scene_pre_render();
     const UiGesturePointer ptr = self->active_backend->gesture_pointer();
     const std::string hit = self->active_backend->canvas_hit();
@@ -6222,7 +6221,6 @@ int l_scene_finish(lua_State* state) {
     self->canvas_transform_depth = 0;
     self->reset_path_recording();
     UiSceneInput inp = self->active_backend->scene_finish();
-    self->host_gpu_duration += (caliper_ui::UiClock::now() - gpu_t0);
     if (inp.hover_pick.has_value() || inp.pick.has_value()) {
         UiSourceMarkPick mp;
         mp.hover_pick = inp.hover_pick;

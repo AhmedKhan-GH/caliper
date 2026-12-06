@@ -30,7 +30,6 @@ import {
   PROGRAM_UI_ERROR,
   PROGRAM_UI_OVER_MEMORY,
   PROGRAM_UI_OVER_STEPS,
-  PROGRAM_UI_OVER_TIME,
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
@@ -841,10 +840,7 @@ end }`;
       },
       {
         id: 'err_steps',
-        // On a contended hosted runner, OS thread preemption during the busy loop can trip
-        // the 100 ms runaway frame watchdog before reaching 16,000,000 steps; both codes prove
-        // the execution-budget sandbox interrupted the infinite loop and recovered cleanly.
-        codes: [PROGRAM_UI_OVER_STEPS, PROGRAM_UI_OVER_TIME],
+        codes: [PROGRAM_UI_OVER_STEPS],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    while true do end\nend\nreturn { draw = draw }\n',
       },
       {

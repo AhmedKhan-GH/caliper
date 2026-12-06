@@ -176,7 +176,6 @@ bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
     return a.max_source_bytes == b.max_source_bytes &&
            a.max_memory_bytes == b.max_memory_bytes &&
            a.max_steps == b.max_steps &&
-           a.max_frame_ms == b.max_frame_ms &&
            a.quality_frame_ms == b.quality_frame_ms &&
            a.max_widgets == b.max_widgets &&
            a.max_plot_points == b.max_plot_points &&
@@ -1802,9 +1801,8 @@ bool draw_ui_foreign_review_card(
                 std::snprintf(
                     lbuf,
                     sizeof lbuf,
-                    "frame_ms <= %.1f ms (guard %.0f ms), memory <= %zu MiB, steps <= %llu",
+                    "frame_ms <= %.1f ms, memory <= %zu MiB, steps <= %llu",
                     info.frame_ms,
-                    limits::kRunawayFrameMs,
                     limits::kMemoryBytesMax >> 20,
                     static_cast<unsigned long long>(limits::kStepsMax));
                 limits_line = lbuf;

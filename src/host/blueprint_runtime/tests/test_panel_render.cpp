@@ -1135,16 +1135,21 @@ return {
         CHECK(found_slow_lint);
     }
 
-    // 4. Host draw time above the runaway guard changes blueprint.check to a refusal.
+    // 4. Host draw time far above the quality budget is a lint finding, never a refusal.
     {
         ScopedUiClock clock(60);
-        const std::string bp = make_ui_bp("host_runaway", R"luau(
+        const std::string bp = make_ui_bp("host_slow", R"luau(
 return {draw = function(_ctx: UiContext) ui.text("Frame") end}
 )luau");
         const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("host_slow=", r.dump());
         CHECK(r["ok"] == false);
-        CHECK_FALSE(r["runtime_errors"].empty());
-        CHECK(r["runtime_errors"].dump().find("program.ui_over_time") != std::string::npos);
+        CHECK(r["runtime_errors"].empty());
+        bool found_slow_lint = false;
+        for (const auto& l : r["lint"]) {
+            if (l.value("code", "") == "piece.ui_lint_slow_frame") found_slow_lint = true;
+        }
+        CHECK(found_slow_lint);
     }
 
     s.set_host(nullptr);

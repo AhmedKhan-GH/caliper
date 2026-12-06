@@ -166,7 +166,6 @@ return {
 
         caliper_ui::UiFrameLimits lim;
         lim.max_steps = 5000;
-        lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_transient_spike", "sha256:transient_spike", src, lim);
@@ -250,7 +249,6 @@ return {
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_gc_recover", "sha256:gc_recover", src, lim);
@@ -325,7 +323,6 @@ return {
 
         caliper_ui::UiFrameLimits lim;
         lim.max_steps = 4000;
-        lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_persistent", "sha256:persistent", src, lim);
@@ -376,11 +373,10 @@ return {
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
-    SUBCASE("frame between 16 ms quality rule and 100 ms guard keeps drawing and shows slow-frame mark") {
-        // Default limits must separate the 16 ms quality budget from the 100 ms runaway guard.
+    SUBCASE("frame above the 16 ms quality rule keeps drawing and shows slow-frame mark") {
+        // The default quality rule is the 16 ms frame budget; it marks a slow frame and never stops it.
         const caliper_ui::UiFrameLimits defaults;
         CHECK(defaults.quality_frame_ms == doctest::Approx(16.0));
-        CHECK(defaults.max_frame_ms == doctest::Approx(100.0));
 
         ScopedUiClock clock(10);
         const std::string slow_src = R"luau(
@@ -390,9 +386,7 @@ end }
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        // Keep the default 100 ms runaway guard and 16 ms quality rule, then adapt loop if needed.
         lim.quality_frame_ms = 16.0;
-        lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_slow_ok", "sha256:slow_ok", slow_src, lim);
@@ -411,7 +405,6 @@ end }
         CHECK_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
         CHECK_FALSE(out.error_card);
         CHECK(out.slow_frame);
-        CHECK(out.frame_ms < 100.0);
         CHECK(out.overlapping_text.empty());
         CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::warning));
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
@@ -432,7 +425,6 @@ return {
 
         caliper_ui::UiFrameLimits lim;
         lim.quality_frame_ms = 0.001;
-        lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_slow_zorder", "sha256:slow_zorder", src, lim);
@@ -522,7 +514,6 @@ return {
 )luau";
 
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 100.0;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("prog_scroll_gc", "sha256:scroll_gc", src, lim);
@@ -577,114 +568,6 @@ return {
         CHECK_FALSE(out2.error_card);
         CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF44CC88u));
         CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF8844CCu));
-        CHECK_MESSAGE(errors.count == 0, errors.first_message);
-    }
-
-    SUBCASE("persistent program.ui_over_time bounds retries to 1 per frame with cache and <=2 without cache") {
-        ScopedUiClock clock(20);
-        // Case A: with a cached last good frame, Frame 2 runs 1 attempt and holds the cache,
-        // Frame 3 runs 1 deferred post-GC retry and shows the error card (never 4 attempts).
-        {
-            const std::string src = R"luau(
---!strict
-return {
-    draw = function(ctx: UiContext): ()
-        if ctx.frame >= 2 then
-            while true do
-            end
-        end
-        canvas.begin("ok", 180, 80)
-        canvas.rect_filled(4, 4, 40, 20, 0xFF3377AA)
-        canvas.finish()
-    end,
-}
-)luau";
-
-            caliper_ui::UiFrameLimits lim;
-            lim.max_steps = 100'000'000;
-            lim.max_frame_ms = 12.0;
-
-            caliper_ui::UiPanelHost host;
-            host.set_piece("prog_timeout_cached", "sha256:timeout_cached", src, lim);
-            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
-
-            ui.new_frame();
-            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
-            ImGui::Begin("Timeout Cached Host");
-            caliper_ui::UiFrameInput in1;
-            in1.frame = 1;
-            const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
-            ImGui::End();
-            ui.end_frame();
-            REQUIRE(out1.error.ok());
-
-            // Frame 2: single timeout attempt -> holds cached last good frame without same-frame retry.
-            ui.new_frame();
-            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
-            ImGui::Begin("Timeout Cached Host");
-            caliper_ui::UiFrameInput in2;
-            in2.frame = 2;
-            const auto out2 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in2, look);
-            ImGui::End();
-            ui.end_frame();
-            CHECK(out2.error.code == caliper_codes::kProgramUiOverTime);
-            CHECK_FALSE(out2.retried_after_gc);
-            CHECK(out2.kept_last_good_frame);
-            CHECK_FALSE(out2.error_card);
-            CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF3377AAu));
-
-            // Frame 3: single deferred post-GC retry -> shows error card without another same-frame retry.
-            ui.new_frame();
-            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
-            ImGui::Begin("Timeout Cached Host");
-            caliper_ui::UiFrameInput in3;
-            in3.frame = 3;
-            const auto out3 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in3, look);
-            ImGui::End();
-            ui.end_frame();
-            CHECK(out3.error.code == caliper_codes::kProgramUiOverTime);
-            CHECK(out3.retried_after_gc);
-            CHECK_FALSE(out3.kept_last_good_frame);
-            CHECK(out3.error_card);
-        }
-
-        // Case B: without a cached last good frame, runs GC + 1 retry (<= 2 attempts) then error card.
-        {
-            const std::string src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        while true do
-        end
-    end,
-}
-)luau";
-
-            caliper_ui::UiFrameLimits lim;
-            lim.max_steps = 100'000'000;
-            lim.max_frame_ms = 12.0;
-
-            caliper_ui::UiPanelHost host;
-            host.set_piece("prog_timeout_uncached", "sha256:timeout_uncached", src, lim);
-            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().code << ": " << host.diagnostic().message);
-
-            ui.new_frame();
-            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-            ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f));
-            ImGui::Begin("Timeout Uncached Host");
-            caliper_ui::UiFrameInput in1;
-            in1.frame = 1;
-            const auto out1 = host.draw(ImVec2(10.0f, 20.0f), ImVec2(450.0f, 320.0f), in1, look);
-            ImGui::End();
-            ui.end_frame();
-            CHECK(out1.error.code == caliper_codes::kProgramUiOverTime);
-            CHECK(out1.retried_after_gc);
-            CHECK_FALSE(out1.kept_last_good_frame);
-            CHECK(out1.error_card);
-        }
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
 
@@ -822,7 +705,6 @@ return {
 
     caliper_ui::UiFrameLimits lim;
     lim.max_steps = 5000;
-    lim.max_frame_ms = 100.0;
 
     caliper_ui::UiPanelHost host;
     host.set_piece("prog_img_pool_safe", "sha256:img_pool_safe", src, lim);
@@ -891,58 +773,6 @@ return {
     CHECK(px2 == 0xFF000000u);
     CHECK(ImGui::GetPlatformIO().Textures.Size <= textures_before_f2 + 1);
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
-}
-
-TEST_CASE("ui_piece: host GPU render time in scene.finish() is excluded from Luau step_interrupt timer") {
-    ScopedUiClock clock;
-    struct SlowSceneBackend final : caliper_ui::UiBackend {
-        ScopedUiClock& clock;
-        explicit SlowSceneBackend(ScopedUiClock& c) : clock(c) {}
-        int finish_calls = 0;
-        void text(std::string_view, bool, bool) override {}
-        bool button(std::string_view, float, float) override { return false; }
-        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
-        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
-        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return false; }
-        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
-        void plot_finish() override {}
-        bool scene_begin(std::string_view, float, float, const caliper_ui::UiSceneOpts&) override { return true; }
-        caliper_ui::UiSceneInput scene_finish() override {
-            ++finish_calls;
-            clock.advance(25);
-            return caliper_ui::UiSceneInput{};
-        }
-    };
-
-    const std::string src = R"luau(
---!strict
-return {
-    draw = function(_ctx: UiContext): ()
-        if scene.begin("cold_gpu", 200, 160) then
-            scene.finish()
-        end
-        -- Execute enough loop iterations after scene.finish() to hit step_interrupt (> 256 steps).
-        local s = 0
-        for i = 1, 2000 do
-            s += i
-        end
-        ui.text(tostring(s))
-    end,
-}
-)luau";
-
-    caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = 10.0;
-    lim.max_steps = 1'000'000;
-
-    caliper_ui::UiVm vm;
-    REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
-    SlowSceneBackend backend(clock);
-    caliper_ui::UiFrameInput input;
-    const caliper_ui::UiFrameResult res = vm.frame(input, backend);
-    CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
-    CHECK(backend.finish_calls == 1);
-    CHECK(res.frame_ms >= 20.0);
 }
 
 TEST_CASE("ui_piece: cmd.run accepts 3x512x512 Luau buffer and source slot without expanding JSON arrays") {
