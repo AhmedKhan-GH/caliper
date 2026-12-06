@@ -38,6 +38,7 @@ struct Backend final : caliper_ui::UiBackend {
     std::array<float, 4> digit_rect{};
     std::vector<std::array<float, 5>> outlines;  // x, y, w, h, thickness
     std::vector<std::array<float, 4>> fills;
+    std::vector<float> bars;  // the fractions of the progress bars of this frame
 
     void text(std::string_view content, bool, bool) override { texts.emplace_back(content); }
     std::string click;  // the label of a button that this frame presses
@@ -48,6 +49,7 @@ struct Backend final : caliper_ui::UiBackend {
     void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
     void plot_finish() override {}
     std::pair<float, float> avail_size() override { return {avail_w, avail_h}; }
+    void progress_bar(float fraction, std::optional<std::string_view>) override { bars.push_back(fraction); }
     void canvas_rect_filled(float x, float y, float w, float h, std::uint32_t) override { fills.push_back({x, y, w, h}); }
     // A fill over most of the panel would dim the content under it.
     bool covers_panel() const {
@@ -136,6 +138,7 @@ struct Harness {
         backend.texts.clear();
         backend.digit.clear();
         backend.fills.clear();
+        backend.bars.clear();
         backend.outlines.clear();
         backend.digit_images = 0;
         ++input.frame;
@@ -336,6 +339,34 @@ TEST_CASE("landscape: another digit removes the old frame in the same frame and 
     // the piece draws only complete frames and a first frame was already shown.
     CHECK_MESSAGE(h.backend.shows("Digit 9  label 3"), h.backend.all_texts());
     CHECK_FALSE(h.backend.shows("Waiting for scores"));
+}
+
+TEST_CASE("landscape: while the scores of a new digit are pending the grid area shows the progress bar and its counts") {
+    Harness h;
+    h.complete({7, 8});
+    REQUIRE(h.backend.shows("wrong 55"));
+    REQUIRE(h.backend.bars.empty());  // the settled frame has no bar
+    h.input.states["probe_digit"] = 9;
+    h.set_digit_image(9, one_pixel(10, 10));
+    h.frame();
+    // No result of the old digit, the header of the new digit, and the progress with its counts.
+    CHECK_FALSE(h.backend.shows("wrong"));
+    CHECK_FALSE(h.backend.shows("Digit 0"));
+    CHECK(h.backend.shows("Digit 9  label 3"));
+    REQUIRE(h.backend.bars.size() == 1);
+    CHECK(h.backend.bars[0] == doctest::Approx(0.0f));
+    CHECK_MESSAGE(h.backend.shows("Scanning 0 of 13 up-down shifts"), h.backend.all_texts());
+    // The first request is answered: the bar moves on to the shifts that have their scores, and never back.
+    const std::size_t first_rows = Harness::up_down_count(h.sent.back());
+    h.answer_last(9);
+    REQUIRE(h.backend.bars.size() == 1);
+    CHECK(h.backend.bars[0] == doctest::Approx(static_cast<float>(first_rows) / 13.0f));
+    CHECK(h.backend.shows("Scanning " + std::to_string(first_rows) + " of 13 up-down shifts"));
+    // The last reply completes the frame: the area changes in one step to the result, with no bar and no counts.
+    h.answer_last(9);
+    CHECK(h.backend.bars.empty());
+    CHECK_FALSE(h.backend.shows("Scanning"));
+    CHECK(h.backend.shows("Digit 9  label 3  wrong 55"));
 }
 
 TEST_CASE("landscape: a late reply for the old digit changes nothing") {

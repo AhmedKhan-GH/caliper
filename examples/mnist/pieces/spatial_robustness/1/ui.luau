@@ -839,5 +839,18 @@ return {
 			state.set("sr_step_hi", frame.step_hi)
 		end
 		canvas.finish()
+		-- While the scores of a new input are pending, the grid area shows the standard progress bar with the real
+		-- fraction (the up-down shifts of the volume that have their scores) and one line with the counts. The bar
+		-- never moves back within one job, because a job only moves on to its next request. The header, the digit
+		-- and the linked marker above belong to the new input and stay.
+		local pending: Job? = job
+		if frame == nil and pending ~= nil and pending.digit == sel then
+			local done = CHUNKS[pending.chunk].first
+			ui.set_cursor_pos(map_x, map_y)
+			ui.set_next_width(map_w)
+			ui.progress_bar(done / SHIFT_COUNT)
+			ui.set_cursor_pos(map_x, map_y + th + gap)
+			ui.text_muted(string.format("Scanning %d of %d up-down shifts", done, SHIFT_COUNT))
+		end
 	end,
 }
