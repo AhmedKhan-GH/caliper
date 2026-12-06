@@ -745,8 +745,11 @@ void retitle(SaveApp& a, const std::string& from, const std::string& to) {
 
 }  // namespace
 
-TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes first; Cancel keeps the blueprint, Don't "
-          "Save and Save go on") {
+// New Instrument is the workspace's (F3 on its page): the start screen lists
+// projects only. A new instrument takes no title, so the test gives each one
+// its title through Caliper API before the next step.
+TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes first; Cancel keeps the blueprint, "
+          "Don't Save and Save go on") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("save-new");
@@ -754,22 +757,22 @@ TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes fir
     fs::create_directories(t.str("user-instruments"));
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     const std::string shot = shot_name(env, "save-changes");
-    const std::string home = "key escape;wait 5;key escape;page landing;";
-    auto new_blueprint = [](const std::string& title) {
-        return "key cmd+k;wait 5;type new " + title + ";wait 5;key enter;";
-    };
-    const std::string script = "page landing;wait 60;" + new_blueprint("Alpha") + "page blueprint;touch " + t.str("a1") + ";" + home +
-                               new_blueprint("Beta") + "save until;touch " + t.str("a2") + ";shot " + shot +
-                               ";save cancel;wait 10;touch " + t.str("a3") + ";" + new_blueprint("Beta") +
-                               "save dont-save;page blueprint;touch " + t.str("a4") + ";" + home + new_blueprint("Gamma") +
-                               "save save;page blueprint;touch " + t.str("a5");
+    auto title = [&](SaveApp& app) { return app.blueprint()["json"]["instrument"]["title"]; };
+    // The project opens on its empty workspace; F3 makes each new instrument there.
+    const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;wait 10;touch " + t.str("a1") +
+                               ";wait-file " + t.str("a1go") + ";key f3;save until;touch " + t.str("a2") + ";shot " + shot +
+                               ";save cancel;wait 10;touch " + t.str("a3") + ";key f3;save dont-save;wait 10;touch " +
+                               t.str("a4") + ";wait-file " + t.str("a4go") + ";key f3;save save;wait 10;touch " + t.str("a5");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
 
     a.reach(t, "a1");
+    CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
     CHECK(a.blueprint()["id"].is_null());
-    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Alpha");
     CHECK(a.blueprint()["dirty"] == true);
+    retitle(a, "Untitled", "Alpha");
+    CHECK(title(a) == "Alpha");
+    go_on(t, "a1go");
     // F3 again: the question holds the new blueprint back.
     a.reach(t, "a2");
     CHECK(a.blueprint()["id"].is_null());
@@ -782,26 +785,30 @@ TEST_CASE("app save: F3 New dashboard over unsaved changes asks Save changes fir
     CHECK(a.blueprint()["dirty"] == true);
     // Don't Save: the new blueprint, and Alpha was never written.
     a.reach(t, "a4");
+    CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
     CHECK(a.blueprint()["id"].is_null());
-    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Beta");
     CHECK_FALSE(fs::exists(t.str("ws/instruments/alpha")));
+    retitle(a, "Untitled", "Beta");
+    go_on(t, "a4go");
     // Save: Beta is saved, then the new blueprint.
     a.reach(t, "a5");
+    CHECK(eventually(a.app, [&] { return fs::exists(t.str("ws/instruments/beta/beta.blueprint.toml")); }));
+    CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
     CHECK(a.blueprint()["id"].is_null());
-    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Gamma");
-    CHECK(fs::exists(t.str("ws/instruments/beta/beta.blueprint.toml")));
     CHECK(fs::exists(fs::path(shots) / (shot + ".png")));
     REQUIRE(script_ended(a.app, 30000));
     CHECK_MESSAGE(a.app.text.find("[ui] done") != std::string::npos, a.app.text);
-    // A hidden app's SIGTERM never asks, with Gamma unsaved.
+    // A hidden app's SIGTERM never asks, with the third instrument unsaved.
     const size_t asked = a.count("[save] Save changes to");
     ::kill(a.app.pid, SIGTERM);
     CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
     CHECK(a.count("[save] Save changes to") == asked);
 }
 
-TEST_CASE("app save: opening another dashboard from the landing over unsaved changes asks first; the open blueprint's "
-          "own dashboard shows its changes; an agent's launch never asks") {
+// Another instrument opens from its tab in the workspace: the start screen
+// lists projects only.
+TEST_CASE("app save: opening another instrument from its tab over unsaved changes asks first; the open project shows "
+          "the open instrument with its changes; an agent's launch never asks") {
     const Env env = test_env();
     if (!env.ok) return;
     TempDir t("save-open");
@@ -809,10 +816,9 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
     fs::create_directories(t.str("user-instruments"));
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     const std::string home = "key escape;wait 5;key escape;page landing;";
-    const std::string open_two = "key cmd+k;wait 5;type Two;wait 5;key enter;";
-    const std::string script = "wait-file " + t.str("b0") + ";page blueprint;" + home + open_two + "save until;touch " +
-                               t.str("b1") + ";save save;page blueprint;wait 10;touch " + t.str("b2") + ";wait-file " +
-                               t.str("b2go") + ";" + home + open_two + "page blueprint;wait 30;touch " + t.str("b3");
+    const std::string script = "wait-file " + t.str("b0") + ";page blueprint;click tab:two;save until;touch " +
+                               t.str("b1") + ";save save;page blueprint;tab two;wait 10;touch " + t.str("b2") + ";wait-file " +
+                               t.str("b2go") + ";" + home + "key enter;page blueprint;wait 30;touch " + t.str("b3");
     SaveApp a;
     if (!a.start(env, t, script, shots)) return;
     ok(a.port, a.token, "blueprint.new", {{"title", "One"}});
@@ -824,7 +830,7 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
     CHECK(a.blueprint()["dirty"] == true);
     go_on(t, "b0");
 
-    // Two from the landing: the question first, and One stays open meanwhile.
+    // Two from its tab: the question first, and One stays open meanwhile.
     a.reach(t, "b1");
     CHECK(a.blueprint()["id"] == "one");
     CHECK(app_says(a.app, "[save] Save changes to One edited? waiting", 10000));
@@ -836,8 +842,8 @@ TEST_CASE("app save: opening another dashboard from the landing over unsaved cha
         const std::string saved((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         CHECK(saved.find("One edited") != std::string::npos);
     }
-    // Two edited, then Two again from the landing: its own page, changes and
-    // all, and no question.
+    // Two edited, Home, then the project again from the landing: the open
+    // instrument's own page, changes and all, and no question.
     retitle(a, "Two", "Two edited");
     const size_t asked = a.count("[save] Save changes to");
     go_on(t, "b2go");
