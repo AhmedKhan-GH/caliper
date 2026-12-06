@@ -3304,7 +3304,7 @@ copies = [
 
 [limit.piece_ui_source_max]
 summary = "Maximum UTF-8 byte length of one ui.luau UI piece script source file."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp at 100 ms parse+typecheck+compile (Mac arm64: 372,736 B at 97.75 ms, load avg 3.59-4.82; WASM wasm32: 352,256 B at 98.62 ms, load avg 3.28-3.51); 256 KiB sits below both."
+source = "Guards a real failure: the runtime reads an untrusted ui.luau file whole into memory (src/builder/session/piece_commands.cpp, src/builder/programs/piece_checks.cpp). The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 262144
@@ -3315,7 +3315,7 @@ copies = [
 
 [limit.piece_ui_memory_bytes_max]
 summary = "Maximum Luau VM heap allocation in bytes enforced by budgeted_alloc for one UI piece."
-source = "Measured across all 8 MNIST exemplar UI pieces (max 3.68 MiB over 2,000 frames), 10K-point stress (12.02 MiB), and 128 MiB GC sweep (Mac: 16.25 ms, load avg 3.59-4.82; WASM: 11.53 ms, load avg 3.28-3.51). 64 MiB fits four runaway panels under the 2,048 MiB WASM heap ceiling."
+source = "A runaway allocation fails inside the piece with program.ui_over_memory (budgeted_alloc in src/host/ui_piece/ui_vm.cpp). Without the guard, it exhausts the app process or the 2,048 MiB wasm32 heap (-sMAXIMUM_MEMORY in web/wasm/CMakeLists.txt). The value covers the measured peak heap of the MNIST exemplar pieces (3.68 MiB over 2,000 frames) and of a 10,000-point stress piece (12.02 MiB)."
 status = "active"
 class = "input_safety"
 value = 67108864
@@ -3425,7 +3425,7 @@ copies = [
 
 [limit.piece_ui_tensor_values_max]
 summary = "Maximum scalar elements exposed by sources.tensor(slot) during one UI piece panel frame."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp sources.tensor (Mac arm64: >4,194,304 at 16.64 ms, load avg 3.59-4.82; WASM wasm32: >2,097,152 at 13.45 ms, load avg 3.28-3.51; 65,536 in 0.28/0.38 ms), clamped to 1,048,576 (16 MiB Luau table, 25 percent of 64 MiB VM heap)."
+source = "Guards a real failure: the runtime copies a tensor source of up to this many values into a double vector outside the Luau heap (src/host/blueprint_runtime/blueprint_prepare.cpp, web/wasm/src/web_ui_piece.cpp), and larger copies can exhaust the 2,048 MiB wasm32 heap. The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 1048576
@@ -3435,7 +3435,7 @@ copies = [
 
 [limit.piece_ui_table_rows_max]
 summary = "Maximum tabular rows exposed by sources.table(slot) during one UI piece panel frame."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp 4-column rows at 100 ms (Mac arm64: 802,816 at 98.92 ms, load avg 3.59-4.82; WASM wasm32: 581,632 at 99.67 ms, load avg 3.28-3.51), clamped to 262,144 to fit inside the 64 MiB VM heap."
+source = "Guards a real failure: the runtime copies up to this many rows of a table source outside the Luau heap (src/host/blueprint_runtime/blueprint_prepare.cpp, web/wasm/src/web_ui_piece.cpp), and larger copies can exhaust the 2,048 MiB wasm32 heap. The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 262144
@@ -3445,7 +3445,7 @@ copies = [
 
 [limit.piece_ui_resource_elements_max]
 summary = "Maximum cumulative resource elements, pick keys, and gesture result coordinates exposed during one UI piece panel frame."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp 4-field structs at 100 ms (Mac arm64: 413,696 at 97.16 ms, load avg 3.59-4.82; WASM wasm32: 260,096 at 92.24 ms, load avg 3.28-3.51), clamped to 131,072 to fit inside the 64 MiB VM heap."
+source = "Guards a real failure: the runtime copies up to this many resource elements and cursor steps outside the Luau heap (src/host/blueprint_runtime/blueprint_runtime.cpp, src/host/ui_piece/ui_vm.cpp, web/wasm/src/web_ui_piece.cpp), and larger copies can exhaust the 2,048 MiB wasm32 heap. The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 131072
@@ -3485,7 +3485,7 @@ copies = [
 
 [limit.piece_ui_cmd_array_values_max]
 summary = "Maximum total numeric elements in flat array arguments passed to cmd.run during one UI panel frame."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp cmd.run flat array (Mac arm64: >4,194,304 at 51.93 ms, load avg 3.59-4.82; WASM wasm32: >2,097,152 at 45.18 ms, load avg 3.28-3.51), clamped to 262,144 to bound per-command JSON expansion while larger inputs use binary buffer or source slots."
+source = "Guards a real failure: cmd.run expands numeric array arguments into native JSON outside the Luau heap (src/host/ui_piece/ui_vm.cpp), and larger expansions can exhaust the 2,048 MiB wasm32 heap. The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 262144
@@ -3505,7 +3505,7 @@ copies = [
 
 [limit.piece_ui_scene_views_max]
 summary = "Maximum GPU scene viewports that scene.begin opens during one UI panel frame."
-source = "Measured via tests/ui_piece/bench_ui_gpu.cpp on Metal (32 viewports in 0.91 ms, load avg 3.60) and bench_ui_guards.cpp CPU (>2,048 in 2.44 ms Mac / 4.12 ms WASM), clamped to UiSceneHost::kMaxCachedViewports (32) in src/host/live/ui_scene_host.cpp."
+source = "Equals UiSceneHost::kMaxCachedViewports (32) in src/host/live/ui_scene_host.cpp. More viewports in one frame than the cache holds evict and recreate their render targets in every frame."
 status = "active"
 class = "input_safety"
 value = 32
@@ -3525,7 +3525,7 @@ copies = [
 
 [limit.piece_ui_anim_channels_max]
 summary = "Maximum live animation channels retained per UI piece VM before LRU eviction."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp anim.value updates at 100 ms under the QUIET gate. Mac arm64: 507,904 at 98.75 ms, one-minute load 6.64-6.96. WASM wasm32: 405,504 at 99.21 ms, one-minute load 5.75-5.99. The guard stays at 262,144 below the lower count."
+source = "Guards a real failure: the animation table is an LRU list in native memory that persists across frames (src/host/ui_piece/ui_anim.cpp), and without a cap each new channel id grows native memory without bound. The value is carried over from an earlier calibration and is not derived from that failure yet."
 status = "active"
 class = "input_safety"
 value = 262144
@@ -3535,7 +3535,7 @@ copies = [
 
 [limit.piece_ui_area_depth_max]
 summary = "Maximum nested ui.area regions permitted during one UI panel frame."
-source = "Measured via tests/ui_piece/bench_ui_guards.cpp nested ui.area callbacks against the 100 ms budget under the QUIET gate. Mac arm64: 32 at 0.04 ms, one-minute load 6.64. WASM wasm32: 32 at 0.19 ms, one-minute load 5.75. Both builds reach kMaxLayoutDepth (32 in src/host/ui_piece/ui_vm_widgets.cpp) before 100 ms. The guard takes that ceiling."
+source = "Equals kMaxLayoutDepth (32) in src/host/ui_piece/ui_vm_widgets.cpp. Each nested area is a nested lua_call, and Luau 0.748 limits nested C calls to LUAI_MAXCCALLS (200) in VM/include/luaconf.h."
 status = "active"
 class = "input_safety"
 value = 32
@@ -3545,7 +3545,7 @@ copies = [
 
 [limit.piece_ui_source_texture_side_max]
 summary = "Maximum width or height in texels for a source-bound GPU texture in ui.image, canvas.image, or plot.heatmap."
-source = "Estimate for the 100 ms single-panel budget because the benchmark omits GPU transfer and draw costs. Measured via tests/ui_piece/bench_ui_guards.cpp CPU fallback for an 8,192 by 1 source texture under the QUIET gate. Mac arm64: 8,192 at 0.02 ms, one-minute load 6.16. WASM wasm32: 8,192 at 0.03 ms, one-minute load 5.10. Both builds reach the WebGPU maxTextureDimension2D and CALIPER_NET_RESOURCE_SIDE_MAX ceiling before 100 ms. The guard stays at 8,192."
+source = "Backend::create_texture in src/host/gfx/core.cpp refuses a side above max_texture_dimension_2d, which is 8,192 by default on WebGPU. The value also matches CALIPER_NET_RESOURCE_SIDE_MAX in include/caliper/live_net.h."
 status = "active"
 class = "input_safety"
 value = 8192
@@ -3555,7 +3555,7 @@ copies = [
 
 [limit.piece_ui_source_texture_texels_max]
 summary = "Maximum total source texture texels read by ui.image, canvas.image, or plot.heatmap during one UI panel frame."
-source = "Estimate for the 100 ms single-panel budget because the benchmark omits GPU transfer and draw costs. Measured via tests/ui_piece/bench_ui_guards.cpp CPU fallback with a fresh source serial each frame under the QUIET gate. Mac arm64: 16,777,216 at 25.11 ms, one-minute load 6.16. WASM wasm32: 16,777,216 at 29.90 ms, one-minute load 5.10. Both builds reach piece_limits::kPublishedTextureTexelsMax before 100 ms. The guard stays at that 16,777,216-texel ceiling (64 MiB RGBA8)."
+source = "One RGBA8 texture of 16,777,216 texels fills kSourceTextureCacheBytes (64 MiB) in src/host/live/ui_scene_host.cpp, and that cache refuses a larger source texture."
 status = "active"
 class = "input_safety"
 value = 16777216
@@ -3565,7 +3565,7 @@ copies = [
 
 [limit.piece_ui_source_scene_points_max]
 summary = "Maximum total source rows read by scene.points or scene.lines during one UI panel frame."
-source = "Estimate for the 100 ms single-panel budget because the benchmark omits host conversion, GPU submission, and draw costs. Measured via tests/ui_piece/bench_ui_guards.cpp VM validation and dispatch for a fresh source serial each frame under the QUIET gate. Mac arm64: 4,194,304 at 0.01 ms, one-minute load 6.16. WASM wasm32: 4,194,304 at 0.02 ms, one-minute load 5.10. Neither measurement reaches 100 ms. The guard stays at the points@1 and lines@1 storage ceiling of 4,194,304 items (128 MiB)."
+source = "Equals Scene::kMaxItems in src/host/scene/scene.h and CALIPER_NET_MAX_BATCH_POINTS in include/caliper/live_net.h, the batch ceiling of the points@1 and lines@1 programs."
 status = "active"
 class = "input_safety"
 value = 4194304
