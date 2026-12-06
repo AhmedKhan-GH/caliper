@@ -720,18 +720,23 @@ TEST_CASE("app start: a changed leftover stays whole in staging when instruments
 }
 
 namespace {
-struct AfterCheck {
-    explicit AfterCheck(std::function<void()> hook) { caliper_host::testing::after_staged_check = std::move(hook); }
-    ~AfterCheck() { caliper_host::testing::after_staged_check = nullptr; }
-};
+std::map<std::string, std::string> listed_morph(const RetireFixture& f) {
+    std::map<std::string, std::string> listed;
+    for (const auto& [name, digest] : bundled_list(f.ws))
+        if (name.rfind("instruments/morph/", 0) == 0) listed.emplace(name, digest);
+    return listed;
+}
 }  // namespace
 
 TEST_CASE("app start: a file added to a staged folder after the check survives, and the folder moves back as the person's") {
     RetireFixture f("start_added_after_check");
     REQUIRE(f.publish(f.first));
     stage_morph(f);
-    AfterCheck hook([&] { write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/notes.txt", "my notes\n"); });
-    caliper_host::resolve_demo_removals(f.ws, {});
+    const auto listed = listed_morph(f);
+    REQUIRE(caliper_host::staged_unchanged(f.ws, {}, "morph", listed));
+    write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/notes.txt", "my notes\n");
+    std::error_code ec;
+    CHECK(caliper_host::delete_staged(f.ws, {}, "morph", listed, ec) == caliper_host::Settle::returned);
     CHECK(folder_bytes(f.ws / "instruments/morph") == std::map<std::string, std::string>{{"notes.txt", "my notes\n"}});
     CHECK(staging_clear(f));
 }
@@ -740,10 +745,11 @@ TEST_CASE("app start: a listed file changed after the check survives, and the fo
     RetireFixture f("start_changed_after_check");
     REQUIRE(f.publish(f.first));
     stage_morph(f);
-    AfterCheck hook([&] {
-        write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n");
-    });
-    caliper_host::resolve_demo_removals(f.ws, {});
+    const auto listed = listed_morph(f);
+    REQUIRE(caliper_host::staged_unchanged(f.ws, {}, "morph", listed));
+    write_text_file(f.ws / "instruments/.staging/caliper-removing-morph/morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n");
+    std::error_code ec;
+    CHECK(caliper_host::delete_staged(f.ws, {}, "morph", listed, ec) == caliper_host::Settle::returned);
     CHECK(folder_bytes(f.ws / "instruments/morph") ==
           std::map<std::string, std::string>{{"morph.blueprint.toml", "caliper_blueprint = 4\n# mine\n"}});
     CHECK(staging_clear(f));
