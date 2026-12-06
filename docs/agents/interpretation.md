@@ -107,7 +107,7 @@ Standalone traces without `Output` also publish baseline-only `live:trace.probs`
 Hosted inference registers parameters `prompt`, `show_more`, `selected_node`, `clamp`, `retrace`, and read-only parameters `clamp.status`, `output.baseline`, `output.steered`, and `output.status`.
 It also registers actions `run`, `apply_clamp`, `reset`, and `generate`.
 
-`run.fork` checkpoints the active prompt, feature selection, and intervention specifications into `.json` metadata and starts a branched inference run without copying model weights.
+Forking a run arrives with the Training Debugger, and `run.fork` refuses until then. `run.fork` checkpoints the active prompt, feature selection, and intervention specifications into `.json` metadata and starts a branched inference run without copying model weights.
 `trace.status` includes an `inference` dictionary with `prompt_hash`, `interventions_hash`, latest `comparison` top tokens, and `generation` token counts.
 
 ## Text Parameters

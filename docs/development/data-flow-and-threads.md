@@ -24,7 +24,7 @@ Rendered dashboards read resolved data from `Session` on two display paths. Insi
 
 ## Hosted Runs and Interpretability RPC
 
-`ModelRunner` and `RunConnection` (`src/host/runner/`) manage out-of-process training scripts and hosted inference runs (`python/caliper/interp/_hosted.py`). When `run.start`, `run.fork`, or `run.stop` runs on the frame thread, `ModelRunner` spawns or signals the child process without a wait on process I/O. The handler returns immediately in `starting` or `stopping` state. The background runner thread watches for `<run dir>/link.txt` and opens a dedicated `RunConnection` WebSocket with capability `controls`. It subscribes to series views for `run:<id>/<view>` catalog sources and asks the app to attach on the next frame.
+`ModelRunner` and `RunConnection` (`src/host/runner/`) manage out-of-process training scripts and hosted inference runs (`python/caliper/interp/_hosted.py`). When `run.start` or `run.stop` runs on the frame thread, `ModelRunner` spawns or signals the child process without a wait on process I/O. Forking a run arrives with the Training Debugger, and `run.fork` refuses until then. The handler returns immediately in `starting` or `stopping` state. The background runner thread watches for `<run dir>/link.txt` and opens a dedicated `RunConnection` WebSocket with capability `controls`. It subscribes to series views for `run:<id>/<view>` catalog sources and asks the app to attach on the next frame.
 
 ```mermaid
 sequenceDiagram
