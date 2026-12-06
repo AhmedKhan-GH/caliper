@@ -55,7 +55,6 @@ TRAIN_CAP = 800
 # Ablating fc1 zeroes the hidden layer before fc2, dropping probe accuracy to ~0.10 (chance)
 # and raising training NLL loss toward ln(10) ~= 2.30.
 ABLATED_ACC_MAX = 0.30
-FORK_STEPS = 40
 STALL_S = 120       # hang guard: fail if the training step stops advancing
 TRAIN_WAIT_S = 600  # hang guard: fail if a training wait never finishes
 LOG = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
