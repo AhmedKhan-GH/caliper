@@ -1,4 +1,5 @@
 --!strict
+-- Linear mode: the blend of mixup, x = lambda * x_i + (1 - lambda) * x_j with lambda = 1 - alpha, Zhang, Cisse, Dauphin and Lopez-Paz, ICLR 2018.
 local PLOT_MODES: { string } = { "Probabilities", "Logits & Margin", "fc1 Drift" }
 
 type MorphSample = {
@@ -1034,8 +1035,7 @@ return {
                     prep = job
                 end
                 if job and prepare_rows(job.alphas) then
-                    local result = sources.tensor("eval_result")
-                    send_request(job, cur_alpha, if result then (result.generation or 0) else 0, live_cursor.latest)
+                    send_request(job, cur_alpha, 0, live_cursor.latest)
                     prep = nil
                     if job.kind == "live" or job.stage == 1 then
                         live_due = false
@@ -1413,7 +1413,7 @@ return {
 
         local _, rem_h = ui.avail_size()
         local bars_h = 104.0
-        local plot_h = math.clamp(rem_h - bars_h - 8.0, 92.0, 420.0)
+        local plot_h = math.clamp(rem_h - bars_h - 28.0, 92.0, 420.0)
 
         local x_lo = 0.0
         local x_hi = 1.0
@@ -1563,5 +1563,8 @@ return {
             pred_class = if scored_alpha >= 0 then pred_c else nil, title = "Live Probabilities", orientation = "vertical",
         })
         canvas.finish()
+        if mode == "linear" then
+            ui.text_muted("Linear blend: mixup, Zhang et al. (ICLR 2018)")
+        end
     end,
 }
