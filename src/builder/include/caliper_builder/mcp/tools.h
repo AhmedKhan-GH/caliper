@@ -4,8 +4,8 @@
 //
 // - the name is command_tool_name(), `_` for the dot (panel_create), which
 //   MCP's name rule (1 to 128 of A-Z a-z 0-9 _ - .) always accepts;
-// - the title is the command's name and the description its summary;
-// - the input schema is the command's `args`;
+// - the title is the command's name and the description its brief;
+// - the input schema is the top-level relaxation of the command's `args`;
 // - the output schema is the command's `result`, without `png_base64` when the
 //   result carries a PNG, since the PNG travels as image content;
 // - the annotations follow the flags: readOnlyHint when the command does not
@@ -37,6 +37,10 @@ bool is_valid_mcp_tool_name(std::string_view name);
 
 // True when the command's result schema has a `png_base64` property.
 bool command_returns_png(const CommandDescriptor& descriptor);
+
+// The top-level relaxation of the command's `args` schema: property names
+// with their types, and `required` when non-empty.
+nlohmann::json tool_input_schema(const CommandDescriptor& descriptor);
 
 // The result schema without `png_base64`, or null when the result schema is
 // not an object schema.

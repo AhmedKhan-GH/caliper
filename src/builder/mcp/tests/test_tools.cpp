@@ -65,6 +65,7 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
     CHECK(b.table->fingerprint.size() == 64);
 
     std::set<std::string> names;
+    std::set<std::string> descriptions;
     for (std::size_t i = 0; i < table.size(); ++i) {
         const CommandDescriptor& d = table[i];
         const json& tool = b.table->tools[i];
@@ -75,9 +76,36 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
         CHECK(command_name_from_tool(name) == d.name);
         CHECK(b.table->find_tool(name) == &b.table->commands[i]);
         CHECK(tool["title"] == d.name);
-        CHECK(tool["description"] == d.summary);
-        CHECK(tool["inputSchema"] == d.args);
-        CHECK(tool["inputSchema"]["type"] == "object");
+        CHECK(tool["description"] == d.brief);
+        const std::string desc = tool["description"].get<std::string>();
+        CHECK(command_code_points(desc) <= kMaxCommandBriefChars);
+        CHECK(command_code_points(desc) <= ToolTableLimits::max_description_chars);
+        CHECK(descriptions.insert(desc).second);
+
+        // The declared input schema is a top-level relaxation of d.args.
+        const json& decl = tool["inputSchema"];
+        REQUIRE(decl.is_object());
+        CHECK(check_command_schema(decl).ok());
+        CHECK(decl["type"] == "object");
+        for (const auto& item : decl.items()) {
+            const std::string& key = item.key();
+            CHECK((key == "type" || key == "properties" || key == "required"));
+        }
+        CHECK(decl.value("required", json::array()) == d.args.value("required", json::array()));
+        if (d.args.value("required", json::array()).empty()) CHECK_FALSE(decl.contains("required"));
+        const json full_props = d.args.value("properties", json::object());
+        REQUIRE(decl.contains("properties"));
+        REQUIRE(decl["properties"].is_object());
+        CHECK(decl["properties"].size() == full_props.size());
+        for (const auto& prop : full_props.items()) {
+            REQUIRE(decl["properties"].contains(prop.key()));
+            const json& dp = decl["properties"][prop.key()];
+            if (prop.value().is_object() && prop.value().contains("type")) {
+                CHECK(dp == json{{"type", prop.value()["type"]}});
+            } else {
+                CHECK(dp == json::object());
+            }
+        }
         // Annotations follow the flags; app.launch changes what the app shows.
         const json& ann = tool["annotations"];
         CHECK(ann["readOnlyHint"] == (!d.mutates && d.name != "app.launch" && d.effect != caliper_builder::CommandEffect::run));
@@ -99,8 +127,31 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
         } else {
             CHECK(out == d.result);
         }
-        for (const auto& ex : d.examples) CHECK(validate_command_value(tool["inputSchema"], ex).ok());
+        for (const auto& ex : d.examples) {
+            REQUIRE(validate_command_value(d.args, ex).ok());
+            CHECK(validate_command_value(decl, ex).ok());
+        }
+        // Relaxation check over calls constructed from the full schema: minimal
+        // required call, maximal call with every optional top-level property,
+        // and calls exercising each alternative of union-typed properties.
+        const json minimal = test::sample_for_schema(d.args);
+        CHECK(validate_command_value(decl, minimal).ok());
+        json maximal = minimal;
+        for (const auto& prop : full_props.items()) {
+            maximal[prop.key()] = test::sample_for_schema(prop.value());
+        }
+        CHECK(validate_command_value(decl, maximal).ok());
+        for (const auto& prop : full_props.items()) {
+            if (!prop.value().is_object() || !prop.value().contains("type") || !prop.value()["type"].is_array()) continue;
+            for (const auto& alt : prop.value()["type"]) {
+                json alt_schema = {{"type", alt}};
+                json alt_call = minimal;
+                alt_call[prop.key()] = test::sample_for_schema(alt_schema);
+                CHECK(validate_command_value(decl, alt_call).ok());
+            }
+        }
     }
+    CHECK(tool_declarations_bytes(b.table->tools) <= ToolTableLimits::max_declarations_bytes);
 }
 
 TEST_CASE("tool names follow MCP's rule") {

@@ -7,6 +7,7 @@
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/mcp/resources.h>
+#include <caliper_builder/mcp/tools.h>
 
 #include <doctest/doctest.h>
 
@@ -262,6 +263,10 @@ TEST_CASE("modern requests carry their revision and get the revision's result fi
     CHECK(list["result"]["ttlMs"] == 0);
     CHECK(list["result"]["cacheScope"] == "public");
     CHECK(list["result"]["tools"].size() == command_table().size() - 3);  // not undo, redo, approval.decide
+    CHECK(tool_declarations_bytes(list["result"]["tools"]) <= ToolTableLimits::max_declarations_bytes);
+    for (const auto& t : list["result"]["tools"]) {
+        CHECK(command_code_points(t["description"].get<std::string>()) <= ToolTableLimits::max_description_chars);
+    }
     const json cursor = h.request(11, "tools/list", modern({{"cursor", "abc"}}));
     const json eleven = 11;
     check_error(cursor, -32602, &eleven);

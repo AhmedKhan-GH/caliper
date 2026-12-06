@@ -155,6 +155,26 @@ bool command_returns_png(const CommandDescriptor& d) {
     return has_top_level_png(d) || has_panel_pngs(d) || has_replay_pngs(d);
 }
 
+json tool_input_schema(const CommandDescriptor& d) {
+    json props = json::object();
+    if (const auto p = d.args.find("properties"); p != d.args.end() && p->is_object()) {
+        for (const auto& item : p->items()) {
+            json entry = json::object();
+            if (item.value().is_object()) {
+                if (const auto t = item.value().find("type"); t != item.value().end()) {
+                    entry["type"] = *t;
+                }
+            }
+            props[item.key()] = std::move(entry);
+        }
+    }
+    json schema = {{"type", "object"}, {"properties", std::move(props)}};
+    if (const auto req = d.args.find("required"); req != d.args.end() && req->is_array() && !req->empty()) {
+        schema["required"] = *req;
+    }
+    return schema;
+}
+
 json tool_output_schema(const CommandDescriptor& d) {
     const auto type = d.result.find("type");
     if (!d.result.is_object() || type == d.result.end() || *type != "object") return nullptr;
@@ -181,8 +201,8 @@ json tool_definition(const CommandDescriptor& d) {
     json tool = {
         {"name", command_tool_name(d.name)},
         {"title", d.name},
-        {"description", d.summary},
-        {"inputSchema", d.args},
+        {"description", d.brief},
+        {"inputSchema", tool_input_schema(d)},
         {"annotations",
          {{"readOnlyHint", read_only}, {"destructiveHint", d.destructive}, {"openWorldHint", false}}},
     };
