@@ -627,16 +627,20 @@ struct MorphRun {
 TEST_CASE("Morph scan asks for the whole curve each time and draws only the newest reply") {
     MorphRun run;
     std::vector<std::size_t> rows;
-    for (int i = 0; i < 60 && rows.size() < 3; ++i) {
-        run.frame();
+    bool have = false;
+    for (int i = 0; i < 80 && rows.size() < 3; ++i) {
+        if (!have) run.frame();
+        have = false;
         if (run.sent.empty()) continue;
         rows.push_back(run.sent_rows());
         // Each reply is a curve at its own model step.
         const std::int64_t step = 100 + static_cast<std::int64_t>(rows.size());
         run.reply(MorphRun::sent_values(run.sent[0]), step, static_cast<int>(rows.back() / 2));
+        // The frame that shows the reply sends the next request.
         run.frame();
         CHECK(run.in.states.value("test_curve_step", -1) == step);
         CHECK(run.in.states.value("test_samples", 0) == static_cast<int>(rows.back()) - 1);
+        have = !run.sent.empty();
     }
     REQUIRE(rows.size() == 3);
     CHECK(rows[0] == 16);
@@ -651,15 +655,15 @@ TEST_CASE("Morph restarts the scan when the flip leaves its bracket and keeps th
     REQUIRE(run.sent_rows() == 16);
     run.reply(MorphRun::sent_values(run.sent[0]), 101, 8);
     run.frame();
-    run.frame();
     REQUIRE(run.sent_rows() == 28);
     // The second reply has no change of class anywhere, so the bracket of the first reply holds no flip.
     run.reply(MorphRun::sent_values(run.sent[0]), 102, -1);
     run.frame();
     CHECK(run.in.states.value("test_curve_step", -1) == 102);
     CHECK(run.in.states.value("test_samples", 0) == 27);
-    for (int i = 0; i < 3 && run.sent.empty(); ++i) run.frame();
+    // The scan starts again from the coarse sweep, and the curve of the second reply stays on show.
     CHECK(run.sent_rows() == 16);
+    run.frame();
     CHECK(run.in.states.value("test_curve_step", -1) == 102);
 }
 
@@ -718,6 +722,7 @@ TEST_CASE("Morph drops every result of the old input in the frame of a new pair"
     REQUIRE(run.in.states.value("bars_pred", -1) >= 0);
     REQUIRE(run.in.states.value("flip_count", 0) > 0);
     run.in.states["digit_b"] = 33;
+    const int bars_before = run.in.states.value("bars_drawn", 0);
     const auto& out = run.frame();
     bool cleared_alpha = false;
     bool cleared_count = false;
@@ -727,8 +732,10 @@ TEST_CASE("Morph drops every result of the old input in the frame of a new pair"
     }
     CHECK(cleared_alpha);
     CHECK(cleared_count);
-    CHECK(run.in.states.value("bars_pred", 99) == -1);
-    // The new input starts its own scan from the coarse sweep.
+    // The bars of the old input are not drawn in that frame, and the new input starts its own scan.
+    CHECK(run.in.states.value("bars_drawn", 0) == bars_before);
+    CHECK(run.sent.empty());
+    run.frame();
     REQUIRE(run.sent.size() == 1);
     CHECK(run.sent_rows() == 16);
 }
