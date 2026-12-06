@@ -171,7 +171,6 @@ def train(
     epochs: int,
     max_steps: int | None,
     probe_every: int,
-    pace: float,
     log_every: int = 0,
     print_lr: bool = False,
     probe_series: bool = False,
@@ -262,8 +261,6 @@ def train(
                         print(f"lr {cur_lr:.6g} step {step}", flush=True)
                         last_lr = cur_lr
 
-                if pace > 0:
-                    time.sleep(pace)
                 if max_steps is not None and step >= max_steps:
                     break
 
@@ -324,7 +321,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--wait", type=float, default=120.0,
                     help="app mode: seconds to wait for the Caliper app to attach")
     ap.add_argument("--pace", type=float, default=0.0,
-                    help="optional pause in seconds after each step")
+                    help="optional hold in seconds at each step, which serves viewer requests "
+                         "(caliper.watch(pace=))")
     ap.add_argument("--watch-activations", action="store_true",
                     help="publish per-module activation views through caliper.watch")
     ap.add_argument("--log-every", type=int, default=0,
@@ -366,7 +364,8 @@ def main(argv: list[str] | None = None) -> int:
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
     # --8<-- [start:watch]
-    watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False)
+    watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False,
+                          pace=args.pace)
     # --8<-- [end:watch]
     # --8<-- [end:setup]
 
@@ -374,7 +373,6 @@ def main(argv: list[str] | None = None) -> int:
         epochs=args.epochs,
         max_steps=args.steps,
         probe_every=max(1, args.probe_every),
-        pace=args.pace,
         log_every=max(0, args.log_every),
         print_lr=args.print_lr,
         probe_series=args.probe_series,
