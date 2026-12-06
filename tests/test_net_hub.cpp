@@ -2297,7 +2297,7 @@ TEST_CASE("app: the hidden app's run bar controls a script through a hub with --
     // CONTROLS, and once it is paused.
     AppRun a = run_hidden_app(exe, true,
                               "state running; wait 30; bar running; click pause; state paused; bar paused; "
-                              "set lr 0.02; wait 10; click action:save; wait 30; select heat; wait 30");
+                              "set lr 0.02; wait 10; click action:save; wait 30; select heat; selected samples");
     if (!a.ran) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), a.text);
@@ -2335,7 +2335,7 @@ TEST_CASE("app: the hidden app's run bar controls a script through a hub with --
 
     AppRun b = run_hidden_app(exe, false,
                               "state running; click pause; wait 20; click step; wait 20; click action:save; "
-                              "wait 20; select heat; wait 30");
+                              "wait 20; select heat; selected samples");
     INFO(b.text);
     REQUIRE(b.ran);
     CHECK(has(b.text, "[ui] done"));
