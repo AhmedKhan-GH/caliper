@@ -77,6 +77,7 @@ import warnings
 from . import _controls, _load_log
 from ._codes_gen import (
     PROGRAM_BAD_TARGET,
+    PROGRAM_DEVICE_LOST,
     PROGRAM_IMPORT_REFUSED,
     PROGRAM_OUTPUT_MISMATCH,
     PROGRAM_OVER_LIMITS,
@@ -749,6 +750,33 @@ def _stop_all(code: str, message: str) -> list:
         else:
             abandon()
             _ABANDONED.append(rt)
+    return changed
+
+
+def _recover_lost(message: str) -> list:
+    """A lost device: the runtime and its imports go, and the live programs compile again on a new
+    runtime at their next pass, with the same ids and pins, and the error ``program.device_lost``
+    until then. When no new runtime can be made, every program stops with that code."""
+    live = [p for p in _PROGS.values() if p.state in ("waiting", "compiled", "running")]
+    rt = _STATE["rt"]
+    _STATE["rt"] = None
+    for p in _PROGS.values():
+        p.handle = None
+        p.bound = {}
+    _IMPORTS.clear()
+    _LIVE.clear()
+    if rt is not None:
+        rt.close()
+    try:
+        _runtime()
+    except _Refused:
+        return _stop_all(PROGRAM_DEVICE_LOST, message)
+    changed = []
+    for p in live:
+        p.state = "waiting"
+        p.error = {"code": PROGRAM_DEVICE_LOST, "message": message, "line": None, "column": None}
+        p.warning = None
+        changed.append(p)
     return changed
 
 

@@ -291,8 +291,9 @@ inline void ProgramSync::note_change(Entry& e) {
     else if (ok && (!was_ok || sha != before_sha)) changes_.push_back({e.rec.want.id, "compiled"});
     if (ok && !e.rec.warning_code.empty() && e.rec.warning_code != before_warn)
         changes_.push_back({e.rec.want.id, "warned"});
-    // A failed pass (program.pass_failed): the program keeps running with the error of that pass.
-    if (ok && !e.rec.error_code.empty() && e.rec.error_code != before_error)
+    // A failed pass (program.pass_failed): the program keeps running with the error of that pass. A
+    // lost device (program.device_lost): the program waits to compile again on a new runtime.
+    if ((ok || st == "waiting") && !e.rec.error_code.empty() && e.rec.error_code != before_error)
         changes_.push_back({e.rec.want.id, "failed"});
 }
 

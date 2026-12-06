@@ -3168,7 +3168,7 @@ const std::string kShaA(64, 'a'), kShaB(64, 'b');
 
 }  // namespace
 
-TEST_CASE("live/programs: a failed pass gives the change failed once") {
+TEST_CASE("live/programs: a failed pass and a lost device each give the change failed once") {
     caliper_live::ProgramSync sync;
     FakeProgramLink link;
     sync.want({wanted("img", kShaA)});
@@ -3192,6 +3192,19 @@ TEST_CASE("live/programs: a failed pass gives the change failed once") {
     link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA)}));
     sync.poll(link);
     CHECK(sync.take_changes().empty());          // a good pass clears it without an event
+
+    // A lost device: the program waits to compile again on a new runtime, then compiles.
+    link.answers.push_back(state(std::nullopt, {item("img", "waiting", kShaA, "program.device_lost")}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).error_code == "program.device_lost");
+    link.answers.push_back(state(std::nullopt, {item("img", "compiled", kShaA)}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "compiled");
 }
 
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {

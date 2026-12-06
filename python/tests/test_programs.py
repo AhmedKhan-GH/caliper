@@ -962,6 +962,67 @@ def test_a_failed_pass_is_an_error_of_that_pass_and_the_program_runs_again(run):
     assert st["last_step"] == 11
 
 
+class _LosesDevice:
+    """The real runtime, whose next pass loses the device, as a Metal command buffer that ends
+    with an access-revoked error does."""
+
+    def __init__(self, rt):
+        self._rt, self.lost = rt, False
+
+    def run(self, *args, **kw):
+        if not self.lost:
+            self.lost = True
+            raise RuntimeError("program.device_lost", "The GPU device was lost during a pass of p.", 0, 0, 7)
+        return self._rt.run(*args, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._rt, name)
+
+
+class _NoRuntime:
+    """A producer module whose runtimes cannot be made, as on a machine that lost its only GPU."""
+
+    def Runtime(self):                               # noqa: N802 - the module's class name
+        raise RuntimeError("program.unavailable", "This machine has no Metal device.", 0, 0, 5)
+
+    def reaping(self):
+        return 0
+
+
+@needs_device
+def test_a_lost_device_gives_a_new_runtime_and_the_programs_run_again(run):
+    net, opt, _, _ = run
+    seen = []
+    P.listeners.append(seen.append)
+    decl, src = _geometry(4)
+    P.install("p", decl, src, scene="s")
+    _train(net, opt, 2)
+    assert P.status()[0]["state"] == "running"
+    P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
+    _train(net, opt, 1, first=10)                    # the pass loses the device
+    st = P.status()[0]
+    assert st["state"] == "waiting" and st["error"]["code"] == "program.device_lost", st
+    assert P._STATE["rt"] is not None and not isinstance(P._STATE["rt"], _LosesDevice)
+    assert any((e.get("error") or {}).get("code") == "program.device_lost" for e in seen)
+    _train(net, opt, 2, first=11)                    # compiled again on the new runtime, and run
+    st = P.status()[0]
+    assert st["state"] == "running" and st["error"] is None and st["last_step"] == 12, st
+
+
+@needs_device
+def test_a_lost_device_stops_every_program_when_no_new_runtime_can_be_made(run, monkeypatch):
+    net, opt, _, _ = run
+    decl, src = _geometry(4)
+    P.install("p", decl, src, scene="s")
+    _train(net, opt, 2)
+    P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
+    monkeypatch.setitem(P._STATE, "mod", _NoRuntime())
+    _train(net, opt, 1, first=10)
+    st = P.status()[0]
+    assert st["state"] == "stopped" and st["error"]["code"] == "program.device_lost", st
+    assert not P.ACTIVE
+
+
 class _TimesOut:
     """The real runtime, whose passes time out as a pass that never ends does."""
 

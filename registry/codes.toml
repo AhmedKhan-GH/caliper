@@ -3720,12 +3720,14 @@ copies = [
 ]
 
 [entries."program.device_lost"]
-summary = "The GPU device resets during a producer compute pass and halts all programs."
+summary = "The process lost the GPU device during a pass (Metal: access revoked or device removed); the runtime stops every program, and the library runs them again on a new runtime."
 source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
+    { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_DEVICE_LOST\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
 ]
 
 [entries."program.directive_not_allowed"]

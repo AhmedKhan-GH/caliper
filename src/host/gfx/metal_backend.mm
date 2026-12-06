@@ -840,7 +840,14 @@ protected:
             std::string why = metal_command_buffer_failure((__bridge void*)done);
             std::fprintf(stderr, "[metal] the graphics submit %llu ended with %s\n", (unsigned long long)s,
                          why.c_str());
-            sink->ended(s, std::move(why));
+            // The process lost its access to the GPU (MTLCommandBufferErrorAccessRevoked, "for too
+            // many timeouts or hangs" in Metal's headers), or the device was removed (code 11,
+            // MTLCommandBufferErrorDeviceRemoved, which the headers deprecate because it cannot
+            // occur on Apple Silicon): every later command buffer fails too.
+            NSError* e = done.error;
+            const bool lost = e != nil && [e.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+                              (e.code == MTLCommandBufferErrorAccessRevoked || e.code == 11);
+            sink->ended(s, std::move(why), lost);
         }];
         prune_inflight();
         inflight_.push_back({s, cb});

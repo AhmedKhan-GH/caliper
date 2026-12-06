@@ -493,8 +493,9 @@ public:
     bool   submit_gpu_ms(Serial s, double* gpu_ms) const;
     // Whether the driver ended a completed submit with an error (its command buffer's status was
     // an error, not completed), among the last 1,024 completions; *why is the driver's reason,
-    // such as the error's domain, code and the state of each encoder. Never blocks.
-    bool   submit_failure(Serial s, std::string* why) const;
+    // such as the error's domain, code and the state of each encoder, and *device_lost whether
+    // the error lost the device (on Metal: device removed, or access revoked). Never blocks.
+    bool   submit_failure(Serial s, std::string* why, bool* device_lost = nullptr) const;
     bool   wait(Serial s);                           // tests and WAIT_GPU; false without kCapBlockingWait
     Serial last_use(uint64_t handle) const;          // the last submit that read or wrote it; 0 none
     template <class Tag> Serial last_use(Handle<Tag> h) const { return last_use(h.id); }
@@ -523,7 +524,7 @@ protected:
     void complete(Serial s, double gpu_ms = -1);
     // Called by a backend when the driver ended the submit with this serial (an error or a
     // timeout of its command buffer): it completes, and submit_gpu_ms gives kGpuMsNone for it.
-    void ended(Serial s, std::string why = {});
+    void ended(Serial s, std::string why = {}, bool device_lost = false);
     std::shared_ptr<CompletionSink> completion_sink() const;
     // Read access to what the core keeps per handle, for the hooks.
     const ProgramInfo&   program_info(Program p) const;

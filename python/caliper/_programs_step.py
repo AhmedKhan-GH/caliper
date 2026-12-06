@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from time import perf_counter
 
 from . import _controls
-from ._codes_gen import PROGRAM_PASS_FAILED, PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
+from ._codes_gen import PROGRAM_DEVICE_LOST, PROGRAM_PASS_FAILED, PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
@@ -291,7 +291,10 @@ def _run_programs(due, step, now, immediate, changed):
                 changed.append(p)
     except RuntimeError as e:                # a timeout or a lost device
         r = _mod._refusal(e)
-        changed.extend(_mod._stop_all(r.error["code"], r.error["message"]))
+        if r.error["code"] == PROGRAM_DEVICE_LOST:   # a new runtime runs them again
+            changed.extend(_mod._recover_lost(r.error["message"]))
+        else:
+            changed.extend(_mod._stop_all(r.error["code"], r.error["message"]))
         ran = []
     rt = _mod._STATE["rt"]
     for p in ran:

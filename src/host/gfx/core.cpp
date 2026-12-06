@@ -162,18 +162,19 @@ void CompletionSink::complete(Serial s, double gpu_ms) {
     advance(s);
 }
 
-void CompletionSink::ended(Serial s, std::string why) {
+void CompletionSink::ended(Serial s, std::string why, bool device_lost) {
     std::lock_guard<std::mutex> lock(mu_);
-    failures_[s] = why.empty() ? std::string("the driver ended the command buffer") : std::move(why);
+    failures_[s] = Failure{why.empty() ? std::string("the driver ended the command buffer") : std::move(why), device_lost};
     keep(s, kGpuMsNone);
     advance(s);
 }
 
-bool CompletionSink::submit_failure(Serial s, std::string* why) const {
+bool CompletionSink::submit_failure(Serial s, std::string* why, bool* device_lost) const {
     std::lock_guard<std::mutex> lock(mu_);
     const auto it = failures_.find(s);
     if (it == failures_.end()) return false;
-    if (why) *why = it->second;
+    if (why) *why = it->second.why;
+    if (device_lost) *device_lost = it->second.device_lost;
     return true;
 }
 
@@ -558,9 +559,9 @@ const Caps& Backend::caps() const { return core_->caps; }
 const std::string& Backend::last_error() const { return core_->error; }
 bool Backend::refuse(std::string reason) { return core_->fail(std::move(reason)); }
 void Backend::complete(Serial s, double gpu_ms) { core_->sink->complete(s, gpu_ms); }
-void Backend::ended(Serial s, std::string why) { core_->sink->ended(s, std::move(why)); }
-bool Backend::submit_failure(Serial s, std::string* why) const {
-    return completed(s) && core_->sink->submit_failure(s, why);
+void Backend::ended(Serial s, std::string why, bool device_lost) { core_->sink->ended(s, std::move(why), device_lost); }
+bool Backend::submit_failure(Serial s, std::string* why, bool* device_lost) const {
+    return completed(s) && core_->sink->submit_failure(s, why, device_lost);
 }
 std::shared_ptr<CompletionSink> Backend::completion_sink() const { return core_->sink; }
 

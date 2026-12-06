@@ -24,6 +24,7 @@
 // ends a command buffer after a GPU fault. Every other message goes to the real object, and
 // nothing in the library knows the double.
 static int g_fail_next = 0;   // the next tracked command buffers whose completion reports an error
+static long g_fail_code = MTLCommandBufferErrorPageFault;   // the MTLCommandBufferError they report
 
 @interface CaliperFailedView : NSProxy
 - (instancetype)initWithTarget:(id)target;
@@ -41,7 +42,7 @@ static int g_fail_next = 0;   // the next tracked command buffers whose completi
 - (MTLCommandBufferStatus)status { return MTLCommandBufferStatusError; }
 - (NSError*)error {
     return [NSError errorWithDomain:MTLCommandBufferErrorDomain
-                               code:MTLCommandBufferErrorPageFault
+                               code:g_fail_code
                            userInfo:@{NSLocalizedDescriptionKey : @"an injected page fault"}];
 }
 @end
@@ -642,6 +643,58 @@ TEST_CASE("a pass whose command buffer ends with an error is not a run, and the 
     REQUIRE(caliper_producer_read_output(rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
     CHECK(out.count == kRows);   // the next pass's output is whole
     caliper_producer_destroy(rt);
+}
+
+TEST_CASE("a command buffer that loses the device stops every program with program.device_lost") {
+    // The two MTLCommandBufferError codes of a lost device in Metal's headers: access revoked (4),
+    // and device removed (11), which cannot occur on Apple Silicon.
+    for (const long code : {long(MTLCommandBufferErrorAccessRevoked), 11L}) {
+        CAPTURE(code);
+        Fixture f;
+        if (f.device == nil) { MESSAGE("no Metal device"); return; }
+        id<MTLDevice> device = (id<MTLDevice>)[[CaliperDeviceDouble alloc] initWithTarget:f.device];
+        caliper_producer* rt = nullptr;
+        caliper_producer_error e{};
+        REQUIRE(caliper_producer_create((__bridge void*)device, &rt, &e) == CALIPER_PRODUCER_OK);
+        caliper_producer_tensor t = f.desc_of(0, kRows * kCols * 4);
+        uint32_t w = 0;
+        REQUIRE(caliper_producer_import(rt, &t, &w, &e) == CALIPER_PRODUCER_OK);
+        Desc d(kRowNorms, w);
+        uint32_t prog = 0;
+        if (!compile_or_skip(rt, d.d, &prog, &e)) {
+            caliper_producer_error_free(&e);
+            caliper_producer_destroy(rt);
+            return;
+        }
+        d.d.id = "norms2";
+        uint32_t other = 0;
+        REQUIRE(caliper_producer_compile(rt, &d.d, &other, &e) == CALIPER_PRODUCER_OK);
+        caliper_producer_frame frame{1, 0.0, 1};
+        caliper_producer_pass pass{};
+        g_fail_code = code;
+        g_fail_next = 1;
+        CHECK(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
+        g_fail_code = MTLCommandBufferErrorPageFault;
+        REQUIRE(e.code);
+        CHECK(std::string(e.code) == "program.device_lost");
+        REQUIRE(e.message);
+        const std::string text = e.message;
+        MESSAGE("the lost device: ", text);
+        CHECK(text.find("lost") != std::string::npos);
+        CHECK(text.find("MTLCommandBufferErrorDomain " + std::to_string(code) + ":") != std::string::npos);
+        caliper_producer_error_free(&e);
+        for (const uint32_t h : {prog, other}) {   // every program stopped
+            caliper_producer_program_status st{};
+            REQUIRE(caliper_producer_read_status(rt, h, &st) == CALIPER_PRODUCER_OK);
+            CHECK(st.state == CALIPER_PRODUCER_STOPPED);
+            REQUIRE(st.stop_code);
+            CHECK(std::string(st.stop_code) == "program.device_lost");
+        }
+        // The runtime is lost: a later call answers the same code, and a new runtime is needed.
+        CHECK(caliper_producer_run(rt, &other, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
+        caliper_producer_error_free(&e);
+        caliper_producer_destroy(rt);
+    }
 }
 
 TEST_CASE("a program without a stated time limit compiles with 0 and is never stopped for slow passes") {

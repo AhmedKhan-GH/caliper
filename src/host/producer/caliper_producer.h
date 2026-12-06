@@ -254,7 +254,11 @@ caliper_producer_status caliper_producer_rebind(caliper_producer* runtime, uint3
 /* Runs one pass of `programs` (one submit for each, in order) and waits for it,
  * at most `timeout_ms`. The caller calls it only after the framework's work on
  * the bound tensors is complete (TorchAdapter.framework_done()). A pass over a
- * program's time limit does not stop it: the caller lowers its rate. A timeout
+ * program's time limit does not stop it: the caller lowers its rate. A pass whose
+ * command buffer the driver ends with an error is a failed pass (pass.failed, the
+ * status's last_failure); the program runs again at its next pass. An error that
+ * lost the device (Metal: access revoked or device removed) stops every program
+ * and returns CALIPER_PRODUCER_DEVICE_LOST; a new runtime can run them again. A timeout
  * stops every program and returns CALIPER_PRODUCER_TIMEOUT. The pass itself
  * cannot be stopped: the GPU runs it until the driver ends the work, and the
  * runtime only stops waiting for it. */

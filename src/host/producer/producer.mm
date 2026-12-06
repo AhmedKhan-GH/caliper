@@ -1628,8 +1628,18 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
             // pass, not a run. Its outputs keep the last run's, and the program runs again at its
             // next pass.
             std::string why;
-            if (be.submit_failure(s, &why)) {
+            bool device_lost = false;
+            if (be.submit_failure(s, &why, &device_lost)) {
                 (void)be.take_stats();
+                if (device_lost) {
+                    // The process lost the device: every later command buffer fails too. Every
+                    // program stops; a new runtime can run them again.
+                    stop_all(rt, kDeviceLost);
+                    if (pass) pass->wall_ms = now_ms() - start;
+                    return fail(error, CALIPER_PRODUCER_DEVICE_LOST, kDeviceLost,
+                                "The GPU device was lost during a pass of " + p->id + ": " + why +
+                                    ". Every program of this runtime stopped; a new runtime can run them again.");
+                }
                 p->last_pass_ms = -1.0;
                 p->failed_passes++;
                 p->last_failure = "The GPU ended a pass of " + p->id + " with an error: " + why +

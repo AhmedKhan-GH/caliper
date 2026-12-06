@@ -853,6 +853,26 @@ struct ProgramManager::Impl {
         rt = nullptr;
     }
 
+    // A lost device: the runtime and its imports go, and every live program waits to compile
+    // again on a new runtime at its next step, with the error program.device_lost until then.
+    void lose_runtime_locked(const std::string& msg) {
+        for (auto& [pid, p] : programs) {
+            if (p.state == "compiled" || p.state == "running") {
+                p.state = "waiting";
+                p.error = make_prog_error(caliper_codes::kProgramDeviceLost, msg);
+            }
+            p.compiled = false;
+            p.handle = 0;
+            p.bound_handles.clear();
+            p.bound_keys.clear();
+        }
+        imports.clear();
+        newest_import.clear();
+        pending_remove_handles.clear();
+        if (rt && g_loaded.load(std::memory_order_acquire)) g_api.destroy(rt);
+        rt = nullptr;
+    }
+
     bool ensure_runtime_locked(Json* err_out) {
         if (rt) return true;
         std::string load_err;
@@ -1589,6 +1609,10 @@ void ProgramManager::run_at_step(int64_t step) {
                     g_api.error_free(&pe);
                     if (run_st == CALIPER_PRODUCER_TIMEOUT) {
                         impl_->abandon_runtime_locked(code, msg);
+                        break;
+                    }
+                    if (run_st == CALIPER_PRODUCER_DEVICE_LOST) {
+                        impl_->lose_runtime_locked(msg);
                         break;
                     }
                     p.state = "stopped";
