@@ -1679,8 +1679,7 @@ end }
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
     // The reply that answered at step 48, as the resolver gives it: ready, on demand, no gate step.
-    const std::optional<std::int64_t> live_step = 48;   // PROOF ONLY: the resolver's output before the fix
-    input.bound_sources = {{"eval_reply", "probs", caliper::SourceState::ready, live_step, true}};
+    input.bound_sources = {{"eval_reply", "probs", caliper::SourceState::ready, {}, true}};
     input.tensors["probs"] = {{1}, "f64", {1.0}};
     input.source_revision = 1;
     input.cursor.live = true;
@@ -1693,6 +1692,8 @@ end }
         ui.end_frame();
         return out;
     };
+    // The first frame is published in the second draw.
+    draw();
     auto live = draw();
     REQUIRE_FALSE(live.loading);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
@@ -1700,7 +1701,6 @@ end }
     provider.complete = false;
     input.cursor.live = false;
     input.cursor.step = 20;
-    input.bound_sources[0].step.reset();
     for (int frame = 0; frame < 3; ++frame) {
         CAPTURE(frame);
         const auto held = draw();
@@ -1717,6 +1717,77 @@ end }
     const auto answered = draw();
     CHECK_FALSE(answered.loading);
     CHECK_FALSE(answered.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+// A panel that mixes a timed source with a newest evaluation reply takes its gate step from the timed
+// source. A move of the cursor to another step of that source is a real step change: while the new
+// frame uploads, the panel keeps its frame and marks it with the step it shows.
+TEST_CASE("ui_piece: a panel that mixes a timed source with a newest reply holds on a real step change") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = true;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("mixed", "mixed", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local left = sources.tensor("left")
+    local probs = sources.tensor("probs")
+    canvas.begin("mixed", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if left and left.values[1] == 20 then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("shown_reply", if probs then probs.values[1] else -1)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"left", "left", caliper::SourceState::ready, 48},
+                           {"eval_reply", "probs", caliper::SourceState::ready, {}, true}};
+    input.tensors["left"] = {{1}, "f64", {48.0}};
+    input.tensors["probs"] = {{1}, "f64", {1.0}};
+    input.source_revision = 1;
+    input.cursor.live = true;
+    input.cursor.step = 48;
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Mixed Panel");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    auto live = draw();
+    REQUIRE_FALSE(live.loading);
+    CHECK(live.shown_step == 48);
+    // The cursor holds at step 20, where the timed source has another value, while an upload is pending.
+    provider.complete = false;
+    input.cursor.live = false;
+    input.cursor.step = 20;
+    input.bound_sources[0].step = 20;
+    input.tensors["left"] = {{1}, "f64", {20.0}};
+    input.source_revision = 2;
+    const auto held = draw();
+    CHECK(held.loading);
+    CHECK(held.kept_last_good_frame);
+    CHECK(held.held_mark);
+    CHECK(held.shown_step == 48);
+    provider.complete = true;
+    const auto shown = draw();
+    CHECK_FALSE(shown.loading);
+    CHECK_FALSE(shown.held_mark);
+    CHECK(shown.shown_step == 20);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
 }
 
