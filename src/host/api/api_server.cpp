@@ -375,7 +375,8 @@ bool own_origin(const std::string& origin, uint16_t port) {
 Verdict check_browser_session(const HttpRequest& r, const Routed& routed, const std::string& origin, uint16_t port) {
     Verdict v;
     const Route rt = routed.route;
-    const bool launch = origin == "launch", session = origin == "ui", asset = origin == "asset";
+    // A used code counts as a launch code here: check() lets it reach only the exchange.
+    const bool launch = origin == "launch" || origin == "used", session = origin == "ui", asset = origin == "asset";
     auto refuse = [&](const char* message) {
         v.status = 403;
         v.message = message;
@@ -436,8 +437,10 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     bool from_query = false;
     const std::string token_origin = tokens.find(r, r.method == "GET" && rt != Route::McpConnection, &token_client,
                                                  &v.agent_turn, &v.turn_open, &from_query, &presented);
-    // The browser session token never travels in an address (THE BROWSER SESSION).
-    if (token_origin.empty() || (token_origin == "ui" && from_query)) {
+    // The browser session token never travels in an address, and a used code
+    // reaches only the exchange, which revokes its session (THE BROWSER SESSION).
+    if (token_origin.empty() || (token_origin == "ui" && from_query) ||
+        (token_origin == "used" && !(rt == Route::Session && r.method == "POST"))) {
         v.status = 401;
         v.message = r.method == "GET" ? "the session token is missing or wrong"
                                       : "the session token is missing or wrong (a POST takes it in "
@@ -453,7 +456,8 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         refused.routed = v.routed;
         return refused;
     }
-    if (token_origin == "launch" || token_origin == "ui" || token_origin == "asset") v.session_credential = presented;
+    if (token_origin == "launch" || token_origin == "ui" || token_origin == "asset" || token_origin == "used")
+        v.session_credential = presented;
     if (token_origin == "viewer") {
         // The viewer token opens the blueprint page and its read-only commands only.
         v.viewer = true;
@@ -729,6 +733,12 @@ struct Server::Impl {
                     answer(c, 200, "application/json", "{\"origin\":\"viewer\"}");
                     return;
                 }
+                if (v.origin == "used") {
+                    server->end_session_at_reuse(v.session_credential);
+                    answer_error(c, 401, "the launch code was used already, so the session it opened has ended",
+                                 {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
+                    return;
+                }
                 if (r.method == "DELETE") {
                     server->end_session_of(v.session_credential, "the page closed");
                     answer(c, 200, "application/json", "{\"ended\":true}");
@@ -817,7 +827,10 @@ struct Server::Impl {
                 layer.request.preview = r.header("x-caliper-preview");
                 layer.request.approval_wait_ms =
                     v.origin == "mcp" || v.origin == "agent" ? opt.command_approval_wait_ms : 0;
-                if (v.origin == "ui") layer.session_generation = tokens.session_generation;
+                if (v.origin == "ui") {
+                    layer.session_generation = tokens.session_generation;
+                    layer.request.session = std::to_string(tokens.session_generation);
+                }
                 to_layer = true;
                 break;
             }
@@ -1020,9 +1033,14 @@ TokenTable Server::tokens() const {
     if (!browser_.code.empty() && now - browser_.code_made_ms < (uint64_t)opt_.launch_code_life_ms)
         t.entries.push_back({browser_.code, "launch"});
     if (!browser_.token.empty()) {
-        t.entries.push_back({browser_.token, "ui"});
+        // Its commands carry the client browser, so that the card and the
+        // journal name the browser page, and approval.decide knows its session.
+        t.entries.push_back({browser_.token, "ui", "browser"});
         t.entries.push_back({browser_.asset_token, "asset"});
     }
+    // A second use of the code that opened the session ends it (RFC 6749,
+    // section 4.1.2): POST /v0/session takes it once more, only to revoke.
+    if (!browser_.used_code.empty()) t.entries.push_back({browser_.used_code, "used"});
     t.session_generation = browser_.generation;
     return t;
 }
@@ -1092,6 +1110,7 @@ std::string Server::fresh_token_locked() const {
 bool Server::clear_session_locked() {
     const bool live = !browser_.code.empty() || !browser_.token.empty();
     browser_.code.clear();
+    browser_.used_code.clear();
     browser_.token.clear();
     browser_.asset_token.clear();
     browser_.code_made_ms = 0;
@@ -1124,6 +1143,7 @@ std::string Server::exchange_launch_code(const std::string& code) {
         if (browser_.code.empty() || !caliper_net::wire::token_equal(code, browser_.code) ||
             now_ms() - browser_.code_made_ms >= (uint64_t)opt_.launch_code_life_ms)
             return {};
+        browser_.used_code = browser_.code;
         browser_.code.clear();
         browser_.code_made_ms = 0;
         browser_.token = token = fresh_token_locked();
@@ -1154,6 +1174,15 @@ void Server::end_session_of(const std::string& token, const std::string& why) {
         clear_session_locked();
     }
     if (opt_.log) opt_.log("browser session ended: " + why);
+}
+
+void Server::end_session_at_reuse(const std::string& code) {
+    {
+        std::lock_guard<std::mutex> g(issued_mu_);
+        if (browser_.used_code.empty() || !caliper_net::wire::token_equal(code, browser_.used_code)) return;
+        clear_session_locked();
+    }
+    if (opt_.log) opt_.log("browser session ended: its launch code came a second time");
 }
 
 bool Server::session_open() const {

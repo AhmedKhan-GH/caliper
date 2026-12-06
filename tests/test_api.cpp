@@ -890,9 +890,11 @@ const std::vector<std::string> kPersonUiCommands = {
     "run.eval", "run.list", "run.start", "run.fork", "run.stop", "instrument.list", "instrument.open",
     "approval.decide"};
 
+const std::string kUsed = "api_used_launch_code-0123456789abcd";  // the code the live session came from
+
 caliper_api::TokenTable browser_tokens(uint16_t port = 7341) {
     caliper_api::TokenTable t;
-    t.entries = {{kToken, "api"}, {kLaunch, "launch"}, {kSession, "ui"}, {kAsset, "asset"}};
+    t.entries = {{kToken, "api"}, {kLaunch, "launch"}, {kSession, "ui", "browser"}, {kAsset, "asset"}, {kUsed, "used"}};
     t.port = port;
     return t;
 }
@@ -949,6 +951,15 @@ TEST_CASE("api: the launch code opens only the page and its exchange") {
         CAPTURE(path);
         CHECK(check(req("GET", std::string(path) + "?token=" + kLaunch), t, true).status == 403);
     }
+    // The used code reaches only the exchange, which revokes its session.
+    const caliper_api::Verdict reuse = check(req("POST", "/v0/session", {{"authorization", "Bearer " + kUsed}}), t);
+    CHECK(reuse.status == 0);
+    CHECK(reuse.session_credential == kUsed);
+    CHECK(check(req("GET", "/v0/blueprint?token=" + kUsed), t).status == 401);
+    CHECK(check(req("DELETE", "/v0/session", {{"authorization", "Bearer " + kUsed}}), t).status == 401);
+    CHECK(check(req("POST", "/v0/commands/panel.data", {{"authorization", "Bearer " + kUsed},
+                                                        {"content-type", "application/json"}, {"content-length", "2"}}),
+                t, true).status == 401);
     // /v0/session takes no other token, but tells the read-only link's page
     // that its viewer token reads as the viewer (on_request answers it).
     for (const std::string& other : {kToken, kAsset}) {
@@ -976,6 +987,7 @@ TEST_CASE("api: the browser session token runs only the commands of the person's
         const caliper_api::Verdict v = check(req("POST", "/v0/commands/" + name, {as_session, json, len}), t, true);
         CHECK(v.status == 0);
         CHECK(v.origin == "ui");
+        CHECK(v.client == "browser");
     }
     // Builder and agent commands, file and workspace writes, and what only a
     // piece or an agent sends.
@@ -1034,7 +1046,7 @@ TEST_CASE("api: the browser session's tokens are refused with the Origin of any 
     CHECK(check(req("POST", "/v0/session", {as_code, {"origin", "http://127.0.0.1:7341"}}), browser_tokens(0)).status == 403);
 }
 
-TEST_CASE("api: the page exchanges its launch code once, for a session token and an asset token") {
+TEST_CASE("api: the page exchanges its launch code once, and a second exchange ends the session it opened") {
     FakeApp app(page_options());
     const uint16_t port = app.port();
     const std::string code = app.server->issue_launch_code();
@@ -1051,10 +1063,17 @@ TEST_CASE("api: the page exchanges its launch code once, for a session token and
     CHECK(first.token != first.asset_token);
     CHECK(app.server->session_open());
     CHECK(page_with(port, first.token) == 200);
-    // The second exchange, and a page that replays the link, are refused.
-    CHECK(exchange_code(port, code).status == 401);
+    // A page that replays the link is refused, and leaves the session alone.
     CHECK(http(port, "GET", "/v0/blueprint?token=" + code).status == 401);
     CHECK(page_with(port, first.token) == 200);
+    // A second exchange is refused, and it ends the session that the code
+    // opened (RFC 6749, section 4.1.2), whoever made the first.
+    CHECK(exchange_code(port, code).status == 401);
+    CHECK_FALSE(app.server->session_open());
+    CHECK(page_with(port, first.token) == 401);
+    CHECK(http(port, "GET", "/v0/blueprint/caliper-views.js?token=" + first.asset_token).status == 401);
+    // Once it ended, the code is only a wrong token.
+    CHECK(exchange_code(port, code).status == 401);
 }
 
 TEST_CASE("api: an exchange with a wrong Host or another page's Origin is refused and leaves the code unused") {

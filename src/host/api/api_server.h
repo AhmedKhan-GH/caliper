@@ -66,7 +66,9 @@
 // which opens only two things: GET /v0/blueprint, which does not use it up, and
 // POST /v0/session with the code in the Authorization header, which uses it up
 // and answers {"token", "asset_token", "origin": "ui"}. A used code, an expired
-// one (Options::launch_code_life_ms) and the code of an earlier link are 401.
+// one (Options::launch_code_life_ms) and the code of an earlier link are 401;
+// a second exchange of the code that opened the live session also ends that
+// session (RFC 6749, section 4.1.2: a code used twice revokes what it gave).
 // The read-only link's page asks with the viewer token, which gets
 // {"origin": "viewer"} and nothing else, so that it reads as before.
 // The session token has the origin ui of the app's own UI. It comes only in
@@ -78,10 +80,14 @@
 // so the page may put it in the query of their addresses. With any of the
 // three, an Origin header must name this server itself (127.0.0.1 or localhost
 // with its port), not another loopback page. The app holds one browser session
-// at most: a new launch code, end_session() (the page comes back to the app)
-// and stop() (quit) revoke its tokens and any unused code, and DELETE
-// /v0/session ends it when the page closes. A command of a session that ended
-// while it waited for the frame thread is 401.
+// at most: a new launch code, end_session() (the page comes back to the app,
+// which only the hidden app's test driver asks for until the app has a
+// control for it) and stop() (quit) revoke its tokens and any unused code,
+// and DELETE /v0/session ends it when the page unloads for good. Its commands
+// carry the client "browser" and the session's number (CommandSource::session),
+// by which approval.decide decides only that session's own run starts and
+// forks. A command of a session that ended while it waited for the frame
+// thread is 401.
 //
 // THE STREAM. /v3/stream is wire protocol v3 with the app in the hub role: the
 // hub of `caliper serve` (net/hub.h) runs on the API's port, so producers
@@ -219,7 +225,8 @@ bool token_ok(const caliper_net::HttpRequest& r, const std::string& token, bool 
 
 // The tokens the server accepts, each with its origin: "api", "mcp", "agent"
 // or "viewer", and for the browser session "launch" (the launch code), "ui"
-// (the session token) and "asset" (its asset token). find() compares the
+// (the session token), "asset" (its asset token) and "used" (the code the
+// live session came from, which only revokes it). find() compares the
 // request's token with every entry in constant time and answers its origin,
 // or "" for a missing or unknown token, and gives the token's client and
 // current turn to the caller when requested, and whether it came in the query.
@@ -435,6 +442,8 @@ private:
     std::string exchange_launch_code(const std::string& code);
     // Ends the browser session when `token` is still its token (DELETE /v0/session).
     void end_session_of(const std::string& token, const std::string& why);
+    // Ends the browser session when `code` is the used code it came from.
+    void end_session_at_reuse(const std::string& code);
     uint64_t session_generation() const;
     uint64_t now_ms() const;
     // Under issued_mu_: a new random token that no other token equals.
@@ -450,6 +459,7 @@ private:
         std::string code;
         uint64_t code_made_ms = 0;
         std::string token, asset_token;
+        std::string used_code;   // the code the live session came from, for the revocation at its reuse
         uint64_t generation = 0;
     } browser_;
     std::shared_ptr<CommandGateway> gateway_;

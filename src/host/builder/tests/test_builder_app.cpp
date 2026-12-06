@@ -41,6 +41,10 @@
 
 #ifndef _WIN32
 #include <arpa/inet.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -606,6 +610,54 @@ TEST_CASE("builder app: non-closable panel and Lock Layout hide close controls a
     CHECK(removed == std::vector<std::string>{"rows"});
 }
 
+#ifdef __APPLE__
+// The command lines of every process whose arguments this user can read
+// (KERN_PROCARGS2), read without starting a process.
+static std::string all_command_lines() {
+    std::vector<pid_t> pids(4096);
+    const int bytes = proc_listallpids(pids.data(), (int)(pids.size() * sizeof(pid_t)));
+    const int n = bytes > 0 ? std::min<int>(bytes, (int)pids.size()) : 0;
+    int argmax = 0;
+    size_t len = sizeof argmax;
+    int max_mib[2] = {CTL_KERN, KERN_ARGMAX};
+    if (sysctl(max_mib, 2, &argmax, &len, nullptr, 0) != 0 || argmax <= 0) argmax = 1 << 20;
+    std::string all, buf((size_t)argmax, '\0');
+    for (int i = 0; i < n; ++i) {
+        int mib[3] = {CTL_KERN, KERN_PROCARGS2, pids[i]};
+        size_t size = buf.size();
+        if (pids[i] > 0 && sysctl(mib, 3, buf.data(), &size, nullptr, 0) == 0) all.append(buf.data(), size).push_back('\n');
+    }
+    return all;
+}
+
+static std::string g_opened;   // what the test's opener was handed
+
+// The link of Open in browser carries a launch code, which a command line
+// would show to every local user (ps): it goes to the browser in this process,
+// and no process holds it on its command line. The system's opener would open
+// the person's browser, thus the test hands the link to its own.
+TEST_CASE("builder app: Open in browser's link reaches the browser with no process holding it on a command line") {
+    const std::string code = "opener_test_code_" + std::to_string((long)getpid()) + "_abcdefghijklmnop";
+    const std::string url = "http://127.0.0.1:7341/v0/blueprint?token=" + code + "&instrument=training-run";
+    REQUIRE(all_command_lines().find(code) == std::string::npos);
+    caliper_host::set_url_opener([](const std::string& link, std::string*) {
+        g_opened = link;
+        return true;
+    });
+    std::vector<pid_t> children(256);
+    const int before = proc_listchildpids(getpid(), children.data(), (int)(children.size() * sizeof(pid_t)));
+    std::string why;
+    const bool opened = caliper_host::open_in_default_browser(url, &why);
+    const int after = proc_listchildpids(getpid(), children.data(), (int)(children.size() * sizeof(pid_t)));
+    const std::string lines = all_command_lines();
+    caliper_host::set_url_opener(nullptr);
+    CHECK(opened);
+    CHECK(g_opened == url);
+    CHECK(after == before);
+    CHECK(lines.find(code) == std::string::npos);
+}
+#endif
+
 // Open in browser hands the browser only a link of the viewer on this
 // machine's loopback API, in the characters such a link holds.
 TEST_CASE("builder app: only a link of the browser viewer on loopback goes to the browser") {
@@ -908,7 +960,6 @@ TEST_CASE("builder app: Open in browser gives a browser session's link, with the
         REQUIRE(exchanged.status == 200);
         session = json::parse(exchanged.body, nullptr, false).value("token", std::string());
         CHECK(session.size() == 32);
-        CHECK(http(port, "POST", "/v0/session", "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n").status == 401);
         // The session reads the dashboard's blueprint as the person's own page does.
         const std::string body = R"({"instrument":"run42-dashboard"})";
         const Answer blueprint = http(port, "POST", "/v0/commands/blueprint.get",
@@ -931,6 +982,12 @@ TEST_CASE("builder app: Open in browser gives a browser session's link, with the
         CHECK(api_file.value("token", std::string()) != session);
         CHECK(api_file.value("blueprint_url", std::string()).find(token) == std::string::npos);
         CHECK(api_file.value("blueprint_url", std::string()).find(session) == std::string::npos);
+        // A second exchange of the code is refused, and it ends the session it opened.
+        CHECK(http(port, "POST", "/v0/session", "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n").status == 401);
+        CHECK(http(port, "POST", "/v0/commands/blueprint.get",
+                   "Authorization: Bearer " + session + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                       std::to_string(body.size()) + "\r\n",
+                   body).status == 401);
     }
     std::ofstream(done).close();
     app.join();

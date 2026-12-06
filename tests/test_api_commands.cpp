@@ -630,6 +630,18 @@ TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and v
     // The card still waits for the person, and nothing started.
     CHECK(app.pending_approval("run.start", "ui") == parked["error"]["approval"].get<std::string>());
     CHECK(runner.started() == 0);
+    // The browser session decides only its own session's starts: neither an
+    // agent's card nor the card of an earlier session.
+    const int held = send_command(port, "run.start", {{"script", "scripts/train.py"}}, "mcp");
+    const std::string agents = app.pending_approval("run.start", "mcp");
+    REQUIRE_FALSE(agents.empty());
+    CHECK(error_code(command(port, "approval.decide", {{"approval", agents}, {"decision", "approve"}}, "ui")) ==
+          "command.not_allowed");
+    open_browser_session(app);   // a new link and a new session end the first
+    CHECK(error_code(command(port, "approval.decide", decide, "ui")) == "command.not_allowed");
+    app.session->queue().deny(agents);
+    CHECK(read_response(held).status == 200);
+    CHECK(runner.started() == 0);
     // The table an agent's token is shown leaves it out; the person's has it.
     auto names = [&](const std::string& origin) {
         std::set<std::string> out;

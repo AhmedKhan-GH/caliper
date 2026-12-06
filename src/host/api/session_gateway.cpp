@@ -176,8 +176,10 @@ RequestInvocation request_invocation(CommandRequest request) {
     r.invocation.name = std::move(request.name);
     r.invocation.args = std::move(args);
     r.invocation.origin = *origin;
-    // The token's client names an agent the app started; only an agent token has one.
-    if (*origin == CommandOrigin::agent) r.invocation.client = std::move(request.client);
+    // The token's client names an agent the app started, or the browser
+    // session (client browser, origin ui); no other token has one.
+    if (*origin == CommandOrigin::agent || *origin == CommandOrigin::ui) r.invocation.client = std::move(request.client);
+    if (*origin == CommandOrigin::ui) r.invocation.session = std::move(request.session);
     r.invocation.agent_turn = std::move(request.agent_turn);
     r.invocation.turn_open = std::move(request.turn_open);
     r.invocation.group = std::move(request.group);
