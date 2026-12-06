@@ -358,6 +358,9 @@ local function grid_update(run_state: string?, can_evaluate: boolean, count: num
 end
 
 -- A value that does not exist yet shows as a dash, as a table cell without a value does.
+-- The text bands scroll when a small panel is shorter than their rows, so that no line is cut off.
+local SCROLL: AreaOpts = { scroll = true }
+
 local function accuracy_line(label: string, value: number): string
 	if value < 0 then
 		return label .. ": —"
@@ -476,7 +479,7 @@ return {
 			class_bars.draw(0, 0, w, h, p, { orientation = "vertical", index_base = 0, true_class = label })
 			canvas.finish()
 		end)
-		ui.area("this_digit", 0, band1_y, 0.5, band1_h, function()
+		ui.area("this_digit", 0, band1_y, 0.5, band1_h, SCROLL, function()
 			ui.text_muted("This Digit")
 			ui.text(string.format("dx %+.1f  dy %+.1f  angle %+d", state_typed.number("sr_dx", 0.0), state_typed.number("sr_dy", 0.0), state_typed.int("sr_angle", 0)))
 			if scored then
@@ -492,7 +495,7 @@ return {
 				ui.text("Worst point: —")
 			end
 		end)
-		ui.area("all_digits", 0.5, band1_y, 0.5, band1_h, function()
+		ui.area("all_digits", 0.5, band1_y, 0.5, band1_h, SCROLL, function()
 			ui.text_muted("All 512 Digits")
 			local step = state_typed.int("sr_acc_step", -1)
 			ui.text(if step >= 0 then string.format("At step %d", step) else "At step —")
@@ -512,7 +515,7 @@ return {
 				ui.text(accuracy_line("Grid", -1))
 			end
 		end)
-		ui.area("shift_left", 0, band2_y, 0.5, band2_h, function()
+		ui.area("shift_left", 0, band2_y, 0.5, band2_h, SCROLL, function()
 			ui.text_muted("Shift Measures")
 			local held = shown
 			local building = scan
@@ -528,7 +531,7 @@ return {
 				progress(if building then math.floor(building.done / 9) else 0, count, "digits")
 			end
 		end)
-		ui.area("shift_right", 0.5, band2_y, 0.5, band2_h, function()
+		ui.area("shift_right", 0.5, band2_y, 0.5, band2_h, SCROLL, function()
 			ui.text_muted("Change: center to one pixel down.")
 			ui.text_muted("Consistency: all 81 shift pairs.")
 			ui.text_muted("Azulay & Weiss (JMLR 2019);")

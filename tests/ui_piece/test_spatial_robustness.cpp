@@ -641,10 +641,13 @@ struct Panel {
     static ImVec2 center(const std::array<float, 4>& r) { return ImVec2(r[0] + r[2] / 2, r[1] + r[3] / 2); }
 };
 
+// The marker of the shown transform: the last outline of its stroke, because the key under the digit draws a
+// sample of the same mark before the landscape.
 const std::array<float, 5>* cursor_cell(const Backend& b) {
+    const std::array<float, 5>* found = nullptr;
     for (const auto& r : b.outlines)
-        if (r[4] > 2.4f && r[4] < 2.6f) return &r;
-    return nullptr;
+        if (r[4] > 2.4f && r[4] < 2.6f) found = &r;
+    return found;
 }
 
 }  // namespace
