@@ -722,11 +722,10 @@ end }`;
     expect(scrubbed.heldMark).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
-    // The evaluation reply carries step 30, the step of the model that answered it. At the held cursor
-    // the host reads the source at step 10, where no reply is kept, so the piece reads nil (-1). The pull
-    // request that makes an evaluation source without a declared history window read its newest reply
-    // at any cursor changes this one line to the reply's value, 1.
-    const evaluationAtHeldCursor = -1;
+    // The evaluation reply carries step 30, the step of the model that answered it. An evaluation
+    // answers the present model, so at the held cursor of step 10 the piece still reads the newest
+    // reply, 1, as in the app.
+    const evaluationAtHeldCursor = 1;
     panel.data.bound_sources[0].step = 10;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
