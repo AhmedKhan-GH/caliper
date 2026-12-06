@@ -189,6 +189,44 @@ local function rotate_basis_for_drag(q: { { number } }, dragged_row: number, tx:
 	return true
 end
 
+-- Grand Tour motion of Li, Zhao and Scheidegger, Distill 2020 (distillpub/post--grand-tour).
+local STEP_SIZE = 0.02 -- GrandTour.js:5
+local HOVER_RATE = 0.2 -- TeaserOverlay.js:444-450, the step size on a hovered handle
+local TRANSITION_SECONDS = 0.5 -- TeaserRenderer.js:6, 30 frames at 60 Hz
+local TOUR_LABEL = "Grand Tour Rotation"
+
+-- GrandTour.js:10-16, one angle factor for each of the 10 x 10 entries.
+local thetas: { number } = table.create(100, 0.0)
+for k = 1, 100 do
+	thetas[k] = (math.random() + 0.5) * math.pi
+end
+
+-- GrandTour.js:84-99, multiplyRotationMatrix: rotate columns i and j of the matrix.
+local function rotate_columns(m: { { number } }, i: number, j: number, theta: number): ()
+	local sn = math.sin(theta)
+	local cs = math.cos(theta)
+	for r = 1, 10 do
+		local row = m[r]
+		local ci = row[i]
+		local cj = row[j]
+		row[i] = ci * cs + cj * -sn
+		row[j] = ci * sn + cj * cs
+	end
+end
+
+-- GrandTour.js:49-63, getMatrix: one rotation for each ordered pair i ~= j, in row order.
+local function tour_step(m: { { number } }, dt: number, step_size: number): ()
+	local k = 0
+	for i = 1, 10 do
+		for j = 1, 10 do
+			if i ~= j then
+				k += 1
+				rotate_columns(m, i, j, thetas[k] * dt * step_size)
+			end
+		end
+	end
+end
+
 -- Module-local interactive state
 local basis: { { number } } = make_initial_basis()
 local basis_ver = 1
@@ -196,7 +234,7 @@ local basis_before_drag = make_initial_basis()
 
 local filter_mode = 1
 local class_filter = 1
-local show_trail = true
+local show_trail = false
 local show_centroids = true
 
 -- Preallocated module-local caches (zero GC churn on steady frames)
@@ -206,6 +244,14 @@ local last_logits_step = -1
 local cached_n = 0
 local cached_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
 local cached_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local from_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local from_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local to_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local to_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local transition = 1.0
+local have_frame = false
+-- The view radius of each projection space, grown from the data (see the scene section).
+local view_extent: { number } = { 0.0, 0.0 }
 local cached_preds: { number } = table.create(MAX_DIGITS, 0)
 local cached_confs: { number } = table.create(MAX_DIGITS, 0.0)
 local cached_second_cls: { number } = table.create(MAX_DIGITS, 0)
@@ -810,6 +856,7 @@ return {
 		local use_logits = space_idx == 2
 
 		local sel_idx = state_typed.int("selected_digit", 0, 0, 511)
+		local tour_on = state_typed.bool("grand_tour", false)
 
 		local cur_info = cursor.get()
 
@@ -833,10 +880,49 @@ return {
 			local logits_t = sources.tensor("logits")
 			if logits_t ~= nil and #logits_t.values >= 10 then
 				local n = math.min(math.floor(#logits_t.values / 10), MAX_DIGITS)
+				local animate = have_frame and n == cached_n and (cur_info.live or cur_info.playing)
+				if animate then
+					for k = 1, n * 10 do
+						from_probs[k] = cached_probs[k]
+						from_clogits[k] = cached_clogits[k]
+					end
+				end
 				recompute_step_cache(logits_t.values, n, cur_info.step)
+				for k = 1, n * 10 do
+					to_probs[k] = cached_probs[k]
+					to_clogits[k] = cached_clogits[k]
+				end
+				if animate then
+					for k = 1, n * 10 do
+						cached_probs[k] = from_probs[k]
+						cached_clogits[k] = from_clogits[k]
+					end
+					transition = 0.0
+				else
+					transition = 1.0
+				end
+				have_frame = true
+				data_ver += 1
 				last_logits_step = shown
 				frame_loaded = true
 			end
+		end
+
+		-- A move between two frames, 0.5 s as in the reference.
+		if transition < 1.0 then
+			local dt = ctx.dt
+			if dt == dt and dt > 0 then
+				transition += dt / TRANSITION_SECONDS
+			end
+			local t = math.min(transition, 1.0)
+			for k = 1, cached_n * 10 do
+				cached_probs[k] = from_probs[k] + (to_probs[k] - from_probs[k]) * t
+				cached_clogits[k] = from_clogits[k] + (to_clogits[k] - from_clogits[k]) * t
+			end
+			if transition >= 1.0 then
+				transition = 1.0
+			end
+			data_ver += 1
 		end
 
 		-- Another digit replaces the input: the trail of the old digit goes in this frame.
@@ -883,10 +969,20 @@ return {
 				show_centroids = next_cent
 			end
 
+			local next_tour, tour_changed = ui.toggle(TOUR_LABEL, tour_on)
+			if tour_changed then
+				state.set("grand_tour", next_tour)
+				tour_on = next_tour
+			end
+
 			if ui.small_button("Reset Axes") then
 				basis = make_initial_basis()
 				basis_ver += 1
-
+				view_extent[1] = 0.0
+				view_extent[2] = 0.0
+				-- The projection is the start basis in this frame, and the tour stops.
+				state.set("grand_tour", false)
+				tour_on = false
 			end
 
 		end)
@@ -967,10 +1063,15 @@ return {
 		local view_h = math.max(180, avail_h - legend_h - theme.gap * 2 - 4)
 
 
+		-- The view radius comes from the data: the largest distance of a projected point or a handle from the
+		-- origin seen so far in this projection space. It only grows, so the scale never jumps during a tour,
+		-- and Reset Axes starts it again. Before any data it is the radius of the start handles.
+		local extent = math.max(view_extent[space_idx], R_EQ)
 		if scene.begin("class_axes_scene", avail_w, view_h, {
 			camera = "pan_zoom",
 			interactive = true,
-			half_height = 1.06,
+			lock_view = true,
+			half_height = extent * 1.06,
 			center_x = 0.0,
 			center_y = 0.0,
 		}) then
@@ -1005,6 +1106,12 @@ return {
                     if rotate_basis_for_drag(basis, c, ux * 0.92, uy * 0.92) then basis_ver += 1 end
                 end
             end
+			local tour_dt = ctx.dt
+			if tour_on and active_axis == nil and tour_dt == tour_dt and tour_dt > 0 then
+				local rate = if nearest_axis ~= nil then STEP_SIZE * HOVER_RATE else STEP_SIZE
+				tour_step(basis, tour_dt, rate)
+				basis_ver += 1
+			end
             for c = 1, 10 do
                 handle_px[c], handle_py[c] = scene.world_to_pixels(basis[c][1], basis[c][2], 0)
             end
@@ -1015,6 +1122,19 @@ return {
 					proj_key = key
 					recompute_projection(use_logits, sel_idx)
 				end
+			end
+
+			do
+				local ext = view_extent[space_idx]
+				for c = 1, 10 do
+					local hr = math.sqrt(basis[c][1] * basis[c][1] + basis[c][2] * basis[c][2])
+					if hr > ext then ext = hr end
+				end
+				for i = 1, #proj_xs do
+					local pr = math.sqrt(proj_xs[i] * proj_xs[i] + proj_ys[i] * proj_ys[i])
+					if pr > ext then ext = pr end
+				end
+				view_extent[space_idx] = ext
 			end
 
 			if show_trail then
@@ -1056,7 +1176,9 @@ return {
 				local ca = CIRCLE_COS[s]
 				local sa = CIRCLE_SIN[s]
 				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
-				canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				if extent * 1.06 >= 1.0 then
+					canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				end
 				prev_ux, prev_uy = ux, uy
 
 				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
@@ -1066,8 +1188,10 @@ return {
 			canvas.line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
 			canvas.line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
 
-			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
-			canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+			if extent * 1.06 >= 1.0 then
+				local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
+				canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+			end
 
 			-- 5. Hollow error rings over misclassified test digits
 			local err_ring_col = theme.with_alpha(theme.text, 210)

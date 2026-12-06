@@ -1487,7 +1487,9 @@ struct GrandTourPiece {
     int shift = 0;
     bool with_trajectory = true;
     bool with_image = true;
-    bool trail_on = true;
+    bool tour = false;
+    float dt = 1.0f / 60.0f;
+    bool live = false;
 
     explicit GrandTourPiece(const std::string& relative) {
         namespace fs = std::filesystem;
@@ -1518,7 +1520,8 @@ struct GrandTourPiece {
         input.height = 600.0f;
         input.step = data_step;
         input.states["selected_digit"] = selected;
-        input.states["grand_tour"] = false;
+        input.states["grand_tour"] = tour;
+        input.dt = dt;
         input.states["projection_space"] = "probs";
         input.tensors["labels"] = tensor({512}, labels);
         input.tensors["logits"] = tensor({512, 10}, logits);
@@ -1531,6 +1534,7 @@ struct GrandTourPiece {
         input.cursor.step = cursor_step;
         input.cursor.first = 10;
         input.cursor.latest = 12;
+        input.cursor.live = live;
         input.cursor.has_history = true;
         input.cursor.steps = {10, 12};
         gui.step_input(-50.0f, -50.0f, false);
@@ -1574,16 +1578,44 @@ TEST_CASE("ui_gestures: the Grand Tour projection takes a frame only when the st
     CHECK(piece.scene.points_sum != first);
 }
 
-TEST_CASE("ui_gestures: selecting another digit removes the trail of the old digit at once") {
+TEST_CASE("ui_gestures: the Class-Axis Projection draws no trail by default") {
     GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
     piece.frame();
     piece.frame();
-    CHECK(piece.scene.lines > 0);
-    // Digit 4 is selected, and its trajectory is not there yet.
-    piece.selected = 4;
-    piece.with_trajectory = false;
-    piece.frame();
     CHECK(piece.scene.lines == 0);
+}
+
+TEST_CASE("ui_gestures: Grand Tour Rotation moves the class axes only while it is on") {
+    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    const double still = piece.scene.points_sum;
+    piece.frame();
+    CHECK(piece.scene.points_sum == still);
+    piece.tour = true;
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.points_sum != still);
+}
+
+TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new place in half a second") {
+    GrandTourPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.live = true;
+    piece.frame();
+    piece.frame();
+    const double first = piece.scene.points_sum;
+    piece.cursor_step = 12;
+    piece.data_step = 12;
+    piece.shift = 3;
+    piece.frame();
+    const double part = piece.scene.points_sum;
+    CHECK(part != first);
+    for (int k = 0; k < 40; ++k) piece.frame();
+    const double done = piece.scene.points_sum;
+    CHECK(done != first);
+    CHECK(done != part);
+    piece.frame();
+    CHECK(piece.scene.points_sum == done);
 }
 
 TEST_CASE("ui_gestures: the Test Digit Inspector drops the image of the old digit when another digit is selected") {
@@ -1609,4 +1641,48 @@ TEST_CASE("ui_gestures: the Test Digit Inspector keeps its confusion matrix of t
     piece.data_step = 12;
     piece.frame();
     CHECK(piece.has_widget("plot", "step 12"));
+}
+
+TEST_CASE("ui_gestures: the transport shows its speed menu only for a placed cursor") {
+    namespace fs = std::filesystem;
+    std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / "src/builder/programs/library/pieces/control_transport/1/ui.luau",
+                     std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream text;
+    text << in.rdbuf();
+
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(text.str()));
+
+    auto widgets_of = [&](bool live, bool playing) {
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "transport";
+        input.width = 640.0f;
+        input.height = 28.0f;
+        input.control_chrome = true;
+        input.props = nlohmann::json{{"id", "t"}, {"title", "Time"}, {"show_title", false}, {"has_history_host", true},
+                                     {"has_kept", true}, {"live", live}, {"playing", playing}, {"step", 40},
+                                     {"latest", 80}, {"speed", 10.0}, {"run_paused", false}};
+        gui.step_input(-50.0f, -50.0f, false);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 28.0f), ImGuiCond_Always);
+        ImGui::Begin("##transport_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        caliper_ui::UiLookColors look;
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(640.0f, 28.0f), widgets, "transport", nullptr);
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        ImGui::End();
+        gui.end_frame();
+        return widgets;
+    };
+    auto has_combo = [](const std::vector<caliper_ui::UiWidgetRect>& widgets) {
+        for (const auto& w : widgets)
+            if (w.kind == "combo") return true;
+        return false;
+    };
+    CHECK_FALSE(has_combo(widgets_of(true, false)));
+    CHECK(has_combo(widgets_of(false, false)));
+    CHECK(has_combo(widgets_of(false, true)));
 }

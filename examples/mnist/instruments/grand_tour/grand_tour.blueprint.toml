@@ -76,6 +76,12 @@ min = 0.0
 max = 511.0
 
 [[state]]
+id = "grand_tour"
+title = "Grand Tour"
+type = "boolean"
+default = false
+
+[[state]]
 id = "projection_space"
 title = "Projection Space"
 type = "text"
@@ -152,7 +158,7 @@ fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:48e8c8a97127c5688137984a61f1811a404c7e8cf5bf9b4b1faa61154e7e9077", name = "mnist_class_axes", version = 3 }
+piece = { from = "workspace", hash = "sha256:91bad77d4294808faa58b67fc1b2d89505e777eebbb5e0b4ce29123208f8744e", name = "mnist_class_axes", version = 3 }
 panel = "class_projection"
 
 [[program]]
