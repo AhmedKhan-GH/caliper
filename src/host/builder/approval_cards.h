@@ -127,7 +127,6 @@ private:
 #include <caliper_builder/commands/approval.h>
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/blueprint/blueprint.h>
-#include <caliper_builder/session/session.h>
 
 #include <chrono>
 #include <cstdint>
@@ -136,6 +135,10 @@ private:
 #include <map>
 #include <optional>
 #include <vector>
+
+namespace caliper_builder {
+struct OpenBlueprint;   // session/session.h
+}  // namespace caliper_builder
 
 namespace caliper_host {
 
@@ -198,6 +201,43 @@ struct ApprovalCard {
 // same key pair up as a change.
 std::vector<WidgetDiffLine> approval_diff_from_unified(const std::string& diff, size_t max_value = 40);
 
+// ---- where the cards come from -------------------------------------------------------------
+
+// Where the cards read the approvals that wait for the person and send the person's decisions.
+// The in-process form, SessionApprovals, reads the app's session; another form can read them
+// over a connection. Frame thread.
+class ApprovalSource {
+public:
+    virtual ~ApprovalSource() = default;
+    // The approvals that wait now (CommandRegistry::pending_approvals()).
+    virtual std::vector<caliper_builder::PendingApproval> pending() = 0;
+    // The card of a waiting approval, with what it shows.
+    virtual ApprovalCard card(const caliper_builder::PendingApproval& approval) = 0;
+    // The time left of a waiting approval (CommandQueue::approval_time_left()).
+    virtual std::optional<std::chrono::milliseconds> time_left(const std::string& id) = 0;
+    // How a decided approval ended (CommandQueue::approval_outcome()).
+    virtual std::optional<caliper_builder::CommandResult> outcome(const std::string& id) = 0;
+    // The person's decision (CommandQueue::approve() and deny()).
+    virtual std::future<caliper_builder::CommandResult> decide(const std::string& id, bool approve) = 0;
+    // A rule for the parked command, for this session or saved (Session::allow_always()).
+    virtual caliper_builder::Error allow_always(const caliper_builder::CommandInvocation& parked, bool saved) = 0;
+};
+
+// The in-process form: the app's session.
+class SessionApprovals final : public ApprovalSource {
+public:
+    explicit SessionApprovals(caliper_builder::Session& session) : session_(session) {}
+    std::vector<caliper_builder::PendingApproval> pending() override;
+    ApprovalCard card(const caliper_builder::PendingApproval& approval) override;
+    std::optional<std::chrono::milliseconds> time_left(const std::string& id) override;
+    std::optional<caliper_builder::CommandResult> outcome(const std::string& id) override;
+    std::future<caliper_builder::CommandResult> decide(const std::string& id, bool approve) override;
+    caliper_builder::Error allow_always(const caliper_builder::CommandInvocation& parked, bool saved) override;
+
+private:
+    caliper_builder::Session& session_;
+};
+
 // ---- the logic ----------------------------------------------------------------------------
 
 class ApprovalCards {
@@ -220,6 +260,8 @@ public:
     // seconds. Reads the pending list when it is due and the registry is
     // free, and the time left of each waiting card always.
     void sync(caliper_builder::Session* session, bool busy, double now);
+    // As sync(), over any source of approvals (null: none).
+    void sync_source(ApprovalSource* source, bool busy, double now);
     // Drops every card, without Activity lines (the session closed).
     void clear();
 
@@ -240,9 +282,8 @@ public:
     const ApprovalCard* card_for_panel(const std::string& panel_id) const;
 
 private:
-    void read_pending(caliper_builder::Session& s, double now);
-    ApprovalCard make_card(caliper_builder::Session& s, const caliper_builder::PendingApproval& p) const;
-    void settle(caliper_builder::Session& s, ApprovalCard& card, double now);
+    void read_pending(ApprovalSource& s, double now);
+    void settle(ApprovalSource& s, ApprovalCard& card, double now);
     void apply_decisions();
     bool decide(const std::string& id, bool approve);
     bool decide_rule(const std::string& id, bool saved);
@@ -250,6 +291,8 @@ private:
 
     Hooks hooks_;
     caliper_builder::Session* session_ = nullptr;
+    std::unique_ptr<ApprovalSource> owned_;   // sync(): the session's form
+    ApprovalSource* source_ = nullptr;
     std::vector<ApprovalCard> cards_;
     std::map<std::string, std::future<caliper_builder::CommandResult>> decisions_made_;
     double last_read_ = -1.0;
