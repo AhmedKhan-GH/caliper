@@ -6,6 +6,7 @@
 #include "../workspace_files.h"
 
 #include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/source_gate.h>
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/session/run_control.h>
 
@@ -603,7 +604,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     auto has_non_eval = [](const json& arr) -> bool {
         for (const auto& entry : arr) {
             if (!entry.is_string()) return true;
-            if (entry.get_ref<const std::string&>().find("live:eval.") == std::string::npos) return true;
+            if (!caliper::mentions_on_demand_catalog(entry.get_ref<const std::string&>())) return true;
         }
         return false;
     };
