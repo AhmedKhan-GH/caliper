@@ -57,6 +57,31 @@ std::string project_folder(const std::string& folder);
 // exist, else the same project_folder() text.
 bool same_project(const std::string& a, const std::string& b);
 
+// The last demo that the app opened (workspace_restore.h, last_demo()): its id,
+// "" for none, and when it opened.
+struct LastDemo {
+    std::string id;
+    int64_t opened_unix_ms = 0;
+};
+
+// The workspace at launch. The last workspace reopens, as JetBrains reopens the
+// last project on startup whatever its kind: the newer of the newest recent
+// project and the last demo, whose own workspace is <demo_root>/<id>/workspace,
+// and the app shows its workspace at once. A newest project whose folder is
+// gone leaves the start screen over `fallback`, with that project's row
+// selected and marked NOT FOUND. With nothing to reopen the start screen shows
+// over `fallback`. A workspace that the command line or CALIPER_WORKSPACE names
+// (`chosen`) opens as it is, with the start screen, as before.
+struct LaunchChoice {
+    std::string workspace;    // the session's folder
+    bool reopen = false;      // show its workspace at once
+    std::string demo;         // the demo whose own workspace reopens, "" for a project
+    std::string missing;      // the newest project's folder when it is gone
+};
+LaunchChoice launch_choice(bool chosen, const std::string& chosen_dir, const std::string& fallback,
+                           const std::vector<RecentProject>& recent, const LastDemo& demo,
+                           const std::string& demo_root);
+
 // New Project (Xcode: a name, then a location): makes the folder
 // <location>/<name> and gives its path in `folder`. The name is one folder name
 // (no separator, not "." or ".."), the location an existing folder, and the

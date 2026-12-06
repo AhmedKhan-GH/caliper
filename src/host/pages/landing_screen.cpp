@@ -753,6 +753,15 @@ void LandingScreen::keep_selections(const Context& ctx) {
         selected_project_ = !open_row.empty()       ? open_row
                             : recent_shown_.empty() ? std::string()
                                                     : recent_[recent_shown_.front()].path;
+    // select_project(), once its row is listed.
+    if (!pending_project_select_.empty()) {
+        for (const size_t i : recent_shown_) {
+            if (!caliper_host::same_project(recent_[i].path, pending_project_select_)) continue;
+            selected_project_ = recent_[i].path;
+            pending_project_select_.clear();
+            break;
+        }
+    }
 }
 
 void LandingScreen::draw(const Context& ctx) {

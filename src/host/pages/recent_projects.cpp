@@ -322,6 +322,33 @@ bool RecentProjects::save(std::string* why) const {
     return true;
 }
 
+LaunchChoice launch_choice(bool chosen, const std::string& chosen_dir, const std::string& fallback,
+                           const std::vector<RecentProject>& recent, const LastDemo& demo,
+                           const std::string& demo_root) {
+    LaunchChoice c;
+    if (chosen) {
+        c.workspace = chosen_dir;
+        return c;
+    }
+    c.workspace = fallback;
+    const RecentProject* project = recent.empty() ? nullptr : &recent.front();
+    if (!demo.id.empty() && (!project || demo.opened_unix_ms > project->opened_unix_ms)) {
+        c.workspace = (fs::path(demo_root) / demo.id / "workspace").string();
+        c.reopen = true;
+        c.demo = demo.id;
+        return c;
+    }
+    if (!project) return c;
+    std::error_code ec;
+    if (fs::is_directory(project->path, ec)) {
+        c.workspace = project->path;
+        c.reopen = true;
+    } else {
+        c.missing = project->path;
+    }
+    return c;
+}
+
 bool create_project_folder(const std::string& name, const std::string& location, std::string* folder,
                            std::string* why) {
     auto fail = [why](std::string reason) {

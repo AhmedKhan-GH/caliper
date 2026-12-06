@@ -218,6 +218,13 @@ public:
     }
     // The selected recent project's folder, or "".
     const std::string& selected_project() const { return selected_project_; }
+    // Shows Projects with that recent project selected, from the next frame
+    // on (the launch's newest project whose folder is gone).
+    void select_project(const std::string& folder) {
+        section_ = Section::projects;
+        pending_project_select_ = folder;
+        scroll_to_selected_ = true;
+    }
     // The recent projects the last frame listed, as "name" or "name:STATUS"
     // (OPEN, NOT FOUND) joined by commas (the driver's `landing recent` step).
     const std::string& recent_rows() const { return recent_text_; }
@@ -313,6 +320,7 @@ private:
     int pending_select_ = -2;        // select(): resolved on the next draw; -2 for none
     std::string selected_demo_;      // built-in demo id of the selected demo row
     std::string selected_project_;   // folder of the selected recent project
+    std::string pending_project_select_;   // select_project(): applied once the row is listed
     std::string open_project_;       // Context::open_project of the last frame
     std::function<void()> agent_settings_;   // Context::agent_settings, for the command bar
     bool has_live_ = false;          // Context::live was set this frame ...

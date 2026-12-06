@@ -861,6 +861,12 @@ public:
                               runs_panel_.is_open() ? providers_.metrics_runs() : nullptr);
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
+                // A demo reopened at launch shows its instrument and starts no
+                // run: a run starts only with the person's Launch.
+                if (demo_without_run_ && !pending_demo_run_.empty()) {
+                    pending_demo_run_.clear();
+                    demo_without_run_ = false;
+                }
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
                     if (caliper_host::review_demo_run(*active_demo_, pending_demo_run_, runs_panel_, *runner_,
                         [this](const std::string& run) {
@@ -1139,16 +1145,57 @@ public:
             });
         }
 #endif
-        // The recent projects; a workspace chosen with --workspace (or
-        // CALIPER_WORKSPACE) goes on the list as it opens.
-        recent_projects_ = caliper_host::RecentProjects(caliper::app_data_path("recent-projects.json"));
-        if (std::string why; !recent_projects_.load(&why)) landing_.log("recent projects not read", "recent-projects.json", why);
+        // A workspace chosen with --workspace (or CALIPER_WORKSPACE) goes on
+        // the recent projects as it opens; a reopened project opens at once.
+        if (launch_.reopen && launch_.demo.empty()) so.chosen = true;
         if (so.chosen) remember_project(workspace_dir_);
         configure_workspace_session(std::move(so));
 #if CALIPER_WITH_BUILDER
         builtin_demos_ = caliper_host::discover_builtin_demos(caliper::shipped_examples_dir());
         if (!builtin_demos_.empty()) refresh_demo_python_state();
 #endif
+        reopen_at_launch();
+    }
+
+    // The workspace at launch (launch_choice, recent_projects.h): the last
+    // workspace, a project or a demo, reopens, as JetBrains reopens the last
+    // project on startup; a workspace that the command line names, a live link
+    // to attach (--url) and CALIPER_AUTOLAUNCH keep the start screen, as before.
+    void choose_launch_workspace(const caliper_host::CommandLine& cl) {
+        recent_projects_ = caliper_host::RecentProjects(caliper::app_data_path("recent-projects.json"));
+        if (std::string why; !recent_projects_.load(&why)) landing_.log("recent projects not read", "recent-projects.json", why);
+        const caliper_host::AppSession::Options options = caliper_host::app_session_options(cl);
+        const char* autolaunch = std::getenv(caliper_env::kAutolaunch);
+        const bool named = options.chosen || cl.command != caliper_host::CommandLine::Command::Run || !cl.url.empty() ||
+                           (autolaunch && *autolaunch);
+        if (named) {
+            workspace_dir_ = caliper_host::landing_workspace(cl);
+            return;
+        }
+        launch_ = caliper_host::launch_choice(false, {}, options.workspace, recent_projects_.projects(),
+                                              caliper_host::last_demo(caliper::demo_workspaces_root()),
+                                              caliper::demo_workspaces_root());
+        workspace_dir_ = launch_.workspace;
+    }
+
+    // After the session started: the reopened workspace shows, a demo's
+    // without starting a run (a run starts only with the person's Launch);
+    // a newest project whose folder is gone leaves the start screen with its
+    // row selected and NOT FOUND, and says so in the Event Log.
+    void reopen_at_launch() {
+        if (!launch_.missing.empty()) {
+            landing_.select_project(launch_.missing);
+            landing_.log("project not opened", home_relative(launch_.missing), "the folder is not there");
+        }
+        if (!launch_.reopen) return;
+#if CALIPER_WITH_BUILDER
+        if (!launch_.demo.empty()) {
+            pending_demo_launch_id_ = launch_.demo;
+            demo_without_run_ = true;
+            return;
+        }
+#endif
+        show_project_workspace();
     }
 
     // Wires session_, runner_, blueprint_page_, approvals_, and chat_ for `so`.
@@ -1554,6 +1601,7 @@ private:
     // with New Instrument. Once the session is open: the save prompt waits for
     // it, and nothing is unsaved in a workspace that has just opened.
     void show_project_workspace() {
+        session_->ensure_open();
         save_prompt_.ask("open " + project_name(), [this] { open_first_instrument(); }, {},
                          [this] { resume_project_instrument(); }, /*resume_workspace=*/true);
     }
@@ -1831,6 +1879,7 @@ private:
     }
 
     void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}) {
+        demo_without_run_ = false;   // the person's Launch starts the run
         const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
         for (const auto& item : build_landing_demos()) {
@@ -3169,6 +3218,8 @@ private:
     // answered, with what opened it ("Open Project", "New Project").
     caliper_host::RecentProjects recent_projects_;
     caliper_host::FolderChooser folder_chooser_;   // the start screen's folder chooser (folder_picker.h)
+    caliper_host::LaunchChoice launch_;            // the workspace at launch (choose_launch_workspace)
+    bool demo_without_run_ = false;                // a demo reopened at launch: its run does not start
     std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
     std::string pending_project_;
     std::string pending_project_from_;
@@ -3324,7 +3375,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "caliper: login shell environment skipped (%s)\n", shell_env.error.c_str());
     }
     CaliperApp app(cl.instrument_dirs, hidden);
-    app.set_workspace(caliper_host::landing_workspace(cl));
+    app.choose_launch_workspace(cl);
     // initialize() prints its own refusal, such as the renderer's.
     if (!app.initialize()) return 1;
     void (*old_int)(int) = SIG_DFL;
