@@ -837,9 +837,10 @@ protected:
             // driver ended it. The queue can be the renderer's, where such an error can also end
             // the window's frame, so the reason goes to the log: once for each failed buffer, here
             // on Metal's completion thread, from this handler's own arguments only.
+            std::string why = metal_command_buffer_failure((__bridge void*)done);
             std::fprintf(stderr, "[metal] the graphics submit %llu ended with %s\n", (unsigned long long)s,
-                         metal_command_buffer_failure((__bridge void*)done).c_str());
-            sink->ended(s);
+                         why.c_str());
+            sink->ended(s, std::move(why));
         }];
         prune_inflight();
         inflight_.push_back({s, cb});

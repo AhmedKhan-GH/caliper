@@ -162,15 +162,26 @@ void CompletionSink::complete(Serial s, double gpu_ms) {
     advance(s);
 }
 
-void CompletionSink::ended(Serial s) {
+void CompletionSink::ended(Serial s, std::string why) {
     std::lock_guard<std::mutex> lock(mu_);
+    failures_[s] = why.empty() ? std::string("the driver ended the command buffer") : std::move(why);
     keep(s, kGpuMsNone);
     advance(s);
+}
+
+bool CompletionSink::submit_failure(Serial s, std::string* why) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = failures_.find(s);
+    if (it == failures_.end()) return false;
+    if (why) *why = it->second;
+    return true;
 }
 
 void CompletionSink::keep(Serial s, double ms) {
     times_[s] = ms;
     while (times_.size() > kSubmitTimes) times_.erase(times_.begin());
+    while (!failures_.empty() && !times_.empty() && failures_.begin()->first < times_.begin()->first)
+        failures_.erase(failures_.begin());
 }
 
 void CompletionSink::advance(Serial s) {
@@ -547,7 +558,10 @@ const Caps& Backend::caps() const { return core_->caps; }
 const std::string& Backend::last_error() const { return core_->error; }
 bool Backend::refuse(std::string reason) { return core_->fail(std::move(reason)); }
 void Backend::complete(Serial s, double gpu_ms) { core_->sink->complete(s, gpu_ms); }
-void Backend::ended(Serial s) { core_->sink->ended(s); }
+void Backend::ended(Serial s, std::string why) { core_->sink->ended(s, std::move(why)); }
+bool Backend::submit_failure(Serial s, std::string* why) const {
+    return completed(s) && core_->sink->submit_failure(s, why);
+}
 std::shared_ptr<CompletionSink> Backend::completion_sink() const { return core_->sink; }
 
 Buffer Backend::create_buffer(const BufferDesc& d) {

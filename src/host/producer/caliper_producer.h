@@ -52,8 +52,10 @@ extern "C" {
 /* 2: the tensor output, the uniform `params` and caliper_producer_set_params().
  * 3: the derive half of a piece (caliper_producer_derive.h).
  * 4: no over_time_passes in the program status, and a time_limit_ms of 0 for none: a pass over its
- *    time limit never stops a program. */
-#define CALIPER_PRODUCER_ABI_VERSION 4u
+ *    time limit never stops a program.
+ * 5: failed passes: caliper_producer_pass.failed, and failed_passes and last_failure in the program
+ *    status. */
+#define CALIPER_PRODUCER_ABI_VERSION 5u
 
 typedef struct caliper_producer caliper_producer;
 
@@ -197,6 +199,9 @@ typedef struct caliper_producer_program_status {
     double last_pass_ms;           /* GPU time of its last dispatch; < 0 when unknown          */
     uint64_t memory_bytes;         /* its outputs and its bound tensors                        */
     const char* stop_code;         /* the code that stopped it, or NULL; static                */
+    uint64_t failed_passes;        /* passes whose command buffer the driver ended with an error */
+    const char* last_failure;      /* the text of the last failed pass, or NULL; valid until the
+                                      next run, compile or remove of the program               */
 } caliper_producer_program_status;
 
 /* The result of one pass. */
@@ -204,7 +209,9 @@ typedef struct caliper_producer_pass {
     double wall_ms;        /* from the submit to the end of the wait, on the calling thread */
     double gpu_ms;         /* the sum of the dispatches' GPU times; < 0 when unknown        */
     uint32_t ran;          /* programs that ran                                             */
-    uint32_t stopped;      /* programs that this pass stopped (time limit)                  */
+    uint32_t stopped;      /* programs that this pass stopped                               */
+    uint32_t failed;       /* programs whose command buffer the driver ended with an error:
+                              not run; each runs again at its next pass                     */
 } caliper_producer_pass;
 
 uint32_t caliper_producer_abi_version(void);

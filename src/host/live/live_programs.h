@@ -133,7 +133,7 @@ struct ProgramRecord {
 // A change of a program that its `program` event reports.
 struct ProgramChange {
     std::string id;
-    std::string change;                // "compiled", "warned", "refused" or "stopped"
+    std::string change;                // "compiled", "warned", "failed", "refused" or "stopped"
 };
 
 class ProgramSync {
@@ -161,7 +161,7 @@ private:
         int sends = 0;                 // sets of sent_sha in this epoch
         uint32_t pending = 0;          // the request id of the last set
         std::string seen;              // "<state>/<error code>/<warning code>/<sha256>" of the last change
-        std::string seen_state, seen_sha, seen_warning;
+        std::string seen_state, seen_sha, seen_warning, seen_error;
         bool params_dirty = false;     // the values changed after the set of this epoch
     };
     void apply_item(const caliper_net::Json& item);
@@ -277,11 +277,13 @@ inline void ProgramSync::note_change(Entry& e) {
     const std::string sha = program_sync_detail::str_of(e.rec.item, "sha256");
     const std::string key = e.rec.state + "/" + e.rec.error_code + "/" + e.rec.warning_code + "/" + sha;
     if (key == e.seen) return;
-    const std::string before = e.seen_state, before_sha = e.seen_sha, before_warn = e.seen_warning;
+    const std::string before = e.seen_state, before_sha = e.seen_sha, before_warn = e.seen_warning,
+                      before_error = e.seen_error;
     e.seen = key;
     e.seen_state = e.rec.state;
     e.seen_sha = sha;
     e.seen_warning = e.rec.warning_code;
+    e.seen_error = e.rec.error_code;
     const std::string& st = e.rec.state;
     const bool ok = st == "compiled" || st == "running";
     const bool was_ok = before == "compiled" || before == "running";
@@ -289,6 +291,9 @@ inline void ProgramSync::note_change(Entry& e) {
     else if (ok && (!was_ok || sha != before_sha)) changes_.push_back({e.rec.want.id, "compiled"});
     if (ok && !e.rec.warning_code.empty() && e.rec.warning_code != before_warn)
         changes_.push_back({e.rec.want.id, "warned"});
+    // A failed pass (program.pass_failed): the program keeps running with the error of that pass.
+    if (ok && !e.rec.error_code.empty() && e.rec.error_code != before_error)
+        changes_.push_back({e.rec.want.id, "failed"});
 }
 
 inline void ProgramSync::apply_item(const caliper_net::Json& item) {
@@ -357,6 +362,7 @@ inline void ProgramSync::poll(ProgramLink& link) {
                 e.seen_state.clear();
                 e.seen_sha.clear();
                 e.seen_warning.clear();
+                e.seen_error.clear();
             }
             removing_.clear();
         }

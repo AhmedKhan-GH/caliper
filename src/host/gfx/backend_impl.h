@@ -76,7 +76,9 @@ struct TextureInfo {
 class CompletionSink {
 public:
     void complete(Serial s, double gpu_ms);
-    void ended(Serial s);                              // the driver ended its work: no time comes
+    // The driver ended its work (an error of its command buffer): no time comes, and `why` is the
+    // driver's reason, which submit_failure() gives.
+    void ended(Serial s, std::string why = {});
     Serial completed_through() const { return through_.load(std::memory_order_acquire); }
     double take_gpu_ms(uint32_t* submits = nullptr);   // the sum since the last take; < 0 none
     // The GPU time of one completed submit among the last kSubmitTimes: true with *gpu_ms once
@@ -84,6 +86,9 @@ public:
     // kGpuMsForgotten when it is older than the times kept; false before and while its time is
     // still to come.
     bool submit_gpu_ms(Serial s, double* gpu_ms) const;
+    // Whether the driver ended serial s with an error, among the last kSubmitTimes; *why is the
+    // driver's reason.
+    bool submit_failure(Serial s, std::string* why) const;
     static constexpr size_t kSubmitTimes = 1024;
 
 private:
@@ -91,6 +96,7 @@ private:
     void advance(Serial s);                            // under mu_
     mutable std::mutex mu_;
     std::map<Serial, double> times_;               // the last kSubmitTimes completions with a time or ended
+    std::map<Serial, std::string> failures_;       // the reasons of the ended ones among them
     std::set<Serial> early_;                        // completed ahead of an earlier serial
     std::atomic<Serial> through_{0};
     double gpu_ms_ = 0;

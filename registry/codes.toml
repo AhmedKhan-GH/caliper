@@ -3930,6 +3930,15 @@ copies = [
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramParamsMismatch\b' },
 ]
 
+[entries."program.pass_failed"]
+summary = "The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass."
+source = "src/host/producer/producer.mm"
+status = "active"
+copies = [
+    { file = "python/caliper/_programs_step.py", pattern = '\bPROGRAM_PASS_FAILED\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramPassFailed\b' },
+]
+
 [entries."program.reserved_name"]
 summary = "Piece WGSL declares an identifier that starts with `caliper_`, `Caliper`, `CALIPER_`, or contains `__`."
 source = "src/builder/include/caliper_builder/programs/pieces.h"

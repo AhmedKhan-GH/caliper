@@ -5,8 +5,14 @@ from contextlib import ExitStack
 from time import perf_counter
 
 from . import _controls
-from ._codes_gen import PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
+from ._codes_gen import PROGRAM_PASS_FAILED, PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
+
+
+def _clamp_text(text: str, most: int = 1024) -> str:
+    """``text`` cut to at most ``most`` UTF-8 bytes (the wire's TEXT_MAX), on a character boundary."""
+    raw = text.encode("utf-8")
+    return text if len(raw) <= most else raw[:most].decode("utf-8", "ignore")
 
 
 def _is_interpretability_run() -> bool:
@@ -275,6 +281,14 @@ def _run_programs(due, step, now, immediate, changed):
                 p.runs += 1                  # a compile again starts a new native count
                 p.pass_times.append(now)
                 ran.append(p)
+            elif res.get("failed"):
+                # The driver ended the pass's command buffer with an error: a failed pass, not a
+                # run. The program keeps running and runs again at its next pass.
+                text = _mod._STATE["rt"].status(p.handle).get("last_failure") or (
+                    f"The GPU ended a pass of {p.id} with an error. The program runs again at its next pass.")
+                p.error = {"code": PROGRAM_PASS_FAILED, "message": _clamp_text(text), "line": None,
+                           "column": None}
+                changed.append(p)
     except RuntimeError as e:                # a timeout or a lost device
         r = _mod._refusal(e)
         changed.extend(_mod._stop_all(r.error["code"], r.error["message"]))
@@ -308,6 +322,9 @@ def _run_programs(due, step, now, immediate, changed):
                 continue
             if p.state != "running":
                 p.state = "running"
+                changed.append(p)
+            if p.error is not None and p.error.get("code") == PROGRAM_PASS_FAILED:
+                p.error = None               # a good pass after a failed one
                 changed.append(p)
             published.append((p, outs))
             from . import _publish

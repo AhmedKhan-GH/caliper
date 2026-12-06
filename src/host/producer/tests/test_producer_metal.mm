@@ -610,19 +610,37 @@ TEST_CASE("a pass whose command buffer ends with an error is not a run, and the 
     REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(g_fail_next == 0);
     CHECK(pass.ran == 0);   // a failed pass is not a run
+    CHECK(pass.failed == 1);
+    CHECK(pass.stopped == 0);
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
     CHECK(st.runs == 1);
     CHECK(st.last_step == 1);
+    CHECK(st.last_pass_ms < 0);
+    CHECK(st.failed_passes == 1);
+    REQUIRE(st.last_failure);
+    const std::string failure = st.last_failure;
+    MESSAGE("the failed pass: ", failure);
+    CHECK(failure.find("norms") != std::string::npos);                        // the program
+    CHECK(failure.find("MTLCommandBufferErrorDomain") != std::string::npos);  // the domain
+    CHECK(failure.find(" " + std::to_string((long)MTLCommandBufferErrorPageFault) + ":") != std::string::npos);
+    CHECK(failure.find("an injected page fault") != std::string::npos);       // the driver's text
+    CHECK(failure.find("runs again at its next pass") != std::string::npos);
 
     frame.step = 3;   // the next pass runs
     REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);
+    CHECK(pass.failed == 0);
     REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
     CHECK(st.runs == 2);
     CHECK(st.last_step == 3);
+    CHECK(st.last_pass_ms >= 0);
+    CHECK(st.failed_passes == 1);
+    caliper_producer_output out{};
+    REQUIRE(caliper_producer_read_output(rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
+    CHECK(out.count == kRows);   // the next pass's output is whole
     caliper_producer_destroy(rt);
 }
 

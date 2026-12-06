@@ -420,6 +420,7 @@ public:
         out["gpu_ms"] = pass.gpu_ms < 0 ? nb::none() : nb::cast(pass.gpu_ms);
         out["ran"] = pass.ran;
         out["stopped"] = pass.stopped;
+        out["failed"] = pass.failed;
         return out;
     }
 
@@ -470,6 +471,8 @@ public:
         out["last_pass_ms"] = st.last_pass_ms < 0 ? nb::none() : nb::cast(st.last_pass_ms);
         out["memory_bytes"] = st.memory_bytes;
         out["stop_code"] = st.stop_code ? nb::cast(std::string(st.stop_code)) : nb::none();
+        out["failed_passes"] = st.failed_passes;
+        out["last_failure"] = st.last_failure ? nb::cast(std::string(st.last_failure)) : nb::none();
         return out;
     }
 

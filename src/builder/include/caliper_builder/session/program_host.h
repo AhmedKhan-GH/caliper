@@ -89,7 +89,7 @@ struct ProgramStatus {
 // The status item in the command table's form (program_status).
 nlohmann::json program_status_json(const ProgramStatus& status);
 
-// Pushes one `program` event: change "compiled", "warned", "refused" or "stopped",
+// Pushes one `program` event: change "compiled", "warned", "failed", "refused" or "stopped",
 // with the item's id, host, panel and, when it has one, its error or warning.
 void push_program_event(EventSink& sink, const ProgramStatus& status, std::string_view change);
 

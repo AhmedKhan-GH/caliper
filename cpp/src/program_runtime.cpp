@@ -1595,6 +1595,17 @@ void ProgramManager::run_at_step(int64_t step) {
                     p.error = make_prog_error(code, msg);
                     continue;
                 }
+                if (pass.failed) {
+                    // The driver ended the pass's command buffer with an error: a failed pass, not
+                    // a run. The program keeps running and runs again at its next pass.
+                    caliper_producer_program_status fst{};
+                    std::string text = "The GPU ended a pass of " + p.id +
+                                       " with an error. The program runs again at its next pass.";
+                    if (g_api.read_status(impl_->rt, p.handle, &fst) == CALIPER_PRODUCER_OK && fst.last_failure)
+                        text = fst.last_failure;
+                    p.error = make_prog_error(caliper_codes::kProgramPassFailed, text);
+                    continue;
+                }
 
                 caliper_producer_program_status pst{};
                 if (g_api.read_status(impl_->rt, p.handle, &pst) == CALIPER_PRODUCER_OK) {
@@ -1611,6 +1622,9 @@ void ProgramManager::run_at_step(int64_t step) {
                     }
                 }
                 if (p.state != "running") continue;
+                if (const Json* c = p.error.is_object() ? p.error.find("code") : nullptr;
+                    c && c->is_string() && c->as_string() == caliper_codes::kProgramPassFailed)
+                    p.error = Json();   // a good pass after a failed one
 
                 // Copy outputs out of shared Metal storage while lock is held.
                 if (p.is_piece) {

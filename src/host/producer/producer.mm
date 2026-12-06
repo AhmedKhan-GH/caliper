@@ -287,6 +287,8 @@ struct Prog {
     double last_pass_ms = -1.0;
     uint32_t valid = 0;                // min(count, max_count) after the last pass
     const char* stop_code = nullptr;
+    uint64_t failed_passes = 0;        // passes whose command buffer the driver ended with an error
+    std::string last_failure;          // the text of the last one; empty when none
 };
 
 }  // namespace
@@ -1536,7 +1538,7 @@ caliper_producer_status caliper_producer_rebind(caliper_producer* rt, uint32_t p
 caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_t* programs, size_t count,
                                              const caliper_producer_frame* frame, double timeout_ms,
                                              caliper_producer_pass* pass, caliper_producer_error* error) {
-    if (pass) *pass = caliper_producer_pass{0, -1.0, 0, 0};
+    if (pass) *pass = caliper_producer_pass{0, -1.0, 0, 0, 0};
     if (!rt || (count && !programs) || !frame)
         return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnavailable, "A pointer is NULL.");
     if (rt->dead) return refuse_dead(rt, error);
@@ -1621,6 +1623,19 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                 }
                 if (++spins < 2000) std::this_thread::yield();
                 else std::this_thread::sleep_for(std::chrono::microseconds(20));
+            }
+            // The driver ended the pass's command buffer with an error (a GPU fault, say): a failed
+            // pass, not a run. Its outputs keep the last run's, and the program runs again at its
+            // next pass.
+            std::string why;
+            if (be.submit_failure(s, &why)) {
+                (void)be.take_stats();
+                p->last_pass_ms = -1.0;
+                p->failed_passes++;
+                p->last_failure = "The GPU ended a pass of " + p->id + " with an error: " + why +
+                                  ". The program runs again at its next pass.";
+                if (pass) pass->failed++;
+                continue;
             }
             const Stats st = be.take_stats();
             p->last_pass_ms = st.gpu_submits > 0 ? st.gpu_ms : -1.0;
@@ -1720,6 +1735,8 @@ caliper_producer_status caliper_producer_read_status(caliper_producer* rt, uint3
     out->last_pass_ms = p->last_pass_ms;
     out->memory_bytes = p->memory_bytes;
     out->stop_code = p->stop_code;
+    out->failed_passes = p->failed_passes;
+    out->last_failure = p->last_failure.empty() ? nullptr : p->last_failure.c_str();
     return CALIPER_PRODUCER_OK;
 }
 
