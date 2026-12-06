@@ -215,7 +215,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         ("grand_tour", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .50, "fy": .437, "fx2": .66, "fy2": .56, "frames": 4}),
         ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
-        ("spatial_robustness", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
+        ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .17, "fy": .55, "fx2": .20, "fy2": .55, "frames": 4, "expect_linked_change": True}),
     ]
     results = {}
     accuracy_flush_trace = []
@@ -478,10 +478,13 @@ def main(args) -> dict:
             if instrument == "draw":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
                 s.until("early Draw evaluation", lambda: draw_complete(s), 45)
-            if instrument in ("digit_occlusion", "spatial_robustness"):
-                expected = 23 * 23 if instrument == "digit_occlusion" else 512 * 9
+            if instrument == "digit_occlusion":
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
-                        ["states"][0]["value"] == expected, 180)
+                        ["states"][0]["value"] == 23 * 23, 180)
+            if instrument == "spatial_robustness":
+                # The landscape of the shown digit is complete when it has counted its wrong grid points.
+                s.until(f"early {instrument} landscape", lambda: s.call("state_get", {"ids": ["sr_wrong"]})
+                        ["states"][0]["value"] >= 0, 180)
             early_values[instrument] = values_snapshot(s, instrument)
             early_history = s.call("cursor_get", {})
             (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))
