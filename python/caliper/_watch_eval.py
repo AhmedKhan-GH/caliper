@@ -20,10 +20,13 @@ from ._codes_gen import (
 from ._controls_spec import NAME_MAX, TEXT_MAX
 from ._wire_frame import MAX_VIEWS
 
-__all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX"]
+__all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX", "EVAL_KEYS_MAX"]
 
 EVAL_MODULES_MAX = 60
 EVAL_WAITERS_MAX = 256
+# The most keys, the key without a name included, that wait at one time: the requests that RunControls keeps
+# in flight with their replies (limit live_interpretations_max), so that the app and the run agree.
+EVAL_KEYS_MAX = 64
 REPLY_VIEW = protocol.EVAL_REPLY_VIEW
 FLOAT32_MIN_NORMAL = 1.17549435e-38
 
@@ -384,7 +387,14 @@ class WatchEvalService:
                     INTERPRET_BUSY,
                     f"At most {EVAL_WAITERS_MAX} model evaluation requests can wait for a step.",
                 )
+            if key not in self._waiting and len(self._waiting) >= EVAL_KEYS_MAX:
+                raise Refused(
+                    INTERPRET_BUSY,
+                    f"At most {EVAL_KEYS_MAX} keys of model evaluation can wait for a step "
+                    "(live_interpretations_max).",
+                )
             if key and key not in self._waiting:
+                self._check_view_name(protocol.reply_view(key))
                 self._check_view_room(protocol.reply_view(key), [protocol.reply_view(k) for k in self._waiting if k])
             if acknowledge is not None:
                 acknowledge()
@@ -397,6 +407,27 @@ class WatchEvalService:
             self._waiter_count += 1
             self._has_pending = True
         return "queued", None
+
+    def _check_view_name(self, view: str) -> None:
+        """Refuse a key whose reply view is already another view of the run: the activation of a module of the
+        model, or a view that something else shows under that name (under ``_lock``)."""
+        owner = next((f"the activation of the module {label}" for label, _mod, act_name in self._modules
+                      if act_name == view), None)
+        if owner is None and view not in self._last_replies:
+            for route in self._pkg._routes:
+                ring = getattr(route, "ring", None)
+                views = getattr(ring, "views", None)
+                if views is None:
+                    continue
+                with ring.lock:
+                    if view in views:
+                        owner = "a view that the run shows"
+                        break
+        if owner is not None:
+            raise Refused(
+                INTERPRET_REFUSED,
+                f"The reply view {view} of this key is already {owner}. Choose another key.",
+            )
 
     def _check_view_room(self, view: str, coming=()) -> None:
         """Refuse a key whose reply view would pass the views of a session (``wire_max_views``). The view of a
