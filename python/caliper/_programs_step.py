@@ -206,7 +206,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         # Under a library pace, the next step's view calls come after the hold of this checkpoint,
         # thus a view's rate is judged at that time.
         calls_t = now + cad.pace if paced else now
-        if cad.due(nxt):                             # the decision for the next step
+        # Under a pace with N above 1, a due pass waits for a step at which an offered source updates.
+        if cad.due(nxt) and cad.update_due(nxt) is not False:   # the decision for the next step
             if any(_mod._every_ok(p, nxt) and
                    (not inference or p.kind != "piece" or _inference_work(p, links, ready=True))
                    for p in live) or \
@@ -239,6 +240,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         _mod._set_active()
         if _mod._load_log.enabled:
             _mod._load_log.checkpoint(_mod._PROGS, step)
+            _mod._load_log.cadence(step, cad.n or cad.n_min(), cad.cost_s(), is_pass, taken,
+                                   state["pass"] == nxt)
         items = [p.item() for p in dict.fromkeys(changed)]
     _mod._notify(items)
 

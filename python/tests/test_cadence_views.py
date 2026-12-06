@@ -363,6 +363,71 @@ def test_a_paced_run_thins_its_passes_above_its_share(loop, monkeypatch):
     assert s.ring.steps[-10:] == list(range(790, 800))
 
 
+def _updating(s, every):
+    """The script updates offered views on schedules (name -> steps between updates) in the view
+    calls of each step, before the snapshots of that step."""
+    hooks = s.ring.hooks
+
+    def with_updates(step):
+        names = [name for name, k in every.items() if step % k == 0]
+        if names:
+            P.note_update(names)
+        hooks(step)
+
+    s.ring.hooks = with_updates
+
+
+def test_a_paced_run_above_its_share_passes_at_the_update_steps_of_an_offered_source(loop, monkeypatch):
+    # A pass costs 12 ms, above VIEWS_SHARE * 0.5 s = 10 ms, thus N = 2, and the script updates an
+    # offered source at every second step. With a fixed phase the passes fall on the odd steps here
+    # and meet no update; a pass that waits for an update step keeps each update, and only them.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=12e-3, sleep=0.5)
+    _updating(s, {"probe": 2})
+    s.train(400)
+    assert P._CAD.n == 2
+    assert [k for k in s.ring.steps if k >= 200] == list(range(200, 400, 2))
+
+
+@pytest.mark.parametrize("snap_s, n, kept", [
+    (12e-3, 2, list(range(300, 400, 2))),      # N = 2: every update of a, every second of b
+    (25e-3, 3, list(range(300, 400, 3))),      # N = 3: every update of b, every third of a
+])
+def test_two_offered_sources_on_two_schedules_keep_the_updates_that_n_allows(loop, monkeypatch, snap_s, n, kept):
+    # Source a updates at every second step and source b at every third. The passes stay N or more
+    # steps apart and each falls on an update step: with N = 2 on the steps of a, so b keeps the
+    # multiples of 6; with N = 3 on the steps of b, so a keeps the multiples of 6.
+    monkeypatch.setattr(P._CAD, "pace", 0.5)
+    s = loop(cpu=1e-3, gpu=1e-3, snap_s=snap_s, sleep=0.5)
+    _updating(s, {"a": 2, "b": 3})
+    s.train(400)
+    assert P._CAD.n == n
+    late = [k for k in s.ring.steps if k >= 300]
+    assert late == [k for k in kept if k >= late[0]]
+    assert all(b - a >= n for a, b in zip(late, late[1:]))
+
+
+def test_an_update_gives_the_cadence_the_schedule_of_its_source(monkeypatch):
+    # caliper.update records the step of the pass that takes its snapshots (the next checkpoint's)
+    # and the interval from the update before; a view of watch() is the library's own and has none.
+    import caliper
+    from caliper import _dataview
+    import torch
+
+    monkeypatch.setattr(caliper, "_routes", ())
+    monkeypatch.setattr(caliper, "_auto_routes", lambda: [])
+    P._CAD.updates.clear()
+    caliper.offer("o", torch.zeros(2, 2))
+    try:
+        for step in (4, 6):
+            monkeypatch.setitem(P._STATE, "step", step)
+            caliper.update("o")
+        assert P._CAD.updates == {"o": [7, 2]}
+    finally:
+        _dataview.REGISTRY.clear()
+        P._CAD.updates.clear()
+
+
 def test_one_slow_first_pass_of_a_paced_run_loses_no_step(loop, monkeypatch):
     # The first pass of a paced run takes 50 ms, as a first compile or a first copy can, and the
     # others 2 ms, against VIEWS_SHARE * 0.5 s = 10 ms. One slow pass decides nothing: each step from

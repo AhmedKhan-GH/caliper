@@ -851,6 +851,7 @@ def update(name: str | None = None):
         if e is None:
             raise ValueError(f"no view {name!r} was offered")
         entries = [e]
+    _programs.note_update([e.name for e in entries or _dataview.REGISTRY.fetchable() if not e.library])
     for r in _routes or _auto_routes():
         if _route_attached(r, name) or (
             name is None and getattr(r.transport, "n_attached", 0) > 0

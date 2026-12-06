@@ -67,6 +67,14 @@ class _Cadence:
     ``b = p`` and a smallest N of 1, which wants 2 or more steps there, thus N has no jump at the
     threshold, and a small pace that throttles a run keeps its thinning. A run without a pace keeps
     the rule above.
+
+    Under a library pace with N above 1, a pass has no fixed phase: when N steps passed after the
+    last pass, the pass waits for the next step at which an offered source that the script updates
+    on a schedule (``caliper.update``) updates, as a recorder keeps a point at each step that the
+    script logs. A step without such an update takes no pass, because a pass there keeps nothing
+    of those sources, and the passes stay at least N steps apart. The schedule of each source is
+    the interval between its last two updates (:meth:`note_update`); a source that missed two of
+    its intervals no longer counts, and without such a source the passes keep to N alone.
     """
 
     def __init__(self):
@@ -90,6 +98,7 @@ class _Cadence:
         self.prev_pass = None       # the pass before it, for unpass()
         self.view_cost: dict = {}   # pass step -> the training thread's time in its view calls
         self.extra = 0.0            # the training thread's time in the parts sent since the last cycle
+        self.updates: dict = {}     # offered view -> [the pass step of its last update, its interval]
 
     def restart(self) -> None:
         """Forget the marks and passes of the current cycle, but keep ``b``, ``D``, N and the step
@@ -166,6 +175,31 @@ class _Cadence:
         script numbered its steps again."""
         last = self.last_pass
         return last is None or step < last or step - last >= (self.n or self.n_min())
+
+    def note_update(self, names, step: int) -> None:
+        """The script updated the offered views ``names`` for the pass of ``step``: each keeps the
+        step and the interval from its update before."""
+        for name in names:
+            rec = self.updates.get(name)
+            if rec is None or step < rec[0]:         # a new source, or the steps numbered again
+                self.updates[name] = [step, 0]
+            elif step > rec[0]:
+                rec[1], rec[0] = step - rec[0], step
+
+    def update_due(self, step: int):
+        """Under a library pace with N above 1, whether the pass of ``step`` meets an update of an
+        offered source that keeps a schedule: True or False, or None when no source keeps one, and
+        then the passes keep to N alone."""
+        if not (self.pace > 0 and (self.n or self.n_min()) > 1):
+            return None
+        keeps = False
+        for last, every in list(self.updates.values()):
+            if every <= 0 or step <= last or step - last > 2 * every:
+                continue                             # no interval yet, or it missed two of them
+            keeps = True
+            if (step - last) % every == 0:
+                return True
+        return False if keeps else None
 
     def passed(self, step: int) -> None:
         """Step ``step`` runs a pass."""

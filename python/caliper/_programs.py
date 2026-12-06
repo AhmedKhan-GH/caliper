@@ -764,6 +764,14 @@ def _reap() -> None:
 _PACES: dict = {}       # each paced watch (its hooks) -> its pace in seconds, the newest last
 
 
+def note_update(names) -> None:
+    """``caliper.update`` of the offered views ``names``: the cadence keeps their schedule under a
+    library pace. Their snapshots go with the pass that the next checkpoint closes."""
+    with _LOCK:
+        step = _STATE["step"]
+        _CAD.note_update(names, (step if step is not None else 0) + 1)
+
+
 def set_pace(owner, seconds: float) -> None:
     """The library pace of a paced watch ``owner`` (``caliper.watch(pace=)``) in seconds, or 0 when
     it ends. The cadence takes the pace of the newest paced watch as the base step time, and may
