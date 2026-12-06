@@ -1,0 +1,76 @@
+#!/bin/zsh
+# Sanitizer suites: build a worktree with AddressSanitizer and UndefinedBehaviorSanitizer (asan)
+# or ThreadSanitizer (tsan) in its own build folder, then run the native suites (CPU and Metal)
+# that CI runs, without the Python-driven acceptance suites and without caliper_cpp_install, whose
+# relocatability check rejects any dylib linked to the sanitizer runtime. Each sanitizer report goes to a file
+# under <build>/sanitizer-reports-<step>; the summary at the end lists them, and
+# tools/sanitize-summary.py groups them by their first Caliper frame. A report in Caliper code is
+# a blocking fault, like a review finding.
+#
+# usage: sanitize.sh <worktree> asan|tsan build|test|test-cpu|test-gpu [configure arguments]
+# test-gpu runs the suites with a GPU label (gfx, export, embed, torch, live, blueprint_runtime,
+# the match suites and the shot and wgsl suites); test-cpu runs the others; test runs both.
+# The configure arguments after the step go to the first configure of the build folder. They hold
+# what belongs to the machine: the compiler launcher (-DCMAKE_<LANG>_COMPILER_LAUNCHER=ccache or
+# sccache), a LibTorch folder (-DTorch_DIR=...) and the test Python (-DCALIPER_ACCEPTANCE_PYTHON=...).
+# cmake and ninja must be on PATH. Each test step also writes <build>/sanitize-junit-<step>.xml.
+set -u
+W=$1
+KIND=$2
+STEP=$3
+shift 3
+cd $W || exit 2
+W=$PWD
+B=cmake-build-$KIND
+mkdir -p $B
+case $KIND in
+  asan) SAN="-fsanitize=address,undefined -fno-sanitize=vptr -fno-omit-frame-pointer -gline-tables-only" ;;
+  tsan) SAN="-fsanitize=thread -fno-omit-frame-pointer -gline-tables-only" ;;
+  *) echo "kind must be asan or tsan"; exit 2 ;;
+esac
+echo "HEAD $(git rev-parse --short HEAD) $KIND $STEP"
+if [ $STEP = build ]; then
+if [ ! -f $B/CMakeCache.txt ]; then
+  cmake --preset release -B $B \
+    "-DCMAKE_C_FLAGS=$SAN" "-DCMAKE_CXX_FLAGS=$SAN" "-DCMAKE_OBJC_FLAGS=$SAN" "-DCMAKE_OBJCXX_FLAGS=$SAN" \
+    "-DCMAKE_EXE_LINKER_FLAGS=$SAN" "-DCMAKE_SHARED_LINKER_FLAGS=$SAN" "-DCMAKE_MODULE_LINKER_FLAGS=$SAN" \
+    -DCALIPER_TEST_TIMEOUT_SCALE=4 \
+    "$@" \
+    > $B/sanitize-configure.log 2>&1 || { echo "configure failed"; tail -20 $B/sanitize-configure.log; exit 1; }
+fi
+# An existing build folder gets the sanitizer timeout factor too (the factor is part of the configure step above).
+grep -q '^CALIPER_TEST_TIMEOUT_SCALE:STRING=4' $B/CMakeCache.txt || cmake -B $B -DCALIPER_TEST_TIMEOUT_SCALE=4 > $B/sanitize-reconfigure.log 2>&1
+cmake --build $B --parallel 6 > $B/sanitize-build.log 2>&1 || { echo "build failed"; grep -E "error|FAILED" $B/sanitize-build.log | head -20; exit 1; }
+echo "build done"
+exit 0
+fi
+R=$W/$B/sanitizer-reports-$STEP
+rm -rf $R && mkdir -p $R
+export ASAN_OPTIONS="halt_on_error=1:detect_leaks=0:log_path=$R/asan:detect_container_overflow=1"
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0:log_path=$R/ubsan:suppressions=$W/tools/sanitizer-suppressions/ubsan.txt"
+export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:log_path=$R/tsan:suppressions=$W/tools/sanitizer-suppressions/tsan.txt"
+# The native suites set their own window and test variables; CALIPER_TEST_NO_WINDOW would leak
+# into the data guard test, which expects no CALIPER_TEST_* variable from outside.
+export CALIPER_HIDDEN=1 CALIPER_AGENT_OFFLINE=1
+GPU_LABELS='^(gpu|gfx|export|embed|torch|live|blueprint_runtime|ui_parity|wgsl|shot|surface_match|image_match|depth_match|segmentation_match|boxes_match|mesh_match)$'
+SKIP_LABELS='^(nightly|manual|acceptance|slow|soak)$'
+SKIP_TESTS='^(builder_agent_py|caliper_cpp_install)$'
+LOG=$B/sanitize-ctest-$STEP.log
+JUNIT=$W/$B/sanitize-junit-$STEP.xml
+rm -f $JUNIT
+case $STEP in
+  test-gpu) ctest --test-dir $B --parallel 4 --timeout 1500 --output-on-failure --output-junit $JUNIT -L "$GPU_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+  test-cpu) ctest --test-dir $B --parallel 4 --timeout 1500 --output-on-failure --output-junit $JUNIT -LE "$SKIP_LABELS|$GPU_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+  *) ctest --test-dir $B --parallel 4 --timeout 1500 --output-on-failure --output-junit $JUNIT -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+esac
+rc=$?
+cp $LOG $B/sanitize-ctest.log
+grep -E "tests passed|\(Failed\)|\(Timeout\)|\(SEGFAULT\)|\(Subprocess aborted\)" $LOG | tail -25
+echo "ctest status $rc"
+n=$(ls $R | wc -l | tr -d ' ')
+echo "report files: $n"
+for f in $R/*(N); do
+  echo "== $(basename $f)"
+  grep -m1 -E "^SUMMARY:|runtime error:" $f
+done | head -80
+exit $rc

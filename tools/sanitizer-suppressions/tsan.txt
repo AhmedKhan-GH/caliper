@@ -1,0 +1,10 @@
+# ThreadSanitizer suppressions for the Caliper sanitizer gate (tools/sanitize.sh).
+# Metal calls -addCompletedHandler: blocks through MTLDispatchListApply after the command buffer
+# completes. The hand-off from -commit happens inside Metal, which TSan does not instrument, thus
+# every access in such a block looks like a race with the block copy on the submitting thread.
+# Triage of 2026-12-04 (main c8773e4b6): 418 of 458 reports, none in Caliper state that races.
+race:MTLDispatchListApply
+# feed_provider_mac.mm read_cpu_ticks reads the buffer of host_processor_info and frees it with
+# vm_deallocate, which TSan does not intercept; a later malloc of the same pages then pairs any
+# write with that old read (seen 2026-12-04 against NetSourceImpl::on_snapshot).
+race:read_cpu_ticks

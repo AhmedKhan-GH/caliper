@@ -1,0 +1,7 @@
+# UndefinedBehaviorSanitizer suppressions for the Caliper sanitizer gate (tools/sanitize.sh).
+# Luau 0.748 getheaptrigger: a size_t underflow when the heap shrinks (upstream fix behind
+# DFFlag::LuauGcHeapShrinkFix, off by default); the result is clamped, only GC timing changes.
+float-cast-overflow:lgc.cpp
+signed-integer-overflow:lgc.cpp
+# stb_image_write: a known upstream left shift of a negative bit buffer; reached only by a loader test.
+shift-base:stb_image_write.h
