@@ -72,8 +72,9 @@ class EventSink;
 class RunControl;
 struct Event;
 class ValueStore;
-class StepHistory;
+class StepHistorySource;
 class DrawStatusHost;
+class WorkspacePieces;
 }
 
 namespace caliper_host {
@@ -377,7 +378,7 @@ public:
     // The session's values and kept steps (design/instrument-interface.md),
     // which the controls, the shortcuts, the transport and the annotations
     // read. Either may be null; neither is owned.
-    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history);
+    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history);
     // What references and kept steps read now (resolve.h): the values, the
     // kept steps and the cursor of set_instrument_state(); the defaults and
     // the newest values without them.
@@ -583,7 +584,7 @@ private:
     caliper_builder::EventSink* events_ = nullptr;
     caliper_builder::RunControl* run_ = nullptr;
     caliper_builder::ValueStore* values_ = nullptr;
-    caliper_builder::StepHistory* history_ = nullptr;
+    caliper_builder::StepHistorySource* history_ = nullptr;
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
@@ -604,6 +605,11 @@ private:
 // workspace piece is refused with piece.missing. Frame thread.
 void set_program_workspace(std::function<std::string()> workspace);
 
+// The workspace pieces of the workspace folder `workspace`, which the runtime's pins of workspace
+// pieces resolve through. The app's definition, in blueprint_session_source.cpp, reads the folder
+// (caliper_builder::WorkspaceFolderPieces); a host without the folder links its own definition.
+std::unique_ptr<caliper_builder::WorkspacePieces> workspace_pieces(const std::string& workspace);
+
 // The host of the draw halves that the session's program.status reads. The app gives it to its
 // session with AppSession::set_draw_host(). It lives until the process ends. Any thread.
 caliper_builder::DrawStatusHost* app_draw_status_host();
@@ -618,7 +624,7 @@ public:
         const std::string& panel_id,
         const PreparedUi& ui_data,
         caliper_builder::ValueStore* values,
-        caliper_builder::StepHistory* history,
+        caliper_builder::StepHistorySource* history,
         void* native_device,
         void* native_queue,
         std::string workspace = {});

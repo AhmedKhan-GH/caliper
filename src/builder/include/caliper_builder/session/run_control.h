@@ -30,7 +30,6 @@
 #include "../../../../caliper_codes.gen.h"
 #include <memory>
 
-#include <caliper_builder/commands/registry.h>
 #include <caliper_builder/error.h>
 
 #include <nlohmann/json.hpp>
@@ -41,6 +40,9 @@
 #include <vector>
 
 namespace caliper_builder {
+
+struct CommandContext;   // commands/registry.h
+struct CommandOutput;    // commands/registry.h
 
 // One parameter of the script, as its CONTROLS message gives it.
 struct RunParam {
@@ -166,19 +168,13 @@ public:
     // Sends {op: "pause"}, {op: "resume"} or {op: "step", count}.
     virtual Error pause(RunPauseOp op, std::int64_t count) = 0;
 
-    virtual CommandOutput interpret(const std::string&, const nlohmann::json&, std::uint32_t) {
-        return CommandOutput::fail(Error(caliper_codes::kInterpretUnsupported, "This run has no interpretation transport."));
-    }
+    // The defaults answer interpret.unsupported (run_control.cpp).
+    virtual CommandOutput interpret(const std::string& method, const nlohmann::json& params, std::uint32_t request);
     virtual CommandOutput interpret_with_binary(
         const std::string& method,
         const nlohmann::json& params,
         std::uint32_t request,
-        const EvalBinaryPayload& payload) {
-        if (!payload.bytes || payload.bytes->empty())
-            return interpret(method, params, request);
-        return CommandOutput::fail(
-            Error(caliper_codes::kInterpretUnsupported, "This run transport does not support binary evaluation sections."));
-    }
+        const EvalBinaryPayload& payload);
 
     // The interventions (design/gpu-programs.md, Intervention Wire). A script
     // that announced the capability `interventions` sends its points and its

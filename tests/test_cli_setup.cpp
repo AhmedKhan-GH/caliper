@@ -229,6 +229,7 @@ TEST_CASE("cli setup: build_feature_install_argv handles bundled wheels and raw 
     const auto with_wheel = build_feature_install_argv(state, {"torch", "interp"});
     CHECK(with_wheel ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "--reinstall-package", "caliper",
                                    "/runtime/wheels/caliper-0.1.0-py3-none-any.whl[torch,interp]"});
 
@@ -239,11 +240,13 @@ TEST_CASE("cli setup: build_feature_install_argv handles bundled wheels and raw 
     const auto without_wheel = build_feature_install_argv(state, {"torch", "examples"});
     CHECK(without_wheel ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "torch>=2.15.0", "torchvision"});
 
     const auto notebook_only = build_feature_install_argv(state, {"notebook"});
     CHECK(notebook_only ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "install", "--python", "/runtime/venv/bin/python",
+                                   "--compile-bytecode",
                                    "anywidget"});
 
     CHECK(build_feature_install_argv(state, {}).empty());
@@ -589,6 +592,7 @@ TEST_CASE("cli setup: run_setup installs notebook via mock uv with UV_PYTHON_INS
               "ARG=install",
               "ARG=--python",
               "ARG=" + py.string(),
+              "ARG=--compile-bytecode",
               "ARG=anywidget",
           });
 
@@ -605,6 +609,7 @@ TEST_CASE("cli setup: run_setup installs notebook via mock uv with UV_PYTHON_INS
               "ARG=install",
               "ARG=--python",
               "ARG=" + py.string(),
+              "ARG=--compile-bytecode",
               "ARG=--reinstall-package",
               "ARG=caliper",
               "ARG=" + wheel.string() + "[notebook]",

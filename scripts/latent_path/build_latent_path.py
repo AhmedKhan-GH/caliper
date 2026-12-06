@@ -1,9 +1,11 @@
 import json, sys, numpy as np
-run = "/Users/ahmed/.worktrees/caliper/scratch/site-latent-path/run"
+from pathlib import Path
+# Usage: build_latent_path.py OUT_JSON RUN_FOLDER (the folder that capture_latents.py wrote)
 out = sys.argv[1]
+run = sys.argv[2]
 L = np.load(f"{run}/latents.npy").astype(np.float64)       # 51 x 4 x 64 x 64
 ts = json.load(open(f"{run}/timesteps.json"))
-scene = json.load(open("/Users/ahmed/.worktrees/caliper/site-latent-path/site/assets/diffusion/scene.json"))
+scene = json.load(open(Path(__file__).resolve().parents[2] / "site/assets/diffusion/scene.json"))
 steps = scene["metadata"]["steps"]
 assert [s["timestep"] for s in steps] == ts, "timesteps differ from scene.json"
 Z = L.reshape(51, -1)

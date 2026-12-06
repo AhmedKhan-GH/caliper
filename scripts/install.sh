@@ -833,15 +833,15 @@ setup_private_runtime() {
 
   if [ -f "$_req_lock" ] && [ "${CALIPER_INSTALL_SKIP_LOCK:-0}" != "1" ]; then
     log "installing locked runtime dependencies"
-    "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --require-hashes -r "$_req_lock"
+    "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --compile-bytecode --require-hashes -r "$_req_lock"
   fi
 
   if [ -n "$_wheel_path" ]; then
     log "installing caliper wheel into private environment"
     if [ "${CALIPER_INSTALL_SKIP_LOCK:-0}" = "1" ] && [ -n "${UV_FIND_LINKS:-}" ]; then
-      "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --reinstall-package caliper --find-links "$UV_FIND_LINKS" "$_wheel_path"
+      "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --compile-bytecode --reinstall-package caliper --find-links "$UV_FIND_LINKS" "$_wheel_path"
     else
-      "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --reinstall-package caliper --no-deps "$_wheel_path"
+      "$UV_EXE" pip install --python "$RUNTIME_DIR/venv/bin/python" --compile-bytecode --reinstall-package caliper --no-deps "$_wheel_path"
     fi
   fi
 }

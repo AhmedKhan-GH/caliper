@@ -21,6 +21,7 @@
 // here throws.
 #include <caliper_builder/error.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/blueprint/layout.h>   // effective_layout
 #include <caliper_builder/blueprint/validate.h>
 
 #include <nlohmann/json.hpp>
@@ -42,10 +43,6 @@ nlohmann::json panel_command_args(const blueprint::Panel& panel);
 nlohmann::json panel_result_json(const blueprint::Panel& panel);
 // A source as the result of source.patch shows it, without `x`.
 nlohmann::json source_result_json(const blueprint::Source& source);
-
-// The layout a blueprint draws: its own, or the default of the format (one panel
-// alone, or a vertical split of every panel in order); empty with no panels.
-std::optional<blueprint::LayoutNode> effective_layout(const blueprint::Blueprint& blueprint);
 
 // The flat layout of the command table: {"root": "<id>", "nodes": [{"id",
 // "split", "ratio", "title", "children"}]}. Node ids are n1, n2, ... in
