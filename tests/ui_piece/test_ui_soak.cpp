@@ -401,14 +401,19 @@ end
         in.states["digit_a"] = 32;
         in.states["digit_b"] = 72;
         in.states["morph_alpha"] = alpha;
-        ui.new_frame();
-        ImGui::SetNextWindowSize(ImVec2(800, 640));
-        ImGui::Begin("Morph Labels");
-        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        service_synthetic_eval(out, in);
+        // The bars are model output, so they appear with the first score. The synthetic service answers each request.
+        for (int frame = 0; frame < 8 && !in.states.contains("observed_label"); ++frame) {
+            ui.new_frame();
+            ImGui::SetNextWindowSize(ImVec2(800, 640));
+            ImGui::Begin("Morph Labels");
+            const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            service_synthetic_eval(out, in);
+            // Counterpart: before the first reply there are no bars at all.
+            if (frame == 0) CHECK_FALSE(in.states.contains("observed_label"));
+        }
         CHECK(in.states["observed_label"] == (alpha == 0 ? 4 : alpha == 1 ? 9 : -1));
     }
 }
