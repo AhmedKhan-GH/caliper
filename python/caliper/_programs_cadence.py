@@ -9,6 +9,15 @@ from ._codes_gen import PROGRAM_OVER_BUDGET
 from ._programs_types import _Program
 
 
+def _ceil_div(x: float, y: float) -> int:
+    """``math.ceil(x / y)``, and above any N when the quotient is not finite: the smallest paces make
+    ``y`` underflow to 0 or the quotient overflow to infinity, which ``math.ceil`` refuses."""
+    from . import _programs as _mod
+
+    q = x / y if y > 0 else math.inf
+    return math.ceil(q) if math.isfinite(q) else _mod.EVERY_MAX + 1
+
+
 def _median(xs) -> float:
     s = sorted(xs)
     n = len(s)
@@ -48,9 +57,33 @@ class _Cadence:
     ``N_MIN`` and the ceiling. N moves up as soon as it is below that value, by at most a factor
     ``GROW``, and down only when it is more than ``CHANGE`` above it, by at most a factor
     ``SHRINK``. Thus N rests between the wanted value and ``1 + CHANGE`` times it.
+
+    Under a library pace (``caliper.watch(pace=p)``, :attr:`pace`), the run holds each checkpoint
+    for ``p`` seconds, thus ``b`` is ``p`` and the cadence needs no steps without a pass to time it.
+    ``D`` is then the measured time of each pass, as in an interpretability run, and N is 1 while
+    the median of the last ``D`` is at most ``VIEWS_SHARE * p`` or fewer than ``PACED_SAMPLES``
+    passes are timed, so that every step is a pass and
+    the passes keep to the views' share of the step time. Above it, the rule above applies with
+    ``b = p`` and a smallest N of 1, which wants 2 or more steps there, thus N has no jump at the
+    threshold, and a small pace that throttles a run keeps its thinning. A run without a pace keeps
+    the rule above.
+
+    Under a library pace with N above 1, a pass has no fixed phase. When a pass is due at step
+    ``d``, N steps after the last pass, the cadence looks at the steps ``d`` to ``d + N - 1``
+    (:meth:`place`). Among the offered sources that the script updates on a schedule
+    (``caliper.update``), the one whose last kept update is the oldest, a source never kept first,
+    places the pass on its predicted step when that step is in the window, as round-robin
+    scheduling serves the least recently served. Else the pass is at ``d``, and no other source
+    moves it, so that no source can keep the passes from the oldest one. Thus a pass
+    waits at most N - 1 steps, the passes are never closer than N steps, and their rate stays
+    between one in N and one in 2N - 1 steps. A source counts only while its schedule holds: its
+    interval comes from its last two updates (:meth:`note_update`), and a pass that was placed for
+    it and saw no update of it stops it at once (:meth:`seen`), until two new updates give an
+    interval again, as file readahead stops at the first read that breaks its pattern.
     """
 
     def __init__(self):
+        self.pace = 0.0             # the library pace in seconds, 0 without one; reset() keeps it
         self.reset()
 
     def reset(self) -> None:
@@ -70,6 +103,11 @@ class _Cadence:
         self.prev_pass = None       # the pass before it, for unpass()
         self.view_cost: dict = {}   # pass step -> the training thread's time in its view calls
         self.extra = 0.0            # the training thread's time in the parts sent since the last cycle
+        self.updates: dict = {}     # offered view -> [the pass step of its last update, its interval]
+        self.kept: dict = {}        # offered view -> the step of the last pass at its update
+        self.window = None          # (d, (step, sources) or None): the placement of the pass due at d
+        self.placing = None         # (step, sources) of the pass that place() placed last
+        self.placed = None          # (step, sources) of the open pass that was placed for them
 
     def restart(self) -> None:
         """Forget the marks and passes of the current cycle, but keep ``b``, ``D``, N and the step
@@ -103,8 +141,27 @@ class _Cadence:
         training-step timing or cadence throttling."""
         self.cost.append(max(0.0, float(cost_s)))
 
+    def n_min(self) -> int:
+        """The smallest N: 1 in a training run under a library pace, else ``N_MIN``, which keeps two
+        steps without a pass in each cycle for the measurement of ``b``. An interpretability run
+        times its passes but never updates N, so it keeps ``N_MIN`` under a pace too."""
+        from . import _programs as _mod
+
+        return 1 if self.pace > 0 and not _mod._STATE["interp"] else _mod.N_MIN
+
+    def paced_pass(self, step: int, cost_s: float) -> None:
+        """Under a library pace, the pass at ``step`` took ``cost_s`` seconds: N follows the new
+        ``D``, and the passes before the pass are forgotten, as a completed cycle forgets them."""
+        self.record_pass_cost(cost_s)
+        self._update()
+        self.passes = {s for s in self.passes if s >= step - 1}
+        self.view_cost = {s: v for s, v in self.view_cost.items() if s >= step}
+
     def step_s(self):
-        """The base step time ``b`` in seconds, or None before the first stretch."""
+        """The base step time ``b`` in seconds, or None before the first stretch: the pace under a
+        library pace."""
+        if self.pace > 0:
+            return self.pace
         return _median(self.base) if self.base else None
 
     def cost_s(self):
@@ -120,18 +177,82 @@ class _Cadence:
         from . import _programs as _mod
 
         b, d = self.step_s(), self.cost_s()
-        return None if b is None or d is None or b <= 0 else d / ((self.n or _mod.N_MIN) * b)
+        return None if b is None or d is None or b <= 0 else d / ((self.n or self.n_min()) * b)
 
     def due(self, step: int) -> bool:
         """Whether ``step`` may run a pass: N steps after the last one, or before it when the
         script numbered its steps again."""
+        last = self.last_pass
+        return last is None or step < last or step - last >= (self.n or self.n_min())
+
+    def note_update(self, names, step: int) -> None:
+        """The script updated the offered views ``names`` for the pass of ``step``: each keeps the
+        step and the interval from its update before."""
+        for name in names:
+            rec = self.updates.get(name)
+            if rec is None or step < rec[0] or rec[1] < 0:
+                self.updates[name] = [step, 0]       # new, numbered again, or the first new update
+            elif step > rec[0]:
+                rec[1], rec[0] = step - rec[0], step
+
+    def place(self, step: int) -> bool:
+        """Whether the due pass may run at ``step``: at once, except under a library pace with N
+        above 1 in a training run, where it runs at the step that the window rule of the class
+        places, or at ``d`` without a counting source there."""
         from . import _programs as _mod
 
+        n = self.n or self.n_min()
         last = self.last_pass
-        return last is None or step < last or step - last >= (self.n or _mod.N_MIN)
+        if not (self.pace > 0 and not _mod._STATE["interp"] and n > 1) or last is None or step < last:
+            return True
+        d = last + n
+        if self.window is None or self.window[0] != d:
+            self.window = (d, self._target(d, n))
+        target = self.window[1]
+        if target is None or step > target[0]:
+            return True
+        if step == target[0]:
+            self.placing = target
+            return True
+        return False
+
+    def _target(self, d: int, n: int):
+        """The predicted step of the counting source whose last kept update is the oldest (at a tie,
+        the one predicted first), with the counting sources predicted there, when that step is in
+        ``d`` to ``d + n - 1``; else None, and the pass is at ``d``. No other source moves it."""
+        best = None
+        for name, (last, every) in list(self.updates.items()):
+            if every <= 0 or last >= d:
+                continue                             # no interval, or not a prediction
+            step = last + -(-(d - last) // every) * every
+            key = (self.kept.get(name, -math.inf), step)
+            if best is None or key < best[0]:
+                best = (key, step)
+        if best is None or best[1] > d + n - 1:
+            return None
+        step = best[1]
+        return step, [name for name, (last, every) in self.updates.items()
+                      if every > 0 and last < step and (step - last) % every == 0]
+
+    def seen(self, step: int) -> None:
+        """The pass of ``step`` closes: each source that updated for it keeps the step as its last
+        kept update, and a source that it was placed for and that did not update for it stops
+        counting, until two new updates give an interval."""
+        for name, rec in list(self.updates.items()):
+            if rec[0] == step:
+                self.kept[name] = step
+        placed, self.placed = self.placed, None
+        if placed is None or placed[0] != step:
+            return
+        for name in placed[1]:
+            rec = self.updates.get(name)
+            if rec is not None and rec[0] != step:
+                rec[1] = -1                          # stopped: two new updates give an interval
 
     def passed(self, step: int) -> None:
         """Step ``step`` runs a pass."""
+        if self.placing is not None and self.placing[0] == step:
+            self.placed, self.placing = self.placing, None
         self.passes.add(step)
         self.prev_pass = self.last_pass
         self.last_pass = step
@@ -154,7 +275,7 @@ class _Cadence:
         """The steps between two passes of a program: max(N, every), rounded up to a multiple of N."""
         from . import _programs as _mod
 
-        n = self.n or _mod.N_MIN
+        n = self.n or self.n_min()
         return min(n * math.ceil(max(n, every_min) / n), _mod.EVERY_MAX)
 
     def completed(self, step: int, t: float) -> None:
@@ -203,10 +324,17 @@ class _Cadence:
         b, d = self.step_s(), self.cost_s()
         if b is None or d is None:
             return
-        self.ceiling = max(_mod.N_MIN, min(_mod.EVERY_MAX, math.ceil(_mod.CEILING_S / b))) if b > 0 else _mod.N_MIN
-        self.want = math.ceil(d / (self.target * b)) if b > 0 else _mod.EVERY_MAX
-        n = self.n or _mod.N_MIN
-        want = min(max(self.want, _mod.N_MIN), self.ceiling)
+        floor = self.n_min()
+        if self.pace > 0 and (len(self.cost) < _mod.PACED_SAMPLES or
+                              _median(self.cost) <= _mod.VIEWS_SHARE * self.pace):
+            # The passes keep to the views' share of the paced step, or too few passes are timed
+            # for one slow pass not to decide: each step is a pass.
+            self.want, self.n, self.over = 1, 1, 0
+            return
+        self.ceiling = max(floor, min(_mod.EVERY_MAX, _ceil_div(_mod.CEILING_S, b))) if b > 0 else floor
+        self.want = _ceil_div(d, self.target * b) if b > 0 else _mod.EVERY_MAX
+        n = self.n or floor
+        want = min(max(self.want, floor), self.ceiling)
         if want > n:
             n = min(want, math.ceil(n * _mod.GROW))
         elif want * (1 + _mod.CHANGE) < n:
@@ -302,7 +430,7 @@ def _views_status(ring, floor: bool) -> dict:
 
     cad = _mod._CAD
     b, d, share = cad.step_s(), cad.cost_s(), cad.share()
-    n = cad.n or _mod.N_MIN
+    n = cad.n or cad.n_min()
     rate = ring.pass_rate()
     asked = ring.asked_interval()
     if floor:

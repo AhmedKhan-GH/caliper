@@ -377,6 +377,7 @@ copies = [
 "run.compile" = "Stage name in the load log."
 "run.first_publish" = "Stage name in the load log."
 "run.install" = "Stage name in the load log."
+"run.cadence" = "Stage name in the load log."
 "run.inventory" = "Stage name in the load log."
 "run.step" = "Stage name in the load log."
 "run.wait" = "Stage name in the load measurement report."
