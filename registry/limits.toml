@@ -816,12 +816,13 @@ copies = [
 
 [limit.piece_ui_frame_ms_default]
 summary = "Default per-panel quality frame budget in milliseconds when a UI piece omits frame_ms."
-source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h."
+source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h. The copy piece.h kFrameMsDefault served both [draw].frame_ms and [ui].frame_ms (panel_data_viewer.cpp and blueprint_runtime.cpp for the UI piece, program_commands.cpp, blueprint_runtime.cpp and draw_runtime.cpp for the draw half); a draw half without frame_ms now has no default, thus it is the default of [ui].frame_ms only."
 status = "active"
 class = "wait"
 value = 4
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
+    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
 ]
 
 [limit.piece_ui_frame_ms_max]
@@ -4654,17 +4655,6 @@ class = "tuning"
 value = 0.04
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kRuntimeShare = (?P<value>\d+\.\d+);' },
-]
-
-[limit.ui_piece_frame_ms_default]
-summary = "Default GPU time in milliseconds of one frame of a UI piece, above which its panel shows the Slow badge."
-source = "4 ms, a quarter of a 60 Hz frame; no measurement."
-status = "active"
-class = "tuning"
-value = 4
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
-    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
 ]
 
 [limit.program_default_memory_mb]
