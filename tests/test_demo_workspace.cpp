@@ -286,6 +286,12 @@ TEST_CASE("demo workspace: a default instrument that has no folder leaves the ta
     REQUIRE(demos.size() == 1);
     CHECK(demos[0].default_instrument == "grand_tour");
     CHECK(demos[0].part_ids == std::vector<std::string>{"class_separation", "draw"});
+    // The launch opens the first tab, not the missing name.
+    CHECK(demo_start_instrument(demos[0]) == "class_separation");
+    BuiltInDemo named = demos[0];
+    named.default_instrument = "draw";
+    named.part_ids = {"draw", "class_separation"};
+    CHECK(demo_start_instrument(named) == "draw");
 }
 
 TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and preserves user files") {

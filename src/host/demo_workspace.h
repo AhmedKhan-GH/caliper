@@ -39,6 +39,11 @@ struct BuiltInDemo {
 // characters in [a-z0-9_-].
 bool is_valid_demo_id(const std::string& id);
 
+// The instrument that a launch without a named instrument opens: default_instrument when the demo has a folder
+// of that name, else the first instrument in tab order (an edited demo.toml may still name an instrument that an
+// update renamed or removed), else default_instrument unchanged when the demo lists no instrument.
+std::string demo_start_instrument(const BuiltInDemo& demo);
+
 // Scans <examples_root>/*/demo.toml (validating caliper_demo == 1 and safe id),
 // reads instrument names from <source_dir>/instruments/*/*.caliper.toml, and
 // returns built-in demos sorted by title (then id). Skips symlinks and invalid
