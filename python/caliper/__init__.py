@@ -298,8 +298,11 @@ def _copy_call(name: str, replay):
             a = args[i]
             if torch is not None and isinstance(a, torch.Tensor):
                 out[i] = _clone(a)
-            elif i == 4 or hasattr(a, "__array__"):
+            elif i == 4:
                 raise TypeError(f"its value is a {type(a).__name__}, not a tensor")
+            elif hasattr(a, "__array__"):   # an array beside the value, such as NumPy labels
+                import numpy
+                out[i] = numpy.array(a, copy=True)
         return fn, tuple(out)
     except Exception as e:                  # noqa: BLE001 - the call goes on without a copy
         if name not in _UNCOPIED:

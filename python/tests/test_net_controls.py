@@ -834,6 +834,18 @@ def test_a_tensor_made_under_inference_mode_is_copied_without_an_error(server, c
     assert _as_it_was(snaps["h"], step)
 
 
+def test_points_with_numpy_labels_go_out_with_the_step_of_their_call(server, ctl, monkeypatch):
+    """The value of a view must be a tensor to be copied, but an array beside it, such as NumPy
+    labels, is copied too: a points view with NumPy labels goes out at the finish with its step."""
+    import numpy as np
+
+    z, labels = torch.zeros(5, 2), np.zeros(5, dtype=np.int64)
+    call = lambda: (z.fill_(float(ctl.n)), caliper.points(z, labels, "p", classes=3))   # noqa: E731
+    step, snaps, _ = _finish_after_untaken_calls(server, ctl, monkeypatch, ("p",), call,
+                                                 lambda: labels.fill(2))
+    assert snaps["p"].stamp.array().tolist()[0] == step
+
+
 def test_an_offered_buffer_goes_out_with_the_step_of_its_last_update(server, ctl, monkeypatch):
     """An offered view's getter is read at the skipped update and its value copied: a buffer last
     written and updated at step k goes out at the finish, at a later step K, saying k with the value
