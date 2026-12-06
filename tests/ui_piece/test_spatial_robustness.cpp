@@ -69,6 +69,11 @@ struct Backend final : caliper_ui::UiBackend {
     bool shows(const std::string& part) const {
         return std::any_of(texts.begin(), texts.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
     }
+    std::string all_texts() const {
+        std::string out;
+        for (const std::string& s : texts) out += "[" + s + "]";
+        return out;
+    }
 };
 
 std::string read_piece() {
@@ -327,8 +332,8 @@ TEST_CASE("landscape: another digit removes the old frame in the same frame and 
     CHECK(h.sent.size() == before + 1);
     CHECK_FALSE(h.backend.shows("wrong"));
     CHECK_FALSE(h.backend.shows("Digit 0"));
-    CHECK(h.backend.shows("Digit 9"));
-    CHECK(h.backend.shows("Waiting for scores"));
+    CHECK_MESSAGE(h.backend.shows("Digit 9"), h.backend.all_texts());
+    CHECK_MESSAGE(h.backend.shows("Waiting for scores"), h.backend.all_texts());
 }
 
 TEST_CASE("landscape: a late reply for the old digit changes nothing") {
@@ -340,7 +345,7 @@ TEST_CASE("landscape: a late reply for the old digit changes nothing") {
     h.frame();
     h.input.tensors["eval_reply"] = h.reply(old_request, 7);
     h.frame();
-    CHECK(h.backend.shows("Digit 9"));
+    CHECK_MESSAGE(h.backend.shows("Digit 9"), h.backend.all_texts());
     CHECK_FALSE(h.backend.shows("wrong"));
 }
 
