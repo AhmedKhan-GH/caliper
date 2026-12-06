@@ -1,7 +1,7 @@
 name = "dense_layer_response"
 version = 2
 description = "Layer-by-layer activation profile, 128-unit fc1 neuron map, and dynamic zero-centered fc2 class logits chart"
-hash = "sha256:d3cfbb0033a163a61bbe3750f0fccbed1f647bf4013b30e215d70a720da4928a"
+hash = "sha256:1f2f3ed748ad111d22d0223c80b81b073c359ed8ee87133f1206c21c03851d3b"
 
 [ui]
 frame_ms = 10

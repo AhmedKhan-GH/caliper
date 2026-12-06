@@ -85,7 +85,10 @@ local function input_hash(values: { number }): number
     return h
 end
 
-local function current_input(): boolean
+-- Two modes. A live session shows a result only for ink that the pad sent (`draw_inputs`), so the results of old ink
+-- leave at once. A frozen view (`ctx.can_evaluate` false) has no new ink and shows the stored result.
+local function current_input(can_evaluate: boolean): boolean
+    if not can_evaluate then return true end
     local list = state_typed.str("draw_inputs", "")
     if list == "" then return false end
     local result = sources.tensor("eval_result")
@@ -94,8 +97,8 @@ local function current_input(): boolean
 end
 
 return {
-    draw = function(_ctx: UiContext): ()
-        local current = current_input()
+    draw = function(ctx: UiContext): ()
+        local current = current_input(ctx.can_evaluate)
         local function pick(id: string): TensorData?
             if current then return sources.tensor(id) end
             return nil

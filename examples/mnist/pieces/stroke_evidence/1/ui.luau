@@ -52,6 +52,7 @@ for i = 1, BAR_STEPS do bar_data.values[i] = 1.0 - (i - 1) / (BAR_STEPS - 1) end
 local shown: Shown? = nil
 local shown_count = 0
 local seen_generation = -1
+local frozen_seen = -1
 local map_key = ""
 local hover_col, hover_row = -1, -1
 -- The evaluated inputs of the full evaluations, by hash, for the thumbnail.
@@ -317,12 +318,24 @@ return {
         local size_now = state_typed.int("square_size", DEFAULT_SIZE, 1, 6)
         if not table.find(SIZES, size_now) then size_now = DEFAULT_SIZE end
         local target_state = state_typed.int("target_class", -1, -1, 9)
-        local active = state_typed.bool("draw_active", false)
 
+        -- Two modes. A live session shows the map only for an input that the pad counts and sends its own request.
+        -- A frozen view (`ctx.can_evaluate` false) sends nothing and shows the stored reply as it is.
+        local frozen = not ctx.can_evaluate
         local result = sources.tensor("eval_result")
         remember_input(result)
         local reply = sources.tensor("eval_reply")
         local reply_generation = if reply then reply.generation or 0 else 0
+        if frozen and reply and not reply.truncated and #reply.shape == 2 and reply.shape[2] == COLS
+            and reply_generation ~= frozen_seen then
+            frozen_seen = reply_generation
+            local side = math.floor(math.sqrt(reply.shape[1] - 1) + 0.5)
+            local stored_hash = if result and not result.truncated and #result.values >= 795 then input_hash_of(result.values) else -1
+            if side >= 23 and side <= 28 then
+                inflight = { tag = reply.values[1], hash = stored_hash, size = 29 - side, generation = -1 }
+                seen_generation = -1
+            end
+        end
         receive(reply)
 
         -- The input is the one in the full evaluation that the layer panels show, if the pad counts it.
@@ -331,7 +344,7 @@ return {
             local h = input_hash_of(result.values)
             if in_list(list, h) then input_hash = h end
         end
-        if list == "" then inflight = nil end
+        if list == "" and not frozen then inflight = nil end
         local latest = cursor.get().latest
         if inflight then
             flight_age += ctx.dt
@@ -341,18 +354,18 @@ return {
                 sent_hash = -1
             end
         end
-        if not inflight and result and input_hash >= 0 and not ctx.viewer_only
+        if not inflight and result and input_hash >= 0 and not frozen
             and (input_hash ~= sent_hash or size_now ~= sent_size or latest ~= sent_latest) then
             send(result, input_hash, size_now, latest, reply_generation)
         end
 
         -- The map shows only for an input that the pad still counts and for the square that is chosen.
         local record = shown
-        if record and not (in_list(list, record.hash) and record.size == size_now) then record = nil end
-        local note = if list == "" then "Draw a digit" else "Waiting for evidence"
+        if record and not frozen and not (in_list(list, record.hash) and record.size == size_now) then record = nil end
+        local note = if frozen then "Read-only view: model evaluation is unavailable." elseif list == "" then "Draw a digit" else "Waiting for evidence"
         local pinned = target_state >= 0
         local target = if pinned then target_state elseif record then record.pred else -1
-        local updating = record ~= nil and (record.hash ~= newest_hash(list) or active)
+        local updating = record ~= nil and not frozen and record.hash ~= newest_hash(list)
 
         local avail_w, avail_h = ui.avail_size()
         local w = math.max(160, math.floor(avail_w))

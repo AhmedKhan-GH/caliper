@@ -24,9 +24,9 @@ local live_pixels = table.create(784, 0.0)
 -- this list (`draw_inputs`), and an empty list is the state before the first evaluation.
 local sent_inputs: { number } = {}
 local empty_canvas = false
-local was_active = false
 local adopted_hash = -1
 local SENT_KEPT = 16
+local READ_ONLY = "Read-only view: model evaluation is unavailable."
 
 local function input_hash_of_buffer(): number
     local h = 7
@@ -219,7 +219,7 @@ local function stamp_digit_strokes(digit: number): ()
 end
 
 -- The classification row contains the model step, the normalized input, and ten scores.
-local function scores_for_pad(result: TensorData?): { number }?
+local function scores_for_pad(result: TensorData?, can_evaluate: boolean): { number }?
     if empty_canvas then return nil end
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
@@ -244,7 +244,7 @@ local function scores_for_pad(result: TensorData?): { number }?
         -- The adopted result belongs to the pad now, so the layer panels show it too.
         local h = 7
         for i = 2, 785 do h = (h * 31 + math.floor(row[i] * 1000 + 0.5)) % 2147483629 end
-        if h ~= adopted_hash then
+        if can_evaluate and h ~= adopted_hash then
             adopted_hash = h
             sent_inputs = { h }
             publish_inputs()
@@ -254,13 +254,16 @@ local function scores_for_pad(result: TensorData?): { number }?
 end
 
 return {
-    draw = function(_ctx: UiContext): ()
+    draw = function(ctx: UiContext): ()
+        -- Two modes. A live session sends the ink and registers each input it sends. A frozen view
+        -- (`ctx.can_evaluate` false) shows the stored result, takes no ink and sends nothing.
+        local can_eval = ctx.can_evaluate
         local result = sources.tensor("eval_result")
         result_generation = if result then result.generation or 0 else 0
         local stamp = state_typed.int("stamp_digit", -1, -1, 9)
         if stamp >= 0 then
             state.set("stamp_digit", -1)
-            stamp_digit_strokes(stamp)
+            if can_eval then stamp_digit_strokes(stamp) end
         end
 
         local held = not cursor.get().live
@@ -272,7 +275,7 @@ return {
             end
             was_held = held
         end
-        local probs = scores_for_pad(result)
+        local probs = scores_for_pad(result, can_eval)
         local top_digit = -1
         local top_prob = 0.0
         local second_prob = 0.0
@@ -322,6 +325,7 @@ return {
             canvas.text(24, 23, "Awaiting eval", theme.secondary, { align_y = 0.5 })
         end
         canvas.finish()
+        if not can_eval and probs then ui.text_muted(READ_ONLY) end
 
         ui.spacing()
 
@@ -345,10 +349,6 @@ return {
         local erase_now = erase.active or erase.released or tool_mode == 2
         if erase.active or erase.released then x, y = ex, ey end
         local is_stroke = gesture.active or gesture.released
-        if is_stroke ~= was_active then
-            was_active = is_stroke
-            state.set("draw_active", is_stroke)
-        end
         canvas.rect_filled(0, 0, pad_size, pad_size, theme.deep)
         canvas.image(0, 0, pad_size, pad_size, img_data, {
             colormap = "greys",
@@ -379,7 +379,9 @@ return {
         canvas.finish()
 
         -- The banner and pad above show the same frame. Apply edits to the next one.
-        if gesture.started then
+        if not can_eval then
+            -- No ink is taken that nothing could answer.
+        elseif gesture.started then
             cursor.follow()
             if was_held then
                 table.move(live_pixels, 1, 784, 1, pixels)
@@ -387,11 +389,11 @@ return {
             end
             table.move(pixels, 1, 784, 1, stroke_pixels)
         end
-        if gesture.cancelled then
+        if can_eval and gesture.cancelled then
             table.move(stroke_pixels, 1, 784, 1, pixels)
             submit_eval()
         end
-        if gesture.active or gesture.released then
+        if can_eval and (gesture.active or gesture.released) then
             local scale = 28 / pad_size
             local changed = if gesture.started
                 then paint_dab(x * scale, y * scale, brush_radius, erase_now)
@@ -407,12 +409,12 @@ return {
             tool_mode = next_mode
         end
         ui.same_line()
-        if ui.button("Clear") then
+        if ui.button("Clear") and can_eval then
             clear_pixels()
             submit_eval()
         end
         ui.same_line()
-        if ui.button("Center") then
+        if ui.button("Center") and can_eval then
             submit_eval(true)
         end
 
@@ -432,7 +434,7 @@ return {
             elseif d > 0 then
                 ui.same_line(0, theme.space_1)
             end
-            if ui.small_button(string.format("%d", d)) then
+            if ui.small_button(string.format("%d", d)) and can_eval then
                 stamp_digit_strokes(d)
             end
         end
@@ -449,6 +451,8 @@ return {
             canvas.begin("probs_bars", w, bars_h)
             class_bars.draw(0, 0, w, bars_h, probs, { index_base = 0, pred_class = top_digit, orientation = "vertical" })
             canvas.finish()
+        elseif not can_eval then
+            ui.text_muted(READ_ONLY)
         else
             ui.progress_bar(0, "Waiting for probabilities")
         end

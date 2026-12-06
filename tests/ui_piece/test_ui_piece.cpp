@@ -7275,6 +7275,104 @@ TEST_CASE("ui_piece: Stroke Evidence sends its own keyed scores request for the 
     CHECK(shows("Draw a digit"));
 }
 
+TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing and show the stored result") {
+    const auto root = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces";
+    const char* kReadOnly = "Read-only view: model evaluation is unavailable.";
+    auto has_text = [](const RecordingBackend& backend, std::string_view needle) {
+        return std::any_of(backend.calls.begin(), backend.calls.end(), [&](const auto& call) {
+            return call.label.find(needle) != std::string::npos;
+        });
+    };
+    // The pad.
+    {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(read_text_file(root / "digit_draw_pad/4/ui.luau")), vm.diagnostic().message);
+        struct PadBackend final : RecordingBackend {
+            std::vector<std::string> labels;
+            bool click_clear = false;
+            bool button(std::string_view label, float, float) override { return click_clear && label == "Clear"; }
+            void progress_bar(float, std::optional<std::string_view> text) override {
+                if (text) labels.emplace_back(*text);
+            }
+            void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+        } backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 480;
+        input.height = 620;
+        input.step = 12;
+        input.can_evaluate = false;
+        auto frame = [&]() {
+            backend.labels.clear();
+            backend.calls.clear();
+            ++input.frame;
+            auto out = vm.frame(input, backend);
+            REQUIRE_MESSAGE(out.ok(), out.error.message);
+            for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+            return out;
+        };
+        auto shows = [&](std::string_view text) {
+            return std::any_of(backend.labels.begin(), backend.labels.end(),
+                               [&](const std::string& label) { return label.find(text) != std::string::npos; });
+        };
+        // No stored result: the line, no waiting text, and a stamp or Clear sends nothing.
+        input.states["stamp_digit"] = 3;
+        backend.click_clear = true;
+        auto out = frame();
+        backend.click_clear = false;
+        CHECK(out.commands.empty());
+        CHECK(has_text(backend, kReadOnly));
+        CHECK_FALSE(shows("Waiting for probabilities"));
+        CHECK(input.states.count("draw_inputs") == 0);
+        // A stored result: its prediction shows with the note, and still nothing is sent.
+        input.tensors["eval_result"] = mnist_classification_reply(out, 12, 3, 0.75, 1);
+        out = frame();
+        CHECK(out.commands.empty());
+        CHECK(shows("75.0%"));
+        CHECK(has_text(backend, kReadOnly));
+        CHECK(input.states.count("draw_inputs") == 0);
+    }
+    // Stroke Evidence.
+    {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(read_text_file(root / "stroke_evidence/1/ui.luau")), vm.diagnostic().message);
+        struct EvBackend final : RecordingBackend {
+            std::vector<std::string> labels;
+            void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+        } backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 480;
+        input.height = 620;
+        input.can_evaluate = false;
+        std::vector<double> row(795, 0.0);
+        row[0] = 12;
+        input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 1};
+        input.states["draw_inputs"] = "";
+        auto frame = [&]() {
+            backend.labels.clear();
+            ++input.frame;
+            auto out = vm.frame(input, backend);
+            REQUIRE_MESSAGE(out.ok(), out.error.message);
+            return out;
+        };
+        auto shows = [&](std::string_view text) {
+            return std::any_of(backend.labels.begin(), backend.labels.end(),
+                               [&](const std::string& label) { return label.find(text) != std::string::npos; });
+        };
+        // No stored reply: the line where the map would be, no request, no waiting text.
+        CHECK(frame().commands.empty());
+        CHECK(shows(kReadOnly));
+        CHECK_FALSE(shows("Waiting for evidence"));
+        CHECK_FALSE(shows("Draw a digit"));
+        // A stored reply shows as it is, without the pad counting any input, and never as Updating.
+        caliper_ui::UiCommandCall stored;
+        stored.args = {{"tag", 5}, {"expand", {{"occlude", {{"size", 6}}}}}};
+        input.tensors["eval_reply"] = scores_reply_for(stored, 12, 3, 2);
+        CHECK(frame().commands.empty());
+        CHECK(shows("Step 12"));
+        CHECK_FALSE(shows("Updating"));
+    }
+}
+
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/mnist_transform_probe/3/ui.luau";
