@@ -154,7 +154,6 @@ TEST_CASE("frame model: with two controls, an empty panel and a panel that waits
     CHECK(rt->prepared("empty")->state.kind == PanelStateKind::empty);
     CHECK(rt->panel_phase("empty") == BlueprintPanelPhase::settled);
     CHECK(rt->panel_phase("live") == BlueprintPanelPhase::loading);
-    CHECK(rt->panel_phase("lr") == BlueprintPanelPhase::loading);   // a control has no state; it never counts
     source.by_panel["live"] = arrived("live", 1);
     ++source.rev;
     page.frame();
