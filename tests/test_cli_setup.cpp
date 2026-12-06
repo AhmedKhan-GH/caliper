@@ -385,27 +385,23 @@ TEST_CASE("cli setup: --remove parsing and build_feature_remove_argv preserve sh
     // Removing examples keeps torch because torch is installed.
     CHECK(build_feature_remove_argv(state, {"examples"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
-                                   "--compile-bytecode",
                                    "torchvision"});
 
     // Removing torch also removes all packages of torch-dependent features (examples and interp).
     CHECK(build_feature_remove_argv(state, {"torch"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
-                                   "--compile-bytecode",
                                    "torch", "torchvision", "safetensors", "psutil", "datasets", "transformers",
                                    "transformer-lens", "sae-lens", "nnsight", "circuit-tracer"});
 
     // Removing notebook only removes anywidget.
     CHECK(build_feature_remove_argv(state, {"notebook"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
-                                   "--compile-bytecode",
                                    "anywidget"});
 
     // Removing interp while torch is installed keeps torch and removes interp's other packages.
     state.features[2].installed = true;
     CHECK(build_feature_remove_argv(state, {"interp"}) ==
           std::vector<std::string>{"/runtime/bin/uv", "pip", "uninstall", "--python", "/runtime/venv/bin/python",
-                                   "--compile-bytecode",
                                    "safetensors", "psutil", "datasets", "transformers", "transformer-lens",
                                    "sae-lens", "nnsight", "circuit-tracer"});
 
@@ -596,6 +592,7 @@ TEST_CASE("cli setup: run_setup installs notebook via mock uv with UV_PYTHON_INS
               "ARG=install",
               "ARG=--python",
               "ARG=" + py.string(),
+              "ARG=--compile-bytecode",
               "ARG=anywidget",
           });
 
@@ -612,6 +609,7 @@ TEST_CASE("cli setup: run_setup installs notebook via mock uv with UV_PYTHON_INS
               "ARG=install",
               "ARG=--python",
               "ARG=" + py.string(),
+              "ARG=--compile-bytecode",
               "ARG=--reinstall-package",
               "ARG=caliper",
               "ARG=" + wheel.string() + "[notebook]",
