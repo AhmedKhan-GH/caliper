@@ -2345,6 +2345,28 @@ copies = [
     { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_WAITERS_MAX = (?P<value>\d+)$' },
 ]
 
+[limit.live_interpretations_max]
+summary = "Maximum interpretation requests, run.eval included, whose replies RunControls retains; thus the most run.eval keys in flight, and the most keys that wait in the run."
+source = "The retained interpretation reply table of RunControls in src/host/live/live_controls.cpp, which live_eval_aliases_max matches; the run bounds its waiting run.eval keys by the same value so that the app and the run agree."
+status = "active"
+class = "input_safety"
+value = 64
+copies = [
+    { file = "src/host/live/live_controls.cpp", pattern = 'kMaxInterpretations = (?P<value>\d+);' },
+    { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_KEYS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_key_max]
+summary = "Maximum byte length of the key of a run.eval scores request, whose reply is the view eval.reply.<key>."
+source = "Derived from 63-byte wire_name_max minus the 11-byte eval.reply. view prefix."
+status = "active"
+class = "input_safety"
+value = 52
+copies = [
+    { file = "src/builder/commands/command_table.cpp", pattern = '"key": \{"type": "string", "maxLength": (?P<value>\d+),' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalKeyMax = (?P<value>\d+);' },
+]
+
 [limit.live_eval_aliases_max]
 summary = "Maximum coalesced run.eval request ID aliases retained in RunControls."
 source = "Matches the 64-entry retained interpretation reply cap in src/host/live/live_controls.cpp."

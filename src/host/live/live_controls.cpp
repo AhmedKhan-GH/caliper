@@ -251,6 +251,10 @@ std::string run_state_text(const Controls& c) {
 }
 
 // ---- RunControls ------------------------------------------------------------------------------
+// The interpretation requests, run.eval included, whose replies RunControls retains; the most run.eval
+// keys in flight at one time (limit live_interpretations_max).
+constexpr std::size_t kMaxInterpretations = 64;
+
 void RunControls::reset() {
     const uint32_t epoch = text_epoch_ + 1;
     *this = RunControls();
@@ -287,7 +291,7 @@ void RunControls::fail_pending_eval(EvalLane& lane, const std::string& code, con
     if (!lane.pending) return;
     const uint32_t id = lane.pending->alias_id;
     lane.pending.reset();
-    if (interpretations_.size() >= 64) {
+    if (interpretations_.size() >= kMaxInterpretations) {
         const auto evict = find_evictable_interpretation(interpretations_);
         if (evict == interpretations_.end()) return;
         interpretations_.erase(evict);
@@ -345,7 +349,7 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
     interpretation.set("version", 1);
     interpretation.set("method", "run.eval");
     interpretation.set("params", next.params);
-    if (interpretations_.size() >= 64) {
+    if (interpretations_.size() >= kMaxInterpretations) {
         const auto evict = find_evictable_interpretation(interpretations_);
         if (evict == interpretations_.end()) {
             lane.pending = std::move(next);
@@ -674,9 +678,9 @@ caliper_net::Json RunControls::interpret(
         if (!src_->supports_interpretation())
             return error(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
         // Each key of run.eval is one requester with one request on the wire. A newer request of a key in
-        // flight replaces the waiting request of that key only. Each request in flight holds one retained
-        // reply below, so at most 64 keys (live_eval_aliases_max) are in flight, and a new key past them gets
-        // interpret.busy.
+        // flight replaces the waiting request of that key only. Each request in flight holds one of the
+        // kMaxInterpretations retained requests, which the other interpretation methods share, so at most that
+        // many keys are in flight, and a new key past them gets interpret.busy.
         if (method == "run.eval") {
             const auto lane = eval_lanes_.find(eval_key);
             if (lane != eval_lanes_.end() && lane->second.in_flight != 0) {
@@ -690,7 +694,7 @@ caliper_net::Json RunControls::interpret(
                 return out;
             }
         }
-        if (interpretations_.size() >= 64) {
+        if (interpretations_.size() >= kMaxInterpretations) {
             const auto it = find_evictable_interpretation(interpretations_);
             if (it == interpretations_.end())
                 return error(caliper_codes::kInterpretBusy, "Too many requests await completion.");
