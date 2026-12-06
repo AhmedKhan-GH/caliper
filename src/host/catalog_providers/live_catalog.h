@@ -128,10 +128,30 @@ public:
     // CatalogDataSource
     std::uint64_t generation(const std::string& id) override;
     caliper_builder::ServedData read(const std::string& id, const caliper_builder::ServedRequest& request) override;
-    // Every view's newest copy and its generation, with the attachment and the publication, taken
-    // under one lock: shared copies, not their bytes. A read from the set answers as read() would
-    // have answered at that moment. The views the set serves are marked as read when the set ends,
-    // so they stay copied for as long as frames read them, as with read().
+    // What a read needs of one view: its newest copy, or why it has none.
+    struct ViewCopy {
+        std::string name;
+        caliper_builder::TensorData copy;
+        std::uint64_t generation = 0;
+        std::optional<std::int64_t> copy_step;
+        bool has_payload = false;
+        bool copy_too_large = false;
+        bool readable = true;
+        std::uint64_t bytes = 0;
+    };
+    // The served state: every view's copy with the attachment and the publication. A state never
+    // changes. The catalog makes a new one only after a view, the attachment or the publication
+    // changed, and the new state keeps the entry of every view that did not change.
+    struct ServedState {
+        std::map<std::string, std::shared_ptr<const ViewCopy>> views;   // by name
+        bool attached = false;
+        LivePublicationState publication;
+    };
+    // The current served state: one shared pointer taken under the lock while nothing changed.
+    std::shared_ptr<const ServedState> served_state();
+    // A frame's reads of the current served state. A read from the set answers as read() would have
+    // answered when the state was made. The views the set serves are marked as read when the set
+    // ends, so they stay copied for as long as frames read them, as with read().
     std::unique_ptr<caliper_builder::ServedSet> served_set() override;
 
     // Copies made since construction (for tests and measurements).
@@ -201,17 +221,6 @@ private:
         std::optional<std::int64_t> step;   // of the newest snapshot
         std::string note;                   // ViewFrame::note, as a warning of the entry
     };
-    // What a read needs of one view: its newest copy, or why it has none.
-    struct ViewCopy {
-        std::string name;
-        caliper_builder::TensorData copy;
-        std::uint64_t generation = 0;
-        std::optional<std::int64_t> copy_step;
-        bool has_payload = false;
-        bool copy_too_large = false;
-        bool readable = true;
-        std::uint64_t bytes = 0;
-    };
     static ViewCopy copy_of(const View& v);
     // Why a read of `id` (view `name`) finds no copy in `view` (null: no such view); "" when it has one.
     std::string no_copy(const ViewCopy* view, bool attached, const std::optional<std::string>& name,
@@ -243,6 +252,9 @@ private:
     std::uint64_t revision_ = 1;
     std::uint64_t next_generation_ = 1;
     std::uint64_t copies_ = 0;
+    std::uint64_t served_version_ = 1;   // grows with each change of what a read answers
+    std::uint64_t served_built_ = 0;     // the version that served_ was made at
+    std::shared_ptr<const ServedState> served_;
 };
 
 }  // namespace caliper_host

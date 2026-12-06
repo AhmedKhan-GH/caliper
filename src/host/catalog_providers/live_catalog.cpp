@@ -24,6 +24,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace caliper_host {
 
@@ -348,7 +349,10 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
 
 void LiveCatalog::set_publication(LivePublicationState state) {
     if (publication_.announcing != state.announcing || publication_.ended != state.ended ||
-        publication_.stopped_programs != state.stopped_programs) ++revision_;
+        publication_.stopped_programs != state.stopped_programs) {
+        ++revision_;
+        ++served_version_;
+    }
     publication_ = std::move(state);
 }
 
@@ -362,7 +366,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         std::lock_guard<std::mutex> lock(mutex_);
         set_publication(std::move(state));
         if (!attached) {
-            if (attached_ || !views_.empty()) ++revision_;
+            if (attached_ || !views_.empty()) {
+                ++revision_;
+                ++served_version_;
+            }
             if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
             views_.clear();
             attached_ = false;
@@ -371,7 +378,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         }
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
-        if (new_attachment) views_.clear();
+        if (new_attachment) {
+            views_.clear();
+            ++served_version_;
+        }
         if (!attached_) ++revision_;
         attached_ = true;
         session_ = session;
@@ -381,6 +391,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (!names.count(it->first) && !(publication_.ended && it->second.copy.valid())) {
                 it = views_.erase(it);
                 ++revision_;
+                ++served_version_;
             } else {
                 ++it;
             }
@@ -388,6 +399,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         for (const ViewFrame& f : views) {
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
+            const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
+            const auto served_before = served_fields(v);
             if (fresh) {
                 v.name = f.name;
                 ++revision_;
@@ -405,6 +418,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             v.bytes = f.has_payload ? shape_bytes(f.dtype, f.shape) : 0;
             v.readable = f.data != nullptr;
             v.note = f.note;
+            if (fresh || served_fields(v) != served_before) ++served_version_;
             if (f.updates != v.updates_seen) {
                 v.updates_seen = f.updates;
                 if (f.has_payload) {
@@ -443,7 +457,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (keeps && !f.retained) steps[f.name] = *history_step;
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
-            v.copy_too_large = v.bytes > options_.max_view_bytes;
+            if (const bool too_large = v.bytes > options_.max_view_bytes; too_large != v.copy_too_large) {
+                v.copy_too_large = too_large;
+                ++served_version_;
+            }
             if (v.copy_too_large) continue;
             to_copy.push_back(&f);
         }
@@ -466,6 +483,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         v.copy = std::move(tensor);
         v.copy_step = v.step;
         v.generation = next_generation_++;
+        ++served_version_;
         v.copied_updates = f->updates;
         v.copied_at = t;
         ++copies_;
@@ -640,46 +658,64 @@ void LiveCatalog::mark_read(const std::set<std::string>& names) {
         if (const auto it = views_.find(name); it != views_.end()) it->second.wanted_until = until;
 }
 
-// One state of the catalog for a drawn frame (served_set). It holds the catalog through the frame,
-// which keeps the catalog's shared pointer while it reads the set.
+// One frame's reads of the catalog's served state (served_set). It holds the catalog through the
+// frame, which keeps the catalog's shared pointer while it reads the set.
 class LiveCatalog::Set final : public ServedSet {
 public:
-    explicit Set(LiveCatalog& catalog) : catalog_(catalog) {}
+    Set(LiveCatalog& catalog, std::shared_ptr<const ServedState> state)
+        : catalog_(catalog), state_(std::move(state)) {}
     ~Set() override { catalog_.mark_read(read_); }
     Set(const Set&) = delete;
     Set& operator=(const Set&) = delete;
 
     std::uint64_t generation(const std::string& id) override {
         const std::optional<std::string> name = view_name(id);
-        const auto it = name ? views_.find(*name) : views_.end();
-        if (it == views_.end()) return 0;
+        const auto it = name ? state_->views.find(*name) : state_->views.end();
+        if (it == state_->views.end()) return 0;
         read_.insert(*name);
-        return it->second.generation;
+        return it->second->generation;
     }
     ServedData read(const std::string& id, const ServedRequest& request) override {
         const std::optional<std::string> name = view_name(id);
-        const auto it = name ? views_.find(*name) : views_.end();
-        if (it != views_.end() && attached_) read_.insert(*name);
-        return catalog_.serve(it == views_.end() ? nullptr : &it->second, attached_, publication_, name, id, request);
+        const auto it = name ? state_->views.find(*name) : state_->views.end();
+        const bool found = it != state_->views.end();
+        if (found && state_->attached) read_.insert(*name);
+        return catalog_.serve(found ? it->second.get() : nullptr, state_->attached, state_->publication, name, id,
+                              request);
     }
 
 private:
-    friend class LiveCatalog;
     LiveCatalog& catalog_;
-    std::map<std::string, ViewCopy> views_;   // by name
-    bool attached_ = false;
-    LivePublicationState publication_;
-    std::set<std::string> read_;              // the views this set served, marked as read at its end
+    std::shared_ptr<const ServedState> state_;
+    std::set<std::string> read_;   // the views this set served, marked as read at its end
 };
 
-std::unique_ptr<ServedSet> LiveCatalog::served_set() {
-    auto set = std::make_unique<Set>(*this);
+std::shared_ptr<const LiveCatalog::ServedState> LiveCatalog::served_state() {
     std::lock_guard<std::mutex> lock(mutex_);
-    set->attached_ = attached_;
-    set->publication_ = publication_;
-    for (const auto& [name, view] : views_) set->views_.emplace(name, copy_of(view));
-    return set;
+    if (served_ && served_built_ == served_version_) return served_;
+    // A view, the attachment or the publication changed: a new state, which keeps the entry of
+    // every view whose served fields did not change.
+    auto next = std::make_shared<ServedState>();
+    next->attached = attached_;
+    next->publication = publication_;
+    for (const auto& [name, view] : views_) {
+        std::shared_ptr<const ViewCopy> entry;
+        if (served_)
+            if (const auto old = served_->views.find(name); old != served_->views.end()) {
+                const ViewCopy& c = *old->second;
+                if (c.generation == view.generation && c.copy_step == view.copy_step &&
+                    c.has_payload == view.has_payload && c.copy_too_large == view.copy_too_large &&
+                    c.readable == view.readable && c.bytes == view.bytes)
+                    entry = old->second;
+            }
+        next->views.emplace_hint(next->views.end(), name, entry ? entry : std::make_shared<const ViewCopy>(copy_of(view)));
+    }
+    served_ = std::move(next);
+    served_built_ = served_version_;
+    return served_;
 }
+
+std::unique_ptr<ServedSet> LiveCatalog::served_set() { return std::make_unique<Set>(*this, served_state()); }
 
 void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, TensorData>>& made,
                              const std::map<std::string, std::int64_t>& steps) {

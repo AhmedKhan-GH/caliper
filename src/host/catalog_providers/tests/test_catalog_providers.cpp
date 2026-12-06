@@ -1056,4 +1056,47 @@ TEST_CASE("live catalog: a frame's reads keep a view copied while frames read it
     CHECK(live->copies() == 3);
 }
 
+TEST_CASE("live catalog: frames share one served state until a view changes, and the next state keeps the unchanged views") {
+    FakeClock clock;
+    LiveCatalog::Options o;
+    o.clock = clock.fn();
+    auto live = std::make_shared<LiveCatalog>(o);
+    DataSources sources;
+    REQUIRE(sources.set(CatalogKind::live, live));
+    constexpr int kViews = 64;
+    std::vector<std::vector<float>> values(kViews, std::vector<float>{1, 2});
+    std::vector<LiveCatalog::ViewFrame> frames;
+    for (int i = 0; i < kViews; ++i)
+        frames.push_back(f32_frame("v" + std::to_string(i), CALIPER_LIVE_KIND_HEATMAP, 1, {2}, values[i]));
+    live->apply(true, "shared-state", frames);
+    const auto first = live->served_state();
+    REQUIRE(first->views.size() == std::size_t(kViews));
+    // Frames with nothing new: each takes the same state object, and reads its copies.
+    for (int frame = 0; frame < 2; ++frame) {
+        clock.advance_ms(16);
+        live->apply(true, "shared-state", frames);
+        const DataSources::Frame drawn(sources);
+        const ServedData read = sources.read("live:v0", {});
+        REQUIRE_MESSAGE(read.error.ok(), read.error.message);
+        CHECK(read.tensor.storage_owner() == first->views.at("v0")->copy.storage_owner());
+        CHECK(live->served_state() == first);
+    }
+    // One view updates: the next state is a new object that keeps every other view's entry.
+    values[3] = {5, 6};
+    frames[3] = f32_frame("v3", CALIPER_LIVE_KIND_HEATMAP, 2, {2}, values[3]);
+    clock.advance_ms(o.idle_copy_ns / 1000000 + 1);
+    live->apply(true, "shared-state", frames);
+    const auto next = live->served_state();
+    CHECK(next != first);
+    CHECK(next->views.at("v3") != first->views.at("v3"));
+    CHECK(next->views.at("v3")->copy.element(0) == 5);
+    for (int i = 0; i < kViews; ++i) {
+        if (i == 3) continue;
+        const std::string name = "v" + std::to_string(i);
+        CAPTURE(name);
+        CHECK(next->views.at(name) == first->views.at(name));
+    }
+    CHECK(live->served_state() == next);
+}
+
 CALIPER_GPU_TEST_MAIN()
