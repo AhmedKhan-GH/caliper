@@ -280,9 +280,10 @@ void InstrumentActions::draw(AppSession& app) {
     // primary action.
     const sternbild::AccentScope accent(sternbild::kCaliperAccent);
     ImGui::PushStyleColor(ImGuiCol_NavCursor, sternbild::col::caliper_teal);
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, sternbild::with_alpha(sternbild::col::caliper_teal, 64));
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::PopStyleColor();
+        ImGui::PopStyleColor(2);
         return;
     }
     if (!source_.empty()) ImGui::TextUnformatted(source_.c_str());
@@ -341,7 +342,7 @@ void InstrumentActions::draw(AppSession& app) {
         if (done) done(applied);
     }
     ImGui::EndPopup();
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(2);
 }
 
 }  // namespace caliper_host

@@ -1508,6 +1508,9 @@ void LandingScreen::draw_recent(const Context& ctx) {
     // by their width last frame (ImGui has no right-to-left flow). A search
     // says how many projects it shows of all.
     const ImVec2 heading_at = ImGui::GetCursorScreenPos();
+    // The rows' text keeps the heading's left edge and the buttons' right edge.
+    const float text_x0 = heading_at.x;
+    const float text_x1 = heading_at.x + ImGui::GetContentRegionAvail().x;
     const std::string all = std::to_string(recent_.size());
     const std::string count = split_filter_terms(command_).empty()
                                   ? (recent_.size() == 1 ? std::string("1 project") : all + " projects")
@@ -1543,7 +1546,6 @@ void LandingScreen::draw_recent(const Context& ctx) {
     ImGui::PopFont();
     const float pad_y = tokens::space::s2;
     const float row_h = std::ceil(pad_y + name_h + tokens::space::s1 + path_h + pad_y);
-    const float inset = ImGui::GetStyle().CellPadding.x;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoBackground;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
@@ -1586,7 +1588,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
             if (selected) dl->AddRectFilled(ImVec2(std::floor(mn.x), std::floor(mn.y)), ImVec2(std::floor(mn.x) + 2.0f, std::floor(mx.y)),
                                             col::caliper_teal);
             // Right end: "Open" for the open project, "Not found" for one that is gone.
-            float right = mx.x - inset;
+            float right = text_x1;
             if (row.open || !row.exists) {
                 const char* word = row.open ? "Open" : "Not found";
                 ImGui::PushFont(ui, font_size::ui_small);
@@ -1598,7 +1600,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
                 right -= metric::gap;
             }
             // The two lines, cut with an ellipsis where the right end starts.
-            const float x = mn.x + inset;
+            const float x = text_x0;
             const float w = std::max(1.0f, right - x);
             ImGui::PushFont(ui, font_size::ui);
             ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::parchment : col::faint);
