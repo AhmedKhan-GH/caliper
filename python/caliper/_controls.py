@@ -497,7 +497,8 @@ class Controls(_SelectionMixin, _InterventionsMixin):
 
     def _held_programs(self, programs, held_state, finished_run=None) -> None:
         """Serve the requests, then run the programs of the held step, until every program due there
-        ran, the run leaves the held state, or no viewer can run them. One call can return early,
+        ran or was tried (``PausedPrograms.complete``), the run leaves the held state, or no viewer
+        can run them. One call can return early,
         while another thread drains program output or while a request waits at the fence, and the
         wait loop repeats it in the same way."""
         from . import _programs
