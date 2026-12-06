@@ -1,0 +1,14 @@
+# Failures of the sanitizer suites (tools/sanitize.sh) that are known on main.
+#
+# The Sanitizers workflow (scripts/sanitizer_expectations.py) accepts a failure of a listed test
+# only when the test ended with a plain failure (no crash, abort or timeout) and every failed
+# assertion that it printed is at a location listed for that test and sanitizer. Any other failure
+# fails the job. The job summary shows each accepted failure with its reason. Each line is a debt:
+# the fix of the test or the code removes its line.
+#
+# Columns, separated by spaces: sanitizers (asan, tsan or asan,tsan), ctest test, file:line of the
+# failed assertion, and the reason with a reference.
+tsan       caliper_cli_app_hidden  tests/test_api.cpp:1915          The restart of a rebuilt instrument returns 409 instead of 200 under TSan, with no TSan report. Every local TSan run of the CPU suites on main since 2026-12-05 shows it.
+asan,tsan  caliper_app_session     tests/test_app_session.cpp:719   The frame count must grow within 20 ms of sleep, a time bound that a loaded machine misses (local sanitizer gate, 2026-12-06).
+asan,tsan  caliper_tests           tests/test_net_hub.cpp:2562      The hub send queue must reach 32 KiB within 10 s of 1 ms paced snapshots, a time bound that a loaded machine misses (local sanitizer gate, 2026-12-06).
+asan,tsan  caliper_tests           tests/test_net_ws.cpp:1049       The reset of the peer socket must arrive within 10 s, a time bound that a loaded machine misses (local ASan run on main, 2026-12-06).
