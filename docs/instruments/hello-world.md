@@ -185,7 +185,9 @@ Hello World appears in the **Instruments** section of the landing screen. Select
 
 ## Landing Screen
 
-Start `./cmake-build-release/caliper` to open the landing screen. The screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right.
+Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, press Esc or click `esc Home` to show the landing screen.
+
+The landing screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right.
 
 Click the newest event to open the **Event Log** window. The window shows each event with its time, its name, its object, and its detail, newest first. Click the event again, or press Esc in the window, to close it. The app keeps the newest 500 events in memory and stores none of them.
 
@@ -193,26 +195,26 @@ The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below th
 
 | Section | Contents |
 |---|---|
-| **Projects** | Search Projects, `New Project`, `F2 Open Project`, and `F4 Attach Session` over the recent projects. Beside the list is the selected project with its dashboards and `F3 New Dashboard` ([Builder Pane](../builder/builder-pane.md)). |
+| **Projects** | The recent projects, with `New Project`, `F2 Open Project`, and `F4 Attach Session`. |
 | **Demos** | The built-in demos with their parts and status, and the inspector of the selected demo with its `⏎ Launch` button. |
-| **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. The Inspector shows the selected manifest and `⏎ Launch`, or the refusal reason beside a disabled button. |
+| **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. The Inspector shows the selected manifest and `⏎ Launch`, or the refusal reason beside a disabled button. The instruments of the open project are in its workspace, not in this list. |
 | **Sessions** | The live sessions and streams on this machine ([Training Script Attachment](#training-script-attachment)). |
 
 ### Projects
 
-A project is a folder that Caliper App opens as its workspace, and any folder opens. Each row of the list shows the folder name and its parent folder. The full path shows when the pointer stays on the row. `OPEN` marks the open project. A row whose folder is missing shows `NOT FOUND` and does not open.
+A project is a folder that Caliper App opens as its workspace, and any folder opens. The list shows the recent projects, newest first. Each row shows the folder name and its parent folder. The full path shows when the pointer stays on the row. `OPEN` marks the open project. A row whose folder is missing shows `NOT FOUND` and does not open.
 
-Double-click a row, or select it and press Enter, to open its project. The menu of a row has **Open** and **Remove from Recent Projects**. Removal takes the project off the list and keeps its files. Search Projects filters the rows as you type.
+Double-click a row, or select it and press Enter, to open its project. The project opens in its workspace, on the instrument that was open in it ([Project Tabs](../builder/workspace.md#project-tabs)). The open project shows its workspace again. The menu of a row has **Open** and **Remove from Recent Projects**. Removal takes the project off the list and keeps its files. Type in the command bar to search the projects as you type. Every space-separated term must match the folder name or the path, in any case.
 
-`New Project` asks for a name and a location. **Browse** opens a folder dialog for the location. **Create** makes the folder `<Location>/<Name>`, opens it, and adds it to the list. **Create** refuses a name that is already a folder in the location. `F2 Open Project` opens the folder dialog, and then it opens the folder that you choose. When the open blueprint has unsaved changes, the app asks to save them before it opens another project.
+With no recent project, the section shows the sentence "No recent projects." and `New Project`.
 
-The dashboards of the open project show beside the list, with the actions of the selected dashboard under them. The dashboards of a project that is not open do not show. An **Open** button shows in their place.
+`New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. `F2 Open Project` opens the folder panel of macOS, and then it opens the folder that you choose. On Windows and Linux, the app shows its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project.
 
-The list is the file `recent-projects.json` in the app-data folder, with the path and the last time that the app opened each project. The app adds a project when it opens the project from the landing screen or from `--workspace`. It also adds the default workspace when it first opens that folder. A demo keeps its own workspace and does not go on the list.
+The list is the file `recent-projects.json` in the app-data folder, with the path and the last time that the app opened each project. The app adds a project when it opens the project from the landing screen, from `--workspace`, or at start. It also adds the default workspace when it first opens that folder. A demo keeps its own workspace and does not go on the list.
 
 ### Command Bar and Keys
 
-The command bar filters the demos, the dashboards, and the instruments as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
+The command bar searches the projects in Projects, and it filters the demos and the instruments in their sections, as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
 
 | Key | Action |
 |---|---|
@@ -220,13 +222,12 @@ The command bar filters the demos, the dashboards, and the instruments as you ty
 | `⌘1`–`⌘4` | Show Projects, Demos, Instruments, or Sessions. |
 | `↑` / `↓` | Move the selection in the list of the section that shows. |
 | `Esc` | Clear the filter, or return Home when no popup or text field uses it. |
-| `Enter` | Open the selected project, dashboard, or demo, or launch the selected instrument. A double-click does the same. |
+| `Enter` | Open the selected project or demo, or launch the selected instrument. A double-click does the same. |
 | `⌘R` | Unload and relaunch an instrument quarantined by a C++ exception. After a signal, restart the app. |
 | `F2` | Open a project folder. |
-| `F3` | Make a new dashboard in the open project. |
 | `F4` | Show the live sessions and streams. Press Enter to attach. |
 | `F5` | Open the live page of the attached session. |
-| `F6` | Open the blueprint page of the instrument open in the builder. |
+| `F6` | Open the instrument that is open in the builder. |
 
 On Windows and Linux, use `Ctrl` in place of `⌘`.
 
