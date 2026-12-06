@@ -23,6 +23,7 @@ constexpr int kDigits = 512;
 struct Backend final : caliper_ui::UiBackend {
     std::vector<std::string> texts;
     int progress_bars = 0;
+    std::vector<float> bars;  // the fractions of the progress bars of this frame
     bool click_rescan = false;
 
     void text(std::string_view content, bool, bool) override { texts.emplace_back(content); }
@@ -32,9 +33,20 @@ struct Backend final : caliper_ui::UiBackend {
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
     void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
     void plot_finish() override {}
-    void progress_bar(float, std::optional<std::string_view>) override { ++progress_bars; }
+    void progress_bar(float fraction, std::optional<std::string_view>) override {
+        ++progress_bars;
+        bars.push_back(fraction);
+    }
     bool shows(const std::string& part) const {
         return std::any_of(texts.begin(), texts.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
+    }
+    bool has_bar(float fraction) const {
+        return std::any_of(bars.begin(), bars.end(), [&](float f) { return std::fabs(f - fraction) < 1e-4f; });
+    }
+    std::string all_texts() const {
+        std::string out;
+        for (const std::string& s : texts) out += "[" + s + "]";
+        return out;
     }
 };
 
@@ -91,6 +103,7 @@ struct Probe {
     void frame() {
         backend.texts.clear();
         backend.progress_bars = 0;
+        backend.bars.clear();
         ++input.frame;
         const auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
@@ -398,3 +411,158 @@ TEST_CASE("probe scan: after a change of digit no score, true class or wrong cou
     CHECK(p.backend.shows("Scanning 0 of 13 up-down shifts"));
     CHECK(p.backend.progress_bars == 1);
 }
+
+// ---- The grid pass: the grid accuracy of the paper over the probe digits, one digit for each request with key "grid",
+// only while the run is paused or finished. Each test below must fail on a piece with no grid pass.
+
+namespace {
+
+constexpr int kGridRows = 776;  // the natural digit, then the 775 grid points
+
+std::size_t grid_count(const Probe& p) {
+    return static_cast<std::size_t>(std::count_if(p.sent.begin(), p.sent.end(), [](const caliper_ui::UiCommandCall& c) {
+        return c.name == "run.eval" && c.args.value("key", std::string()) == "grid";
+    }));
+}
+
+const caliper_ui::UiCommandCall& last_grid(const Probe& p) {
+    for (auto it = p.sent.rbegin(); it != p.sent.rend(); ++it)
+        if (it->name == "run.eval" && it->args.value("key", std::string()) == "grid") return *it;
+    FAIL("no request with key grid was sent");
+    return p.sent.back();
+}
+
+// The digits that the plan makes wrong at one grid row only, by the position of their request: the row differs.
+int wrong_row_of(std::size_t position) {
+    switch (position) {
+        case 10: return 1;
+        case 200: return 400;
+        case 511: return 775;
+        default: return 0;
+    }
+}
+
+caliper_ui::UiTensorData grid_reply(Probe& p, const caliper_ui::UiCommandCall& call, std::size_t position, double step, int tag_offset = 0) {
+    std::vector<double> v(static_cast<std::size_t>(kGridRows) * 12, 0.0);
+    const int wrong_row = wrong_row_of(position);
+    for (int r = 0; r < kGridRows; ++r) {
+        const std::size_t base = static_cast<std::size_t>(r) * 12;
+        v[base] = call.args.at("tag").get<int>() + tag_offset;
+        v[base + 1] = step;
+        const int top = (r == wrong_row && r > 0) ? 5 : 3;
+        for (int c = 0; c < 10; ++c) v[base + 2 + static_cast<std::size_t>(c)] = std::log(c == top ? 0.8 : 0.2 / 9.0);
+    }
+    return tensor({kGridRows, 12}, std::move(v), ++p.generation);
+}
+
+// Answers the newest grid request and runs frames until the next grid request is sent, or up to six frames.
+void answer_grid(Probe& p, double step, int tag_offset = 0) {
+    const std::size_t position = grid_count(p) - 1;
+    p.input.tensors["grid_reply"] = grid_reply(p, last_grid(p), position, step, tag_offset);
+    const std::size_t before = grid_count(p);
+    for (int k = 0; k < 6; ++k) {
+        p.frame();
+        if (grid_count(p) > before) return;
+    }
+}
+
+}  // namespace
+
+TEST_CASE("grid pass: while the run is running no request with key grid is sent") {
+    Probe p;
+    p.input.run_state = "running";
+    p.model_step(12);
+    for (int k = 0; k < 30; ++k) p.frame();
+    CHECK(grid_count(p) == 0);
+    CHECK_FALSE(p.backend.shows("of 512 digits"));
+}
+
+TEST_CASE("grid pass: with the run paused one request is sent for one digit over the 5 by 5 by 31 attack space of the paper") {
+    Probe p;
+    p.input.run_state = "paused";
+    p.model_step(12);
+    p.frame();
+    REQUIRE(grid_count(p) == 1);
+    const auto& call = last_grid(p);
+    CHECK(call.args.at("reply") == "scores");
+    REQUIRE(call.args.at("shape").size() == 4);
+    CHECK(call.args.at("shape")[0] == 1);
+    CHECK(call.args.at("shape")[1] == 1);
+    CHECK(call.args.at("shape")[2] == 28);
+    CHECK(call.args.at("shape")[3] == 28);
+    const auto& affine = call.args.at("expand").at("affine");
+    const std::vector<double> five = {-3.0, -1.5, 0.0, 1.5, 3.0};
+    REQUIRE(affine.at("dx").size() == five.size());
+    REQUIRE(affine.at("dy").size() == five.size());
+    for (std::size_t k = 0; k < five.size(); ++k) {
+        CHECK(affine.at("dx")[k].get<double>() == doctest::Approx(five[k]));
+        CHECK(affine.at("dy")[k].get<double>() == doctest::Approx(five[k]));
+    }
+    REQUIRE(affine.at("angles").size() == 31);
+    for (std::size_t k = 0; k < 31; ++k) CHECK(affine.at("angles")[k].get<double>() == doctest::Approx(-30.0 + 2.0 * static_cast<double>(k)));
+    CHECK(affine.at("fill").get<double>() == doctest::Approx((0.0 - 0.1307) / 0.3081));
+    // The Grid line shows the progress of the pass with its counts.
+    CHECK_MESSAGE(p.backend.shows("Scanning 0 of 512 digits"), p.backend.all_texts());
+    CHECK(p.backend.has_bar(0.0f));
+}
+
+TEST_CASE("grid pass: each reply is taken by its tag, the next digit follows, and the 512th reply gives the step and the value") {
+    Probe p;
+    p.input.run_state = "paused";
+    p.model_step(12);
+    p.frame();
+    REQUIRE(grid_count(p) == 1);
+    // A reply that carries another tag is ignored: no next request, the same count.
+    p.input.tensors["grid_reply"] = grid_reply(p, last_grid(p), 0, 12.0, 1);
+    p.frame();
+    CHECK(grid_count(p) == 1);
+    CHECK(p.backend.shows("Scanning 0 of 512 digits"));
+    // Digits 10, 200 and 511 are wrong at a single grid row each, thus 509 of 512 are right.
+    for (int digit = 0; digit < 512; ++digit) {
+        REQUIRE_MESSAGE(grid_count(p) == static_cast<std::size_t>(digit) + 1, "digit " << digit);
+        answer_grid(p, 12.0);
+        if (digit == 0) {
+            CHECK_MESSAGE(p.backend.shows("Scanning 1 of 512 digits"), p.backend.all_texts());
+            CHECK(p.backend.has_bar(1.0f / 512.0f));
+        }
+        if (digit == 255) CHECK(p.backend.has_bar(256.0f / 512.0f));
+    }
+    p.frame();
+    CHECK(grid_count(p) == 512);
+    REQUIRE(p.input.states.contains("sr_grid_step"));
+    REQUIRE(p.input.states.contains("sr_grid_value"));
+    CHECK(p.input.states.at("sr_grid_step").get<int>() == 12);
+    CHECK(p.input.states.at("sr_grid_value").get<double>() == doctest::Approx(509.0 / 512.0));
+    CHECK_FALSE(p.backend.shows("of 512 digits"));
+    // The same step while the run stays paused starts no second pass.
+    for (int k = 0; k < 40; ++k) p.frame();
+    CHECK(grid_count(p) == 512);
+}
+
+TEST_CASE("grid pass: a change to running in the middle of the pass drops it, and no further grid request is sent") {
+    Probe p;
+    p.input.run_state = "paused";
+    p.model_step(12);
+    p.frame();
+    for (int digit = 0; digit < 5; ++digit) answer_grid(p, 12.0);
+    REQUIRE(grid_count(p) == 6);
+    p.input.run_state = "running";
+    for (int k = 0; k < 40; ++k) p.frame();
+    CHECK(grid_count(p) == 6);
+    CHECK_FALSE(p.input.states.contains("sr_grid_value"));
+    // A late reply of the dropped pass changes nothing.
+    p.input.tensors["grid_reply"] = grid_reply(p, last_grid(p), 5, 12.0);
+    p.frame();
+    CHECK(grid_count(p) == 6);
+    CHECK_FALSE(p.input.states.contains("sr_grid_value"));
+}
+
+TEST_CASE("grid pass: a panel that cannot evaluate sends no grid request") {
+    Probe p;
+    p.input.can_evaluate = false;
+    p.input.run_state = "paused";
+    p.model_step(12);
+    for (int k = 0; k < 20; ++k) p.frame();
+    CHECK(grid_count(p) == 0);
+}
+

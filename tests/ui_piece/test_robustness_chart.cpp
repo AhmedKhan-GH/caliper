@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -19,15 +20,17 @@ struct Backend final : caliper_ui::UiBackend {
     int lines = 0;
     int scatters = 0;
     std::vector<std::string> names;
+    std::map<std::string, std::size_t> points;  // the points of each line drawn in this frame, by its name
 
     void text(std::string_view, bool, bool) override {}
     bool button(std::string_view, float, float) override { return false; }
     std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
     std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
-    void plot_line(std::string_view name, const double*, const double*, std::size_t) override {
+    void plot_line(std::string_view name, const double*, const double*, std::size_t n) override {
         ++lines;
         names.emplace_back(name);
+        points[std::string(name)] = n;
     }
     void plot_finish() override {}
 };
@@ -73,6 +76,7 @@ struct Chart {
 
     caliper_ui::UiFrameResult frame() {
         backend.lines = 0;
+        backend.points.clear();
         ++input.frame;
         auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
@@ -130,4 +134,34 @@ TEST_CASE("robustness chart: before any series has a point it draws no line") {
     c.input.series.clear();
     c.frame();
     CHECK(c.backend.lines == 0);
+}
+
+TEST_CASE("robustness chart: the grid accuracy of the pause joins the grid series as a point, and the value at the cursor follows") {
+    Chart c;
+    // The grid pass of the Scores panel published its value at step 200, and the script logged the end of the run.
+    c.input.series["grid"] = caliper_ui::UiSeriesData{{400.0}, {0.35}};
+    c.input.states["sr_grid_step"] = 200;
+    c.input.states["sr_grid_value"] = 0.4;
+    c.frame();
+    CHECK(c.backend.lines == 4);
+    // The grid series is drawn with both points.
+    bool grid_line = false;
+    for (const auto& [name, n] : c.backend.points) {
+        if (name.find("rid") != std::string::npos) {
+            grid_line = true;
+            CHECK_MESSAGE(n == 2u, name << " has " << n << " points");
+        }
+    }
+    CHECK(grid_line);
+    // The cursor at step 100 is before both points, at 300 after the first, at 400 at the second.
+    CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);
+    c.input.cursor.step = 300;
+    c.frame();
+    CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.4));
+    c.input.cursor.step = 400;
+    c.frame();
+    CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.35));
+    c.input.cursor.step = 100;
+    c.frame();
+    CHECK(c.input.states.at("sr_acc_grid").get<double>() == -1.0);
 }

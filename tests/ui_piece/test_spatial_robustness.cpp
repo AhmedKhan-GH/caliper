@@ -683,3 +683,66 @@ TEST_CASE("landscape: a click on the strip chooses the up-down slice and the lan
     const Backend after = p.geometry();
     CHECK(after.shows("at dy +1.0"));
 }
+
+// ---- Held cursor and small panel. Each test below must fail on a piece that ignores the cursor's live flag or the panel size.
+
+TEST_CASE("landscape: a held cursor sends no request and keeps the shown frame, and following it again sends one") {
+    Harness h;
+    h.complete({7, 8});
+    REQUIRE(h.backend.shows("steps 7 to 8"));
+    const auto before = h.sent.size();
+    // The person holds the cursor at an earlier step while the run goes on to a newer step.
+    h.input.cursor.live = false;
+    h.input.cursor.step = 3;
+    h.input.cursor.latest = 12;
+    for (int k = 0; k < 6; ++k) {
+        h.frame();
+        CHECK_MESSAGE(h.sent.size() == before, "frame " << k << " sent a request while the cursor was held");
+        CHECK_MESSAGE(h.backend.shows("steps 7 to 8"), h.backend.all_texts());
+        CHECK_FALSE(h.backend.shows("View Loading"));
+    }
+    h.input.cursor.live = true;
+    h.input.cursor.step = 12;
+    h.frame();
+    CHECK(h.sent.size() == before + 1);
+}
+
+TEST_CASE("landscape: another digit while the cursor is held sends a request at once") {
+    Harness h;
+    h.complete({7, 8});
+    h.input.cursor.live = false;
+    h.input.cursor.step = 3;
+    h.frame();
+    const auto before = h.sent.size();
+    h.input.states["probe_digit"] = 9;
+    h.set_digit_image(9, one_pixel(10, 10));
+    h.frame();
+    CHECK(h.sent.size() == before + 1);
+    CHECK(h.backend.shows("Digit 9  label 3"));
+}
+
+TEST_CASE("landscape: in a 320 by 240 panel no fill or outline leaves the panel, in every colour mode, and the piece raises no error") {
+    Harness h;
+    h.backend.avail_w = 320.0f;
+    h.backend.avail_h = 240.0f;
+    h.input.width = 320.0f;
+    h.input.height = 240.0f;
+    h.complete({7, 8});
+    for (int mode = 1; mode <= 3; ++mode) {
+        h.input.states["sr_color"] = mode;
+        h.frame();  // REQUIRE inside frame(): the piece raised no error
+        CHECK_FALSE(h.last.error.code == "program.ui_error");
+        for (const auto& f : h.backend.fills) {
+            CHECK_MESSAGE(f[0] >= -0.01f, "mode " << mode << " fill x " << f[0]);
+            CHECK_MESSAGE(f[1] >= -0.01f, "mode " << mode << " fill y " << f[1]);
+            CHECK_MESSAGE(f[0] + f[2] <= 320.01f, "mode " << mode << " fill right edge " << f[0] + f[2]);
+            CHECK_MESSAGE(f[1] + f[3] <= 240.01f, "mode " << mode << " fill bottom edge " << f[1] + f[3]);
+        }
+        for (const auto& o : h.backend.outlines) {
+            CHECK_MESSAGE(o[0] >= -0.01f, "mode " << mode << " outline x " << o[0]);
+            CHECK_MESSAGE(o[1] >= -0.01f, "mode " << mode << " outline y " << o[1]);
+            CHECK_MESSAGE(o[0] + o[2] <= 320.01f, "mode " << mode << " outline right edge " << o[0] + o[2]);
+            CHECK_MESSAGE(o[1] + o[3] <= 240.01f, "mode " << mode << " outline bottom edge " << o[1] + o[3]);
+        }
+    }
+}
