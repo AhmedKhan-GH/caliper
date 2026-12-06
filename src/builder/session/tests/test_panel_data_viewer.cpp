@@ -441,9 +441,19 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK(detached["unchanged"] == false);
     CHECK_FALSE(detached["data"].contains("run_state"));
     // Attached, but the panel's instrument is not the open document: the page gets no run state.
+    // The open document is saved as a real instrument, and a new document then replaces it, so that the
+    // saved instrument answers and is not the open one.
     run.st.attached = true;
-    const json other = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"instrument", "not_the_open_one"}}, CommandOrigin::viewer);
+    ok(*ses, "instrument.save", {{"id", "ui-saved"}});
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(s)}});
+    const json other = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"instrument", "ui-saved"}}, CommandOrigin::viewer);
+    CHECK(other["primitive"] == "ui");
+    CHECK(other["data"]["ui_piece"]["state"] == "ready");
     CHECK_FALSE(other["data"].contains("run_state"));
+    // The same panel of the open document, asked without an instrument, still carries it.
+    const json open_doc = ok(*ses, "panel.data", {{"panel", "ui_panel"}}, CommandOrigin::viewer);
+    CHECK(open_doc["data"]["run_state"] == "running");
     ses->set_run_control(nullptr);
 }
 
