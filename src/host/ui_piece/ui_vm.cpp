@@ -4097,6 +4097,21 @@ void UiVm::Impl::ingest_backend_mark_pick(bool selectable) {
         ingest_mark_pick(mp, selectable);
 }
 
+namespace {
+
+// a * b, or the largest size_t when the product does not fit (a 32-bit size_t in wasm32).
+std::size_t saturating_mul(std::size_t a, std::size_t b) {
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a)
+        return std::numeric_limits<std::size_t>::max();
+    return a * b;
+}
+
+std::size_t saturating_add(std::size_t a, std::size_t b) {
+    return b > std::numeric_limits<std::size_t>::max() - a ? std::numeric_limits<std::size_t>::max() : a + b;
+}
+
+}  // namespace
+
 void UiVm::Impl::require_frame(lua_State* state) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
@@ -4116,7 +4131,7 @@ void UiVm::Impl::require_frame(lua_State* state) {
             if (lua_type(state, i) == LUA_TSTRING)
                 text_bytes += lua_objlen(state, i);
         if (text_bytes > 0)
-            reserve_host_bytes(state, text_bytes * quad);
+            reserve_host_bytes(state, saturating_mul(text_bytes, quad));
     }
     // Luau runs the interrupt before the next call or loop step, which then counts what this call allocated.
     host_check_pending = true;
@@ -4134,6 +4149,45 @@ void UiVm::Impl::check_host_memory(lua_State* state) {
         return;
     host_memory_exceeded = true;
     luaL_error(state, "UI piece frame exceeded its native memory limit (%zu bytes)", limits.max_frame_host_bytes);
+}
+
+bool UiVm::Impl::host_bytes_fit(std::size_t bytes) const {
+    const std::size_t used = frame_native_bytes(false);
+    return used <= limits.max_frame_host_bytes && bytes <= limits.max_frame_host_bytes - used;
+}
+
+void UiVm::Impl::reserve_plot_markers(lua_State* state, UiPlotSpec& style, std::size_t count, bool scatter) {
+    if (!active_backend || count == 0)
+        return;
+    // The copied coordinates, the line segments of a line plot, and the markers.
+    std::size_t base = saturating_mul(count, 2 * sizeof(double));
+    if (!scatter)
+        base = saturating_add(base, saturating_mul(count, active_backend->quad_bytes()));
+    const std::size_t markers = saturating_mul(count, active_backend->marker_bytes(style, scatter));
+    if (markers == 0 || host_bytes_fit(saturating_add(base, markers))) {
+        reserve_host_bytes(state, saturating_add(base, markers));
+        return;
+    }
+    // Plotting tools switch to a cheaper point for large scatters (Plotly's WebGL scatter, Matplotlib's
+    // pixel marker): when the markers would pass the budget, each point draws as one filled quad.
+    style.compact_markers = true;
+    reserve_host_bytes(state, saturating_add(base, saturating_mul(count, active_backend->marker_bytes(style, scatter))));
+}
+
+void UiVm::Impl::reserve_heatmap_labels(lua_State* state, UiHeatmapOptions& opts, std::size_t cells) {
+    if (!active_backend || opts.label_format.empty() || cells == 0)
+        return;
+    // ImPlot formats each cell label into a 32-byte buffer and draws one quad for each glyph
+    // (RenderHeatmap in third_party/implot/implot_items.cpp), thus at most 31 quads for each cell.
+    const std::size_t labels = saturating_mul(cells, saturating_mul(31, active_backend->quad_bytes()));
+    const std::size_t total = saturating_add(saturating_mul(cells, active_backend->quad_bytes() + 2 * sizeof(double)), labels);
+    if (host_bytes_fit(total)) {
+        reserve_host_bytes(state, total);
+        return;
+    }
+    // When the labels would pass the budget, the heatmap draws without them; cells this small
+    // could not show a readable label.
+    opts.label_format.clear();
 }
 
 void UiVm::Impl::reserve_host_bytes(lua_State* state, std::size_t bytes) {
@@ -4226,7 +4280,7 @@ void UiVm::Impl::consume_plot_points(lua_State* state, std::size_t count) {
         luaL_error(state, "%s", limits_error_msg.c_str());
     // One quad for each segment or cell, and the x and y copies of a source plot.
     if (active_backend && count > 0)
-        reserve_host_bytes(state, count * (active_backend->quad_bytes() + 2 * sizeof(double)));
+        reserve_host_bytes(state, saturating_mul(count, active_backend->quad_bytes() + 2 * sizeof(double)));
     plot_points_drawn += count;
 }
 
@@ -4246,10 +4300,8 @@ void UiVm::Impl::consume_image_pixels(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
     // An RGBA8 texture for each pixel.
-    if (count > std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t))
-        reserve_host_bytes(state, std::numeric_limits<std::size_t>::max());
-    else if (count > 0)
-        reserve_host_bytes(state, count * sizeof(std::uint32_t));
+    if (count > 0)
+        reserve_host_bytes(state, saturating_mul(count, sizeof(std::uint32_t)));
     image_pixels_drawn += count;
 }
 
@@ -4271,7 +4323,7 @@ void UiVm::Impl::consume_scene_points(lua_State* state, std::size_t count) {
         luaL_error(state, "%s", limits_error_msg.c_str());
     // Three float coordinates for each staged point or vertex.
     if (count > 0)
-        reserve_host_bytes(state, count * 3 * sizeof(float));
+        reserve_host_bytes(state, saturating_mul(count, 3 * sizeof(float)));
     scene_points_drawn += count;
 }
 

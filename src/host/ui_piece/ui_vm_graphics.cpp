@@ -743,8 +743,9 @@ int l_plot_line(lua_State* state) {
         const UiSeriesData& series = it->second;
         const std::size_t count = std::min(series.x.size(), series.y.size());
         if (count == 0) self->record_empty_source("plot.line(" + slot + ")");
-        const UiPlotSpec style = lua_isnoneornil(state, 3) ? UiPlotSpec{} : parse_plot_style(state, 3);
+        UiPlotSpec style = lua_isnoneornil(state, 3) ? UiPlotSpec{} : parse_plot_style(state, 3);
         self->consume_plot_points(state, count);
+        self->reserve_plot_markers(state, style, count, /*scatter=*/false);
         const bool standalone = !self->plot_open;
         if (standalone) self->consume_widget(state);
         if (!standalone || self->active_backend->plot_begin(std::string_view(label, len), {})) {
@@ -795,6 +796,8 @@ int l_plot_line(lua_State* state) {
         read_number_array(state, 2, count, ys, "plot line y array", false, self, nan_tag);
     }
 
+    if (has_style)
+        self->reserve_plot_markers(state, style, ys.size(), /*scatter=*/false);
     const std::string_view label_sv(label, len);
     auto emit = [&]() {
         if (has_style)
@@ -1028,6 +1031,7 @@ int plot_scatter_impl(lua_State* state, bool three_d) {
 
     if (!style.keys.empty() && style.keys.size() != count)
         luaL_error(state, "plot.scatter 'keys' length must match point count");
+    self->reserve_plot_markers(state, style, count, /*scatter=*/true);
 
     if (!self->plot_open) {
         self->consume_widget(state);
@@ -1734,6 +1738,7 @@ int l_plot_heatmap(lua_State* state) {
 
     self->consume_heatmap_cells(state, cells);
     self->consume_plot_points(state, cells);
+    self->reserve_heatmap_labels(state, opts, cells);
 
     const int avail = lua_objlen(state, values_idx);
     if (avail < 0 || static_cast<std::size_t>(avail) < cells) {

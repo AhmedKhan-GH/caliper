@@ -438,6 +438,9 @@ struct UiPlotSpec {
     std::optional<float> fill_alpha;
     std::string marker;             // "", "none", "circle", "square", "diamond", "up", "down", "left", "right", "cross", "plus", "asterisk"
     std::optional<float> marker_size;
+    // Set by UiVm when the markers of this call would pass the frame host budget: each point then
+    // draws as one filled square with no outline, the cheapest marker.
+    bool compact_markers = false;
     double bar_size = 0.67;
     bool horizontal = false;
     std::optional<UiPickKey> key;
@@ -813,6 +816,9 @@ public:
     virtual std::size_t frame_host_bytes(bool /*exact*/) const { return 0; }
     // Native bytes that drawing one glyph or one plot segment adds: one quad of vertices and indices.
     virtual std::size_t quad_bytes() const { return 0; }
+    // Native bytes of the marker that one point of a plot with this style draws, at most (0 without
+    // markers). `scatter` is true for plot.scatter, whose default marker is a circle.
+    virtual std::size_t marker_bytes(const UiPlotSpec& /*style*/, bool /*scatter*/) const { return 0; }
 
     // Phase 2 layout helpers.
     virtual void row_begin() {}

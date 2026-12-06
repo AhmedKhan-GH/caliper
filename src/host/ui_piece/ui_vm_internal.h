@@ -258,6 +258,9 @@ struct UiVm::Impl {
     std::size_t frame_native_bytes(bool exact) const;
     void check_host_memory(lua_State* state);
     void reserve_host_bytes(lua_State* state, std::size_t bytes);
+    bool host_bytes_fit(std::size_t bytes) const;
+    void reserve_plot_markers(lua_State* state, UiPlotSpec& style, std::size_t count, bool scatter);
+    void reserve_heatmap_labels(lua_State* state, UiHeatmapOptions& opts, std::size_t cells);
     UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
 };
 

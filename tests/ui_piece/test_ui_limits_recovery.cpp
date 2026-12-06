@@ -865,7 +865,8 @@ TEST_CASE("ui_piece: a source plot reserves its rows before it copies them") {
 
 TEST_CASE("ui_piece: the largest plots that main allows draw inside the frame host budget and are kept") {
     // A source scatter at the full row clamp (1,048,576 rows) and a 1024 x 1024 array heatmap both drew on
-    // main. They must draw inside the 128 MiB frame budget, and a later failed frame must keep them.
+    // main. They must draw inside the 128 MiB frame budget, and a later failed frame must keep them. With
+    // circle markers the scatter needs about 1.2 GB, thus it draws each point as one filled quad.
     HeadlessImGui ui;
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // As the Metal, Vulkan and WebGPU renderers.
     ImGuiErrorCounter errors;
@@ -936,7 +937,11 @@ return {
             REQUIRE_MESSAGE(out.error.ok(), out.error.code << ": " << out.error.message);
             REQUIRE(out.guard_usage.count("frame_host_bytes") == 1);
             MESSAGE("frame host bytes: " << out.guard_usage.at("frame_host_bytes").used << " of "
-                    << out.guard_usage.at("frame_host_bytes").limit);
+                    << out.guard_usage.at("frame_host_bytes").limit << ", vertices " << ImGui::GetDrawData()->TotalVtxCount);
+            CHECK(out.guard_usage.at("frame_host_bytes").used <= out.guard_usage.at("frame_host_bytes").limit);
+            // At least one quad for each point or cell, and far less than a circle (50 vertices).
+            CHECK(ImGui::GetDrawData()->TotalVtxCount >= 4 * 1048576);
+            CHECK(ImGui::GetDrawData()->TotalVtxCount < 5 * 1048576);
         } else {
             CHECK(out.error.code == caliper_codes::kProgramUiOverMemory);
             CHECK(out.kept_last_good_frame);
@@ -944,6 +949,159 @@ return {
         }
     }
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+namespace {
+
+// Vertices that one frame of a scatter of `n` points draws with the given frame budget.
+int scatter_frame_vertices(int n, std::size_t budget, std::string* error_code = nullptr) {
+    HeadlessImGui ui;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    caliper_ui::UiFrameLimits lim;
+    lim.max_frame_host_bytes = budget;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("scatter_n", "sha256:scatter_n", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local n = state.get("n") :: number
+    local xs: { number } = table.create(n, 0.0)
+    local ys: { number } = table.create(n, 0.0)
+    for i = 1, n do xs[i] = (i % 1000) / 1000 ys[i] = (i // 1000) / 1000 end
+    if plot.begin("pts", { width = 400, height = 300, x_min = 0, x_max = 1, y_min = 0, y_max = 1 }) then
+        plot.scatter("s", xs, ys)
+        plot.finish()
+    end
+end }
+)luau", lim);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+    ImGui::Begin("Scatter Host");
+    caliper_ui::UiFrameInput in;
+    in.panel_id = "p_scatter";
+    in.frame = 1;
+    in.states = nlohmann::json{{"n", n}};
+    const auto out = host.draw(ImVec2(0.0f, 0.0f), ImVec2(620.0f, 460.0f), in, look);
+    ImGui::End();
+    ui.end_frame();
+    if (error_code) *error_code = out.error.code;
+    return ImGui::GetDrawData()->TotalVtxCount;
+}
+
+}  // namespace
+
+TEST_CASE("ui_piece: a scatter keeps its circles below the switch count and draws one quad for each point above it") {
+    // With a 4 MiB frame budget, 1,000 or 2,000 circles fit (1,184 bytes each with the copies), while
+    // 20,000 or 30,000 circles would not; those points draw as one filled quad each (108 bytes).
+    constexpr std::size_t kBudget = 4u * 1024u * 1024u;
+    const int circles_a = scatter_frame_vertices(1000, kBudget);
+    const int circles_b = scatter_frame_vertices(2000, kBudget);
+    CHECK((circles_b - circles_a) == 1000 * 50);  // ImPlot circle: 10 fill and 40 outline vertices.
+    const int quads_a = scatter_frame_vertices(20000, kBudget);
+    const int quads_b = scatter_frame_vertices(30000, kBudget);
+    CHECK((quads_b - quads_a) == 10000 * 4);  // One quad: 4 vertices.
+}
+
+TEST_CASE("ui_piece: a scatter that does not fit even as quads fails before it allocates") {
+    std::string code;
+    const int vertices = scatter_frame_vertices(20000, 1u * 1024u * 1024u, &code);
+    CHECK(code == caliper_codes::kProgramUiOverMemory);
+    CHECK(vertices < 20000);  // Neither circles nor quads reached the draw list.
+}
+
+TEST_CASE("ui_piece: the bytes that a reserved call draws never pass its reservation") {
+    // Each estimate that UiVm reserves before a call is checked against what Dear ImGui and ImPlot
+    // really add to the draw list, so that a reservation cannot understate again.
+    HeadlessImGui ui;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    ui.new_frame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f));
+    ImGui::Begin("Reservation Host");
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    std::vector<caliper_ui::UiWidgetRect> widgets;
+    caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(640.0f, 480.0f), widgets);
+    const std::size_t quad = backend.quad_bytes();
+    CHECK(quad == 4 * sizeof(ImDrawVert) + 6 * sizeof(ImDrawIdx));
+    struct Size { int vtx; int idx; };
+    auto size_now = [] {
+        const ImDrawList* dl = ImGui::GetWindowDrawList();
+        return Size{dl->VtxBuffer.Size, dl->IdxBuffer.Size};
+    };
+    auto bytes_since = [&](Size before) {
+        const Size now = size_now();
+        return static_cast<std::size_t>(now.vtx - before.vtx) * sizeof(ImDrawVert) +
+               static_cast<std::size_t>(now.idx - before.idx) * sizeof(ImDrawIdx);
+    };
+
+    constexpr std::size_t kN = 1000;
+    std::vector<double> xs(kN), ys(kN);
+    for (std::size_t i = 0; i < kN; ++i) {
+        xs[i] = static_cast<double>(i) / kN;
+        ys[i] = static_cast<double>(i % 37) / 37.0;
+    }
+    caliper_ui::UiPlotOptions popts;
+    popts.width = 400.0f;
+    popts.height = 300.0f;
+    popts.x_min = 0.0;
+    popts.x_max = 1.0;
+    popts.y_min = 0.0;
+    popts.y_max = 1.0;
+    REQUIRE(backend.plot_begin("reserve", popts));
+
+    SUBCASE("scatter with circles") {
+        caliper_ui::UiPlotSpec style;
+        const Size before = size_now();
+        backend.plot_scatter("c", xs.data(), ys.data(), kN, style);
+        CHECK(bytes_since(before) <= kN * backend.marker_bytes(style, /*scatter=*/true));
+    }
+    SUBCASE("scatter with compact markers is exactly one quad for each point") {
+        caliper_ui::UiPlotSpec style;
+        style.compact_markers = true;
+        const Size before = size_now();
+        backend.plot_scatter("q", xs.data(), ys.data(), kN, style);
+        CHECK(size_now().vtx - before.vtx == static_cast<int>(4 * kN));
+        CHECK(size_now().idx - before.idx == static_cast<int>(6 * kN));
+        CHECK(bytes_since(before) == kN * backend.marker_bytes(style, /*scatter=*/true));
+    }
+    SUBCASE("line plot") {
+        const Size before = size_now();
+        backend.plot_line("l", xs.data(), ys.data(), kN);
+        CHECK(bytes_since(before) <= kN * quad);
+    }
+    SUBCASE("line plot with markers") {
+        caliper_ui::UiPlotSpec style;
+        style.marker = "circle";
+        const Size before = size_now();
+        backend.plot_line_ex("lm", xs.data(), ys.data(), kN, style);
+        CHECK(bytes_since(before) <= kN * (quad + backend.marker_bytes(style, /*scatter=*/false)));
+    }
+    SUBCASE("heatmap, with and without cell labels") {
+        constexpr int kSide = 40;
+        std::vector<double> cells(kSide * kSide);
+        for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = static_cast<double>(i % 97) / 97.0;
+        caliper_ui::UiHeatmapOptions hopts;
+        hopts.x_min = 0.0; hopts.x_max = 1.0; hopts.y_min = 0.0; hopts.y_max = 1.0;
+        Size before = size_now();
+        backend.plot_heatmap("h", cells.data(), kSide, kSide, hopts);
+        CHECK(bytes_since(before) <= cells.size() * quad);
+        hopts.label_format = "%.2f";
+        before = size_now();
+        backend.plot_heatmap("hl", cells.data(), kSide, kSide, hopts);
+        CHECK(bytes_since(before) <= cells.size() * 32 * quad);
+    }
+    backend.plot_finish();
+
+    SUBCASE("text") {
+        const std::string text(2000, 'x');
+        const Size before = size_now();
+        backend.text(text, false, false);
+        CHECK(bytes_since(before) <= text.size() * quad);
+    }
+    ImGui::End();
+    ui.end_frame();
 }
 
 TEST_CASE("ui_piece: a large frame inside the memory budget draws and is kept as the last good frame") {
