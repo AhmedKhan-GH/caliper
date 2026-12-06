@@ -3997,7 +3997,7 @@ copies = [
 ]
 
 [entries."program.ui_over_limits"]
-summary = "A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap."
+summary = "A sandboxed UI piece frame exceeds a per-frame resource guard: source reads, outbound commands, command arrays and buffers, scene views, source textures and scenes, area depth, or pick masks."
 source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [

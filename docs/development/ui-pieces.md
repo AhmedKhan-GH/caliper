@@ -111,7 +111,7 @@ Before each frame, the runtime opens a clipped, scrollable Dear ImGui child regi
 
 The `ui` module provides Dear ImGui layout helpers and controls styled through `sternbild::apply_style()` (`src/host/ui/sternbild_theme.h`). Callback helpers (`ui.row(fn)`, `ui.column(fn)`, `ui.group(fn)`, `ui.indent(w, fn)`, and `ui.scroll(id, w, h, fn)`) open and close Dear ImGui scopes automatically. Interactive widgets follow Dear ImGui conventions and return the updated value with a `changed` boolean.
 
-Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a `TensorData` table or a flat number array with dimensions. The function maps scalar values through a built-in colormap into RGBA8 pixels inside the per-frame pixel cap. It returns a read-only `ImageInput` table with hover, click, drag, modifier, and zero-based `tex_x` and `tex_y` texel coordinates.
+Small tensors render inline through `ui.image(id, data, opts?)`, which accepts a `TensorData` table or a flat number array with dimensions. The function maps scalar values through a built-in colormap into RGBA8 pixels. It returns a read-only `ImageInput` table with hover, click, drag, modifier, and zero-based `tex_x` and `tex_y` texel coordinates.
 
 Labeled `ui.slider`, `ui.slider_int`, and `ui.range` controls align across stacked rows in the C++ binding. When a label does not start with `##`, the binding draws one left label column in `theme.secondary` and an aligned track. It places the formatted monospace readout in `theme.text` at a fixed right column outside the track handle. Long labels truncate cleanly with an ellipsis and show the full label in a hover tooltip. Controls with `##` labels keep bare tracks for custom layouts. The `ui.field_row(label, value_text?, fn)` helper wraps custom controls inside those exact label, control, and value columns.
 
@@ -553,7 +553,7 @@ return {
 ```
 
 Key arrays count against the cumulative resource element guard. Each array also retains its `4,096`-entry bound.
-Highlight strokes count against the vector primitive guard. A failed frame preserves shared picks and their versions while `UiPanelHost` replays the last good frame.
+Highlight strokes count against the memory guard of the piece. A failed frame preserves shared picks and their versions while `UiPanelHost` replays the last good frame.
 Furniture modules share the same VM, source aliases, and key spaces as the caller.
 
 ### GPU Mask Access

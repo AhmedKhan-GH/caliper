@@ -2662,7 +2662,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
             out.retried_after_gc = true;
             run_attempt(res, backend);
-                    if (res.ok()) {
+            if (res.ok()) {
                 out.recovered_after_gc = true;
             } else {
                 unwind_attempt(*backend);

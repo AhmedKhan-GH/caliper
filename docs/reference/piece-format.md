@@ -275,4 +275,4 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget |
 | `program.ui_error` | `kProgramUiError` | Host runtime | runtime Luau error or missing draw export |
 | `program.ui_over_memory` | `kProgramUiOverMemory` | Host runtime | Luau VM heap allocation exceeded its memory limit |
-| `program.ui_over_limits` | `kProgramUiOverLimits` | Host runtime | UI piece frame exceeded widget, plot-point or command cap |
+| `program.ui_over_limits` | `kProgramUiOverLimits` | Host runtime | UI piece frame exceeded a per-frame resource guard (source reads, commands, scene views, pick masks) |

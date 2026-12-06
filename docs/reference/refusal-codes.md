@@ -746,7 +746,7 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.timeout` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer GPU compute pass times out and halts all programs on the runtime. |
 | `program.too_large` | `src/builder/include/caliper_builder/programs/sandbox.h` | The program WGSL source exceeds the 64 KiB maximum byte limit. |
 | `program.ui_error` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export. |
-| `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
+| `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds a per-frame resource guard: source reads, outbound commands, command arrays and buffers, scene views, source textures and scenes, area depth, or pick masks. |
 | `program.ui_over_memory` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`. |
 | `program.unavailable` | `src/builder/include/caliper_builder/programs/sandbox.h` | The producer GPU program runtime is closed, unsupported on this platform, or not announced. |
 | `program.unknown_input` | `src/builder/include/caliper_builder/programs/sandbox.h` | A program names an input tensor handle or live name absent from the producer runtime. |
