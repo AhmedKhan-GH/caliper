@@ -310,8 +310,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 for p in s.call("blueprint_get")["json"]["panel"]), 45)
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
-            if name != "grand_tour":
+            if name == "draw":
                 check_recorded_values(s, name, early_values[name])
+            elif name != "grand_tour":
+                # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
+                shape, flat = values_snapshot(s, name)["eval_result"]
+                if np.any(flat.reshape(shape)[:, 0] != 400):
+                    raise Fail(f"{name} at the held cursor does not show the newest evaluation")
             if name == "grand_tour":
                 actual = values_snapshot(s, name)
                 final_steps = final_values["accuracy_x"][1]
