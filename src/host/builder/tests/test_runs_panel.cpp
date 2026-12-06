@@ -9,6 +9,7 @@
 // when a check fails.
 #include "builder/runs_panel.h"
 #include "builder/demo_launch.h"
+#include "pages/load_progress.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
@@ -913,4 +914,14 @@ TEST_CASE("runs panel: a run and its fork over the model runner, from the start 
     CHECK(state_is(fork, "exited"));
     CHECK(state_is(base, "exited"));
     CHECK(runner.running_pids().empty());
+}
+
+TEST_CASE("run banners: the page notices offer only what this version has") {
+    for (const char* state : {"paused", "finished", "exited", "failed"}) {
+        const auto banner = caliper_host::run_action(state);
+        REQUIRE(banner);
+        CHECK(banner->title.find("Run") == 0);
+        CHECK(banner->detail.find("fork") == std::string::npos);
+    }
+    CHECK(caliper_host::run_action("finished")->detail == "Scrub the retained steps, or start a new run.");
 }
