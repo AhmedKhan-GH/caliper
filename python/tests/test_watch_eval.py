@@ -1982,3 +1982,45 @@ def test_a_waiting_key_whose_view_lost_its_room_is_refused_at_the_checkpoint(eva
         run(go())
     finally:
         handle.remove()
+
+
+@pytest.mark.parametrize("point", ["model_name", "subscriptions", "enter_batch", "leave_batch"])
+def test_a_failure_of_the_publish_step_is_the_error_reply_of_every_key(eval_env, monkeypatch, point):
+    from contextlib import contextmanager
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    replies = []
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            outer = ring.immediate_publish
+            if point == "model_name":
+                monkeypatch.setattr(_publish, "_model_name",
+                                    lambda *a: (_ for _ in ()).throw(RuntimeError("the model changed")))
+            elif point == "subscriptions":
+                monkeypatch.setattr(ring, "snapshot_subscriptions",
+                                    lambda names: (_ for _ in ()).throw(RuntimeError("the ring closed")))
+            else:
+                @contextmanager
+                def failing(*args, **kwargs):
+                    if point == "enter_batch":
+                        raise RuntimeError("the batch did not open")
+                    with outer(*args, **kwargs):
+                        yield
+                    raise RuntimeError("the batch did not close")
+                monkeypatch.setattr(ring, "immediate_publish", failing)
+            svc = eval_env.eval_service
+            svc.submit(_keyed(torch.rand(1, 4), "a", 1), lambda *r: replies.append(("a",) + r))
+            svc.submit(_keyed(torch.rand(1, 4), "b", 2), lambda *r: replies.append(("b",) + r))
+            # The failure reaches no caller as an exception of the run thread: every key gets an error reply.
+            assert svc.step(3) == 2
+            assert svc.pending is False
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+    assert sorted(name for name, *_ in replies) == ["a", "b"]
+    assert all(status == "error" and err["code"] == "interpret.bad_request" for _, status, _, err in replies)
