@@ -553,7 +553,8 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     REQUIRE(replied.error.ok());
     REQUIRE(replied.sources.size() == 2);
     REQUIRE(replied.sources[1].on_demand);
-    REQUIRE(replied.sources[1].step == 30);
+    // The reply has no time axis, so it gives the gate no step (its data holds the model step).
+    REQUIRE_FALSE(replied.sources[1].step.has_value());
     const auto replied_gate = caliper::source_gate(replied.sources, 20);
     CHECK(replied_gate.complete());
     CHECK(replied_gate.step == 20);
@@ -754,14 +755,21 @@ TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped aft
     CHECK_FALSE(slot_named(e, "eval_recorded"));
     CHECK(caliper::source_gate(e.sources, early.cursor_step).complete());
 
-    // A live cursor reads the same reply, with its step.
+    // A live cursor reads the same reply. It gives the gate no step at a
+    // live cursor either, so that a move from live to held changes no shown
+    // step through it; the source with a stated history keeps its step.
     const ChainContext live_cursor{nullptr, &history, 48, true};
     const PanelData l = resolve_panel(bp, "scores", *opened.store, {}, &sources, &live_cursor);
     REQUIRE(l.error.ok());
     reply = slot_named(l, "eval_reply");
     REQUIRE(reply);
     CHECK(values_of(reply->tensor).front() == 2);
+    CHECK(reply->snapshot_step == 48);
     CHECK_FALSE(reply->live_only);
+    for (const caliper::BoundSource& b : l.sources) {
+        if (b.slot == "eval_reply" || b.slot == "eval_probs") CHECK_FALSE(b.step.has_value());
+        if (b.slot == "eval_recorded") CHECK(b.step == 48);
+    }
     CHECK(caliper::source_gate(l.sources).step == 48);
 }
 

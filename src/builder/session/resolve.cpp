@@ -569,10 +569,12 @@ private:
     }
 
     // The step that a slot gives the source gate: its snapshot's step, but
-    // none for the newest reply of an evaluation at a held cursor, which has
-    // no time axis, so that the panel shows the cursor's step.
+    // none for the newest reply of an evaluation, at any cursor. That reply
+    // has no time axis: its content does not depend on the cursor, so a
+    // cursor move changes no panel's shown step through it, and a held panel
+    // shows the cursor's step. The reply carries its model step in its data.
     std::optional<std::int64_t> gate_step(const Chain& c, const SlotData& data) const {
-        if (!chain_.cursor_live && !c.error && !c.path.empty() && reads_newest_evaluation(blueprint_, *c.path.back()))
+        if (!c.error && !c.path.empty() && reads_newest_evaluation(blueprint_, *c.path.back()))
             return std::nullopt;
         return data.snapshot_step;
     }
