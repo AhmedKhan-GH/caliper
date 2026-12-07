@@ -774,8 +774,14 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     if (!a.start(env, t, script, shots)) return;
 
     CHECK(eventually(a.app, [&] { return title(a) == "Untitled"; }));
+    // The first instrument gets a panel that a new one lacks, so the test tells
+    // the two apart after Cancel and after Don't Save.
+    ok(a.port, a.token, "panel.create",
+       {{"id", "first"}, {"primitive", "text"}, {"options", {{"text", "the first instrument"}}}});
+    auto first = [&] { return a.blueprint()["json"].dump().find("the first instrument") != std::string::npos; };
     go_on(t, "n1");
     a.reach(t, "a1");
+    CHECK(first());
     CHECK(a.blueprint()["id"].is_null());
     CHECK(a.blueprint()["dirty"] == true);   // a new instrument has no file yet
     // F3 again: the question holds the new blueprint back.
@@ -786,6 +792,7 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     // Cancel: nothing changed.
     a.reach(t, "a3");
     CHECK(app_says(a.app, "[save] Cancel: new instrument is not done", 10000));
+    CHECK(first());   // the same instrument
     CHECK(a.blueprint()["id"].is_null());
     CHECK(title(a) == "Untitled");
     CHECK(a.blueprint()["dirty"] == true);
@@ -794,6 +801,7 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     CHECK(app_says(a.app, "[save] Don't Save: Untitled is left unsaved", 10000));
     go_on(t, "n2");
     a.reach(t, "a4");
+    CHECK_FALSE(first());   // a new instrument replaced it
     CHECK(title(a) == "Untitled");
     CHECK(a.blueprint()["id"].is_null());
     CHECK_FALSE(fs::exists(t.str("ws/instruments/untitled")));
