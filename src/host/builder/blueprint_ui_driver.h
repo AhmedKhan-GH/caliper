@@ -932,7 +932,11 @@ public:
             if (!armed_) {
                 facts_ = "surface " + page.widget_state() + ", focus " +
                          (page.focused_panel().empty() ? std::string("none") : page.focused_panel()) + ", undo " +
-                         std::to_string(undo_steps(app)) + (chat ? ", chat " + chat->state() : std::string());
+                         // The undo count reads the command registry, which a command on the
+                         // session's worker holds: while it runs the fact says "busy", so the
+                         // shot never waits on the worker and shows the frame a person sees.
+                         (app.worker_busy() ? std::string("busy") : std::to_string(undo_steps(app))) +
+                         (chat ? ", chat " + chat->state() : std::string());
 #if CALIPER_WITH_BUILDER
                 if (settings_) facts_ += std::string(", settings ") + (settings_->is_open() ? "open" : "closed");
 #endif
