@@ -4177,6 +4177,39 @@ TEST_CASE("live/controls: run.eval keeps one request in flight and one waiting f
     CHECK(source.sent.size() == 5);
 }
 
+TEST_CASE("live/controls: an owned evaluation poll reports a refusal after acknowledgment") {
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+
+    Json params = eval_of(1, "full", "canvas");
+    params.set("eval_id", std::string(32, 'a'));
+    const auto submitted = controls.interpret("run.eval", params, 0);
+    const auto request = request_of(submitted);
+    CHECK(submitted.find("pending")->as_bool());
+    REQUIRE(source.sent.size() == 1);
+
+    // A producer that accepts the transport request can still refuse its evaluation.
+    source.reply(request, CALIPER_NET_STATUS_ERROR);
+    source.replies.back().op = CALIPER_NET_OP_INTERPRET;
+    source.replies.back().error_code = caliper_codes::kInterpretBadRequest;
+    source.replies.back().error_message = "The producer does not support this evaluation format.";
+    controls.update(&source, 1);
+    const auto polled = controls.interpret("run.eval", Json::object(), request);
+    REQUIRE(polled.find("error"));
+    CHECK(polled.find("error")->find("code")->as_string() == caliper_codes::kInterpretBadRequest);
+    CHECK(source.sent.size() == 1);
+
+    Json evidence = eval_of(1, "scores", "evidence");
+    evidence.set("eval_id", std::string(32, 'b'));
+    evidence.set("parent_eval_id", std::string(32, 'a'));
+    const auto scored = controls.interpret("run.eval", evidence, 0);
+    REQUIRE_FALSE(scored.find("error"));
+    CHECK(scored.find("pending")->as_bool());
+    REQUIRE(source.sent.size() == 2);
+    CHECK(*source.sent.back().value.find("params") == evidence);
+}
+
 TEST_CASE("live/controls: an unkeyed run.eval and a keyed run.eval do not replace each other") {
     ScriptedSource source;
     caliper_live::RunControls controls;

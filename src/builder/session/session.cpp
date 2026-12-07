@@ -412,8 +412,13 @@ void Session::Impl::retain_saved_depths() {
 
 // The intervention commands (design/gpu-programs.md).
 CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
-    if (!ctx.invocation.evaluation_owner.empty() && history.run() != ctx.invocation.evaluation_run)
+    RunControl* const control = run_control.load();
+    if (!ctx.invocation.evaluation_owner.empty() &&
+        (history.run() != ctx.invocation.evaluation_run ||
+         (control && control->control_session() != ctx.invocation.evaluation_attachment)))
         return fail(caliper_codes::kInterpretRefused, "The evaluation run is no longer open.");
+    if (!ctx.invocation.evaluation_owner.empty() && ctx.invocation.args.contains("request_id"))
+        return interpretation_command(ctx, control, nullptr);
     blueprint::Blueprint open;
     bool is_open = false;
     {
@@ -431,7 +436,7 @@ CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
         return fail(caliper_codes::kInterpretRefused, "The source instrument is no longer open.");
     const ChainContext chain = chain_context();
     CommandSourceContext src{is_open ? &open : nullptr, store.get(), &sources, &chain, options.resolve};
-    return interpretation_command(ctx, run_control.load(), &src);
+    return interpretation_command(ctx, control, &src);
 }
 
 CommandOutput Session::Impl::intervene_cmd(const CommandContext& ctx) {

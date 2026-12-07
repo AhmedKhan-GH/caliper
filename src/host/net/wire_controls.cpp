@@ -420,7 +420,8 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
-    else if (m == "run.eval") allowed = {"shape", "data_b64", "section", "reply", "tag", "expand", "key"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64", "section", "reply", "tag", "expand", "key",
+                                         "eval_id", "parent_eval_id"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;

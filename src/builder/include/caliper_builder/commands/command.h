@@ -122,6 +122,7 @@ struct CommandInvocation {
     std::string evaluation_id;
     std::string parent_evaluation;
     std::string evaluation_run;
+    std::string evaluation_attachment;
     // Out-of-band binary payloads (for example, a Luau buffer passed via cmd.run)
     // keyed by argument field name so JSON schema checks and CommandJournal stay tiny.
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
