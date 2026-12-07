@@ -124,6 +124,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 replay = [dict(gesture) for gesture in gestures]
                 if name == "class_separation":
                     replay[0]["fx"], replay[0]["fy"] = (.707, .539) if width == 960 else (.784, .472)
+                elif name == "stroke_evidence" and width == 1440:
+                    replay[0].update(fy=.25, fy2=.25)
                 elif panel == "probe_stage" and width == 960:
                     replay[0].update(fy=.48, fy2=.54)
                 check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})

@@ -218,7 +218,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
 
     specs = [
         ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
-        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
     ]
