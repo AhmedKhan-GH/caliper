@@ -177,6 +177,9 @@ TEST_CASE("new project: Create makes <location>/<name> and refuses what would to
     CHECK(why.find("already") != std::string::npos);
     CHECK_FALSE(caliper_host::create_project_folder("a/b", t.str(""), &folder, &why));
     CHECK_FALSE(caliper_host::create_project_folder("..", t.str(""), &folder, &why));
+#ifdef _WIN32
+    CHECK_FALSE(caliper_host::create_project_folder("D:Example", t.str(""), &folder, &why));
+#endif
     CHECK_FALSE(caliper_host::create_project_folder("", t.str(""), &folder, &why));
     CHECK_FALSE(caliper_host::create_project_folder("Delta", t.str("nowhere"), &folder, &why));
     CHECK_FALSE(fs::exists(t.str("nowhere")));

@@ -356,7 +356,8 @@ bool check_project_folder(const std::string& name, const std::string& location, 
         return false;
     };
     if (name.empty()) return fail("The project needs a name.");
-    if (name == "." || name == ".." || name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+    if (name == "." || name == ".." || fs::path(name).has_root_name() ||
+        name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
         name.find('\0') != std::string::npos)
         return fail("The name is one folder name, without / or \\.");
     if (location.empty()) return fail("The project needs a location.");
