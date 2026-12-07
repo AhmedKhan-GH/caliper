@@ -16,7 +16,9 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
-history = 64
+# Loss publishes each training step. Keep the full blueprint_max_history_steps
+# allowance from registry/limits.toml for earlier evaluation checkpoints.
+history = 65536
 
 [[source]]
 id = "images_0"
