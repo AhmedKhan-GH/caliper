@@ -1233,7 +1233,7 @@ TEST_CASE("ui_piece: a kept frame holds the font atlas texture it samples until 
     host->set_piece("atlas_hold", "h", R"luau(
 return {draw = function(ctx: UiContext)
     ui.text("Kept frame " .. tostring(ctx.frame))
-    if ctx.frame == 2 then
+    if ctx.frame == 5 then
         local n = 0
         for i = 1, 50000 do n += i end
     end
@@ -1279,34 +1279,43 @@ end}
     };
 
     frame(1);
-    // The atlas grows in the frame that keeps the first frame's picture, whose text samples the replaced texture.
+    // The atlas grows while the piece keeps frame 1's cached draw list; frames 3 and 4 pass the frame at which the
+    // backend would destroy and NewFrame would free the replaced texture without the hold.
     ImTextureData* first = nullptr;
-    frame(2, &first);
+    frame(2, &first, /*draw_piece=*/false);
+    frame(3, nullptr, /*draw_piece=*/false);
+    frame(4, nullptr, /*draw_piece=*/false);
+    // Frame 5 trips the step guard and replays the kept frame after the free frame: every drawn command must still
+    // reference a texture listed by Dear ImGui, and the replayed frame still samples the replaced texture.
+    frame(5);
     CHECK(out.kept_last_good_frame);
-    CHECK(samples(first) > 0);
-    // The next frame begins with the texture alive: the kept frame still holds it.
-    ui.new_frame();
     CHECK(atlas->TexList.contains(first));
-    CHECK(first->Status == ImTextureStatus_OK);
-    ImGui::EndFrame();
+    if (atlas->TexList.contains(first)) CHECK(first->Status == ImTextureStatus_OK);
+    int stale = 0;
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+        for (const ImDrawCmd& cmd : list->CmdBuffer)
+            if (cmd.ElemCount > 0 && cmd.TexRef._TexData)
+                stale += !ImGui::GetPlatformIO().Textures.contains(cmd.TexRef._TexData);
+    CHECK(stale == 0);
+    CHECK(samples(first) > 0);
     // A good frame replaces the kept one; the texture's destroy request returns, the backend destroys it, and the
     // atlas lets it go.
-    frame(3);
+    frame(6);
     CHECK_FALSE(out.kept_last_good_frame);
-    for (std::uint64_t n = 4; n <= 5; ++n) frame(n);
+    for (std::uint64_t n = 7; n <= 8; ++n) frame(n);
     ui.new_frame();
     CHECK_FALSE(atlas->TexList.contains(first));
     ImGui::EndFrame();
 
     // A piece that is removed while its kept frame holds a replaced texture lets that texture go too. The atlas
-    // grows in a frame where the piece does not draw, so its kept frame (of frame 5) still samples the old texture.
+    // grows in a frame where the piece does not draw, so its kept frame (of frame 8) still samples the old texture.
     ImTextureData* second = nullptr;
-    frame(6, &second, /*draw_piece=*/false);
-    frame(7, nullptr, /*draw_piece=*/false);
+    frame(9, &second, /*draw_piece=*/false);
+    frame(10, nullptr, /*draw_piece=*/false);
     CHECK(atlas->TexList.contains(second));
-    CHECK(second->Status == ImTextureStatus_OK);
+    if (atlas->TexList.contains(second)) CHECK(second->Status == ImTextureStatus_OK);
     host.reset();
-    for (std::uint64_t n = 8; n <= 9; ++n) frame(n);
+    for (std::uint64_t n = 11; n <= 12; ++n) frame(n);
     ui.new_frame();
     CHECK_FALSE(atlas->TexList.contains(second));
     ImGui::EndFrame();

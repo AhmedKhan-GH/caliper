@@ -265,12 +265,13 @@ RetirementOwner texture_retirement() {
 
 // The font atlas textures that cached draw lists sample (CachedDrawList). When the atlas replaces its texture it
 // asks to destroy the old one: ImFontAtlasTextureAdd sets WantDestroyNextFrame (imgui_draw.cpp:4113), which a grow
-// or repack (ImFontAtlasTextureRepack), ImFontAtlasBuildClear and ImFontAtlasBuildInit reach. The next NewFrame of
-// the context that owns the atlas turns the request into ImTextureStatus_WantDestroy (imgui.cpp:9609-9613,
-// imgui_draw.cpp:2862), the backend destroys the texture, and Dear ImGui then frees it. A cached list draws its
-// commands again later, with that texture and its UVs, so while a list holds the texture its destroy request
-// waits: at the start of each frame of the owning context, before Dear ImGui acts on requests, the request of a
-// held texture is taken back, and it is made again when the last hold goes.
+// or repack (ImFontAtlasTextureRepack), ImFontAtlasBuildClear and ImFontAtlasBuildInit reach, and a failed repack
+// sets it on its own new texture (imgui_draw.cpp:4173). The next NewFrame of the context that owns the atlas turns
+// the request into ImTextureStatus_WantDestroy (imgui.cpp:9609-9613, imgui_draw.cpp:2862), the backend destroys the
+// texture, and Dear ImGui then frees it. A cached list draws its commands again later, with that texture and its
+// UVs, so while a list holds the texture its destroy request waits: at the start of each frame of the owning
+// context, before Dear ImGui acts on requests, the request of a held texture is taken back, and it is made again
+// when the last hold goes.
 struct AtlasTextureHolds {
     struct Entry {
         ImTextureData* texture = nullptr;
@@ -2215,7 +2216,7 @@ void capture_cached_draw_list(
     auto hold_atlas_texture = [&](ImTextureData* texture) {
         if (!texture || !atlas || !atlas->TexList.contains(texture)) return;
         for (const auto& h : out.atlas_textures)
-            if (h->texture == texture) return;
+            if (h->texture == texture && h->unique_id == texture->UniqueID) return;
         out.atlas_textures.push_back(std::make_shared<AtlasTextureHold>(atlas_texture_holds(), texture));
     };
     auto append = [&](auto&& visit, ImGuiWindow* win) -> bool {
