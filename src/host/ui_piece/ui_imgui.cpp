@@ -263,44 +263,53 @@ RetirementOwner texture_retirement() {
 }
 }  // namespace
 
-// The font atlas textures that cached draw lists sample (CachedDrawList). When the atlas grows or repacks it asks
-// to destroy the texture that it replaced (WantDestroyNextFrame, set in ImFontAtlasTextureRepack), the next
-// NewFrame turns the request into ImTextureStatus_WantDestroy, the backend destroys the texture, and Dear ImGui
-// then frees it. A cached list draws its commands again later, with that texture and its UVs, so while a list
-// holds the texture its destroy request waits: at the start of each frame, before Dear ImGui turns requests
-// into WantDestroy, the request of a held texture is taken back, and it is made again when the last hold goes.
+// The font atlas textures that cached draw lists sample (CachedDrawList). When the atlas replaces its texture it
+// asks to destroy the old one: ImFontAtlasTextureAdd sets WantDestroyNextFrame (imgui_draw.cpp:4113), which a grow
+// or repack (ImFontAtlasTextureRepack), ImFontAtlasBuildClear and ImFontAtlasBuildInit reach. The next NewFrame of
+// the context that owns the atlas turns the request into ImTextureStatus_WantDestroy (imgui.cpp:9609-9613,
+// imgui_draw.cpp:2862), the backend destroys the texture, and Dear ImGui then frees it. A cached list draws its
+// commands again later, with that texture and its UVs, so while a list holds the texture its destroy request
+// waits: at the start of each frame of the owning context, before Dear ImGui acts on requests, the request of a
+// held texture is taken back, and it is made again when the last hold goes.
 struct AtlasTextureHolds {
     struct Entry {
+        ImTextureData* texture = nullptr;
+        int unique_id = 0;       // with the address: a new texture at a reused address is another texture
         int holds = 0;
         bool deferred = false;   // the atlas asked to destroy the texture while it was held
     };
-    ImGuiContext* context = nullptr;
-    std::vector<std::pair<ImTextureData*, Entry>> textures;
+    ImGuiContext* context = nullptr;   // the context that owns the atlas
+    ImFontAtlas* atlas = nullptr;
+    std::vector<Entry> textures;
 
-    Entry* find(ImTextureData* texture) {
-        for (auto& [t, e] : textures)
-            if (t == texture) return &e;
+    Entry* find(const ImTextureData* texture, int unique_id) {
+        for (Entry& e : textures)
+            if (e.texture == texture && e.unique_id == unique_id) return &e;
         return nullptr;
     }
     void defer() {
-        // A texture that the atlas no longer lists (the fonts were cleared) is gone: its holds release nothing.
-        const ImFontAtlas* atlas = context ? context->IO.Fonts : nullptr;
         for (auto it = textures.begin(); it != textures.end();) {
-            if (!atlas || !atlas->TexList.contains(it->first)) {
+            ImTextureData* t = it->texture;
+            // A texture that the atlas no longer lists is not this hold's: its holds release nothing.
+            if (!atlas || !atlas->TexList.contains(t) || t->UniqueID != it->unique_id) {
                 it = textures.erase(it);
                 continue;
             }
-            if (it->first->WantDestroyNextFrame) {
-                it->first->WantDestroyNextFrame = false;
-                it->second.deferred = true;
+            // Only a request that the library has not acted on yet is taken back: after WantDestroy it would
+            // recreate the texture.
+            if (t->WantDestroyNextFrame && (t->Status == ImTextureStatus_OK || t->Status == ImTextureStatus_WantCreate ||
+                                            t->Status == ImTextureStatus_WantUpdates)) {
+                t->WantDestroyNextFrame = false;
+                it->deferred = true;
             }
             ++it;
         }
     }
-    void release(ImTextureData* texture) {
+    void release(ImTextureData* texture, int unique_id) {
         for (auto it = textures.begin(); it != textures.end(); ++it) {
-            if (it->first != texture || --it->second.holds > 0) continue;
-            if (it->second.deferred && context) texture->WantDestroyNextFrame = true;
+            if (it->texture != texture || it->unique_id != unique_id || --it->holds > 0) continue;
+            if (it->deferred && context && atlas && atlas->TexList.contains(texture) && texture->UniqueID == unique_id)
+                texture->WantDestroyNextFrame = true;
             textures.erase(it);
             return;
         }
@@ -313,19 +322,25 @@ void defer_held_atlas_textures(ImGuiContext*, ImGuiContextHook* hook) {
     auto* owner = static_cast<AtlasHoldsOwner*>(hook->UserData);
     if (hook->Type == ImGuiContextHookType_Shutdown) {
         (*owner)->context = nullptr;
+        (*owner)->atlas = nullptr;
         delete owner;
         return;
     }
     (*owner)->defer();
 }
 
+// The holds of the atlas that the current context draws with, kept by the context that owns the atlas: only its
+// NewFrame acts on the atlas's requests (imgui.cpp:9609-9613), also when another context, such as an offscreen
+// canvas, shares the atlas.
 AtlasHoldsOwner atlas_texture_holds() {
-    ImGuiContext* context = ImGui::GetCurrentContext();
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    ImGuiContext* context = atlas && atlas->OwnerContext ? atlas->OwnerContext : ImGui::GetCurrentContext();
     for (const auto& hook : context->Hooks)
         if (hook.Type == ImGuiContextHookType_NewFramePre && hook.Callback == defer_held_atlas_textures)
             return *static_cast<AtlasHoldsOwner*>(hook.UserData);
     auto state = std::make_shared<AtlasTextureHolds>();
     state->context = context;
+    state->atlas = atlas;
     auto* owner = new AtlasHoldsOwner(state);
     ImGuiContextHook hook;
     hook.Type = ImGuiContextHookType_NewFramePre;
@@ -342,16 +357,18 @@ AtlasHoldsOwner atlas_texture_holds() {
 struct AtlasTextureHold {
     std::weak_ptr<AtlasTextureHolds> holds;
     ImTextureData* texture = nullptr;
-    AtlasTextureHold(const std::shared_ptr<AtlasTextureHolds>& owner, ImTextureData* t) : holds(owner), texture(t) {
-        AtlasTextureHolds::Entry* e = owner->find(t);
+    int unique_id = 0;
+    AtlasTextureHold(const std::shared_ptr<AtlasTextureHolds>& owner, ImTextureData* t)
+        : holds(owner), texture(t), unique_id(t->UniqueID) {
+        AtlasTextureHolds::Entry* e = owner->find(t, unique_id);
         if (!e) {
-            owner->textures.push_back({t, {}});
-            e = &owner->textures.back().second;
+            owner->textures.push_back({t, unique_id, 0, false});
+            e = &owner->textures.back();
         }
         ++e->holds;
     }
     ~AtlasTextureHold() {
-        if (auto owner = holds.lock()) owner->release(texture);
+        if (auto owner = holds.lock()) owner->release(texture, unique_id);
     }
     AtlasTextureHold(const AtlasTextureHold&) = delete;
     AtlasTextureHold& operator=(const AtlasTextureHold&) = delete;

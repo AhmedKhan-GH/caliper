@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include "test_clock.h"
@@ -1310,6 +1311,81 @@ end}
     CHECK_FALSE(atlas->TexList.contains(second));
     ImGui::EndFrame();
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: a candidate frame that waits for its uploads draws with the atlas texture it sampled") {
+    // The path of the browser failure: a piece's candidate frame waits for its uploads while the atlas grows, and is
+    // shown when they finish, after the frame at which the replaced texture would have been freed. Every command
+    // that the shown frame draws must sample a texture that Dear ImGui still lists.
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = false;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("upload_atlas", "upload_atlas", R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.text(20, 70, "Candidate Label", theme.text)
+    canvas.finish()
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+    auto frame = [&](bool grow) {
+        ui.new_frame();
+        ImTextureData* replaced = nullptr;
+        if (grow) {
+            replaced = atlas->TexData;
+            ImFontAtlasTextureGrow(atlas);
+            REQUIRE(atlas->TexData != replaced);
+        }
+        ImGui::Begin("Upload Atlas");
+        const auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames > 0) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+        return std::make_pair(out, replaced);
+    };
+    CHECK(frame(false).first.loading);   // the candidate waits for its uploads
+    ImTextureData* first = frame(true).second;
+    for (int n = 0; n < 3; ++n) CHECK(frame(false).first.loading);
+    provider.complete = true;
+    const auto shown = frame(false).first;
+    CHECK_FALSE(shown.loading);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    // The shown frame's text samples the texture it was drawn with, which is still listed.
+    int stale = 0, sampled = 0;
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+        for (const ImDrawCmd& cmd : list->CmdBuffer) {
+            if (cmd.ElemCount == 0 || !cmd.TexRef._TexData) continue;
+            stale += !ImGui::GetPlatformIO().Textures.contains(cmd.TexRef._TexData);
+            sampled += cmd.TexRef._TexData == first;
+        }
+    CHECK(stale == 0);
+    CHECK(sampled > 0);
 }
 
 TEST_CASE("ui_piece: source fallback shares the image pool and preserves pinned pixels") {
