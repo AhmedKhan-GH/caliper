@@ -44,7 +44,7 @@ local KEY: { string } = {
 	"random draw, wrong",
 	"kept draw",
 	"worst grid point",
-	"boundary of wrong cells",
+	"wrong-cell boundary",
 	"one-pixel shift",
 	"shown transform",
 }
@@ -678,12 +678,13 @@ return {
 		-- The key takes two columns when the column holds two entries side by side, and one column otherwise.
 		local entry_w = 0
 		for _, name in KEY do
-			entry_w = math.max(entry_w, canvas.text_size(name, true))
+			entry_w = math.max(entry_w, canvas.text_size(name, false))
 		end
 		entry_w += 20 + gap -- the glyph, its space and the gap to the next column
 		local key_cols = if lw - pad >= 2 * entry_w then 2 else 1
 		local key_rows = math.ceil(#KEY / key_cols)
-		local text_h = (key_rows + 1) * th + gap
+		local _, ui_th = canvas.text_size("Ag", false)
+		local text_h = (key_rows + 1) * ui_th + gap
 		local show_text = body_h - text_h >= 28 + 2 * pad
 		local digit_h = if show_text then body_h - text_h else body_h
 		local ring_r = math.max(0, math.min(lw, digit_h) / 2 - pad)
@@ -815,12 +816,13 @@ return {
 		-- The hint and the key of the marks under the digit, each mark drawn as it is on the landscape.
 		if show_text then
 			local text_y = top + digit_h + gap
-			canvas.text(pad, text_y, HINT, theme.secondary, true)
+			canvas.text(pad, text_y, HINT, theme.secondary, false)
+			local row_h = ui_th
 			for k, name in KEY do
 				local col = (k - 1) % key_cols
-				local y = text_y + (math.floor((k - 1) / key_cols) + 1) * th
+				local y = text_y + (math.floor((k - 1) / key_cols) + 1) * row_h
 				local x0 = pad + col * entry_w
-				local sx, sy = x0 + 6, y + th / 2
+				local sx, sy = x0 + 6, y + row_h / 2
 				if k == 1 then
 					canvas.circle(sx, sy, 5, theme.text, 1.2)
 				elseif k == 2 then
@@ -838,7 +840,7 @@ return {
 				else
 					canvas.rect(sx - 6, sy - 3, 12, 6, theme.accent, 2.5)
 				end
-				canvas.text(x0 + 20, y, name, theme.secondary, true)
+				canvas.text(x0 + 20, y, name, theme.secondary, false)
 			end
 		end
 
