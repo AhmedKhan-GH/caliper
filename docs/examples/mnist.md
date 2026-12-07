@@ -162,7 +162,15 @@ caliper --workspace examples/mnist
 Two additional parts in `examples/mnist/instruments/` evaluate custom inputs through `run.eval` with six versioned pieces in `examples/mnist/pieces/`:
 
 1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
-2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`): Selects a start digit and a target digit from the 80-digit probe bank through `morph_digit_selector@2` and two WGSL programs (`probe_digit_bank` and `probe_digit_meta`). Then `morph_boundary_stage@3` blends the two digits and marks the exact `alpha` value where the predicted class flips. The linear mode is the blend of mixup, x = lambda * x_i + (1 - lambda) * x_j with lambda = 1 - alpha ([Zhang, Cisse, Dauphin, and Lopez-Paz, ICLR 2018](https://arxiv.org/abs/1710.09412)). The sharp mode multiplies the linear blend by 1 + 0.55 * 4 * alpha * (1 - alpha) and clips the result to the pixel range. The aligned mode first shifts each digit by the difference of the two centers of mass, then blends linearly. The paper does not cover the sharp and aligned modes. The stage evaluates the curve through read-only `run.eval` with no review cards. Each request holds every alpha of the curve so far, with 16, 28, and 39 rows. Thus each reply is one curve at one model step, and the status line names that step. The stage accepts a reply when every echoed input row equals the row that it sent. A new digit pair, a new mode, or a rescan removes every result of the old input at once. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
+2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@2` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@3` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
+
+    The linear mode uses the input interpolation formula from mixup, `x = lambda * x_i + (1 - lambda) * x_j`, with `lambda = 1 - alpha`. [Zhang, Cisse, Dauphin, and Lopez-Paz, ICLR 2018](https://arxiv.org/abs/1710.09412)
+    The sharp mode multiplies the linear blend by `1 + 0.55 * 4 * alpha * (1 - alpha)`. It clips the result to the pixel range.
+    The aligned mode shifts both centers of mass to a common, alpha-weighted position. It then blends the shifted digits linearly.
+
+    The stage evaluates the curve through read-only `run.eval` with no review cards. The coarse request has 16 rows. A coarse reply with no crossing ends the sweep. The first and second refinement requests have 28 and 39 rows. Each refinement includes the previous sweep samples. The stage restarts the sweep if a saved bracket no longer contains a change in sampled predictions. Each reply uses one model step, and the status line shows that step.
+
+    The stage accepts a reply when every echoed input row equals the row that it sent. A new digit pair, a new mode, or a rescan removes every result of the old input at once. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
 
 ## Execution Modes
 
@@ -259,7 +267,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `class_projection` | `mnist_class_axes@4` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@3`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
-| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@2`, `morph_boundary_stage@3` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks the exact `alpha` value where the predicted class flips. |
+| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@2`, `morph_boundary_stage@3` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
 ## Training Script Source
 

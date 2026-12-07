@@ -959,7 +959,9 @@ The last good frame includes child windows from `ui.area`, scroll regions, and t
 
 Scene views also retain separate color targets for tentative frames. Texture leases keep cached targets alive after viewport eviction. A persistent error clears the saved frame before texture release. The texture retirement owner survives panel closure until the renderer releases uploaded textures.
 
-The soak test (`caliper_ui_soak_tests`, `tests/ui_piece/test_ui_soak.cpp`) runs 2,000 frames after warmup on all eight MNIST exemplar pieces. It covers `conv_layer_maps`, `dense_layer_response`, `digit_draw_pad`, `mnist_class_axes`, `mnist_digit_inspector`, `morph_boundary_stage`, `morph_digit_selector`, and `pool_and_channel_detail`. Every exemplar finishes 2,000 frames with zero refusals and a flat post-GC heap. Six exemplars stay at `+0 B`, and the other two stay within `560 B` of live allocation variation. Acceptance tests in `caliper_ui_tests` and `caliper_blueprint_runtime_gpu` verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal.
+The nightly soak test (`caliper_ui_soak_tests`, `tests/ui_piece/test_ui_soak.cpp`) draws 2,000 frames after warmup for eleven MNIST cases. It covers `conv_layer_maps`, `dense_layer_response`, `digit_draw_pad`, `mnist_class_axes`, `mnist_digit_inspector`, `morph_boundary_stage`, `morph_digit_selector`, and `pool_and_channel_detail`. It also covers `digit_occlusion`, `mnist_probe_scores`, and `spatial_robustness`.
+
+The test checks for drawing errors and error cards. It allows up to 2 KiB of post-GC heap span and up to 2 KiB of growth from warmup or frame 500. It also requires peak heap to stay below `caliper_ui::limits::kMemoryBytesMax`. Acceptance tests in `caliper_ui_tests` and `caliper_blueprint_runtime_gpu` verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal.
 
 ### Foreign Piece Review Card
 
