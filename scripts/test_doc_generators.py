@@ -33,6 +33,7 @@ class McpGeneratorTest(unittest.TestCase):
                     "frame_thread": False,
                     "args": {"type": "object", "properties": {}, "required": []},
                     "result": {"type": "object", "properties": {"host": {"type": "string"}}},
+                    "brief": "Return Caliper App version and runtime details.",
                     "summary": "Return host info.",
                 },
                 {
@@ -60,6 +61,10 @@ class McpGeneratorTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertIn("`app_info`", rendered)
         self.assertIn("`history.undo`", rendered)
+        self.assertIn("`tool_schema`", rendered)
+        self.assertIn("| MCP Tool | Command | Effect | Flags | Arguments | Brief | Summary |", rendered)
+        self.assertIn("| Command | Effect | Flags | Arguments | Brief | Summary |", rendered)
+        self.assertIn("Return Caliper App version and runtime details.", rendered)
         self.assertIn("caliper-builder-command-table --write", rendered)
         self.assertIn("[Caliper MCP](../agents/mcp-server.md)", rendered)
         self.assertIn("[Caliper API](../agents/http-api.md)", rendered)
