@@ -648,6 +648,31 @@ TEST_CASE("Morph scan asks for the whole curve each time and draws only the newe
     CHECK(rows[2] == 39);
 }
 
+TEST_CASE("Morph rescan waits for a new reply generation") {
+    MorphRun run;
+    run.frame();
+    run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    const auto old_request = MorphRun::sent_values(run.sent[0]);
+    run.reply(old_request, 100, 8);
+    run.frame();
+    CHECK(run.in.states.value("test_samples", 0) == 15);
+    run.in.states["rescan_seq"] = 1;
+    run.frame();
+    run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    const auto new_request = MorphRun::sent_values(run.sent[0]);
+    for (int i = 0; i < 4; ++i) {
+        run.frame();
+        CHECK(run.sent.empty());
+        CHECK(run.in.states.value("flip_count", -1) == 0);
+    }
+    run.reply(new_request, 100, 8);
+    run.frame();
+    CHECK(run.in.states.value("flip_count", 0) > 0);
+    CHECK(run.sent_rows() == 28);
+}
+
 TEST_CASE("Morph restarts the scan when the flip leaves its bracket and keeps the shown curve") {
     MorphRun run;
     run.frame();
@@ -740,6 +765,18 @@ TEST_CASE("Morph drops every result of the old input in the frame of a new pair"
     CHECK(run.sent_rows() == 16);
 }
 
+TEST_CASE("Morph clears scores when the blend mode changes") {
+    MorphRun run;
+    run.settle(100);
+    REQUIRE(run.in.states.value("bars_pred", -1) >= 0);
+    const int bars_before = run.in.states.value("bars_drawn", 0);
+    run.in.states["morph_mode"] = "sharp";
+    run.frame();
+    CHECK(run.in.states.value("bars_drawn", 0) == bars_before);
+    CHECK(run.in.states.value("flip_count", -1) == 0);
+    CHECK(run.sent.empty());
+}
+
 TEST_CASE("Morph idle frames recompute nothing and send nothing") {
     MorphRun run;
     run.settle(100);
@@ -775,7 +812,13 @@ TEST_CASE("Morph sends nothing in a read-only view and shows a stored reply of i
             row[static_cast<std::size_t>(py * 28 + px)] = static_cast<double>(static_cast<float>(v));
         }
     }
+    run.in.states["morph_alpha"] = 0.30;
+    run.frame();
     run.reply(row, 100, -1);
+    run.frame();
+    CHECK(run.in.states.value("test_scored_alpha", -1.0) == -1.0);
+    // The same stored generation becomes relevant when the control returns to its alpha.
+    run.in.states["morph_alpha"] = 0.48;
     for (int i = 0; i < 5; ++i) {
         run.frame();
         CHECK(run.sent.empty());
@@ -872,6 +915,9 @@ end
 local function observe_plot_line(label: string, xs: { number }, ys: { number }, opts: any): ()
     frame_plot_lines += 1
     state.set("plot_lines_frame", frame_plot_lines)
+    state.set("plot_first_alpha", xs[1])
+    state.set("plot_last_alpha", xs[#xs])
+    state.set("plot_sample_count", #xs)
     plot.line(label, xs, ys, opts)
 end
 )");
@@ -903,8 +949,27 @@ end
     CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
     CHECK(run.in.states.value("plot_lines_frame", 0) >= 2);
     CHECK(out3.plot_points_drawn > 0u);
+    CHECK(run.in.states.value("plot_first_alpha", -1.0) == doctest::Approx(0.0));
+    CHECK(run.in.states.value("plot_last_alpha", -1.0) == doctest::Approx(1.0));
+    CHECK(run.in.states.value("plot_sample_count", 0) == 15);
     CHECK(run.in.states.value("test_samples", 0) == 15);
     CHECK(run.in.states.value("bars_drawn", 0) >= 1);
+
+    // Refinement replies replace the complete range in one frame, without a partial curve in between.
+    for (const int rows : {28, 39}) {
+        for (int i = 0; i < 10 && run.sent.empty(); ++i) {
+            run.frame();
+            CHECK(run.in.states.value("plot_first_alpha", -1.0) == doctest::Approx(0.0));
+            CHECK(run.in.states.value("plot_last_alpha", -1.0) == doctest::Approx(1.0));
+        }
+        REQUIRE(run.sent_rows() == static_cast<std::size_t>(rows));
+        run.reply(MorphRun::sent_values(run.sent[0]), 100, rows / 2);
+        run.frame();
+        CHECK(run.in.states.value("plot_lines_frame", 0) >= 2);
+        CHECK(run.in.states.value("plot_first_alpha", -1.0) == doctest::Approx(0.0));
+        CHECK(run.in.states.value("plot_last_alpha", -1.0) == doctest::Approx(1.0));
+        CHECK(run.in.states.value("plot_sample_count", 0) == rows - 1);
+    }
 
     // Switching digit pair clears every curve immediately while keeping the plot frame and cursor visible.
     run.in.states["digit_b"] = 33;
@@ -913,6 +978,43 @@ end
     CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
     CHECK(run.in.states.value("plot_lines_frame", 0) == 0);
     CHECK(out4.plot_points_drawn == 0u);
+    for (const auto& change : {std::pair{"morph_mode", nlohmann::json("sharp")},
+                               std::pair{"rescan_seq", nlohmann::json(1)}}) {
+        run.in.states[change.first] = change.second;
+        const auto& reset = run.frame();
+        CHECK(run.in.states.value("plot_begins_frame", 0) == 1);
+        CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
+        CHECK(run.in.states.value("plot_lines_frame", 0) == 0);
+        CHECK(reset.plot_points_drawn == 0u);
+    }
+}
+
+TEST_CASE("Morph replaces the complete filmstrip after an input reset") {
+    std::string source = probed_morph_source();
+    const std::string draw = "draw = function(ctx: UiContext): ()\n";
+    const auto draw_at = source.find(draw);
+    REQUIRE(draw_at != std::string::npos);
+    source.insert(draw_at + draw.size(), "        state.set(\"film_images_frame\", 0)\n");
+    const std::string image = "canvas.image(tx + 1, ty + 1, tile_s - 2, tile_s - 2, film_tds[i], {";
+    const auto image_at = source.find(image);
+    REQUIRE(image_at != std::string::npos);
+    source.insert(image_at, "state.set(\"film_images_frame\", i)\n                ");
+    MorphRun run;
+    run.host.set_piece("morph_film_reset", "morph_film_reset", source);
+    REQUIRE_MESSAGE(run.host.diagnostic().ok(), run.host.diagnostic().message);
+    for (int i = 0; i < 5; ++i) run.frame();
+    REQUIRE(run.in.states.value("film_images_frame", 0) == 9);
+    for (const auto& change : {std::pair{"digit_b", nlohmann::json(33)},
+                               std::pair{"morph_mode", nlohmann::json("sharp")},
+                               std::pair{"rescan_seq", nlohmann::json(1)}}) {
+        run.in.states[change.first] = change.second;
+        for (int frame = 0; frame < 3; ++frame) {
+            run.frame();
+            CHECK(run.in.states.value("film_images_frame", -1) == 0);
+        }
+        run.frame();
+        CHECK(run.in.states.value("film_images_frame", 0) == 9);
+    }
 }
 
 TEST_CASE("Morph keeps identical layout rectangles before and after scan with no scrollbar at 960x600") {

@@ -78,7 +78,14 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         return pixels[686:736, columns]
 
     alpha = state["morph_alpha"]
-    s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+    _, scores = s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+
+    def check_bars(bars, expected):
+        background = bars[0, expected.argmin()]
+        heights = np.any(bars != background, axis=2).sum(axis=0)
+        # The area above has 50 logical pixels. Allow two pixels at each bar edge.
+        np.testing.assert_allclose(heights, expected * len(bars), atol=2, rtol=0)
+
     for name in ("rail", "plot"):
         previous_alpha = alpha
         os.kill(pid, signal.SIGSTOP)
@@ -90,16 +97,28 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
             alpha = panel()["states"]["morph_alpha"]
             assert alpha != previous_alpha and matching_scores(alpha) is None
             bars = capture(f"morph-{name}-pending", alpha)
-            assert np.all(bars == bars[0, 0]), f"Stale scores after the {name} gesture"
+            check_bars(bars, scores)
         finally:
             os.kill(pid, signal.SIGCONT)
         reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
         assert reply_step == paused_step
         bars = capture(f"morph-{name}-settled", alpha)
-        background = bars[0, scores.argmin()]
-        heights = np.any(bars != background, axis=2).sum(axis=0)
-        # The area above has 50 logical pixels. Allow two pixels at each bar edge.
-        np.testing.assert_allclose(heights, scores * len(bars), atol=2, rtol=0)
+        check_bars(bars, scores)
+
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        s.until("MNIST child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+        s.call("state_set", {"id": "digit_b", "value": (state["digit_b"] + 1) % 80})
+        s.until("Morph pair reset", lambda: panel()["states"].get("flip_alpha") == -1.0, 30)
+        file = s.capture("morph-pair-pending")
+        with Image.open(file) as shot:
+            pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
+        columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
+        bars = pixels[686:736, columns]
+        assert np.all(bars == bars[0, 0]), "Old scores remain after the pair change"
+    finally:
+        os.kill(pid, signal.SIGCONT)
 
 
 def check_morph_frames(s: Session, replay: list[dict]) -> dict:

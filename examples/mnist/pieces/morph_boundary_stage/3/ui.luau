@@ -93,9 +93,11 @@ type Request = {
     step: number,
     waited: number,
     matched: boolean,
+    matched_generation: number,
 }
 type Job = { kind: string, stage: number, alphas: { number } }
 local live_due = false
+local observed_generation = 0
 local request: Request? = nil
 local prep: Job? = nil
 
@@ -374,6 +376,7 @@ local function send_request(job: Job, live_alpha: number, result_generation: num
         step = step,
         waited = 0,
         matched = false,
+        matched_generation = 0,
     }
 end
 
@@ -787,7 +790,7 @@ local function adopt_stored(result: TensorData): boolean
             local ef = sources.tensor("eval_fc1")
             local req_like: Request = {
                 kind = "stored", stage = 1, alphas = coarse, rows = COARSE_COUNT + 1, sent = live_row, live_alpha = last_cur_alpha,
-                result_generation = 0, step = step, waited = 0, matched = true,
+                result_generation = 0, step = step, waited = 0, matched = true, matched_generation = 0,
             }
             take_curve(result, req_like, ep, eo, ef)
             publish_flip_states()
@@ -993,6 +996,7 @@ return {
             if cur_alpha ~= last_cur_alpha then
                 write_morphed(cur_alpha, mode, img_cur, 0, false)
                 last_cur_alpha = cur_alpha
+                adopt_generation = -1
             end
 
             local waiting = request
@@ -1001,10 +1005,15 @@ return {
                 waiting.waited += 1
                 local result = sources.tensor("eval_result")
                 local generation = if result then (result.generation or 0) else 0
+                observed_generation = math.max(observed_generation, generation)
                 if result and (generation == 0 or generation > waiting.result_generation) then
+                    if waiting.matched and generation ~= waiting.matched_generation then
+                        waiting.matched = false
+                    end
                     if not waiting.matched then
                         if reply_matches(result, waiting) then
                             waiting.matched = true
+                            waiting.matched_generation = generation
                         else
                             waiting.result_generation = generation
                         end
@@ -1036,7 +1045,7 @@ return {
                     prep = job
                 end
                 if job and prepare_rows(job.alphas) then
-                    send_request(job, cur_alpha, 0, live_cursor.latest)
+                    send_request(job, cur_alpha, observed_generation, live_cursor.latest)
                     prep = nil
                     if job.kind == "live" or job.stage == 1 then
                         live_due = false
@@ -1046,6 +1055,7 @@ return {
                 -- Stored replies of this input, when the sources hold one.
                 local result = sources.tensor("eval_result")
                 local generation = if result then (result.generation or 0) else 0
+                observed_generation = math.max(observed_generation, generation)
                 if result and generation ~= adopt_generation then
                     adopt_result = result
                     adopt_generation = generation
@@ -1152,7 +1162,7 @@ return {
         local x_b = x_diff + box_s + gap_x
 
         local pred_c, pred_p, sec_c, sec_p, logit_margin, ent = top_c, top_p, second_c, second_p, logit_gap, entropy
-        local pred_col = class_color(pred_c)
+        local pred_col = if scored_alpha >= 0 then class_color(pred_c) else theme.secondary
 
         -- Card 1: Start A
         canvas.text(x_a + box_s * 0.5, 5.0, string.format("A  digit %d (#%d)", ta, idx_a), class_color(ta), {
@@ -1345,9 +1355,11 @@ return {
             local is_hov = (f_inp.hit == hit_id)
 
             canvas.rect_filled(tx, ty, tile_s, tile_s, theme.ground, { id = hit_id })
-            canvas.image(tx + 1, ty + 1, tile_s - 2, tile_s - 2, film_tds[i], {
-                colormap = "greys", min = 0.0, max = 1.0,
-            })
+            if filmstrip_next > FILM_COUNT then
+                canvas.image(tx + 1, ty + 1, tile_s - 2, tile_s - 2, film_tds[i], {
+                    colormap = "greys", min = 0.0, max = 1.0,
+                })
+            end
 
             if is_near then
                 canvas.rect(tx + 0.5, ty + 0.5, tile_s - 1.0, tile_s - 1.0, theme.text, 2.0)
