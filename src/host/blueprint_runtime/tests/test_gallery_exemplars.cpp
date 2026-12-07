@@ -36,6 +36,17 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
     live.set_tensor("live:eval.classification", make_f32_tensor({static_cast<int64_t>(rows), 795}, paired));
     live.set_tensor("live:eval.input", make_f32_tensor({static_cast<int64_t>(rows), 28, 28}, input));
     live.set_tensor("live:eval.probs", make_f32_tensor({static_cast<int64_t>(rows), 10}, probs));
+    // Morph also reads the logits and the fc1 values of each row. The logits are log probabilities, and the fc1
+    // values follow the scores of the row.
+    std::vector<float> logits(rows * 10);
+    std::vector<float> fc1(rows * 128);
+    for (std::size_t row = 0; row < rows; ++row) {
+        for (int label = 0; label < 10; ++label) logits[row * 10 + label] = std::log(std::max(probs[row * 10 + label], 1e-12f));
+        for (int unit = 0; unit < 128; ++unit)
+            fc1[row * 128 + unit] = std::max(0.0f, probs[row * 10 + unit % 10] * static_cast<float>(std::cos(unit * 0.3)));
+    }
+    live.set_tensor("live:eval.output", make_f32_tensor({static_cast<int64_t>(rows), 10}, logits));
+    live.set_tensor("live:eval.fc1.act", make_f32_tensor({static_cast<int64_t>(rows), 128}, fc1));
     if (rows == 1) {
         live.set_tensor("live:eval.single.classification", make_f32_tensor({1, 795}, paired));
         live.set_tensor("live:eval.single.input", make_f32_tensor({1, 28, 28}, input));
@@ -80,7 +91,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         if (std::string(spec.name) == "grand_tour") {
             seed_grand_tour_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
-        } else if (std::string(spec.panel) == "probe_stage") {
+        } else if (std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph") {
             // The gallery classifier evaluates the model at checkpoint 40.
             s.history().append_view("live:loss", 40, live->read("live:loss", {}).tensor, true);
         }
@@ -135,8 +146,10 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
             }
         }
         const bool probe = std::string(spec.panel) == "probe_stage";
-        const std::string png = render_blueprint_png(c, s, ws, bp->blueprint, 960, 600, probe ? 160 : 4,
-            probe ? std::function<void(const caliper_ui::UiCommandCall&)>([&](const auto& call) { evaluate_gallery_batch(*live, call); })
+        // Morph shows the instrument with data, so its reference renders with the gallery classifier too.
+        const bool evaluates = probe || std::string(spec.name) == "morph";
+        const std::string png = render_blueprint_png(c, s, ws, bp->blueprint, 960, 600, evaluates ? 160 : 4,
+            evaluates ? std::function<void(const caliper_ui::UiCommandCall&)>([&](const auto& call) { evaluate_gallery_batch(*live, call); })
                   : std::function<void(const caliper_ui::UiCommandCall&)>{});
         if (probe) CHECK(state_num(s.values(), "completed") > 0);
         verify_or_update_gallery_png(fs::path(CALIPER_GALLERY_DIR) / "exemplars" / (std::string(spec.name) + ".png"), png, 960, 600, update_mode);
