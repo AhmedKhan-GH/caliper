@@ -16,6 +16,7 @@
 #include "metrics_store.h"
 
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/loaders/paths.h>
 
 #include <doctest/doctest.h>
 
@@ -535,16 +536,17 @@ TEST_CASE("builder pane: a queued overwrite reports a failure and preserves the 
     const auto open = r.pane->open_blueprint();
     REQUIRE(open);
     REQUIRE(open->path);
-    const auto saved = read_text(r.ws + "/" + *open->path);
+    const auto path = r.ws + "/" + *open->path;
+    const auto saved = read_text(path);
 
-    const auto staging = r.ws + "/instruments/.staging";
-    std::filesystem::rename(staging, staging + "-old");
-    std::ofstream(staging) << "occupied";
+    REQUIRE(r.pane->set_blueprint_title("Unsaved title"));
+    cb::protect_file(path);
     REQUIRE(r.pane->save());
     r.s->queue().drain();
     r.pane->update();
     CHECK(r.pane->error().code == "instrument.write_failed");
-    CHECK(read_text(r.ws + "/" + *open->path) == saved);
+    CHECK(r.pane->open_blueprint()->dirty);
+    CHECK(read_text(path) == saved);
 }
 
 TEST_CASE("builder pane: a deferred save does not follow a reopened instrument") {

@@ -657,7 +657,6 @@ TEST_CASE("a named first save changes the draft only after its files are written
     ok(*f.s, "blueprint.new", {{"title", "Draft"}});
     const auto before = f.s->open_blueprint()->text;
     const auto staging = fs::path(f.ws) / "instruments/.staging";
-    fs::rename(staging, staging.string() + "-old");
     write_text(staging.string(), "occupied");
     CommandInvocation save;
     save.name = "instrument.save";
@@ -668,7 +667,6 @@ TEST_CASE("a named first save changes the draft only after its files are written
     CHECK(f.s->open_blueprint()->text == before);
     CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/named"));
     fs::remove(staging);
-    fs::rename(staging.string() + "-old", staging);
     REQUIRE(f.s->invoke(save).ok);
     CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Named");
     CHECK(read_text(f.ws + "/instruments/named/named.blueprint.toml") == f.s->open_blueprint()->text);
