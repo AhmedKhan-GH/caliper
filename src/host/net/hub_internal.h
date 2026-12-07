@@ -115,10 +115,13 @@ constexpr int kCameraOrder = 6;
 struct History {
     uint64_t view_id = 0;
     std::deque<float> v;             // values [first, first + v.size())
+    std::deque<int64_t> stamps;      // stamp_width * v.size() values when stamp_width > 0
+    size_t stamp_width = 0;
     uint64_t first = 0;
     uint64_t total = 0;              // the producer's count of appended values
     uint64_t stamp_ns = 0;
     uint64_t end() const { return first + v.size(); }
+    size_t bytes() const { return v.size() * sizeof(float) + stamps.size() * sizeof(int64_t); }
 };
 
 struct SubKey {
@@ -232,6 +235,7 @@ struct Session {
     // producer sent them (kept after the session ends); the CONTROL requests
     // waiting for the producer's reply, by the hub's own request_id.
     Json views_plain = Json::array();
+    Json timelines;
     SharedBytes controls;
     std::set<std::string> text_params;
     std::map<std::string, SelectionState> selections;
@@ -339,6 +343,7 @@ struct Peer {
     bool cap_interventions = false;  // 3.2 draft: the viewer announced "interventions"
     bool cap_resources = false;      // 3.2 draft: the viewer announced "resources"
     bool cap_scene_pieces = false;   // 3.2 draft: the viewer announced "scene_pieces"
+    bool cap_timelines = false;      // 3.2 draft: the viewer announced "timelines"
     // RESOURCEs waiting for the send queue: the newest of each "<program>/<resource>", with the order
     // in which it began to wait, so that a resource with frequent versions holds no other back.
     std::map<std::string, std::pair<uint64_t, ResourceVersion>> pending_resources;
@@ -452,7 +457,7 @@ struct Hub::Impl {
     std::vector<hub_detail::Session*> ordered_sessions();
     wire::Sessions sessions_msg();
     void broadcast_sessions();
-    wire::Views views_msg(const hub_detail::Session* s, bool with_items, bool with_scenes);
+    wire::Views views_msg(const hub_detail::Session* s, bool with_items, bool with_scenes, bool with_timelines);
 
     size_t live_count() const;
     void attach(hub_detail::Peer& p, const std::string& sid);

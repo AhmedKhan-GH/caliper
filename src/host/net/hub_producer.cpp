@@ -235,7 +235,7 @@ void Hub::Impl::remove_session(const std::string& id, bool reattach) {
     std::vector<uint64_t> ids;
     for (auto& kv : s.channels) ids.push_back(kv.first);
     for (uint64_t cid : ids) destroy_channel(s, cid);
-    for (auto& kv : s.series) series_bytes -= kv.second.v.size() * sizeof(float);
+    for (auto& kv : s.series) series_bytes -= kv.second.bytes();
     forget_meta(s);
     for (auto& kv : s.routes) answer_route(kv.second, CALIPER_NET_ERR_UNSUPPORTED, "the session is gone");
     s.routes.clear();
@@ -542,7 +542,7 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
     for (auto it = s.series.begin(); it != s.series.end();) {
         auto vi = index.find(it->first);
         if (vi == index.end() || vi->second.id != it->second.view_id) {
-            series_bytes -= it->second.v.size() * sizeof(float);
+            series_bytes -= it->second.bytes();
             it = s.series.erase(it);
         } else {
             ++it;
@@ -550,6 +550,7 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
     }
     s.views = list;
     s.views_plain = strip_items(list);
+    s.timelines = m.timelines;
     s.view_index = index;
     s.have_views = true;
     // After a resume: subscribe again for every channel someone still wants.
@@ -582,20 +583,21 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
         if (!subscribe_upstream(s, in)) s.channels.erase(cid);
     }
     // The viewers attached to the session hear the new list, with the item
-    // spaces only when they announced `selection`.
+    // spaces, scenes, and timelines gated by each viewer's capabilities.
     for (bool with_items : {true, false})
-        for (bool with_scenes : {true, false}) {
-            std::vector<uint8_t> b;
-            if (!wire::encode(views_msg(&s, with_items, with_scenes), &b)) continue;
-            auto shared = std::make_shared<const Bytes>(std::move(b));
-            for (ConnId v : s.viewers) {
-                auto pt = peers.find(v);
-                if (pt == peers.end() || pt->second.closing || pt->second.cap_selection != with_items ||
-                    pt->second.cap_scenes != with_scenes)
-                    continue;
-                offer_views(pt->second, shared);
+        for (bool with_scenes : {true, false})
+            for (bool with_timelines : {true, false}) {
+                std::vector<uint8_t> b;
+                if (!wire::encode(views_msg(&s, with_items, with_scenes, with_timelines), &b)) continue;
+                auto shared = std::make_shared<const Bytes>(std::move(b));
+                for (ConnId v : s.viewers) {
+                    auto pt = peers.find(v);
+                    if (pt == peers.end() || pt->second.closing || pt->second.cap_selection != with_items ||
+                        pt->second.cap_scenes != with_scenes || pt->second.cap_timelines != with_timelines)
+                        continue;
+                    offer_views(pt->second, shared);
+                }
             }
-        }
     if (s.views.size() != before) broadcast_sessions();
 }
 
@@ -711,11 +713,12 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
     if (!ch || ch->kind != CALIPER_NET_KIND_SERIES) return;
     History& h = s.series[ch->view];
     if (h.view_id != ch->view_id) {
-        series_bytes -= h.v.size() * sizeof(float);
+        series_bytes -= h.bytes();
         h = History();
         h.view_id = ch->view_id;
     }
-    const size_t before = h.v.size();
+    const size_t before_len = h.v.size();
+    const size_t before_bytes = h.bytes();
     const uint64_t n = (uint64_t)m.values.size / sizeof(float);
     const uint8_t* p = m.values.data;
     auto val = [&](uint64_t i) {
@@ -723,25 +726,59 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
         std::memcpy(&f, p + i * sizeof(float), sizeof f);
         return f;
     };
-    if (h.v.empty()) h.first = m.start;
+    size_t msg_width = 0;
+    if (m.stamps && m.stamps->is(CALIPER_NET_DTYPE_I64, 2) && (uint64_t)m.stamps->shape[0] == n)
+        msg_width = (size_t)m.stamps->shape[1];
+    else if (m.stamp && m.stamp->is(CALIPER_NET_DTYPE_I64, 1))
+        msg_width = (size_t)m.stamp->shape[0];
+    if (h.v.empty()) {
+        h.first = m.start;
+        h.stamp_width = msg_width;
+    }
     if (m.start > h.end()) {   // a gap the hub cannot fill: start again from here
         h.v.clear();
+        h.stamps.clear();
         h.first = m.start;
+        h.stamp_width = msg_width;
+    } else if (msg_width > 0 && msg_width != h.stamp_width) {
+        h.stamp_width = msg_width;
+        h.stamps.assign(h.v.size() * msg_width, CALIPER_NET_STAMP_ABSENT);
     }
+    auto stamp_at = [&](uint64_t i, size_t col) -> int64_t {
+        if (msg_width == 0 || col >= msg_width) return CALIPER_NET_STAMP_ABSENT;
+        int64_t v64 = CALIPER_NET_STAMP_ABSENT;
+        if (m.stamps)
+            std::memcpy(&v64, m.stamps->data + (i * msg_width + col) * sizeof(int64_t), sizeof v64);
+        else if (m.stamp)
+            std::memcpy(&v64, m.stamp->data + col * sizeof(int64_t), sizeof v64);
+        return v64;
+    };
     const uint64_t a = std::max(m.start, h.first), b = std::min(m.start + n, h.end());
-    for (uint64_t i = a; i < b; ++i) h.v[(size_t)(i - h.first)] = val(i - m.start);
-    for (uint64_t i = std::max(m.start, h.end()); i < m.start + n; ++i) h.v.push_back(val(i - m.start));
+    for (uint64_t i = a; i < b; ++i) {
+        const size_t pos = (size_t)(i - h.first);
+        h.v[pos] = val(i - m.start);
+        if (h.stamp_width > 0)
+            for (size_t c2 = 0; c2 < h.stamp_width; ++c2)
+                h.stamps[pos * h.stamp_width + c2] = stamp_at(i - m.start, c2);
+    }
+    for (uint64_t i = std::max(m.start, h.end()); i < m.start + n; ++i) {
+        h.v.push_back(val(i - m.start));
+        if (h.stamp_width > 0)
+            for (size_t c2 = 0; c2 < h.stamp_width; ++c2)
+                h.stamps.push_back(stamp_at(i - m.start, c2));
+    }
     h.total = std::max({h.total, m.total, h.end()});
     h.stamp_ns = std::max(h.stamp_ns, m.stamp_ns);
     // Bounded: series_retain values, and no growth past the byte budget.
     size_t cap = opt.series_retain;
-    if (retained() + (h.v.size() - before) * sizeof(float) > opt.max_retained_bytes)
-        cap = std::max(kSeriesKeep, std::min(cap, before));
+    if (h.bytes() > before_bytes && retained() + (h.bytes() - before_bytes) > opt.max_retained_bytes)
+        cap = std::max(kSeriesKeep, std::min(cap, before_len));
     while (h.v.size() > cap) {
         h.v.pop_front();
+        for (size_t c2 = 0; c2 < h.stamp_width && !h.stamps.empty(); ++c2) h.stamps.pop_front();
         ++h.first;
     }
-    series_bytes = series_bytes - before * sizeof(float) + h.v.size() * sizeof(float);
+    series_bytes = series_bytes - before_bytes + h.bytes();
     for (auto& kv : s.channels) {
         if (kv.second.view != ch->view) continue;
         for (const SubKey& k : kv.second.members) mark_dirty(k.conn);
@@ -805,10 +842,15 @@ void Hub::Impl::do_shrink_for_pressure() {
         for (auto& sk : s.series) {
             History& h = sk.second;
             if (h.v.size() > kSeriesKeep) {
+                const size_t before_bytes = h.bytes();
                 const size_t drop = h.v.size() - kSeriesKeep;
                 h.v.erase(h.v.begin(), h.v.begin() + static_cast<std::ptrdiff_t>(drop));
+                if (h.stamp_width > 0) {
+                    const size_t sdrop = drop * h.stamp_width;
+                    h.stamps.erase(h.stamps.begin(), h.stamps.begin() + static_cast<std::ptrdiff_t>(sdrop));
+                }
                 h.first += drop;
-                series_bytes -= drop * sizeof(float);
+                series_bytes -= before_bytes - h.bytes();
             }
         }
     }

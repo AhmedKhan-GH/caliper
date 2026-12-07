@@ -1409,7 +1409,7 @@ const std::vector<std::string> kHubCaps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET
                                            CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS,
                                            CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
                                            CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_SCENE_PIECES,
-                                           CALIPER_NET_CAP_FINISHED_RUNS};
+                                           CALIPER_NET_CAP_FINISHED_RUNS, CALIPER_NET_CAP_TIMELINES};
 const std::vector<std::string> kProducer31 = {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_CONTROLS,
                                               CALIPER_NET_CAP_SELECTION};
 
@@ -2689,4 +2689,100 @@ TEST_CASE("net/hub: a hostile peer flooding unanswered requests without reading 
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     CHECK(h.stats().overflow_closes == 1);
     raw_close(fd);
+}
+
+TEST_CASE("net/hub: series stamps and timelines are retained and forwarded only to timelines viewers") {
+    HubRunner h;
+    World w;
+
+    auto p = std::make_unique<FakeProducer>("clp-stamps", 77, 1763200000000ull);
+    p->caps = {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_TIMELINES};
+    p->send_views_on_welcome = false;
+    REQUIRE(p->connect(h.url()));
+    w.peers.push_back(p.get());
+    REQUIRE(w.until([&] { return p->welcomed; }));
+    REQUIRE(p->welcome.has_value());
+    CHECK(std::find(p->welcome->capabilities.begin(), p->welcome->capabilities.end(),
+                    CALIPER_NET_CAP_TIMELINES) != p->welcome->capabilities.end());
+
+    wire::Views vm;
+    vm.views = FakeProducer::views_json();
+    Json timelines = Json::array();
+    Json t_step = Json::object();
+    t_step.set("name", "step");
+    t_step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+    timelines.push(t_step);
+    Json t_time = Json::object();
+    t_time.set("name", "time");
+    t_time.set("kind", CALIPER_NET_TIMELINE_TIME);
+    t_time.set("epoch", true);
+    timelines.push(t_time);
+    vm.timelines = timelines;
+    p->send(vm);
+
+    REQUIRE(w.until([&] { return p->subs_of("loss").size() == 1; }));
+
+    auto v_tl = viewer(w, h, {CALIPER_NET_CAP_TIMELINES});
+    auto v_plain = viewer(w, h, {});
+    REQUIRE(w.until([&] {
+        return v_tl->views() && v_tl->views()->session && v_plain->views() && v_plain->views()->session;
+    }));
+    CHECK(v_tl->views()->timelines.is_array());
+    CHECK(v_tl->views()->timelines.size() == 2);
+    CHECK(v_plain->views()->timelines.is_null());
+
+    v_tl->subscribe(1, "loss", 10);
+    v_plain->subscribe(1, "loss", 20);
+    REQUIRE(w.until([&] { return v_tl->reply(10) && v_plain->reply(20); }));
+
+    const uint32_t up_loss = p->subs_of("loss").front();
+    auto send_stamped_series = [&](uint64_t start, uint64_t total, const std::vector<float>& vals,
+                                   const std::vector<int64_t>& stamps) {
+        wire::Series s;
+        s.sub = up_loss;
+        s.view = "loss";
+        s.start = start;
+        s.total = total;
+        s.stamp_ns = mono_ns();
+        s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()},
+                                       vals.data(), vals.size() * sizeof(float));
+        s.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)vals.size(), 2},
+                                       stamps.data(), stamps.size() * sizeof(int64_t));
+        p->send(s);
+    };
+
+    send_stamped_series(0, 3, {1.0f, 2.0f, 3.0f}, {0, 100, 1, 200, 2, 300});
+    send_stamped_series(2, 5, {3.0f, 4.0f, 5.0f}, {2, 300, 5, 500, 9, 900});
+
+    REQUIRE(w.until([&] { return v_tl->series(1).size() == 5 && v_plain->series(1).size() == 5; }));
+
+    auto series_stamps_of = [](const Peer& peer, uint32_t sub) {
+        std::map<uint64_t, std::pair<int64_t, int64_t>> out;
+        for (const auto* s : peer.all<wire::Series>()) {
+            if (s->sub != sub || !s->stamps.has_value()) continue;
+            const size_t n = s->values.size / sizeof(float);
+            REQUIRE(s->stamps->shape == std::vector<int64_t>{(int64_t)n, 2});
+            for (size_t i = 0; i < n; ++i) {
+                int64_t row[2] = {0, 0};
+                std::memcpy(row, s->stamps->data + i * 2 * sizeof(int64_t), sizeof(row));
+                out[s->start + i] = {row[0], row[1]};
+            }
+        }
+        return out;
+    };
+
+    const std::map<uint64_t, std::pair<int64_t, int64_t>> expected = {
+        {0, {0, 100}}, {1, {1, 200}}, {2, {2, 300}}, {3, {5, 500}}, {4, {9, 900}}};
+    CHECK(series_stamps_of(*v_tl, 1) == expected);
+    for (const auto* s : v_plain->all<wire::Series>()) {
+        if (s->sub != 1) continue;
+        CHECK_FALSE(s->stamps.has_value());
+        CHECK_FALSE(s->stamp.has_value());
+    }
+
+    auto v_late = viewer(w, h, {CALIPER_NET_CAP_TIMELINES});
+    REQUIRE(w.until([&] { return v_late->views() && v_late->views()->session; }));
+    v_late->subscribe(7, "loss", 70);
+    REQUIRE(w.until([&] { return v_late->series(7).size() == 5; }));
+    CHECK(series_stamps_of(*v_late, 7) == expected);
 }
