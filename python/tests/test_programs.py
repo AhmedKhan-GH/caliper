@@ -1068,7 +1068,7 @@ def test_a_failed_pass_is_an_error_of_that_pass_and_the_program_runs_again(run):
     st = P.status()[0]
     assert st["state"] == "running" and st["runs"] == runs and st["last_step"] == 1, st
     assert st["error"]["code"] == "program.pass_failed"
-    assert st["failed_passes"] == 1 and st["last_failure"] == st["error"]
+    assert st["failed_passes"] == 1 and st["last_failure"] == dict(st["error"], occurrence=1)
     assert "MTLCommandBufferErrorDomain 3" in st["error"]["message"]
     assert any((e.get("error") or {}).get("code") == "program.pass_failed" for e in seen)
     _train(net, opt, 1, first=11)                    # the next pass runs and clears the error
@@ -1111,6 +1111,16 @@ def test_a_first_pass_failure_retries_at_the_next_scheduled_pass(sim):
     loop.train(100, first=50)
     assert p.runs >= 1 and p.last_step >= 50
     assert p.error is None
+
+
+def test_a_program_waits_for_the_previous_output_to_drain_before_reusing_its_buffers(sim, monkeypatch):
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    with monkeypatch.context() as drain:
+        drain.setattr(P, "_OUTPUT_DRAINING", True)
+        loop.train(1)
+        assert loop.ran == 0
+    loop.train(1, first=1)
+    assert loop.ran == 1
 
 
 class _NoRuntime:

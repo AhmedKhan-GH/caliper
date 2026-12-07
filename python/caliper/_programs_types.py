@@ -156,6 +156,11 @@ class _Program:
             return None
         return (len(t) - 1) / (t[-1] - t[0])
 
+    def gpu_failure(self, error):
+        occurrence = (self.last_failure or {}).get("occurrence", 0) + 1
+        self.error = error
+        self.last_failure = dict(error, occurrence=occurrence)
+
     def item(self) -> dict:
         from . import _programs as _mod
 

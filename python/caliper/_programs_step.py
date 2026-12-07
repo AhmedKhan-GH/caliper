@@ -108,6 +108,8 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
     from . import _programs as _mod
 
     _mod._pump()
+    if _mod._OUTPUT_EVENTS:
+        _mod._drain_outputs()
     changed = []
     published = []
     with _mod._LOCK:
@@ -260,6 +262,9 @@ def _run_programs(due, step, now, immediate, changed):
     """Run the selected programs under the program lock and collect their output for publication."""
     from . import _programs as _mod
 
+    # The output queue can still hold tensors that alias the producer's buffers.
+    if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
+        return [], []
     ran = []
     published = []
     try:
@@ -292,8 +297,7 @@ def _run_programs(due, step, now, immediate, changed):
                 text = _mod._STATE["rt"].status(p.handle).get("last_failure") or (
                     f"The GPU ended a pass of {p.id} with an error. The program runs again at its next pass.")
                 p.failed_passes += 1
-                p.error = p.last_failure = {"code": PROGRAM_PASS_FAILED, "message": _clamp_text(text),
-                                            "line": None, "column": None}
+                p.gpu_failure({"code": PROGRAM_PASS_FAILED, "message": _clamp_text(text), "line": None, "column": None})
                 p.state = "running"
                 changed.append(p)
     except RuntimeError as e:                # a lost device

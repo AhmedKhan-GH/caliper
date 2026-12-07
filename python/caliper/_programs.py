@@ -768,14 +768,13 @@ def _recover_lost(message: str) -> list:
     for p in live:
         p.output_valid = False
         p.params_dirty = True
-        p.last_failure = {"code": PROGRAM_DEVICE_LOST, "message": message, "line": None, "column": None}
+        p.gpu_failure({"code": PROGRAM_DEVICE_LOST, "message": message, "line": None, "column": None})
     try:
         _runtime()
     except _Refused:
         return _stop_all(PROGRAM_DEVICE_LOST, message)
     for p in live:
         p.state = "waiting"
-        p.error = p.last_failure
         p.warning = None
     return live
 

@@ -3240,6 +3240,32 @@ TEST_CASE("live/programs: a recovered GPU pass still reports its failure and rep
     }
 }
 
+TEST_CASE("live/programs: a second device loss reports a peer failure after recovery") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t occurrence : {1, 2}) {
+        auto lost = item("img", "waiting", kShaA, "program.device_lost");
+        auto failure = *lost.find("error");
+        failure.set("occurrence", occurrence);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("last_failure", failure);
+        recovered.set("failed_passes", uint64_t{0});
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("code"));
+        CHECK(changes[0].failure.find("code")->as_string() == "program.device_lost");
+    }
+}
+
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {
     caliper_live::ProgramSync sync;
     FakeProgramLink link;

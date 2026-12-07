@@ -310,6 +310,14 @@ struct ProgramRecord {
         return current && current->is_string() && current->as_string() == code;
     }
 
+    void gpu_failure(Json diagnostic) {
+        uint64_t occurrence = 0;
+        if (const auto* previous = last_failure.find("occurrence")) previous->get_u64(&occurrence);
+        error = diagnostic;
+        last_failure = std::move(diagnostic);
+        last_failure.set("occurrence", occurrence + 1);
+    }
+
     Json to_status_json() const {
         Json o = Json::object();
         o.set("id", id);
@@ -840,7 +848,7 @@ struct ProgramManager::Impl {
             if (p.is_piece && !p.has_derive) continue;
             if (p.state == "waiting" || p.state == "compiled" || p.state == "running") {
                 p.state = recovered ? "waiting" : "stopped";
-                p.error = p.last_failure = make_prog_error(caliper_codes::kProgramDeviceLost, msg);
+                p.gpu_failure(make_prog_error(caliper_codes::kProgramDeviceLost, msg));
                 p.warning = Json();
             }
             p.compiled = false;
@@ -1602,7 +1610,7 @@ void ProgramManager::run_at_step(int64_t step) {
                         text = fst.last_failure;
                     ++p.failed_passes;
                     p.state = "running";
-                    p.error = p.last_failure = make_prog_error(caliper_codes::kProgramPassFailed, text);
+                    p.gpu_failure(make_prog_error(caliper_codes::kProgramPassFailed, text));
                     continue;
                 }
 
