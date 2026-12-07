@@ -19,7 +19,9 @@
 
 #include <caliper_builder/source_gate.h>
 #include <caliper_builder/loaders/tensor_ops.h>
+#include <caliper_builder/session/chain_hooks.h>
 #include <caliper_builder/session/resolve.h>
+#include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/source_gate.h>
 
@@ -122,6 +124,88 @@ std::optional<RingPlan> plan_of(const blueprint::Blueprint& s, const blueprint::
     if (plan.requested <= 0) return std::nullopt;
     plan.prefix = kept_prefix(path, plan.point);
     return plan;
+}
+
+struct CursorSource {
+    std::string id;
+    std::string raw_fallback;
+    std::int64_t start = std::numeric_limits<std::int64_t>::min();
+    std::int64_t stop = std::numeric_limits<std::int64_t>::max();
+};
+
+struct CursorScope {
+    std::vector<CursorSource> required;
+    std::vector<std::pair<blueprint::Reference, std::uint64_t>> references;
+};
+
+bool reads_cursor(const blueprint::Reference& ref) {
+    return ref.kind == blueprint::Reference::Kind::state && ref.target == blueprint::kCursorState;
+}
+
+void observe_reference(const blueprint::Reference& ref, const ChainContext& ctx, CursorScope& scope) {
+    if (ctx.values && !reads_cursor(ref)) scope.references.emplace_back(ref, ctx.values->version(ref));
+}
+
+// The same history a held panel binding reads. A window uses its named ring.
+// A direct binding can use the attached view if its named ring has no sample.
+std::optional<CursorSource> cursor_source(const blueprint::Blueprint& blueprint, const blueprint::Source& source,
+                                          const ChainContext& ctx, CursorScope& scope) {
+    const auto path = chain_path(blueprint, source);
+    if (path.empty() || !is_live_catalog(path.front()->catalog) ||
+        caliper::is_on_demand_catalog(*path.front()->catalog)) return std::nullopt;
+    for (auto part = path.rbegin(); part != path.rend(); ++part) {
+        for (auto step = (*part)->transforms.rbegin(); step != (*part)->transforms.rend(); ++step) {
+            if (step->op != blueprint::TransformOp::window) continue;
+            if (!(*part)->from) return std::nullopt;
+            // A cursor-dependent window can have different bounds at each
+            // target, so it cannot set a fixed floor for the other bindings.
+            if (std::any_of(step->references.begin(), step->references.end(),
+                            [](const auto& item) { return reads_cursor(item.second); })) return std::nullopt;
+            CursorSource out{*(*part)->from, {}};
+            for (const auto& [_, ref] : step->references) observe_reference(ref, ctx, scope);
+            blueprint::Transform literal;
+            if (substitute_references(*step, ctx, &literal)) {
+                out.start = 1;
+                out.stop = 0;
+                return out;
+            }
+            if (literal.start) out.start = *literal.start;
+            if (literal.stop) out.stop = *literal.stop;
+            return out;
+        }
+    }
+    for (auto part = path.rbegin(); part != path.rend(); ++part)
+        if (history_depth(blueprint, **part) > 0) return CursorSource{(*part)->id, *path.front()->catalog};
+    return std::nullopt;
+}
+
+CursorScope cursor_sources(const blueprint::Blueprint& blueprint, const ValueStore* values) {
+    const ChainContext ctx{values};
+    CursorScope out;
+    for (const blueprint::Panel& panel : blueprint.panels) {
+        if (panel.primitive != blueprint::Primitive::ui) continue;
+        const std::size_t before = out.required.size();
+        bool window_required = false;
+        const auto bind = [&](const std::string& binding) {
+            const auto* source = blueprint.find_source(binding.substr(0, binding.find('.')));
+            if (!source) return;
+            auto plan = cursor_source(blueprint, *source, ctx, out);
+            if (!plan) return;
+            window_required |= plan->raw_fallback.empty();
+            out.required.push_back(std::move(*plan));
+        };
+        for (const auto& [_, slot] : panel.bind) {
+            for (const auto& binding : slot.bindings) bind(binding);
+            if (slot.bindings.empty() && slot.reference) {
+                observe_reference(*slot.reference, ctx, out);
+                std::string binding;
+                if (!reference_binding(*slot.reference, &ctx, &binding)) bind(binding);
+            }
+        }
+        // A fixed window gates its pane. Other panes allow partial history.
+        if (!window_required) out.required.resize(before);
+    }
+    return out;
 }
 
 // Water filling over bytes: the depth of each ring so that all fit the
@@ -345,6 +429,8 @@ struct StepHistory::Impl {
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
+    const ValueStore* cursor_values = nullptr;
+    CursorScope cursor_scope;
     std::optional<double> blueprint_speed;         // the transport's speed at the last configure
     double play = 0;                          // the fraction of a step that play has moved
     // The newest step of each live view in this epoch, by catalog id.
@@ -462,6 +548,41 @@ struct StepHistory::Impl {
         }
     }
 
+    std::optional<std::int64_t> first_usable(const std::string& id, const CursorSource& source) const {
+        const auto ring = rings.find(id);
+        if (ring == rings.end()) return std::nullopt;
+        const auto sample = ring->second.values.lower_bound(source.start);
+        if (sample == ring->second.values.end() || sample->first > source.stop) return std::nullopt;
+        return sample->first;
+    }
+
+    void refresh_cursor_scope() {
+        if (!cursor_values) return;
+        for (const auto& [ref, version] : cursor_scope.references) {
+            if (cursor_values->version(ref) == version) continue;
+            cursor_scope = cursor_sources(blueprint, cursor_values);
+            bounds();
+            return;
+        }
+    }
+
+    // The latest of the first usable stamps. Earlier samples stay readable
+    // through the history even when they cannot supply the whole instrument.
+    std::optional<std::int64_t> cursor_floor() const {
+        std::int64_t first = std::numeric_limits<std::int64_t>::min();
+        for (const CursorSource& source : cursor_scope.required) {
+            auto sample = first_usable(source.id, source);
+            if (!source.raw_fallback.empty()) {
+                const auto raw = first_usable(source.raw_fallback, source);
+                if (raw && (!sample || *raw < *sample)) sample = raw;
+            }
+            // A direct binding can fall back to a live value with no stamp.
+            if (sample) first = std::max(first, *sample);
+            else if (source.raw_fallback.empty()) return std::nullopt;
+        }
+        return first;
+    }
+
     bool shows_steps(const std::string& id, const Ring& ring) const {
         return !ring.raw_view || (is_owned_evaluation_catalog(id) && instrument_depths.count(id) != 0);
     }
@@ -471,17 +592,20 @@ struct StepHistory::Impl {
         return std::prev(ring.values.end(), depth);
     }
 
-    auto first_visible(const std::string& id, const Ring& ring) const {
-        return ring.raw_view ? first_of(ring, instrument_depths.at(id)) : ring.values.begin();
+    auto first_visible(const std::string& id, const Ring& ring, std::int64_t floor) const {
+        const auto first = ring.raw_view ? first_of(ring, instrument_depths.at(id)) : ring.values.begin();
+        return first != ring.values.end() && first->first < floor ? ring.values.lower_bound(floor) : first;
     }
 
     std::vector<std::int64_t> steps_locked() const {
+        const auto floor = cursor_floor();
+        if (!floor) return {};
         std::set<std::int64_t> all;
         for (const auto& [id, r] : rings)
             if (shows_steps(id, r))
-                for (auto it = first_visible(id, r); it != r.values.end(); ++it) all.insert(it->first);
+                for (auto it = first_visible(id, r, *floor); it != r.values.end(); ++it) all.insert(it->first);
         for (const auto& [key, r] : resources)
-            for (const auto& [step, v] : r.versions) all.insert(step);
+            for (auto it = r.versions.lower_bound(*floor); it != r.versions.end(); ++it) all.insert(it->first);
         return {all.begin(), all.end()};
     }
 
@@ -587,18 +711,24 @@ struct StepHistory::Impl {
         }
     }
 
-    // Updates `first` and clamps a held cursor that fell out of every source.
+    // Updates `first` and clamps a held cursor that fell out of the usable range.
     void bounds() {
+        const auto floor = cursor_floor();
         std::optional<std::int64_t> first;
-        for (const auto& [id, r] : rings) {
-            if (!shows_steps(id, r) || r.values.empty()) continue;
-            const auto step = first_visible(id, r)->first;
-            first = first ? std::min(*first, step) : step;
+        if (floor) {
+            const auto add_first = [&](const auto& it, const auto& end) {
+                if (it != end) first = first ? std::min(*first, it->first) : it->first;
+            };
+            for (const auto& [id, r] : rings)
+                if (shows_steps(id, r)) add_first(first_visible(id, r, *floor), r.values.end());
+            for (const auto& [_, r] : resources) add_first(r.versions.lower_bound(*floor), r.versions.end());
         }
-        for (const auto& [key, r] : resources)
-            if (!r.versions.empty())
-                first = first ? std::min(*first, r.versions.begin()->first) : r.versions.begin()->first;
         cursor.first = first.value_or(cursor.latest);
+        if (!first && !cursor_scope.required.empty()) {
+            cursor.live = true;
+            cursor.playing = false;
+            play = 0;
+        }
         if (cursor.live) {
             cursor.step = cursor.latest;
         } else if (cursor.step < cursor.first) {
@@ -697,6 +827,7 @@ std::uint64_t StepHistory::budget_bytes() const {
 
 void StepHistory::shrink_for_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     impl_->inactive.clear();
     impl_->saved_instruments.clear();
     const bool held = !impl_->cursor.live;
@@ -745,7 +876,8 @@ void StepHistory::shrink_for_pressure() {
     impl_->bounds();
 }
 
-void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id) {
+void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id,
+                            const ValueStore* values) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->blueprint = blueprint;
     impl_->instrument_depths = requested_depths(blueprint);
@@ -851,6 +983,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
     // playback factor of a wire CURSOR, which is 1/16 to 64.
     if (speed && speed != impl_->blueprint_speed) impl_->cursor.speed = std::clamp(*speed, 0.1, 1000.0);
     impl_->blueprint_speed = speed;
+    impl_->cursor_values = values;
+    impl_->cursor_scope = cursor_sources(blueprint, values);
     // A blueprint whose sources and resources keep nothing any more starts live.
     bool any = false;
     for (const auto& [id, r] : impl_->rings) any = any || !r.values.empty();
@@ -867,6 +1001,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
 void StepHistory::select_run(const std::string& run) {
     blueprint::Blueprint blueprint;
     std::string instrument_id;
+    const ValueStore* values;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         if (run == impl_->run) return;
@@ -883,8 +1018,9 @@ void StepHistory::select_run(const std::string& run) {
         impl_->fit_inactive();
         blueprint = impl_->blueprint;
         instrument_id = impl_->instrument_id;
+        values = impl_->cursor_values;
     }
-    configure(blueprint, instrument_id);
+    configure(blueprint, instrument_id, values);
 }
 
 std::string StepHistory::run() const {
@@ -1331,16 +1467,19 @@ std::vector<KeptSource> StepHistory::kept() const {
 
 std::vector<std::int64_t> StepHistory::kept_steps() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     return impl_->steps_locked();
 }
 
 CursorState StepHistory::cursor() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     return impl_->cursor;
 }
 
 CursorState StepHistory::set_cursor(const CursorState& wanted) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     CursorState& c = impl_->cursor;
     // Steps a second, 0.1 to 1,000, as at open (design/instrument-interface.md, the transport's `speed`).
     c.speed = std::clamp(std::isfinite(wanted.speed) ? wanted.speed : c.speed, 0.1, 1000.0);
@@ -1360,6 +1499,7 @@ CursorState StepHistory::set_cursor(const CursorState& wanted) {
 
 CursorState StepHistory::step_cursor(std::int64_t count) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     CursorState& c = impl_->cursor;
     const std::vector<std::int64_t> all = impl_->steps_locked();
     if (all.empty() || count == 0) return c;
@@ -1383,6 +1523,7 @@ CursorState StepHistory::step_cursor(std::int64_t count) {
 
 void StepHistory::tick(double seconds) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     CursorState& c = impl_->cursor;
     if (!c.playing || c.live || !(seconds > 0)) return;
     impl_->play += seconds * c.speed;
@@ -1404,6 +1545,7 @@ std::unique_ptr<StepHistorySource> StepHistory::copy() const { return clone(); }
 
 std::unique_ptr<StepHistory> StepHistory::clone() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
     auto copy = std::make_unique<StepHistory>(impl_->budget_bytes);
     const Impl& src = *impl_;
     Impl& dst = *copy->impl_;
@@ -1417,6 +1559,7 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.resource_bytes = src.resource_bytes;
     dst.resource_serial = src.resource_serial;
     dst.cursor = src.cursor;
+    dst.cursor_scope.required = src.cursor_scope.required;
     dst.blueprint_speed = src.blueprint_speed;
     dst.play = src.play;
     dst.newest = src.newest;

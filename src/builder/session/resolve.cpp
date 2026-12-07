@@ -180,19 +180,6 @@ bool reads_kept_steps(const blueprint::Blueprint& s, const Chain& chain) {
     return false;
 }
 
-// The binding that a slot reference reads now: a text state whose value is
-// a source id (design/instrument-interface.md, State Readers, Retarget).
-Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx, std::string* out) {
-    json v = ctx && ctx->values ? ctx->values->value(ref) : ref.fallback;
-    if (v.is_null()) v = ref.fallback;
-    if (v.is_string() && !v.get<std::string>().empty()) {
-        *out = v.get<std::string>();
-        return {};
-    }
-    return Error(caliper_codes::kResolveWaiting,
-                 "The slot reads " + ref.target + ", which has no source id yet.", ref.target);
-}
-
 // Each binding of a panel's slots in slot order, list slots in their order,
 // with a slot reference read now; a reference without a value is left out
 // and reported in `error`.

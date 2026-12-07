@@ -204,6 +204,10 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         } else if (std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph") {
             // The gallery classifier evaluates the model at checkpoint 40.
             s.history().append_view("live:loss", 40, live->read("live:loss", {}).tensor, true);
+            if (std::string(spec.name) == "morph") {
+                const auto meta = live->read("live:program.probe_digit_meta", {});
+                s.history().append_view("live:program.probe_digit_meta", 40, meta.tensor);
+            }
         }
         auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
         s.set_host(host);

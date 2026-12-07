@@ -43,6 +43,8 @@
 
 namespace caliper_builder {
 
+class ValueStore;
+
 inline constexpr std::int64_t kDefaultLiveDepth = 64;
 // Total history memory budget floor: 768 MiB (512 MiB published resources +
 // 256 MiB step sources). At runtime StepHistory scales as 2% of physical RAM
@@ -191,7 +193,9 @@ public:
     // source rings rebuild from the raw snapshots kept while the instrument was closed.
     // The versions of a resource of a program that the blueprint no longer has, or
     // that pins another piece, are dropped.
-    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {});
+    // When supplied, values must outlive this history. Copies keep the resolved range.
+    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {},
+                   const ValueStore* values = nullptr);
     // Compute programs that serve other instruments of this workspace keep
     // their published versions across blueprint changes, within the same budget.
     void retain_programs(const std::vector<blueprint::Program>& programs);
@@ -272,8 +276,8 @@ public:
     std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
                                                             std::int64_t hi) const override;
     std::vector<KeptSource> kept() const;
-    // The union of the kept steps of every source and every resource, for a
-    // step back or forward.
+    // The union of kept source and resource steps within the usable range.
+    // A required UI window limits the range to steps all timed bindings can serve.
     std::vector<std::int64_t> kept_steps() const override;
 
     CursorState cursor() const override;

@@ -5,6 +5,7 @@
 
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
+#include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/format.h>
 
 #include "../../../host/env_gen.h"
@@ -561,6 +562,184 @@ TEST_CASE("shrink_for_pressure drops older steps while keeping the latest and he
         REQUIRE(h.at("act", 12));
         CHECK(h.at("act", 12)->second.element(0) == doctest::Approx(12.0f));
     }
+}
+
+TEST_CASE("the instrument cursor starts when every kept panel source can serve it after pressure") {
+    const blueprint::Blueprint s = parse(std::string(kHead) + R"(
+[[source]]
+id = "probe"
+catalog = "live:probe"
+history = 8
+
+[[source]]
+id = "trajectory"
+from = "probe"
+transform = [{ op = "window", steps = 8 }]
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+history = 4096
+
+[[source]]
+id = "labels"
+catalog = "live:labels"
+history = 0
+
+[[source]]
+id = "reply"
+catalog = "live:eval.reply"
+history = 4
+
+[[panel]]
+id = "class_projection"
+primitive = "ui"
+bind = { logits = "probe", labels = "labels", trajectory = "trajectory" }
+
+[[panel]]
+id = "digit_inspector"
+primitive = "ui"
+bind = { logits = "probe", trajectory = "trajectory", accuracy = "accuracy", reply = "reply" }
+)");
+    StepHistory h;
+    h.configure(s, "class_separation");
+    h.append_view("live:labels", 0, filled({1}, 7));
+    h.append_view("live:probe", 0, filled({1}, 0));
+    h.append_series("live:accuracy", 0, 0);
+    h.append_series("live:accuracy", 295, 0.9);
+    h.append_view("live:probe", 296, filled({1}, 296));
+    CHECK(h.cursor().first == 0);
+
+    h.shrink_for_pressure();
+    for (int step = 296; step < 400; ++step) h.append_series("live:accuracy", step, 0.9);
+    h.append_view("live:probe", 400, filled({1}, 400));
+    h.append_view("live:labels", 400, filled({1}, 7));
+    h.append_view("live:eval.reply", 400, filled({1}, 1));
+
+    REQUIRE(h.at("accuracy", 295));
+    CHECK_FALSE(h.at("probe", 295));
+    CHECK(h.cursor().first == 296);
+    std::vector<std::int64_t> expected;
+    for (int step = 296; step <= 400; ++step) expected.push_back(step);
+    CHECK(h.kept_steps() == expected);
+    CursorState wanted = h.cursor();
+    wanted.live = false;
+    wanted.step = 0;
+    CHECK(h.set_cursor(wanted).step == 296);
+    CHECK(h.step_cursor(-1).step == 296);
+    const CursorState next = h.step_cursor(1);
+    CHECK(next.step == 297);
+    REQUIRE(h.at("probe", next.step));
+    CHECK(h.at("probe", next.step)->first == 296);
+    REQUIRE(h.window("probe", 0, next.step).size() == 1);
+    CHECK(h.window("probe", 0, next.step).front().first == 296);
+    CHECK(h.at("accuracy", next.step)->first == 297);
+
+    blueprint::Blueprint independent = s;
+    for (auto& panel : independent.panels) panel.bind.erase("trajectory");
+    h.configure(independent, "class_separation");
+    expected.insert(expected.begin(), 295);
+    CHECK(h.kept_steps() == expected);
+    CHECK(h.set_cursor(wanted).step == 295);
+}
+
+TEST_CASE("the UI history range follows the current window references and leaves independent plots alone") {
+    const blueprint::Blueprint s = parse(std::string(kHead) + R"(
+[[source]]
+id = "probe"
+catalog = "live:probe"
+
+[[source]]
+id = "other"
+catalog = "live:other"
+
+[[source]]
+id = "first_window"
+from = "probe"
+transform = [{ op = "window", start = { state = "start" }, stop = { state = "stop" } }]
+
+[[source]]
+id = "other_window"
+from = "other"
+transform = [{ op = "window", start = { state = "start" }, stop = { state = "stop" } }]
+
+[[source]]
+id = "relative_window"
+from = "probe"
+transform = [{ op = "window", start = { state = "cursor" } }]
+
+[[source]]
+id = "not_published"
+catalog = "live:not_published"
+history = 8
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+history = 32
+
+[[state]]
+id = "probe_choice"
+type = "text"
+default = "first_window"
+choices = ["first_window", "other_window"]
+
+[[state]]
+id = "start"
+type = "integer"
+default = 12
+
+[[state]]
+id = "stop"
+type = "integer"
+default = 100
+
+[[panel]]
+id = "projection"
+primitive = "ui"
+bind = { trajectory = { state = "probe_choice" } }
+
+[[panel]]
+id = "inspector"
+primitive = "ui"
+bind = { accuracy = "accuracy", relative = "relative_window" }
+
+[[panel]]
+id = "independent"
+primitive = "heatmap"
+bind = { values = "not_published" }
+
+[[panel]]
+id = "independent_ui"
+primitive = "ui"
+bind = { values = "not_published" }
+)");
+    ValueStore values;
+    values.reset(s);
+    StepHistory h;
+    h.configure(s, "class", &values);
+    h.append_series("live:accuracy", 0, 0.2);
+    for (int step : {10, 30, 90}) h.append_view("live:probe", step, filled({1}, float(step)));
+    for (int step : {50, 70, 80}) h.append_view("live:other", step, filled({1}, float(step)));
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{30, 50, 70, 80, 90});
+
+    CursorState wanted = h.cursor();
+    wanted.live = false;
+    wanted.step = 30;
+    CHECK(h.set_cursor(wanted).step == 30);
+    REQUIRE(values.set_state("start", 55, "test", CommandOrigin::ui, nullptr).ok());
+    CHECK(h.cursor().step == 90);
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{90});
+    const auto snapshot = h.clone();
+
+    REQUIRE(values.set_state("stop", 80, "test", CommandOrigin::ui, nullptr).ok());
+    CHECK(h.kept_steps().empty());
+    REQUIRE(values.set_state("probe_choice", "other_window", "test", CommandOrigin::ui, nullptr).ok());
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{70, 80, 90});
+    CHECK(h.set_cursor(wanted).step == 70);
+    REQUIRE(h.window("other", 55, 70).size() == 1);
+    CHECK(h.window("other", 55, 70).front().first == 70);
+    CHECK(snapshot->kept_steps() == std::vector<std::int64_t>{90});
 }
 
 TEST_CASE("the transport speed of the blueprint holds when the run changes, and a speed the person set stays with its run") {
