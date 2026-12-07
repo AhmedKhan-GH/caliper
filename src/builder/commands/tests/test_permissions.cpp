@@ -457,3 +457,29 @@ TEST_CASE("Allow all is read only from a clean file, and every other file leaves
     CHECK(read_agent_permissions(path).file.chat == AgentMode::allow_all);
 #endif
 }
+
+TEST_CASE("every command that the permission code can gate has a brief that names the approval") {
+    // Matches every branch of Session::Impl::base_policy() in session_permissions.cpp:
+    // starts_run (run.start, run.fork), runs_python (loader.run, loader.create, loader.update),
+    // manages_instrument (instrument.copy, instrument.rename, instrument.remove), instrument.save,
+    // replaces_document (blueprint.new, blueprint.open, instrument.open), blueprint edits
+    // (effect == edit except preview.commit, which agents cannot run), effect == run, and
+    // default_approval_policy (destructive == true).
+    const auto gated = [](const CommandDescriptor& d) {
+        if (!d.agents) return false;
+        if (d.destructive || d.effect == CommandEffect::run) return true;
+        if (d.effect == CommandEffect::edit && d.name != "preview.commit") return true;
+        return d.name == "loader.create" || d.name == "blueprint.new" || d.name == "blueprint.open" ||
+               d.name == "instrument.open";
+    };
+    std::size_t checked = 0;
+    for (const auto& d : command_table()) {
+        CAPTURE(d.name);
+        CAPTURE(d.brief);
+        CHECK(d.brief.find("after user approval") == std::string::npos);
+        if (!gated(d)) continue;
+        ++checked;
+        CHECK(d.brief.find("waits for approval unless allowed") != std::string::npos);
+    }
+    CHECK(checked == 48);
+}

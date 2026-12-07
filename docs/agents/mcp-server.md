@@ -69,7 +69,9 @@ tool_timeout_sec = 140
 
 ## Tools
 
-Each command in the [command table](http-api.md#get-v0commands) that allows agents becomes one tool. The tool name replaces the first dot with `_` (`panel_create` for `panel.create`), while its title keeps the command name. The input schema matches command arguments, the output schema matches the command result, and the description matches the command summary.
+Each command in the [command table](http-api.md#get-v0commands) that allows agents becomes one tool. The tool name replaces the first dot with `_` (`panel_create` for `panel.create`), while its title keeps the command name. Each declaration carries the one-sentence brief, the top-level argument names and types, the required list, and the output schema.
+
+The server also adds one local read-only tool, `tool_schema`, marked with `alwaysLoad` metadata for clients that defer tool schemas. Call `tool_schema` with `name`, optional `path` (such as `patch.bind`), and optional `depth` (`1` by default, up to `32`). It returns the command summary, effect, flags, example, and argument schema from the cached command table without contacting the app.
 
 Workspace instrument tools include `app_instruments`, `instrument_save`, `instrument_open`, and `instrument_list`. Use `instrument_copy`, `instrument_rename`, and `instrument_remove` to manage saved files. Each requires approval and supports undo.
 
@@ -91,12 +93,12 @@ Without a turn ID, two uninterrupted turns can share one step. A command from yo
 
 An edit you approve after the connection closes gets a separate undo step. An automatic turn can take more than one step when another edit would exceed the history byte limit. Consecutive edits to one blueprint share the first and last snapshots. The history discards older steps when it needs space.
 
-`caliper-mcp` validates call arguments against the command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. Validation faults return as tool errors that the model can fix. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`, and each panel of `blueprint_check`) return as image content blocks.
+`caliper-mcp` validates call arguments against the full command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. A `command.invalid_args` error lists allowed property names or the property description sentence and gives the exact `tool_schema` call. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`, and each panel of `blueprint_check`) return as image content blocks.
 
 Every failure returns as a tool error (`isError: true`) with one text block holding `{"error": {"code", "message", "where"}}`. Codes fall into two groups:
 
 - Command layer codes, such as `command.denied` when you deny a card and `command.approval_timeout` when a card expires after 120 seconds.
-- `caliper-mcp` codes, such as `mcp.no_api_file` when the app does not serve Caliper API and `mcp.app_unreachable` when nothing answers on the port in `api.json`.
+- `caliper-mcp` codes, such as `mcp.no_api_file` when the app does not serve Caliper API, `mcp.app_unreachable` when nothing answers on the port in `api.json`, and `mcp.unknown_tool` or `mcp.bad_schema_path` when `tool_schema` receives an unknown tool name or schema path.
 
 Approval behavior depends on the mode set for Caliper MCP clients in app settings (⌘,, under Permissions):
 
