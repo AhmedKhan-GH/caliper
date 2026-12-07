@@ -171,6 +171,7 @@ def train(
     epochs: int,
     max_steps: int | None,
     probe_every: int,
+    probe_logits: torch.Tensor,
     log_every: int = 0,
     print_lr: bool = False,
     probe_series: bool = False,
@@ -181,10 +182,9 @@ def train(
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
-    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
-    probe_labels = probe_y.to(torch.int32).contiguous()
-    publish_tensor("probe.images", probe_images)
-    publish_tensor("probe.labels", probe_labels)
+    caliper.update("probe.labels")
+    caliper.update("probe.images")
+    caliper.update("probe.logits")
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -211,7 +211,9 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        publish_tensor("probe.logits", probe_out.detach().contiguous())
+        probe_logits.copy_(probe_out)
+        publish_tensor("probe.logits", probe_logits)
+        caliper.update("probe.logits")
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -349,18 +351,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
     from caliper._publish import publish as publish_tensor
-    publish_tensor(
-        "probe.images",
-        (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous(),
-    )
-    publish_tensor("probe.labels", probe_y.to(torch.int32).contiguous())
-    publish_tensor(
-        "probe.logits",
-        torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
-    )
 
     # --8<-- [start:setup]
     model = Net().to(device)
+    model.eval()
+    with torch.no_grad():
+        probe_logits = model(probe_x).contiguous()
+    model.train()
+
+    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
+    probe_labels = probe_y.to(torch.int32).contiguous()
+    publish_tensor("probe.images", probe_images)
+    publish_tensor("probe.labels", probe_labels)
+    publish_tensor("probe.logits", probe_logits)
+
+    # Keep every pixel when the source passes through the heatmap view.
+    pixels = probe_images.flatten(1)
+    caliper.offer("probe.images", pixels, dims=("digit", "pixel"),
+                  data_view={"budget": {"max_extent": max(pixels.shape)}})
+    caliper.offer("probe.labels", probe_labels.unsqueeze(0), dims=("row", "digit"),
+                  data_view={"budget": {"max_extent": probe_labels.numel()}})
+    caliper.offer("probe.logits", probe_logits, dims=("digit", "class"),
+                  data_view={"budget": {"max_extent": max(probe_logits.shape)}})
+
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
     # --8<-- [start:watch]
@@ -373,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         epochs=args.epochs,
         max_steps=args.steps,
         probe_every=max(1, args.probe_every),
+        probe_logits=probe_logits,
         log_every=max(0, args.log_every),
         print_lr=args.print_lr,
         probe_series=args.probe_series,
