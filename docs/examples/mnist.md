@@ -143,11 +143,13 @@ The landscape follows [Engstrom, Tran, Tsipras, Schmidt and Madry, ICML 2019](ht
 
 The landscape uses two keyed scores requests to cover its larger grid. It holds the last complete result while a new result arrives. Its label shows the range of model steps in that result. The selected digit changes the request. A new digit clears the old result until its scores arrive. The count of wrong grid points uses the 775 points from the paper. The extra shifts support the cursor and the one-pixel measures.
 
+The circles show the random draws across all vertical shifts. If the draws and the landscape use different model steps, the landscape gives the draw step separately.
+
 Scores And Measures scans the nine shifts at minus one, zero, and plus one pixel on each axis. Top-1 change follows [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares the original digit with the digit shifted one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It averages equal predictions across all 81 ordered pairs of the nine shifts. The scan label shows the model steps that supplied its scores. These measures do not reproduce the papers' ImageNet benchmarks.
 
 When the run pauses or finishes, the Grid line measures all 512 probe digits against the paper's 775-point grid. A digit counts as correct only if every grid point is correct. The panel keeps the last complete result while a pass runs. The accuracy chart shows natural, random, and worst-of-10 accuracy over training and marks the completed grid result at its model step.
 
-Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A read-only Caliper Web session cannot request model evaluations.
+Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A held cursor reads the kept training and draw data. The evaluation sources still serve their newest replies. A read-only Caliper Web session requires a complete stored result to show a landscape or a scan. The newest reply from a two-part request contains only part of that result.
 
 ## Draw
 
