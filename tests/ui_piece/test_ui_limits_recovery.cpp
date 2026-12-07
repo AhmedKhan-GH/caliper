@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include "test_clock.h"
 #include <vector>
@@ -1213,6 +1214,101 @@ end}
         CHECK(colors.front() == 0xFF228844);
         CHECK(colors.back() == 0xFF886622);
     }
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: a kept frame holds the font atlas texture it samples until it is replaced or removed") {
+    // When the atlas grows it asks to destroy the texture it replaced, and Dear ImGui frees that texture once the
+    // backend destroyed it. A kept frame draws its commands again with that texture and its UVs, so the texture
+    // must live while a kept frame samples it, and go once no kept frame does. Here the backend destroys a texture
+    // as imgui_impl_wgpu and imgui_impl_metal do: in WantDestroy with UnusedFrames > 0.
+    ScopedUiClock clock(1);
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    ImGuiErrorCounter errors;
+    caliper_ui::UiFrameLimits lim;
+    lim.max_steps = 5000;
+    lim.quality_frame_ms = 0.000001;
+    auto host = std::make_unique<caliper_ui::UiPanelHost>();
+    host->set_piece("atlas_hold", "h", R"luau(
+return {draw = function(ctx: UiContext)
+    ui.text("Kept frame " .. tostring(ctx.frame))
+    if ctx.frame == 2 then
+        local n = 0
+        for i = 1, 50000 do n += i end
+    end
+end}
+)luau", lim);
+    REQUIRE_MESSAGE(host->diagnostic().ok(), host->diagnostic().message);
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    caliper_ui::UiPanelDrawOutput out;
+    // One frame: the piece, when there is one and it draws, then the backend's texture requests.
+    auto frame = [&](std::uint64_t n, ImTextureData** grow_from = nullptr, bool draw_piece = true) {
+        ui.new_frame();
+        if (grow_from) {
+            *grow_from = atlas->TexData;
+            ImFontAtlasTextureGrow(atlas);
+            REQUIRE(atlas->TexData != *grow_from);
+        }
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(640, 480));
+        ImGui::Begin("Atlas Hold");
+        if (host && draw_piece) {
+            caliper_ui::UiFrameInput input;
+            input.frame = n;
+            out = host->draw(ImVec2(20, 30), ImVec2(320, 260), input, {});
+        }
+        ImGui::End();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames > 0) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    };
+    auto samples = [](const ImTextureData* texture) {
+        int n = 0;
+        for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+            for (const ImDrawCmd& cmd : list->CmdBuffer)
+                n += cmd.ElemCount > 0 && cmd.TexRef._TexData == texture;
+        return n;
+    };
+
+    frame(1);
+    // The atlas grows in the frame that keeps the first frame's picture, whose text samples the replaced texture.
+    ImTextureData* first = nullptr;
+    frame(2, &first);
+    CHECK(out.kept_last_good_frame);
+    CHECK(samples(first) > 0);
+    // The next frame begins with the texture alive: the kept frame still holds it.
+    ui.new_frame();
+    CHECK(atlas->TexList.contains(first));
+    CHECK(first->Status == ImTextureStatus_OK);
+    ImGui::EndFrame();
+    // A good frame replaces the kept one; the texture's destroy request returns, the backend destroys it, and the
+    // atlas lets it go.
+    frame(3);
+    CHECK_FALSE(out.kept_last_good_frame);
+    for (std::uint64_t n = 4; n <= 5; ++n) frame(n);
+    ui.new_frame();
+    CHECK_FALSE(atlas->TexList.contains(first));
+    ImGui::EndFrame();
+
+    // A piece that is removed while its kept frame holds a replaced texture lets that texture go too. The atlas
+    // grows in a frame where the piece does not draw, so its kept frame (of frame 5) still samples the old texture.
+    ImTextureData* second = nullptr;
+    frame(6, &second, /*draw_piece=*/false);
+    frame(7, nullptr, /*draw_piece=*/false);
+    CHECK(atlas->TexList.contains(second));
+    CHECK(second->Status == ImTextureStatus_OK);
+    host.reset();
+    for (std::uint64_t n = 8; n <= 9; ++n) frame(n);
+    ui.new_frame();
+    CHECK_FALSE(atlas->TexList.contains(second));
+    ImGui::EndFrame();
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 }
 

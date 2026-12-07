@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -261,6 +262,100 @@ RetirementOwner texture_retirement() {
     return state;
 }
 }  // namespace
+
+// The font atlas textures that cached draw lists sample (CachedDrawList). When the atlas grows or repacks it asks
+// to destroy the texture that it replaced (WantDestroyNextFrame, set in ImFontAtlasTextureRepack), the next
+// NewFrame turns the request into ImTextureStatus_WantDestroy, the backend destroys the texture, and Dear ImGui
+// then frees it. A cached list draws its commands again later, with that texture and its UVs, so while a list
+// holds the texture its destroy request waits: at the start of each frame, before Dear ImGui turns requests
+// into WantDestroy, the request of a held texture is taken back, and it is made again when the last hold goes.
+struct AtlasTextureHolds {
+    struct Entry {
+        int holds = 0;
+        bool deferred = false;   // the atlas asked to destroy the texture while it was held
+    };
+    ImGuiContext* context = nullptr;
+    std::vector<std::pair<ImTextureData*, Entry>> textures;
+
+    Entry* find(ImTextureData* texture) {
+        for (auto& [t, e] : textures)
+            if (t == texture) return &e;
+        return nullptr;
+    }
+    void defer() {
+        // A texture that the atlas no longer lists (the fonts were cleared) is gone: its holds release nothing.
+        const ImFontAtlas* atlas = context ? context->IO.Fonts : nullptr;
+        for (auto it = textures.begin(); it != textures.end();) {
+            if (!atlas || !atlas->TexList.contains(it->first)) {
+                it = textures.erase(it);
+                continue;
+            }
+            if (it->first->WantDestroyNextFrame) {
+                it->first->WantDestroyNextFrame = false;
+                it->second.deferred = true;
+            }
+            ++it;
+        }
+    }
+    void release(ImTextureData* texture) {
+        for (auto it = textures.begin(); it != textures.end(); ++it) {
+            if (it->first != texture || --it->second.holds > 0) continue;
+            if (it->second.deferred && context) texture->WantDestroyNextFrame = true;
+            textures.erase(it);
+            return;
+        }
+    }
+};
+
+namespace {
+using AtlasHoldsOwner = std::shared_ptr<AtlasTextureHolds>;
+void defer_held_atlas_textures(ImGuiContext*, ImGuiContextHook* hook) {
+    auto* owner = static_cast<AtlasHoldsOwner*>(hook->UserData);
+    if (hook->Type == ImGuiContextHookType_Shutdown) {
+        (*owner)->context = nullptr;
+        delete owner;
+        return;
+    }
+    (*owner)->defer();
+}
+
+AtlasHoldsOwner atlas_texture_holds() {
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    for (const auto& hook : context->Hooks)
+        if (hook.Type == ImGuiContextHookType_NewFramePre && hook.Callback == defer_held_atlas_textures)
+            return *static_cast<AtlasHoldsOwner*>(hook.UserData);
+    auto state = std::make_shared<AtlasTextureHolds>();
+    state->context = context;
+    auto* owner = new AtlasHoldsOwner(state);
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_NewFramePre;
+    hook.Callback = defer_held_atlas_textures;
+    hook.UserData = owner;
+    ImGui::AddContextHook(context, &hook);
+    hook.Type = ImGuiContextHookType_Shutdown;
+    ImGui::AddContextHook(context, &hook);
+    return state;
+}
+}  // namespace
+
+// One cached list's hold on one font atlas texture; the last hold to go makes the destroy request again.
+struct AtlasTextureHold {
+    std::weak_ptr<AtlasTextureHolds> holds;
+    ImTextureData* texture = nullptr;
+    AtlasTextureHold(const std::shared_ptr<AtlasTextureHolds>& owner, ImTextureData* t) : holds(owner), texture(t) {
+        AtlasTextureHolds::Entry* e = owner->find(t);
+        if (!e) {
+            owner->textures.push_back({t, {}});
+            e = &owner->textures.back().second;
+        }
+        ++e->holds;
+    }
+    ~AtlasTextureHold() {
+        if (auto owner = holds.lock()) owner->release(texture);
+    }
+    AtlasTextureHold(const AtlasTextureHold&) = delete;
+    AtlasTextureHold& operator=(const AtlasTextureHold&) = delete;
+};
 
 UiImageTexturePool::~UiImageTexturePool() {
     clear();
@@ -2053,6 +2148,8 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
 struct CachedDrawList {
     bool valid = false;
     std::vector<ImDrawCmd> cmds;
+    // The font atlas textures that the commands sample, held while this list keeps them (AtlasTextureHolds).
+    std::vector<std::shared_ptr<AtlasTextureHold>> atlas_textures;
     FrameTextures textures;
     std::vector<ImDrawIdx> indices;
     std::vector<ImDrawVert> vertices;
@@ -2062,6 +2159,7 @@ struct CachedDrawList {
     void clear() {
         valid = false;
         cmds.clear();
+        atlas_textures.clear();
         textures.clear();
         indices.clear();
         vertices.clear();
@@ -2096,6 +2194,13 @@ void capture_cached_draw_list(
     out.clear();
     if (!window || base_mark.vtx_size != 0 || base_mark.idx_size != 0)
         return;
+    const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    auto hold_atlas_texture = [&](ImTextureData* texture) {
+        if (!texture || !atlas || !atlas->TexList.contains(texture)) return;
+        for (const auto& h : out.atlas_textures)
+            if (h->texture == texture) return;
+        out.atlas_textures.push_back(std::make_shared<AtlasTextureHold>(atlas_texture_holds(), texture));
+    };
     auto append = [&](auto&& visit, ImGuiWindow* win) -> bool {
         const ImDrawList* dl = win->DrawList;
         const unsigned int vtx_base = static_cast<unsigned int>(out.vertices.size());
@@ -2113,6 +2218,7 @@ void capture_cached_draw_list(
             }
             if (cmd.ElemCount == 0 && cmd.UserCallback == nullptr)
                 continue;
+            hold_atlas_texture(cmd.TexRef._TexData);
             if (!cmd.TexRef._TexData && cmd.TexRef._TexID != ImTextureID_Invalid) {
                 const auto& frame = frame_textures();
                 const auto it = frame.find(cmd.TexRef._TexID);
