@@ -16,9 +16,8 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
-# Loss publishes each training step. Keep the full blueprint_max_history_steps
-# allowance from registry/limits.toml for earlier evaluation checkpoints.
-history = 65536
+# Keep as many loss points as panel.data lists cursor steps (kViewerCursorStepsMax).
+history = 4096
 
 [[source]]
 id = "images_0"
