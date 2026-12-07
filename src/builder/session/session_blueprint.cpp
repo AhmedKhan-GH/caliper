@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 
 namespace caliper_builder {
@@ -569,7 +570,6 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         }
     }
     bool panels_ready = true;
-    bool frame_budget_ok = true;
     for (const auto& p : panels) {
         if (!p.is_object()) continue;
         if (p.value("loading", false) || p.value("partial_frame", false)) panels_ready = false;
@@ -578,7 +578,6 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         const auto cap_it = panel_frame_caps.find(pid);
         const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : 16.0;
         if (fms > cap) {
-            frame_budget_ok = false;
             const std::string where = "panel." + pid;
             bool already_linted = false;
             for (const auto& item : lint) {
@@ -590,10 +589,18 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
                 }
             }
             if (!already_linted) {
+                char lbuf[320];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Panel '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget; draw less in a frame, or move the work into a program.",
+                    pid.c_str(),
+                    fms,
+                    cap);
                 lint.push_back({
-                    {"severity", "error"},
+                    {"severity", "warning"},
                     {"code", caliper_codes::kPieceUiLintSlowFrame},
-                    {"message", "Panel '" + pid + "' frame time exceeded its quality frame budget."},
+                    {"message", std::string(lbuf)},
                     {"where", where},
                     {"line", 0},
                     {"column", 0},
@@ -626,7 +633,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
 
     const bool ok = schema_valid && !panels.empty() && panels_ready && runtime_errors.empty() && nan_values.empty() &&
                     clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
-                    !has_non_eval(empty_sources) && frame_budget_ok && replay_links_ok && !has_lint_error(lint);
+                    !has_non_eval(empty_sources) && replay_links_ok && !has_lint_error(lint);
 
     bool revealed = false;
     bool now_staged = false;

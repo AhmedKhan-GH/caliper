@@ -1449,6 +1449,7 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
     class LintSeam final : public caliper_host::PanelRenderSeam {
     public:
         std::atomic<bool> emit_blank_error{false};
+        std::atomic<double> panel_frame_ms{1.0};
         std::string png_b64;
         explicit LintSeam(std::string png) : png_b64(std::move(png)) {}
         cb::CommandOutput render_panel(const cb::blueprint::Blueprint&, const cb::PanelData&, int width,
@@ -1459,6 +1460,7 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
                                           int width, int height) override {
             json panels = json::array();
             json lint = json::array();
+            const double fms = panel_frame_ms.load();
             for (const auto& p : bp.panels) {
                 panels.push_back({
                     {"id", p.id},
@@ -1466,7 +1468,7 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
                     {"width", width},
                     {"height", height},
                     {"png_base64", png_b64},
-                    {"frame_ms", 1.0},
+                    {"frame_ms", fms},
                     {"runtime_error", ""},
                     {"missing_sources", json::array()},
                     {"empty_sources", json::array()},
@@ -1486,7 +1488,7 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
                 }
             }
             return cb::CommandOutput::ok({
-                {"total_frame_ms", 1.0 * static_cast<double>(bp.panels.size())},
+                {"total_frame_ms", fms * static_cast<double>(bp.panels.size())},
                 {"panels", std::move(panels)},
                 {"runtime_errors", json::array()},
                 {"missing_sources", json::array()},
@@ -1539,6 +1541,35 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
     CHECK(warn_only.result["lint"][0]["message"].get<std::string>().find(
               "add a slider or the step transport and link it to a view") != std::string::npos);
     CHECK(loop.session.blueprints_opened() == 1);
+
+    // A staged blueprint whose panel exceeds the 16.0 ms quality budget (without exceeding 100 ms)
+    // emits piece.ui_lint_slow_frame as a warning from session_blueprint, keeps ok == true, and reveals.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Slow Warning"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    seam->panel_frame_ms.store(25.0);
+    const cb::CommandResult slow_only = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(slow_only.ok);
+    CHECK(slow_only.result["ok"] == true);
+    CHECK(slow_only.result["staged"] == false);
+    CHECK(slow_only.result["revealed"] == true);
+    bool saw_slow_warning = false;
+    for (const auto& item : slow_only.result["lint"]) {
+        if (item["code"] == "piece.ui_lint_slow_frame") {
+            saw_slow_warning = true;
+            CHECK(item["severity"] == "warning");
+            const std::string msg = item["message"].get<std::string>();
+            CHECK(msg.find("25.00 ms") != std::string::npos);
+            CHECK(msg.find("16.0 ms") != std::string::npos);
+            CHECK(msg.find("draw less in a frame, or move the work into a program") != std::string::npos);
+        }
+    }
+    CHECK(saw_slow_warning);
 }
 
 TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whether a panel has the focus") {

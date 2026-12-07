@@ -93,8 +93,8 @@ const std::string& instructions_text() {
         "every piece with piece_check for token and gesture lints, prime run_eval for live:eval.* outputs, "
         "and run blueprint_check with gestures, check_sizes true, and check_bad_data true "
         "offscreen before first display. Fix every runtime error, missing or empty source, NaN value, clipped or "
-        "overlapping text item, blank render, frame-time overrun, and UI lint error before blueprint_check reveals "
-        "the instrument; design lints return severity warning with a concrete remedy while ok stays true.";
+        "overlapping text item, blank render, and UI lint error before blueprint_check reveals the instrument; "
+        "design lints and slow-frame checks return severity warning with a concrete remedy while ok stays true.";
     return text;
 }
 

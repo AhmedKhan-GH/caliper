@@ -3382,7 +3382,7 @@
                   "type": "string"
                 },
                 "severity": {
-                  "description": "error blocks ok and reveal; warning reports design guidance while ok stays true.",
+                  "description": "error blocks ok and reveal; warning reports non-blocking guidance or slow-frame notices while ok stays true.",
                   "enum": [
                     "error",
                     "warning"
@@ -3421,7 +3421,7 @@
             "type": "array"
           },
           "ok": {
-            "description": "True only when schema validation passes, panels is non-empty, and no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, broken same-frame links, or error-severity lint findings occur. Warning-severity design lints keep ok true.",
+            "description": "True only when schema validation passes, panels is non-empty, and no runtime errors (including program.ui_over_time), non-finite values, clipped or overlapping text, non-eval missing or empty sources, broken same-frame links, or error-severity lint findings occur. Warning-severity lints (design lints and piece.ui_lint_slow_frame) keep ok true.",
             "type": "boolean"
           },
           "overlapping_text": {

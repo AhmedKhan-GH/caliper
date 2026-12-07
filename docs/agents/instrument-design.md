@@ -142,7 +142,7 @@ Replay returns an image and `linked_changed` for each step. A broken link emits 
 
 The checker also reports peak heap, post-GC heap growth, and the highest use of each guard. Four heap samples, 20 frames apart, detect sustained growth above the 2 KiB allowance. This bounded check does not replace the longer exemplar soak test.
 
-Each panel must meet its declared quality budget, up to 16 ms. Timing tests use a deterministic clock. Reference images live in `tests/gallery/`. Native and browser suites verify their respective render paths.
+Each panel targets its declared quality budget, up to 16 ms. Frames past that budget emit a slow-frame warning, while frames past 100 ms fail with a runtime error. Timing tests use a deterministic clock. Reference images live in `tests/gallery/`. Native and browser suites verify their respective render paths.
 
 Reveal only after `ok` is true and every image shows the intended result. Update the pin hash after a piece changes. Keep concurrent MCP calls at four or fewer.
 
@@ -171,5 +171,5 @@ Token checks resolve immutable aliases and numeric colors in any notation. They 
 | `piece.ui_lint_text_overlap` | `error` | Distinct text items overlap |
 | `blueprint.lint_empty_render` | `error` | Blank content area |
 | `blueprint.lint_partial_frame` | `error` | Candidate frame cannot be retained safely |
-| `piece.ui_lint_slow_frame` | `error` | Frame exceeds its quality budget |
+| `piece.ui_lint_slow_frame` | `warning` | Frame exceeds its quality budget |
 | `piece.ui_lint_heap_growth` | `error` | Sustained post-GC heap growth beyond the allowance |

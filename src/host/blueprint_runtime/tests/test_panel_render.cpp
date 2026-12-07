@@ -1606,7 +1606,7 @@ end}
               static_cast<std::int64_t>(caliper_ui::limits::kLintHeapDriftBytes));
     }
 
-    // 3. Slow frame above declared quality budget emits piece.ui_lint_slow_frame instead of runtime_error.
+    // 3. Slow frame above declared quality budget emits piece.ui_lint_slow_frame warning (ok stays true and reveals).
     {
         ScopedUiClock clock(10);
         const std::string bp = make_ui_bp("slow_quality_lint", R"luau(
@@ -1624,13 +1624,49 @@ return {
 )luau", 0.05);
         const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
         INFO("slow_quality_lint=", r.dump());
-        CHECK(r["ok"] == false);
+        CHECK(r["ok"] == true);
         CHECK(r["runtime_errors"].empty());
         bool found_slow_lint = false;
         for (const auto& l : r["lint"]) {
-            if (l.value("code", "") == "piece.ui_lint_slow_frame") found_slow_lint = true;
+            if (l.value("code", "") == "piece.ui_lint_slow_frame") {
+                found_slow_lint = true;
+                CHECK(l.value("severity", "") == "warning");
+                const std::string msg = l.value("message", "");
+                CHECK(msg.find("0.1 ms") != std::string::npos);
+                CHECK(msg.find("draw less in a frame, or move the work into a program") != std::string::npos);
+            }
         }
         CHECK(found_slow_lint);
+
+        // Staged blueprint with only piece.ui_lint_slow_frame (above declared 4.0 ms and below 100 ms) passes and reveals.
+        const std::string staged_slow_bp = make_ui_bp("slow_only_reveal", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 240, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(8, 8, 80, 40, theme.accent)
+        canvas.text(12, 60, "Slow", theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau", 4.0);
+        ok(s, "blueprint.new", {{"title", "Slow Only"}, {"staged", true}});
+        ok(s, "blueprint.set_text", {{"text", staged_slow_bp}, {"staged", true}});
+        CHECK(s.open_blueprint_staged());
+        const json rs = ok(s, "blueprint.check", {{"width", 640}, {"height", 480}});
+        INFO("slow_only_reveal=", rs.dump());
+        CHECK(rs["ok"] == true);
+        CHECK(rs["staged"] == false);
+        CHECK(rs["revealed"] == true);
+        CHECK(rs["runtime_errors"].empty());
+        REQUIRE(rs["lint"].size() == 1);
+        CHECK(rs["lint"][0]["code"] == "piece.ui_lint_slow_frame");
+        CHECK(rs["lint"][0]["severity"] == "warning");
+        const std::string slow_msg = rs["lint"][0]["message"].get<std::string>();
+        CHECK(slow_msg.find(" ms, exceeding its 4.0 ms") != std::string::npos);
+        CHECK(slow_msg.find("draw less in a frame, or move the work into a program") != std::string::npos);
     }
 
     // 4. Host draw time above the runaway guard changes blueprint.check to a refusal.
