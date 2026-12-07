@@ -54,8 +54,9 @@ Keep concurrent MCP calls at 4 or fewer (max_pending = 8).
 person never sees an unchecked draft. Make changes in small steps, check every piece with piece_check before \
 pinning it, and prime run_eval once if a panel binds live:eval.* sources.
 4. Always run blueprint_check offscreen before first display. Fix every runtime error, missing or empty \
-source, NaN value, clipped or overlapping text item, blank render, frame-time overrun, and UI lint finding \
-until blueprint_check returns ok: true and reveals the instrument.
+source, NaN value, clipped or overlapping text item, blank render, frame-time overrun, and UI lint error \
+until blueprint_check returns ok: true and reveals the instrument; design lints return severity warning with \
+a concrete remedy while ok stays true.
 5. When a tool returns an error, read its code and message, fix the cause and try again, at most twice for \
 the same call. If it still fails, explain what failed.
 6. Some commands delete or overwrite saved data, such as saving an instrument or running a loader. Caliper asks \

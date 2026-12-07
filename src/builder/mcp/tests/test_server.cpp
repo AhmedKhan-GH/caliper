@@ -192,6 +192,8 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     const std::string instr = init["result"]["instructions"].get<std::string>();
     CHECK(instr.find("caliper://docs/agents/instrument-design.md") != std::string::npos);
     CHECK(instr.find("piece.ui_lint_baked_data") != std::string::npos);
+    CHECK(instr.find("UI lint error") != std::string::npos);
+    CHECK(instr.find("severity warning") != std::string::npos);
     CHECK(instr.find("max_pending = 8") != std::string::npos);
     CHECK(instr.find("[instrument].description") != std::string::npos);
     CHECK(instr.find("see, compare, or explore something in a model or run, build a native instrument") != std::string::npos);

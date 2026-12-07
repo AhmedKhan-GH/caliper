@@ -99,7 +99,7 @@ The source blueprints live under `examples/mnist/instruments/`. Their UI pieces 
 
 Avoid separate charts that force the reader to assemble one answer across unrelated scales. Put related values in one geometry or use tabs for secondary detail. A table can support a geometric view, but discrete filters alone do not make an instrument.
 
-Avoid banks of sliders without a visual target. Place a handle on the quantity it controls. Keep buttons for discrete actions and use continuous control for continuous quantities. The existing chart, button, table, and panel-count lints remain active.
+Avoid banks of sliders without a visual target. Place a handle on the quantity it controls. Keep buttons for discrete actions and use continuous control for continuous quantities. The chart, button, and table lints emit design warnings with remedies, and the panel limit stays an error.
 
 ## Layout and Readability
 
@@ -119,7 +119,7 @@ Stage each draft before its first display. Use this verification sequence:
 2. Run `piece.check` on each piece and resolve every static finding.
 3. Prime required evaluation sources with a valid input.
 4. Run `blueprint.check` with gestures, two sizes, and bad-data probes.
-5. Inspect each image and diagnostic, then fix the faults before reveal.
+5. Inspect each image and diagnostic, then fix every error before reveal.
 
 For example, use this check request after you replace the panel ID and gesture coordinates:
 
@@ -150,24 +150,26 @@ Reveal only after `ok` is true and every image shows the intended result. Update
 
 The tools retain the existing rules and add token and gesture checks. Resolve each finding at its reported source location. Use the generated [refusal-code reference](../reference/refusal-codes.md) for the complete code list.
 
+Each `lint` item in `blueprint.check` carries a `severity` field with the value `error` or `warning`. Correctness lints use `error`, set `ok` to `false`, and keep a staged blueprint offscreen. Design lints use `warning` and leave `ok` as `true` when no error is present. Each warning stays in the result and states a concrete one-step remedy with its source citation. The review card also displays design warnings before the person approves an edit.
+
 Token checks resolve immutable aliases and numeric colors in any notation. They leave reassigned aliases and computed colors unclassified. Manual capture requires a press, coordinate movement under capture, and release. The rule uses behavior, not variable names. Pixel writes, retained stroke samples, and direct path strokes remain legal. Helper calls and ambiguous control flow can escape static checks, thus review those cases with gesture replay.
 
-| Code | Condition |
-|---|---|
-| `piece.ui_lint_empty_panel` | No visible output |
-| `piece.ui_lint_unreadable_text` | Explicit text size outside 9–72 pixels |
-| `piece.ui_lint_stock_chart_stack` | More than two stock plots without custom geometry |
-| `piece.ui_lint_button_panel` | Button deck or sliders without a geometric view |
-| `piece.ui_lint_discrete_filter_table` | Discrete table selection without a continuous visual control |
-| `piece.ui_lint_baked_data` | More than 128 numeric constants in one table |
-| `piece.ui_lint_raw_color` | Constant color in a draw or style position |
-| `piece.ui_lint_raw_spacing` | Pixel constant where a spacing token fits |
-| `piece.ui_lint_manual_drag` | Manual handle or region capture state |
-| `blueprint.lint_no_continuous_link` | No continuous control with a linked view |
-| `blueprint.lint_broken_link` | Linked pixels fail to update in the event frame |
-| `piece.ui_lint_text_clipped` | Text extends beyond its clip rectangle |
-| `piece.ui_lint_text_overlap` | Distinct text items overlap |
-| `blueprint.lint_empty_render` | Blank content area |
-| `blueprint.lint_partial_frame` | Candidate frame cannot be retained safely |
-| `piece.ui_lint_slow_frame` | Frame exceeds its quality budget |
-| `piece.ui_lint_heap_growth` | Sustained post-GC heap growth beyond the allowance |
+| Code | Severity | Condition |
+|---|---|---|
+| `piece.ui_lint_empty_panel` | `error` | No visible output |
+| `piece.ui_lint_unreadable_text` | `warning` | Explicit text size outside 9–72 pixels |
+| `piece.ui_lint_stock_chart_stack` | `warning` | More than two stock plots without custom geometry |
+| `piece.ui_lint_button_panel` | `warning` | Button deck or sliders without a geometric view |
+| `piece.ui_lint_discrete_filter_table` | `warning` | Discrete table selection without a continuous visual control |
+| `piece.ui_lint_baked_data` | `error` | More than 128 numeric constants in one table |
+| `piece.ui_lint_raw_color` | `warning` | Constant color in a draw or style position |
+| `piece.ui_lint_raw_spacing` | `warning` | Pixel constant where a spacing token fits |
+| `piece.ui_lint_manual_drag` | `warning` | Manual handle or region capture state |
+| `blueprint.lint_no_continuous_link` | `warning` | No continuous control with a linked view |
+| `blueprint.lint_broken_link` | `error` | Linked pixels fail to update in the event frame |
+| `piece.ui_lint_text_clipped` | `error` | Text extends beyond its clip rectangle |
+| `piece.ui_lint_text_overlap` | `error` | Distinct text items overlap |
+| `blueprint.lint_empty_render` | `error` | Blank content area |
+| `blueprint.lint_partial_frame` | `error` | Candidate frame cannot be retained safely |
+| `piece.ui_lint_slow_frame` | `error` | Frame exceeds its quality budget |
+| `piece.ui_lint_heap_growth` | `error` | Sustained post-GC heap growth beyond the allowance |
