@@ -1253,7 +1253,7 @@ def test_a_long_pass_holds_its_step_until_the_gpu_ends_it_and_the_program_keeps_
     before it."""
     import time
     from caliper import _producer
-    net, opt, _, _ = run
+    net, opt, calls, _ = run
 
     def timed(first, steps):
         out = []
@@ -1265,22 +1265,25 @@ def test_a_long_pass_holds_its_step_until_the_gpu_ends_it_and_the_program_keeps_
 
     timed(0, 3)                                      # MPS warms up
     baseline = timed(3, 5)                           # steps without a program
-    net.register_buffer("spin", torch.tensor([1e5, 0.0, 0.0, 0.0], device="mps"))
+    # Use a probe long enough that first dispatch costs do not dominate the measurement.
+    probe_iterations = 10_000_000
+    net.register_buffer("spin", torch.tensor([probe_iterations, 0.0, 0.0, 0.0], device="mps"))
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}, {"var": "spin", "source": "live:spin"}],
             "output": {"kind": "geometry", "panel": "p", "part": "points", "max_count": 1,
                        "arrays": ["positions"]},
             "limits": {"every": 10000}, "workgroups": [1, 1, 1]}
     assert P.install("spin", decl, SPIN, scene="s")["state"] == "compiled"
-    _train(net, opt, 1, first=10)   # one pass of 100,000 iterations
+    _train(net, opt, 1, first=10)
     st = P.status()[0]
     assert st["state"] == "running" and st["last_pass_ms"]
+    assert len(calls) == 1
     target_ms = 1000.0
-    net.spin[0] = min(2e9, 1e5 * target_ms / st["last_pass_ms"])
-    # The long pass's length in seconds, from the spin actually set (a float32, capped at 2e9) and
-    # the measured pass of 100,000 iterations (last_pass_ms, in milliseconds).
-    pass_s = net.spin[0].item() / 1e5 * st["last_pass_ms"] / 1e3
+    net.spin[0] = min(2e9, probe_iterations * target_ms / st["last_pass_ms"])
+    # Use the stored float32 count and the measured probe time to predict the long pass.
+    pass_s = net.spin[0].item() / probe_iterations * st["last_pass_ms"] / 1e3
     torch.mps.synchronize()
 
+    _train(net, opt, 1, first=19999)                  # place the pass at the next checkpoint
     before = timed(20000, 1)                         # the long pass, every 10000 steps: its step waits for it
     st = P.status()[0]
     after = timed(20001, 10)                         # every 10000: no pass in these steps
@@ -1288,6 +1291,7 @@ def test_a_long_pass_holds_its_step_until_the_gpu_ends_it_and_the_program_keeps_
     assert st["last_step"] == 20000 and st["last_pass_ms"] >= 800, st
     assert before[0] >= 0.8 * pass_s, (before, pass_s)
     assert sorted(after)[5] < 10 * sorted(baseline)[2] + 0.1, (after, baseline)
+    assert len(calls) == 2
     assert _producer.reaping() == 0
 
 
