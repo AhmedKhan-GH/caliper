@@ -496,7 +496,7 @@ namespace {
 
 // The v3 Morph stage with test probes: it counts the bar draws, names the bar classes, and publishes the alpha of the
 // last scored image, the model step of the shown curve and the number of samples of the shown curve.
-std::string probed_morph_source() {
+std::string probed_morph_source(bool probe_recompute = false) {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
         "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
     std::string source = read_file_text(path);
@@ -512,6 +512,17 @@ std::string probed_morph_source() {
     replace_once("    curve_step = result.values[1]\n    curve_version += 1\n",
                  "    curve_step = result.values[1]\n    curve_version += 1\n"
                  "    state.set(\"test_samples\", #samples)\n    state.set(\"test_curve_step\", curve_step)\n");
+    if (probe_recompute) {
+        const std::pair<std::string, std::string> probes[] = {
+            {"    local a = math.clamp(alpha, 0.0, 1.0)\n", "test_blend_computed"},
+            {"    local budget = ROWS_PER_FRAME\n", "test_sweep_prepared"},
+            {"    local last = math.min(filmstrip_next + FILM_PER_FRAME - 1, FILM_COUNT)\n", "test_filmstrip_rebuilt"},
+            {"    local n = #samples\n    local built: PlotCache = {", "test_plot_rebuilt"},
+        };
+        for (const auto& [site, state] : probes) {
+            replace_once(site, "    state.set(\"" + state + "\", true)\n" + site);
+        }
+    }
     source.insert(source.find("\n") + 1, R"(
 local bars_count = 0
 local function observe_bars(x: number, y: number, w: number, h: number, values: any, opts: any): ()
@@ -539,8 +550,8 @@ struct MorphRun {
     caliper_ui::UiPanelDrawOutput out;
     std::vector<caliper_ui::UiCommandCall> sent;
 
-    MorphRun() {
-        host.set_piece("morph", "morph", probed_morph_source());
+    explicit MorphRun(std::string source = probed_morph_source()) {
+        host.set_piece("morph", "morph", source);
         REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     }
 
@@ -733,6 +744,8 @@ TEST_CASE("Morph waits for a single-row reply before it replaces an unanswered s
             REQUIRE(run.sent.empty());
         }
         run.frame();
+        CHECK(run.sent.empty());
+        run.frame();
         REQUIRE(run.sent_rows() == 1);
         CHECK(run.in.states.value("progress_label", std::string()) == "Scanning 16 of 39");
         const auto drain = MorphRun::sent_values(run.sent[0]);
@@ -752,6 +765,45 @@ TEST_CASE("Morph waits for a single-row reply before it replaces an unanswered s
         const auto fresh_request = MorphRun::sent_values(run.sent[0]);
         CHECK(fresh_request == old_request);
         run.reply(fresh_request, 100, 8);
+        run.frame();
+        CHECK(run.in.states.value("bars_drawn", 0) > 0);
+        CHECK(run.sent_rows() == 28);
+    }
+}
+
+TEST_CASE("Morph sends a recovery request when the first reply source is absent") {
+    for (const bool rescan : {false, true}) {
+        MorphRun run;
+        run.in.tensors.erase("eval_result");
+        run.frame();
+        run.frame();
+        REQUIRE(run.sent_rows() == 16);
+        const auto initial = MorphRun::sent_values(run.sent[0]);
+
+        for (int i = 0; i < 91; ++i) {
+            const auto& waiting = run.frame();
+            CHECK(waiting.source_gate.missing == "sources.tensor(eval_result)");
+            REQUIRE(run.sent.empty());
+        }
+        if (rescan) {
+            run.in.states["rescan_seq"] = 1;
+            run.frame();
+            CHECK(run.sent.empty());
+        }
+
+        const auto& retry = run.frame();
+        CHECK(retry.missing_sources.empty());
+        REQUIRE(run.sent_rows() == 1);
+        CHECK(run.in.states.value("progress_label", std::string()) == "Scanning 16 of 39");
+        const auto drain = MorphRun::sent_values(run.sent[0]);
+        REQUIRE(std::equal(drain.begin(), drain.end(), initial.begin()));
+        run.reply(drain, 100, -1);
+        run.frame();
+        CHECK(run.in.states.value("bars_drawn", 0) == 0);
+        REQUIRE(run.sent_rows() == 16);
+        const auto fresh = MorphRun::sent_values(run.sent[0]);
+        CHECK(fresh == initial);
+        run.reply(fresh, 100, 8);
         run.frame();
         CHECK(run.in.states.value("bars_drawn", 0) > 0);
         CHECK(run.sent_rows() == 28);
@@ -900,6 +952,28 @@ TEST_CASE("Morph idle frames recompute nothing and send nothing") {
     // A change of alpha costs more than an idle frame, which shows that the count sees the work.
     run.in.states["morph_alpha"] = 0.30;
     CHECK(run.frame().steps_used > steps[0]);
+}
+
+TEST_CASE("Morph retains the blend and sweep caches on idle frames") {
+    MorphRun run(probed_morph_source(true));
+    run.settle(100);
+    const std::vector<std::string> rebuilds = {
+        "test_blend_computed", "test_sweep_prepared", "test_filmstrip_rebuilt", "test_plot_rebuilt",
+    };
+    for (const auto& id : rebuilds) REQUIRE(run.in.states.value(id, false));
+    for (int i = 0; i < 40; ++i) {
+        const auto& out = run.frame();
+        CHECK(out.commands.empty());
+        for (const auto& id : rebuilds) {
+            CHECK(std::none_of(out.state_writes.begin(), out.state_writes.end(),
+                [&](const auto& write) { return write.id == id; }));
+        }
+    }
+    run.in.states["morph_alpha"] = 0.30;
+    const auto& out = run.frame();
+    CHECK(std::any_of(out.state_writes.begin(), out.state_writes.end(),
+        [](const auto& write) { return write.id == "test_blend_computed"; }));
+    CHECK(run.sent_rows() == 1);
 }
 
 TEST_CASE("Morph sends nothing in a read-only view and shows a stored reply of its input") {

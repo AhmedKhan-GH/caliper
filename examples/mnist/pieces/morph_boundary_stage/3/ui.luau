@@ -990,7 +990,9 @@ return {
             else
                 request = nil
             end
-            prep = nil
+            if prep and prep.kind ~= "drain" then
+                prep = nil
+            end
             adopt_generation = -1
             adopt_result = nil
             restart_scan()
@@ -1007,6 +1009,7 @@ return {
                 adopt_generation = -1
             end
 
+            local retry_next_frame = false
             local waiting = request
             if waiting then
                 -- One request is in flight. Its reply is the one that echoes its input exactly.
@@ -1038,18 +1041,19 @@ return {
                 if request and waiting.waited > 90 then
                     -- A single-row reply follows the unanswered sweep on the same full-evaluation lane.
                     -- Wait for it before sending another sweep that the old reply could match.
-                    if waiting.rows > 1 or waiting.kind == "drain" then
-                        if can_send then
-                            send_request({ kind = "drain", stage = 0, alphas = {} },
-                                cur_alpha, observed_generation, live_cursor.latest)
+                    local drain_needed = waiting.rows > 1 or waiting.kind == "drain"
+                    if can_send or not drain_needed then
+                        if drain_needed then
+                            prep = { kind = "drain", stage = 0, alphas = {} }
                         end
-                    else
                         request = nil
+                        -- Reading an absent source makes this frame partial. Send from the next frame.
+                        retry_next_frame = true
                     end
                 end
             end
 
-            if request == nil and can_send then
+            if request == nil and can_send and not retry_next_frame then
                 -- The newest input goes out in the frame in which the reply before it is shown.
                 local job = prep
                 if not job then
@@ -1072,7 +1076,7 @@ return {
                         live_due = false
                     end
                 end
-            elseif request == nil then
+            elseif request == nil and not retry_next_frame then
                 -- Stored replies of this input, when the sources hold one.
                 local result = sources.tensor("eval_result")
                 local generation = if result then (result.generation or 0) else 0
@@ -1601,7 +1605,7 @@ return {
             canvas.finish()
         elseif evaluable and live_cursor.live then
             local rows = if request and not request.retired and request.kind ~= "drain"
-                then request.rows elseif prep then #prep.alphas + 1 else COARSE_COUNT + 1
+                then request.rows elseif prep and prep.kind ~= "drain" then #prep.alphas + 1 else COARSE_COUNT + 1
             local _, before_h = ui.avail_size()
             local bar_h = ui.frame_height()
             local pad_top = math.floor(math.max(0.0, (bars_h - bar_h) * 0.5 - 6.0))
