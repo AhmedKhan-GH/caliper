@@ -127,7 +127,7 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     live->set_series("live:loss", "loss", loss_pts);
     live->set_series("live:accuracy", "accuracy", acc_pts);
 
-    // Draw conv1 filters [32, 1, 3, 3].
+    // Stroke Evidence conv1 filters [32, 1, 3, 3].
     std::vector<float> filters(32 * 9, 0.0f);
     for (size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.37f) * 0.5f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
@@ -189,6 +189,17 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
                                  "fc2.act", "output", "probs", "classification"}) {
             const std::string base = std::string("live:eval.") + name;
             live->set_tensor("live:eval.single." + std::string(name), live->read(base, {}).tensor);
+        }
+        {
+            // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+            std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
+            for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
+                reply[r * 12] = 1;
+                reply[r * 12 + 1] = 40;
+                for (int c = 0; c < 10; ++c)
+                    reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+            }
+            live->set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
         }
     }
     return live;
@@ -431,7 +442,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Class Separation, Draw, and Morph pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Morph pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -458,8 +469,8 @@ TEST_CASE("blueprint.check: Class Separation, Draw, and Morph pass offscreen sel
     };
     const Case cases[] = {
         {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
-        {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
-        {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
+        {"stroke_evidence_primed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", true, 5},
+        {"stroke_evidence_unprimed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", false, 5},
         {"morph", "instruments/morph/morph.blueprint.toml", true, 2},
     };
 

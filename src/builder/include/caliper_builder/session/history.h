@@ -11,9 +11,9 @@
 // snapshots survive blueprint changes and fill newly bound source rings: the
 // raw ring of a view keeps the largest depth that any instrument of the open
 // project requests for it, at least 64, from the attachment on (rule G3). The
-// raw ring of an evaluation view keeps only its newest reply.
-// Saved instruments recover their evaluation rings after another opens,
-// because an evaluation answers the instrument that asked for it.
+// raw ring of a legacy evaluation view keeps its newest reply. An owned
+// evaluation keeps one complete record at each declared step across its roles.
+// Saved instruments recover their evaluation rings after another opens.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
 // live when a blueprint opens and then moves to each new step; held, it stays.
@@ -38,6 +38,7 @@
 #include <nlohmann/json.hpp>
 
 #include <caliper_builder/loaders/tensor.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
 namespace caliper_builder {
@@ -148,6 +149,11 @@ public:
     virtual std::vector<ResourceVersion> resource_versions(const std::string& key) const = 0;
     virtual std::vector<KeptResource> kept_resources() const = 0;
     virtual std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const = 0;
+    virtual std::optional<RetainedEvaluation> evaluation_at(const std::string& catalog, std::int64_t step) const {
+        const auto value = at(catalog, step);
+        if (!value) return std::nullopt;
+        return RetainedEvaluation{value->first, 1, value->second};
+    }
     virtual std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
                                                                     std::int64_t hi) const = 0;
     virtual std::vector<std::int64_t> kept_steps() const = 0;
@@ -265,6 +271,7 @@ public:
 
     // The newest kept value of `source` at or before `step`.
     std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const override;
+    std::optional<RetainedEvaluation> evaluation_at(const std::string& catalog, std::int64_t step) const override;
     // The kept values of `source` from `lo` to `hi`, both included, oldest first.
     std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
                                                             std::int64_t hi) const override;
