@@ -578,9 +578,7 @@ function comparePictures(w: number, h: number, app: Uint8Array, web: Uint8Array,
 // ============================================================================
 
 test.describe('standalone browser UI pieces', () => {
-  // The panels of the probe instruments that draw from served sources. A piece in Caliper Web sends no commands,
-  // so the Spatial Robustness panels cannot evaluate the model there: the landscape stays at its loading text,
-  // and the scan of Scores And Measures sends nothing, thus its measures wait.
+  // The probe panels draw the data their sources already hold. These browser fixtures send no evaluation commands.
   const probePages = (): Json => {
     const tensors: Json = {
       labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
@@ -593,30 +591,35 @@ test.describe('standalone browser UI pieces', () => {
     }
     return tensors;
   };
+  const partialReply = (rows: number): Json => ({
+    shape: [rows, 12], dtype: 'f32', generation: 1, truncated: false,
+    values: Array.from({ length: rows }, () => [1, 99, ...Array(10).fill(Math.log(0.1))]).flat(),
+  });
   const probeCases = [
     {
       name: 'digit_occlusion', panel: 'probe_stage', piece: 'mnist_transform_probe/4',
       states: { probe_method: 'occlusion', probe_digit: 511 } as Record<string, unknown>,
-      // The probe blueprint binds the loss snapshot from its initialized MNIST run.
-      extra: { loss: { shape: [], dtype: 'f32', values: [0.12], generation: 100, truncated: false } } as Json,
-      expectStates: { probe_count: 512 } as Record<string, unknown>, widget: 'Probe Digit', primitives: true,
+      extra: {} as Json,
+      expectStates: { probe_count: 512, probe_digit: 511 } as Record<string, unknown>, widget: 'Probe Digit', primitives: true,
     },
     {
       name: 'spatial_robustness', panel: 'landscape', piece: 'spatial_robustness/1',
       states: { probe_digit: 511 } as Record<string, unknown>,
       extra: {
-        eval_reply: { shape: [1, 12], dtype: 'f32', values: Array.from({ length: 12 }, () => 0), generation: 1, truncated: false },
+        eval_reply: partialReply(1 + 6 * 13 * 31),
         draws: { shape: [512, 50], dtype: 'f32', values: Array.from({ length: 512 * 50 }, () => 0), truncated: false },
       } as Json,
-      expectStates: {} as Record<string, unknown>, widget: '', primitives: false,
+      expectStates: { probe_digit: 511, sr_land_done: 0 } as Record<string, unknown>, widget: 'Test Digit', primitives: true,
     },
     {
       name: 'spatial_robustness', panel: 'probe_scores', piece: 'mnist_probe_scores/2',
-      states: { probe_digit: 511, sr_true: 1, sr_wrong: -1 } as Record<string, unknown>,
+      states: { probe_digit: 511, sr_digit: 511, sr_true: 1, sr_wrong: 0,
+        ...Object.fromEntries(Array.from({ length: 10 }, (_, c) => [`sr_score_${c}`, c === 1 ? 0.91 : 0.01])),
+      } as Record<string, unknown>,
       extra: {
-        eval_reply: { shape: [1, 12], dtype: 'f32', values: Array.from({ length: 12 }, () => 0), generation: 1, truncated: false },
+        eval_reply: partialReply(256 * 9),
       } as Json,
-      expectStates: {} as Record<string, unknown>, widget: '', primitives: true,
+      expectStates: { probe_digit: 511, sr_digit: 511, sr_scan_digits: 0 } as Record<string, unknown>, widget: '', primitives: true,
     },
     {
       name: 'spatial_robustness', panel: 'robustness_chart', piece: 'robustness_chart/1',
@@ -640,11 +643,13 @@ test.describe('standalone browser UI pieces', () => {
       } else {
         mock = standaloneUiMock(name, c.panel, name, source, c.states, false);
         mock.data[name][c.panel].data.tensors = { ...probePages(), ...c.extra };
-        if (c.series) {
+        if (name === 'digit_occlusion') {
+          mock.data[name][c.panel].data.series = { loss: { x: f64([99]), y: f64([0.12]) } };
+        } else if (c.series) {
           const steps = Array.from({ length: 64 }, (_, i) => 2 * (i + 1));
           const line = (level: number) => ({ x: f64(steps), y: f64(steps.map((_, i) => level + 0.001 * i)) });
           mock.data[name][c.panel].data.series = {
-            natural: line(0.9), random: line(0.8), worst: line(0.5), grid: { x: f64([128]), y: f64([0.3]) },
+            natural: line(0.9), random: line(0.8), worst: line(0.5),
           };
         }
       }
@@ -659,6 +664,7 @@ test.describe('standalone browser UI pieces', () => {
       expect(stats.state).toBe('ready');
       if (c.widget) expect(stats.widgets.some((w) => w.label === c.widget)).toBe(true);
       if (c.primitives) expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
+      if (c.series) expect(stats.plotPointsDrawn).toBeGreaterThan(0);
       expect(stats.commandsQueued).toBe(0);
       expect(mock.requests.every((r) => r.name.startsWith('GET ') ||
         ['instrument.list', 'blueprint.get', 'panel.data'].includes(r.name))).toBe(true);
