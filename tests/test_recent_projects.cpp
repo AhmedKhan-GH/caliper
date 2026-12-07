@@ -152,6 +152,21 @@ TEST_CASE("recent projects: simultaneous writers keep both entries") {
     CHECK(result.projects().size() == 2);
 }
 
+TEST_CASE("recent projects: delayed updates preserve the newest opens") {
+    TempDir t("delayed");
+    const std::string file = t.str("recent-projects.json");
+    RecentProjects a(file), b(file);
+    REQUIRE(a.add(t.str("newer"), 30));
+    REQUIRE(b.add(t.str("older"), 10));
+    CHECK(paths_of(b) == std::vector<std::string>{t.str("newer"), t.str("older")});
+    REQUIRE(b.add(t.str("newer"), 5));
+    REQUIRE(b.projects().size() == 2);
+    CHECK(b.projects().front().opened_unix_ms == 30);
+    REQUIRE(a.load());
+    CHECK(paths_of(a) == paths_of(b));
+    CHECK(a.projects().front().opened_unix_ms == 30);
+}
+
 #ifndef _WIN32
 TEST_CASE("recent projects: a nonblocking update reports an occupied lock") {
     TempDir t("busy");

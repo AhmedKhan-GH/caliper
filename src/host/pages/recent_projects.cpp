@@ -339,10 +339,18 @@ bool RecentProjects::add(const std::string& folder, int64_t opened_unix_ms, std:
     if (!lock.locked()) return false;
     if (!file_.empty()) load();
     const std::string path = project_folder(folder);
-    list_.erase(std::remove_if(list_.begin(), list_.end(),
-                               [&](const RecentProject& p) { return same_project(p.path, path); }),
-                list_.end());
-    list_.insert(list_.begin(), RecentProject{path, opened_unix_ms});
+    const auto existing = std::find_if(list_.begin(), list_.end(),
+                                       [&](const RecentProject& p) { return same_project(p.path, path); });
+    if (existing != list_.end()) {
+        // Another app may record a later open before this write gets the lock.
+        if (existing->opened_unix_ms > opened_unix_ms) return true;
+        list_.erase(std::remove_if(existing, list_.end(),
+                                   [&](const RecentProject& p) { return same_project(p.path, path); }),
+                    list_.end());
+    }
+    const auto position = std::lower_bound(list_.begin(), list_.end(), opened_unix_ms,
+        [](const RecentProject& p, int64_t opened) { return p.opened_unix_ms > opened; });
+    list_.insert(position, RecentProject{path, opened_unix_ms});
     ++revision_;
     return save(why);
 }

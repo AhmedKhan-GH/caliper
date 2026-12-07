@@ -33,8 +33,7 @@ public:
     // parse leaves the list empty, says why, and is not overwritten until the
     // next add or remove.
     bool load(std::string* why = nullptr);
-    // Puts `folder` first with `opened_unix_ms` (an entry for the same folder
-    // moves up), then writes the file.
+    // Records the open of `folder` in timestamp order and writes the list.
     bool add(const std::string& folder, int64_t opened_unix_ms, std::string* why = nullptr, bool* busy = nullptr);
     // Takes `folder` off the list and writes the file. Nothing on disk is touched.
     bool remove(const std::string& folder, std::string* why = nullptr, bool* busy = nullptr);

@@ -71,6 +71,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
@@ -1563,73 +1564,80 @@ private:
         bool remove = false;
     };
     struct RecentUpdates {
-        explicit RecentUpdates(caliper_host::RecentProjects value) : projects(std::move(value)) {}
+        explicit RecentUpdates(const caliper_host::RecentProjects& value) : projects(value), worker([this] { run(); }) {}
+
+        ~RecentUpdates() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stopping = true;
+            }
+            wake.notify_one();
+            worker.join();
+        }
+
+        void run() {
+            std::unique_lock<std::mutex> lock(mutex);
+            for (;;) {
+                wake.wait(lock, [this] { return stopping || (ready && !pending.empty()); });
+                if (stopping) return;
+                const RecentUpdate update = pending.front();
+                lock.unlock();
+                std::string why;
+                bool busy = false;
+                const bool ok = update.remove ? projects.remove(update.folder, &why, &busy)
+                                              : projects.add(update.folder, update.opened, &why, &busy);
+                lock.lock();
+                if (busy) {
+                    // The next frame can retry. On quit, a held lock must not
+                    // delay shutdown or let later updates overtake this one.
+                    ready = false;
+                    continue;
+                }
+                pending.pop_front();
+                completed.emplace_back(projects, ok ? std::string() : std::move(why));
+            }
+        }
+
         std::mutex mutex;
+        std::condition_variable wake;
         caliper_host::RecentProjects projects;
         std::deque<RecentUpdate> pending;
         std::deque<std::pair<caliper_host::RecentProjects, std::string>> completed;
-        bool running = false;
+        bool ready = true;
+        bool stopping = false;
+        std::thread worker;
     };
 
     void queue_recent_update(const std::string& folder, int64_t opened, bool remove) {
-        if (!recent_updates_) recent_updates_ = std::make_shared<RecentUpdates>(recent_projects_);
-        const auto state = recent_updates_;
+        if (!recent_updates_) recent_updates_ = std::make_unique<RecentUpdates>(recent_projects_);
         {
-            std::lock_guard<std::mutex> guard(state->mutex);
-            state->pending.push_back({folder, opened, remove});
+            std::lock_guard<std::mutex> lock(recent_updates_->mutex);
+            recent_updates_->pending.push_back({folder, opened, remove});
         }
-        start_recent_updates();
-    }
-
-    void start_recent_updates() {
-        if (!recent_updates_) return;
-        const auto state = recent_updates_;
-        std::lock_guard<std::mutex> guard(state->mutex);
-        if (state->pending.empty()) return;
-        if (state->running) return;
-        state->running = true;
-        std::thread([state] {
-            for (;;) {
-                RecentUpdate update;
-                {
-                    std::lock_guard<std::mutex> lock(state->mutex);
-                    if (state->pending.empty()) { state->running = false; return; }
-                    update = std::move(state->pending.front());
-                    state->pending.pop_front();
-                }
-                std::string why;
-                bool busy = false;
-                const bool ok = update.remove ? state->projects.remove(update.folder, &why, &busy)
-                                              : state->projects.add(update.folder, update.opened, &why, &busy);
-                std::lock_guard<std::mutex> lock(state->mutex);
-                if (busy) {
-                    state->pending.push_front(std::move(update));
-                    state->running = false;
-                    return;
-                }
-                state->completed.emplace_back(state->projects, ok ? std::string() : why);
-            }
-        }).detach();
+        recent_updates_->wake.notify_one();
     }
 
     void poll_recent_updates() {
         if (!recent_updates_) return;
         std::deque<std::pair<caliper_host::RecentProjects, std::string>> done;
+        bool retry = false;
         {
             std::lock_guard<std::mutex> lock(recent_updates_->mutex);
             done.swap(recent_updates_->completed);
+            retry = !recent_updates_->ready && !glfwWindowShouldClose(window_);
+            if (retry) recent_updates_->ready = true;
         }
+        if (retry) recent_updates_->wake.notify_one();
         for (auto& result : done) {
             recent_projects_ = std::move(result.first);
             if (!result.second.empty()) landing_.log("recent projects not saved", "recent-projects.json", result.second);
         }
-        if (!glfwWindowShouldClose(window_)) start_recent_updates();
     }
 
     bool recent_updates_pending() const {
         if (!recent_updates_) return false;
         std::lock_guard<std::mutex> lock(recent_updates_->mutex);
-        return recent_updates_->running;
+        return recent_updates_->ready && !recent_updates_->pending.empty();
     }
 
     // Open Project, New Project and a recent row's Open: the folder becomes
@@ -3296,7 +3304,7 @@ private:
     // Project or New Project opens as the workspace once the save prompt has
     // answered, with what opened it ("Open Project", "New Project").
     caliper_host::RecentProjects recent_projects_;
-    std::shared_ptr<RecentUpdates> recent_updates_;
+    std::unique_ptr<RecentUpdates> recent_updates_;
     caliper_host::FolderChooser folder_chooser_;   // the start screen's folder chooser (folder_picker.h)
     caliper_host::LaunchChoice launch_;            // the workspace at launch (choose_launch_workspace)
     bool demo_without_run_ = false;                // a demo reopened at launch: its run does not start
