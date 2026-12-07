@@ -694,7 +694,7 @@ const Row kRows[] = {
             "version": {"type": "string", "description": "The instrument's version."}}}}}})json",
      "{}"},
     {"app.launch", false, false, true,
-     "Opens an instrument page in Caliper App by its manifest ID.",
+     "Opens or starts an instrument page by ID and waits for approval unless allowed.",
      "Opens an instrument by its manifest id. An attached live session stays attached. A separate process reports "
      "PENDING until its first frame. After a process fault, this command starts a new process and loads the library again. "
      "A workspace blueprint opens with instrument.open from the caller's origin. If the open requires approval to replace "
@@ -713,7 +713,7 @@ const Row kRows[] = {
      R"json({"id": "com.example.my-viewer"})json"},
 
     {"app.stop_instrument", false, false, true,
-     "Stops the process of a named instrument in Caliper App.",
+     "Stops a named instrument process without undo and waits for approval unless allowed.",
      "Stops the named instrument process. If its page is open, the app shows its fault card. "
      "The command cannot be undone.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],
@@ -860,7 +860,7 @@ const Row kRows[] = {
         "outputs": {"$use": "loader_outputs", "description": "The catalog ids of the sources it made."}}})json",
      R"json({"id": "run42-metrics"})json"},
     {"loader.create", true, false, false,
-     "Saves a new data loader from TOML text and optionally runs it to populate the catalog.",
+     "Saves a TOML data loader that can run Python and waits for approval unless allowed.",
      "Saves a new loader from its TOML recipe, as loaders/<id>.loader.toml in the workspace, and runs it when run is "
      "true. The recipe holds caliper_loader = 0; a [loader] table with id and title; an [input] table with path "
      "(a file or glob relative to the workspace) and an optional reader; optional [reader] options; and one or more "
@@ -876,7 +876,7 @@ const Row kRows[] = {
         "outputs": {"$use": "loader_outputs", "description": "The catalog ids of the sources it made; empty when it did not run."}}})json",
      R"json({"text": "caliper_loader = 0\n[loader]\nid = \"run42-metrics\"\ntitle = \"Run 42 metrics\"\n[input]\npath = \"data/run42/*.parquet\"\n[[output]]\nname = \"run42_metrics\"\n", "run": true})json"},
     {"loader.update", true, true, false,
-     "Replaces the TOML recipe of a saved data loader after user approval.",
+     "Replaces a saved loader recipe that can run Python and waits for approval unless allowed.",
      "Replaces the recipe of an existing loader with new TOML text, whose [loader] id must stay the same, and runs "
      "it when run is true. It overwrites the saved recipe, so an agent's call needs the person's approval. Undo "
      "restores the previous recipe; the tables the new recipe made stay until the loader runs again. The id comes "
@@ -892,7 +892,7 @@ const Row kRows[] = {
         "outputs": {"$use": "loader_outputs", "description": "The catalog ids of the sources it made; empty when it did not run."}}})json",
      R"json({"id": "run42-metrics", "text": "caliper_loader = 0\n[loader]\nid = \"run42-metrics\"\ntitle = \"Run 42\"\n[input]\npath = \"data/run42/*.parquet\"\n[[output]]\nname = \"run42_metrics\"\nsql = \"SELECT step, loss FROM input WHERE step > 0\"\n"})json"},
     {"loader.run", true, true, false,
-     "Executes a saved data loader to rebuild its catalog tables and tensors.",
+     "Runs a saved or Python loader process without undo and waits for approval unless allowed.",
      "Runs a loader: reads its input files and rebuilds its outputs, which replaces the tables and tensors its "
      "previous run made. A Python loader runs as a separate process. This cannot be undone, and an agent's call "
      "needs the person's approval. The id comes from loader.list.",
@@ -910,7 +910,7 @@ const Row kRows[] = {
         "elapsed_ms": {"type": "number", "description": "How long the run took, in milliseconds."}}})json",
      R"json({"id": "run42-metrics"})json"},
     {"loader.delete", true, true, false,
-     "Deletes a saved data loader and optionally removes its catalog outputs.",
+     "Deletes a saved data loader and optional outputs and waits for approval unless allowed.",
      "Deletes a saved loader and, unless keep_outputs is true, the catalog sources it made. An agent's call needs "
      "the person's approval. Undo restores the recipe; its outputs come back when it runs again. The id comes from "
      "loader.list.",
@@ -926,7 +926,7 @@ const Row kRows[] = {
 
     // blueprint
     {"blueprint.new", true, false, true,
-     "Creates a new empty blueprint and optionally holds it staged offscreen.",
+     "Creates a new empty or staged blueprint and waits for approval unless allowed.",
      "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and "
      "layout commands edit. Pass staged true to hold the blueprint offscreen while adding sources, pieces, and panels, then validate "
      "pieces with piece.check and run blueprint.check to inspect and reveal it on first display (docs/agents/instrument-design.md). "
@@ -942,7 +942,7 @@ const Row kRows[] = {
         "text": {"type": "string", "description": "The new blueprint's TOML text."}}})json",
      R"json({"title": "Attention entropy", "description": "Entropy of each attention head while the model trains."})json"},
     {"blueprint.open", true, false, true,
-     "Opens a workspace blueprint TOML file by path as the active blueprint.",
+     "Opens a workspace blueprint TOML file by path and waits for approval unless allowed.",
      "Opens a blueprint file of the workspace as the open blueprint. The path is relative to the workspace and ends in "
      ".blueprint.toml, such as instruments/attention-entropy/attention-entropy.blueprint.toml. To open a saved instrument by its id, "
      "use instrument.open. Undo returns to the blueprint that was open before, with its unsaved changes.",
@@ -973,7 +973,7 @@ const Row kRows[] = {
         "json": {"type": "object", "additionalProperties": true, "description": "The blueprint's canonical JSON form: the TOML tables as JSON objects, as the blueprint format's JSON Schema describes them."}}})json",
      "{}"},
     {"blueprint.set_text", true, false, true,
-     "Replaces the active blueprint with validated TOML text or stages it offscreen.",
+     "Replaces or stages the active blueprint TOML and waits for approval unless allowed.",
      "Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the "
      "open blueprint stays as it was. Pass staged true to hold the replacement offscreen until blueprint.check passes cleanly "
      "(docs/agents/instrument-design.md). Use blueprint.validate first to see every error. Undo restores the previous text. "
@@ -1314,7 +1314,7 @@ const Row kRows[] = {
 
     // source
     {"source.add", true, false, true,
-     "Adds a data source from a catalog entry, SQL query, or tensor transform chain.",
+     "Adds a catalog, SQL, or transform data source and waits for approval unless allowed.",
      "Adds a source to the open blueprint. A blueprint source gives data a name that panels bind. It has exactly one of "
      "catalog (a catalog source id from catalog.list, such as live:attn.weights), sql (one read-only SELECT over the "
      "workspace's tables) or from (the id of another source of this blueprint), and an optional list of tensor "
@@ -1336,7 +1336,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "entropy", "from": "attn", "transform": [{"op": "reduce", "axis": 3, "fn": "entropy"}, {"op": "reduce", "axis": 2, "fn": "mean"}]})json"},
     {"source.patch", true, false, true,
-     "Changes a blueprint source query, catalog entry, or transform chain with a merge patch.",
+     "Patches a source query, catalog, or transform and waits for approval unless allowed.",
      "Changes a source of the open blueprint with a JSON merge patch (RFC 7386): the keys given replace the source's "
      "own, and a key set to null is removed. The id cannot change. The id comes from blueprint.get. Undo restores the "
      "source. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1353,7 +1353,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "entropy", "patch": {"transform": [{"op": "reduce", "axis": 3, "fn": "entropy"}]}})json"},
     {"source.remove", true, false, true,
-     "Removes an unused data source from the active blueprint.",
+     "Removes an unused data source from the blueprint and waits for approval unless allowed.",
      "Removes a source from the open blueprint. A source that a panel binds, or that another source derives from, cannot "
      "be removed until they change. The id comes from blueprint.get. Undo restores it. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -1370,7 +1370,7 @@ const Row kRows[] = {
 
     // panel
     {"panel.create", true, false, true,
-     "Adds a series, heatmap, points, histogram, table, image, text, scene, or UI panel.",
+     "Adds a plot, table, image, text, scene, or UI panel and waits for approval unless allowed.",
      "Adds a panel to the open blueprint. A panel draws one primitive from the sources it binds: series (lines), heatmap "
      "(a colour-mapped grid), points (a 2-D or 3-D cloud), histogram, table, image, text, scene or ui. bind maps each slot of "
      "the primitive to a blueprint source id, or to <source>.<column> for one column of a tabular source. place puts it "
@@ -1401,7 +1401,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "heat", "primitive": "heatmap", "title": "Entropy per layer and head", "bind": {"values": "entropy"}, "options": {"colormap": "viridis", "x_label": "Head", "y_label": "Layer"}})json"},
     {"panel.patch", true, false, true,
-     "Changes a panel title, primitive, data slots, options, or legend with a merge patch.",
+     "Patches a panel title, primitive, data, or legend and waits for approval unless allowed.",
      "Changes a panel of the open blueprint with a JSON merge patch (RFC 7386) of its title, primitive, bindings and "
      "options: the keys given replace the panel's own, a key set to null is removed, and bind and options merge key "
      "by key. The id cannot change. The id comes from blueprint.get. Undo restores the panel. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1427,7 +1427,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "heat", "patch": {"title": "Entropy", "options": {"colormap": "magma", "y_label": null}}})json"},
     {"panel.remove", true, false, true,
-     "Removes a closable panel from the active blueprint and its layout.",
+     "Removes a closable panel from the blueprint and waits for approval unless allowed.",
      "Removes a panel from the open blueprint and from its layout. Refuses with panel.not_closable when the panel sets "
      "closable to false, and with layout.locked when the layout is locked. The id comes from blueprint.get. Undo restores "
      "it in its place. The result holds the change as a diff; with dry_run true the change is only checked and not "
@@ -1504,7 +1504,7 @@ const Row kRows[] = {
 
     // layout
     {"layout.place", true, false, true,
-     "Places a panel or control beside, above, below, or in tabs with a layout target.",
+     "Places a panel or control beside or in tabs and waits for approval unless allowed.",
      "Places a panel of the open blueprint next to another one, the target: beside puts it to the right, above and "
      "below above or below, tabbed in tabs with the target. ratio is the share of the space the placed panel gets, "
      "from 0.05 to 0.95, half by default. A panel already in the layout is moved. Undo restores the previous layout."
@@ -1524,7 +1524,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "loss", "target": "heat", "where": "below", "ratio": 0.4})json"},
     {"layout.set", true, false, true,
-     "Replaces the split and tab layout tree, ratios, and minimum sizes of the blueprint.",
+     "Replaces the blueprint split and tab layout tree and waits for approval unless allowed.",
      "Replaces the whole layout of the open blueprint. The layout is a flat list of nodes: each node splits its space "
      "horizontally or vertically between its children, with ratio the share of the first child or shares one share "
      "for each child, or shows them in tabs; mins gives a panel or control child its minimum in columns and lines. "
@@ -1543,7 +1543,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"layout": {"root": "main", "nodes": [{"id": "main", "split": "horizontal", "ratio": 0.6, "children": ["heat", "right"]}, {"id": "right", "split": "vertical", "ratio": null, "children": ["mean", "loss"]}]}})json"},
     {"layout.lock", true, false, true,
-     "Locks or unlocks the blueprint layout to prevent panel close and layout edits.",
+     "Locks or unlocks the blueprint layout for edits and waits for approval unless allowed.",
      "Locks or unlocks the open blueprint's whole layout. While locked, every panel and control is non-closable and layout "
      "edits (adding, removing, moving or replacing components) are refused with layout.locked until unlocked. Undo "
      "restores the previous lock state. The result holds the change as a diff; with dry_run true the change is only "
@@ -1628,7 +1628,7 @@ const Row kRows[] = {
 
     // instrument
     {"instrument.save", true, true, true,
-     "Saves the active blueprint and its manifest as a workspace instrument.",
+     "Writes or overwrites instrument files without undo and waits for approval unless allowed.",
      "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest "
      "<id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's "
      "id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The "
@@ -1648,7 +1648,7 @@ const Row kRows[] = {
         "blueprint": {"type": "string", "description": "The blueprint's path, relative to the workspace."}}})json",
      R"json({"id": "attention-entropy"})json"},
     {"instrument.copy", true, true, true,
-     "Copies a saved or bundled blueprint instrument to a new workspace ID.",
+     "Copies a saved or bundled instrument to a new ID and waits for approval unless allowed.",
      "Copies a saved blueprint instrument to a new workspace id. An optional title names the copy in its blueprint and manifest. The copy shares the workspace pieces. "
      "The source can be a bundled original. An agent needs approval. Undo removes the copy.",
      R"json({"type":"object","additionalProperties":false,"required":["from","id"],
@@ -1656,7 +1656,7 @@ const Row kRows[] = {
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"from":"dashboard","id":"my_tour"})json"},
     {"instrument.rename", true, true, true,
-     "Renames the workspace ID and folder of a saved blueprint instrument.",
+     "Renames the workspace ID of a saved instrument and waits for approval unless allowed.",
      "Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. "
      "An agent needs approval. Undo restores the old folder and files.",
      R"json({"type":"object","additionalProperties":false,"required":["id","to"],
@@ -1664,13 +1664,13 @@ const Row kRows[] = {
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"id":"my_tour","to":"digit_view"})json"},
     {"instrument.remove", true, true, true,
-     "Deletes a saved blueprint instrument from the workspace after user approval.",
+     "Deletes a saved workspace blueprint instrument and waits for approval unless allowed.",
      "Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"id":"digit_view"})json"},
     {"instrument.open", true, false, true,
-     "Opens a saved workspace instrument by ID as the active blueprint.",
+     "Opens a saved workspace instrument by ID and waits for approval unless allowed.",
      "Opens a saved instrument of the workspace by its id, from instrument.list, as the open blueprint, so that it can be "
      "edited. Undo returns to the blueprint that was open before.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -1724,7 +1724,7 @@ const Row kRows[] = {
 
     // control (design/instruments.md)
     {"control.create", true, false, true,
-     "Adds a slider, button, or step transport control to the active blueprint.",
+     "Adds a slider, button, or transport control and waits for approval unless allowed.",
      "Adds a control to the open blueprint: a slider, a button or a transport that the person and you can use. bind names its "
      "one target: param:<name> for a parameter of the running script, action:<name> for an action of it, run:pause "
      "for pausing and resuming the run, value for a value the blueprint holds, state:<id> for a state variable, or cursor "
@@ -1755,7 +1755,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "lr", "kind": "slider", "title": "Learning rate", "bind": "param:lr", "options": {"log": true}, "place": {"target": "world", "where": "below", "ratio": 0.15}})json"},
     {"control.patch", true, false, true,
-     "Changes a blueprint control kind, title, target, or range options with a merge patch.",
+     "Patches a control kind, title, target, or range and waits for approval unless allowed.",
      "Changes a control of the open blueprint with a JSON merge patch (RFC 7386) of its kind, title, bind and options: the "
      "keys given replace the control's own, a key set to null is removed, and options merge key by key. The id "
      "cannot change. The id comes from blueprint.get. Undo restores the control. The result holds the change as a diff; "
@@ -1780,7 +1780,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "lr", "patch": {"title": "Learning rate", "options": {"min": 0.0001, "max": 0.1}}})json"},
     {"control.remove", true, false, true,
-     "Removes a closable control from the active blueprint and its layout.",
+     "Removes a closable control from the blueprint and waits for approval unless allowed.",
      "Removes a control from the open blueprint and from its layout. Refuses with control.not_closable when the control "
      "sets closable to false, and with layout.locked when the layout is locked. The id comes from blueprint.get. Undo "
      "restores it in its place. The result holds the change as a diff; with dry_run true the change is only checked "
@@ -1799,7 +1799,7 @@ const Row kRows[] = {
 
     // state, selection, entity, annotation, cursor and camera (design/instrument-interface.md, Commands)
     {"state.create", true, false, true,
-     "Adds a typed shared state variable with bounds or choices to the active blueprint.",
+     "Adds a typed shared blueprint state variable and waits for approval unless allowed.",
      "Adds a state variable to the open blueprint: a named value that controls and picks write and that panels read "
      "through references. type is number, integer, boolean, text, range or list. default, min, max and choices limit "
      "the value, and x holds extension keys. The id cursor is reserved. Undo removes it. The result holds the change "
@@ -1823,7 +1823,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "token", "type": "integer", "title": "Token", "default": 0, "min": 0, "max": 63})json"},
     {"state.patch", true, false, true,
-     "Updates the title, default, bounds, or choices of a blueprint state variable.",
+     "Patches a blueprint state variable or its bounds and waits for approval unless allowed.",
      "Changes a state variable of the open blueprint with the keys of set: the keys given replace the variable's own. "
      "The id cannot change. state.get lists the ids. Undo restores the variable. The result holds the change as a "
      "diff; with dry_run true the change is only checked and not applied.",
@@ -1840,7 +1840,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "token", "set": {"max": 127}})json"},
     {"state.remove", true, false, true,
-     "Removes an unused state variable from the active blueprint.",
+     "Removes an unused blueprint state variable and waits for approval unless allowed.",
      "Removes a state variable from the open blueprint. A reference, a control or a pick that reads or writes the "
      "variable keeps it in use, and the command then fails with state.in_use. state.get lists the ids. Undo restores "
      "the variable. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1933,7 +1933,7 @@ const Row kRows[] = {
         "fields": {"description": "The pick fields as an object, or null when the panel has no selection."}}})json",
      R"json({"panel": "world"})json"},
     {"entity.set", true, false, true,
-     "Adds or replaces a 3D scene entity on a scene panel of the active blueprint.",
+     "Adds or replaces a 3D scene panel entity and waits for approval unless allowed.",
      "Adds an entity to the scene of a scene panel, or replaces the entity with the same path. The entity is a JSON "
      "object with the keys of an entity table. The panel must be a scene panel. Undo restores the scene. The result "
      "holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1950,7 +1950,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "world", "entity": {"path": "markers/origin", "draw": "points"}})json"},
     {"entity.remove", true, false, true,
-     "Removes a 3D scene entity by path from a scene panel of the active blueprint.",
+     "Removes a 3D scene entity by path from a panel and waits for approval unless allowed.",
      "Removes the entity with a path from the scene of a scene panel. The panel must be a scene panel, and it must "
      "have the entity. Undo restores it. The result holds the change as a diff; with dry_run true the change is "
      "only checked and not applied.",
@@ -1967,7 +1967,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "world", "path": "markers/origin"})json"},
     {"annotation.set", true, false, true,
-     "Adds or replaces a label, threshold, band, or marker annotation on a panel.",
+     "Adds or replaces a panel annotation or marker and waits for approval unless allowed.",
      "Adds an annotation to a panel, or replaces the annotation with the same id. The annotation is a JSON object "
      "with an id, a kind (label, threshold, band or marker) and the keys of its kind. Undo restores the panel. The "
      "result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1984,7 +1984,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "loss", "annotation": {"id": "floor", "kind": "threshold", "axis": "y", "value": 0.1, "text": "Floor"}})json"},
     {"annotation.remove", true, false, true,
-     "Removes an annotation by ID from a panel of the active blueprint.",
+     "Removes an annotation by ID from a panel and waits for approval unless allowed.",
      "Removes the annotation with an id from a panel. The panel must have the annotation, or the command fails "
      "with annotation.not_found. Undo restores it. The result holds the change as a diff; with dry_run true the "
      "change is only checked and not applied.",
@@ -2065,7 +2065,7 @@ const Row kRows[] = {
         "orbit": {"$use": "orbit", "description": "The camera after the move."}}})json",
      R"json({"panel": "world", "view": "overview"})json"},
     {"camera.save", true, false, true,
-     "Saves the current 3D orbit camera pose of a scene panel under a preset name.",
+     "Saves a 3D scene panel camera pose as a preset and waits for approval unless allowed.",
      "Saves the current camera of a scene panel as a view with a name, in the option views of the panel, and replaces "
      "the view with the same name. A panel holds at most 16 views. Undo restores the views. The result holds the "
      "change as a diff; with dry_run true the change is only checked and not applied.",
@@ -2104,7 +2104,7 @@ const Row kRows[] = {
         "actions": {"type": "array", "maxItems": 64, "items": {"$use": "run_action"}, "description": "The actions the script registered, in its order."}}})json",
      "{}"},
     {"run.set_param", false, false, true,
-     "Queues a parameter update such as learning rate for the next step of a script run.",
+     "Queues a script parameter update for the next step and waits for approval unless allowed.",
      "Sets one parameter of the running script, such as its learning rate. The value applies at the script's next "
      "step (caliper.step(), or each optimizer step under caliper.watch(model, optimizer)), and the script clamps it "
      "to the parameter's range. The result says the value is pending; a run event of change param reports the value "
@@ -2121,7 +2121,7 @@ const Row kRows[] = {
         "pending": {"type": "boolean", "description": "True: the value waits for the script's next step."}}})json",
      R"json({"name": "lr", "value": 0.001})json"},
     {"run.action", false, false, true,
-     "Triggers a registered action such as checkpoint save on the next step of a run.",
+     "Triggers a script action on the next run step and waits for approval unless allowed.",
      "Runs one action that the running script registered with caliper.action, such as saving a checkpoint. The "
      "script runs it at its next step; the result says it is queued, and a run event of change action brings the "
      "text it returned, or its error, through events.wait. run.state lists the actions.",
@@ -2135,7 +2135,7 @@ const Row kRows[] = {
         "queued": {"type": "boolean", "description": "True: the action waits for the script's next step."}}})json",
      R"json({"name": "save_checkpoint"})json"},
     {"run.pause", false, false, true,
-     "Pauses, resumes, or single-steps an attached or managed script run.",
+     "Pauses, resumes, or steps an attached script run and waits for approval unless allowed.",
      "Pauses the running script at its next step, resumes it, or lets it run a number of steps and pause again. "
      "A script pauses only at a step, so a pause before its first step is refused. The result gives the state the "
      "request was sent in; run.state and the run events of change state follow it.",
@@ -2162,7 +2162,7 @@ const Row kRows[] = {
         "runs": {"type": "array", "items": {"$use": "run_entry"}, "description": "The runs, managed runs first in the order of their start."}}})json",
      "{}"},
     {"run.start", false, false, true,
-     "Starts a managed Python script or local model inference run after user approval.",
+     "Starts a managed Python script or model run and waits for approval unless allowed.",
      "Starts a managed workspace script or local inference through the fixed Caliper module. "
      "Script runs take script, args, and params, with optional kind:script. "
      "Inference runs require kind:inference, model, dictionary, and prompt. The two forms cannot mix fields. "
@@ -2174,7 +2174,7 @@ const Row kRows[] = {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
      R"json({"script": "train.py", "args": ["--epochs", "5"], "params": [{"name": "lr", "value": 0.01}]})json"},
     {"run.fork", false, false, true,
-     "Forks a managed run from a checkpoint with updated parameters or interventions.",
+     "Forks a managed Python run from a checkpoint and waits for approval unless allowed.",
      "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, "
      "beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script "
      "and arguments from it. It always waits for the person's approval on a review card. The result comes at once, "
@@ -2185,7 +2185,7 @@ const Row kRows[] = {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
      R"json({"run": "train-1", "params": [{"name": "lr", "value": 0.001}]})json"},
     {"run.stop", false, false, true,
-     "Stops a managed workspace run at its next checkpoint or terminates it after a delay.",
+     "Stops or terminates a managed workspace run and waits for approval unless allowed.",
      "Stops a managed run at its next checkpoint through its caliper.stop action, and ends its process by its id "
      "when it has not ended after kill_after_s seconds. The result comes at once, with stopping true; run.list or a "
      "run event of change runner says when the run exited.",
@@ -2250,7 +2250,7 @@ const Row kRows[] = {
 
     // programs (design/gpu-programs.md)
     {"program.create", true, false, true,
-     "Adds a WGSL compute program or piece instance to the active blueprint.",
+     "Adds a WGSL compute program or piece instance and waits for approval unless allowed.",
      "Adds a GPU program to the open blueprint: a WGSL compute pass that reads live tensors of the running script in place "
      "and read-only, and writes one output. A geometry output becomes an entity of a scene panel. A pixels output "
      "becomes the live view program.<id>, which an image panel shows through a source of catalog live:program.<id>. "
@@ -2285,7 +2285,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "rows", "title": "Rows of the first layer", "wgsl": "@group(0) @binding(0) var<storage, read> w: array<f32>;\n@group(0) @binding(1) var<storage, read_write> positions: array<f32>;\n@group(0) @binding(2) var<storage, read_write> count: atomic<u32>;\n@compute @workgroup_size(64) fn run(@builtin(global_invocation_id) id: vec3<u32>) {\n  let i = id.x;\n  if (i >= 256u) { return; }\n  positions[3u * i] = w[3u * i];\n  positions[3u * i + 1u] = w[3u * i + 1u];\n  positions[3u * i + 2u] = w[3u * i + 2u];\n  atomicAdd(&count, 1u);\n}\n", "inputs": [{"var": "w", "source": "live:layers.0.weight"}], "output": {"kind": "geometry", "panel": "world", "part": "points", "max_count": 256, "arrays": ["positions"]}, "limits": {"every": 10}})json"},
     {"program.patch", true, false, true,
-     "Changes a GPU program source, inputs, output, limits, or piece parameters.",
+     "Patches a GPU program source, bindings, or params and waits for approval unless allowed.",
      "Changes a GPU program of the open blueprint with a JSON merge patch (RFC 7386) of its title, wgsl, entry, inputs, "
      "output, limits and workgroups: the keys given replace the program's own, a key set to null is removed, and "
      "output and limits merge key by key. The id cannot change. The sandbox checks the program again, and the script "
@@ -2305,7 +2305,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "rows", "patch": {"limits": {"every": 20}, "output": {"max_count": 512}}})json"},
     {"program.remove", true, false, true,
-     "Stops and removes a GPU program or piece instance from the active blueprint.",
+     "Stops and removes a GPU program or piece instance and waits for approval unless allowed.",
      "Removes a GPU program from the open blueprint; the script stops it and frees its buffers, and its output leaves the "
      "scene or the live view. The id comes from blueprint.get or program.status. Undo restores it. The result holds the "
      "change as a diff; with dry_run true the change is only checked and not applied.",
@@ -2383,7 +2383,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version", "hash", "path", "messages"], "properties": {"name": {"type": "string", "description": "The piece's name."}, "version": {"type": "integer", "description": "The version written."}, "hash": {"type": "string", "description": "Its hash."}, "path": {"type": ["string", "null"], "description": "The piece's folder relative to the workspace, pieces/<name>/<version>; null for a library or inline piece."}, "messages": {"type": "array", "items": {"$use": "compiler_message"}, "description": "The messages, errors first; each names the file in its message, and line and column are in that file."}}})json",
      R"json({"piece": {"name": "uv_field", "draw": {"camera": "none", "passes": [{"kind": "render", "fragment": "fs"}]}, "files": {"draw": "@fragment fn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(in.uv, 0.0, 1.0); }"}}})json"},
     {"piece.remove", true, true, false,
-     "Deletes an unused version of a workspace piece after user approval.",
+     "Deletes an unused workspace piece version and waits for approval unless allowed.",
      "Removes one version of a workspace piece and its folder. A version needed by the open blueprint, a saved instrument, or undo history is "
      "piece.in_use, and a library piece is piece.read_only.",
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version"], "properties": {"from": {"type": "string", "enum": ["library", "workspace", "inline"], "description": "Only workspace versions permit removal. The default is workspace."}, "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The piece's name."}, "version": {"type": "integer", "minimum": 1, "maximum": 1000000, "description": "The version to remove."}}})json",
@@ -2418,7 +2418,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({"node": 1})json"},
     {"trace.run", false, false, true,
-     "Queues a circuit attribution graph trace for a prompt on the attached model.",
+     "Queues a circuit attribution trace on the model and waits for approval unless allowed.",
      "Queues a trace for the next run boundary. Poll its request_id or use trace.status to read progress.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"prompt": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "The prompt, at most 4096 UTF-8 bytes and 32 model tokens."}, "max_targets": {"type": "integer", "minimum": 0, "maximum": 5000, "description": "The feature target cap."}, "max_nodes": {"type": "integer", "minimum": 1, "maximum": 8192, "description": "The node cap."}, "max_edges": {"type": "integer", "minimum": 0, "maximum": 262144, "description": "The edge cap."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}, "max_n_logits": {"type": "integer", "minimum": 1, "maximum": 10, "default": 10, "description": "The maximum selected logit count."}, "desired_logit_prob": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95, "description": "The cumulative probability target for selected logits."}, "node_threshold": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.8, "description": "The cumulative node influence threshold."}, "edge_threshold": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.98, "description": "The cumulative edge influence threshold."}, "batch_size": {"type": ["integer", "null"], "minimum": 1, "maximum": 512, "default": null, "description": "The attribution batch size, or null for the backend default."}, "update_interval": {"type": "integer", "minimum": 1, "maximum": 128, "default": 4, "description": "The node-selection update interval."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
@@ -2437,13 +2437,13 @@ const Row kRows[] = {
      R"json({"node_limit": 128})json"},
 
     {"patch.sweep", false, false, true,
-     "Queues a clean-to-corrupted activation patch sweep across layers and token positions.",
+     "Queues an activation patch sweep on the model and waits for approval unless allowed.",
      "Queues a patch sweep at the next run boundary.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"clean_prompt": {"type": "string", "description": "The clean prompt, at most 4096 UTF-8 bytes and 32 model tokens.", "minLength": 1, "maxLength": 4096}, "corrupted_prompt": {"type": "string", "description": "The corrupted prompt with the same token count.", "minLength": 1, "maxLength": 4096}, "metric": {"type": "object", "description": "Distinct output token IDs for the logit difference.", "additionalProperties": false, "required": ["positive_token", "negative_token"], "properties": {"positive_token": {"type": "integer", "description": "The output token ID.", "minimum": 0, "maximum": 2147483647}, "negative_token": {"type": "integer", "description": "The output token ID.", "minimum": 0, "maximum": 2147483647}}}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}, "pending": {"type": "boolean", "description": "True until the final reply arrives."}, "result": {"type": ["object", "null"], "description": "The bounded result, or null while pending.", "additionalProperties": true}}})json",
      R"json({"clean_prompt": "AB", "corrupted_prompt": "AC", "metric": {"positive_token": 65, "negative_token": 66}})json"},
     {"trace.validate", false, false, true,
-     "Queues faithfulness validation of the latest attribution trace and interventions.",
+     "Queues faithfulness validation of the latest trace and waits for approval unless allowed.",
      "Queues validation of the latest trace and intervention snapshot.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}, "pending": {"type": "boolean", "description": "True until the final reply arrives."}, "result": {"type": ["object", "null"], "description": "The bounded result, or null while pending.", "additionalProperties": true}}})json",
@@ -2464,7 +2464,7 @@ const Row kRows[] = {
         "step": {"type": ["integer", "null"], "description": "The script's step, or null before the first."}}})json",
      R"json({"match": "blocks.0.*"})json"},
     {"intervene.set", false, false, true,
-     "Schedules an ablate, add, scale, clamp, or patch intervention on a model point.",
+     "Schedules an intervention on a model probe point and waits for approval unless allowed.",
      "Sets one intervention on a point of the attached model, applied at the script's next step through the module "
      "hooks. Kinds are ablate, add, scale, clamp, and patch. Steer stays reserved. "
      "It lasts until intervene.clear, or from from_step until until_step. The result says it is "
@@ -2478,7 +2478,7 @@ const Row kRows[] = {
         "pending": {"type": "boolean", "description": "True: the intervention waits for the script's next step."}}})json",
      R"json({"point": "blocks.0.attn#3", "op": "ablate"})json"},
     {"intervene.clear", false, false, true,
-     "Clears active model interventions on one probe point or across all points.",
+     "Clears active interventions on one or all points and waits for approval unless allowed.",
      "Clears the interventions on one point of the attached model, or every intervention with all true, at the "
      "script's next step. The result names the points cleared and says the change is pending; a run event of change "
      "intervene reports the step the script applied it at.",

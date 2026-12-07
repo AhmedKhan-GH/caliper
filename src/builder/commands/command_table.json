@@ -160,7 +160,7 @@
         ],
         "type": "object"
       },
-      "brief": "Opens an instrument page in Caliper App by its manifest ID.",
+      "brief": "Opens or starts an instrument page by ID and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -220,7 +220,7 @@
         ],
         "type": "object"
       },
-      "brief": "Stops the process of a named instrument in Caliper App.",
+      "brief": "Stops a named instrument process without undo and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -1553,7 +1553,7 @@
         ],
         "type": "object"
       },
-      "brief": "Saves a new data loader from TOML text and optionally runs it to populate the catalog.",
+      "brief": "Saves a TOML data loader that can run Python and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -1618,7 +1618,7 @@
         ],
         "type": "object"
       },
-      "brief": "Replaces the TOML recipe of a saved data loader after user approval.",
+      "brief": "Replaces a saved loader recipe that can run Python and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -1671,7 +1671,7 @@
         ],
         "type": "object"
       },
-      "brief": "Executes a saved data loader to rebuild its catalog tables and tensors.",
+      "brief": "Runs a saved or Python loader process without undo and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -1762,7 +1762,7 @@
         ],
         "type": "object"
       },
-      "brief": "Deletes a saved data loader and optionally removes its catalog outputs.",
+      "brief": "Deletes a saved data loader and optional outputs and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -1824,7 +1824,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Creates a new empty blueprint and optionally holds it staged offscreen.",
+      "brief": "Creates a new empty or staged blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -1869,7 +1869,7 @@
         ],
         "type": "object"
       },
-      "brief": "Opens a workspace blueprint TOML file by path as the active blueprint.",
+      "brief": "Opens a workspace blueprint TOML file by path and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -2020,7 +2020,7 @@
         ],
         "type": "object"
       },
-      "brief": "Replaces the active blueprint with validated TOML text or stages it offscreen.",
+      "brief": "Replaces or stages the active blueprint TOML and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -4779,7 +4779,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds a data source from a catalog entry, SQL query, or tensor transform chain.",
+      "brief": "Adds a catalog, SQL, or transform data source and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -5206,7 +5206,7 @@
         ],
         "type": "object"
       },
-      "brief": "Changes a blueprint source query, catalog entry, or transform chain with a merge patch.",
+      "brief": "Patches a source query, catalog, or transform and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -5618,7 +5618,7 @@
         ],
         "type": "object"
       },
-      "brief": "Removes an unused data source from the active blueprint.",
+      "brief": "Removes an unused data source from the blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -6673,7 +6673,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds a series, heatmap, points, histogram, table, image, text, scene, or UI panel.",
+      "brief": "Adds a plot, table, image, text, scene, or UI panel and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -8025,7 +8025,7 @@
         ],
         "type": "object"
       },
-      "brief": "Changes a panel title, primitive, data slots, options, or legend with a merge patch.",
+      "brief": "Patches a panel title, primitive, data, or legend and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9053,7 +9053,7 @@
         ],
         "type": "object"
       },
-      "brief": "Removes a closable panel from the active blueprint and its layout.",
+      "brief": "Removes a closable panel from the blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9436,7 +9436,7 @@
         ],
         "type": "object"
       },
-      "brief": "Places a panel or control beside, above, below, or in tabs with a layout target.",
+      "brief": "Places a panel or control beside or in tabs and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9701,7 +9701,7 @@
         ],
         "type": "object"
       },
-      "brief": "Replaces the split and tab layout tree, ratios, and minimum sizes of the blueprint.",
+      "brief": "Replaces the blueprint split and tab layout tree and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9896,7 +9896,7 @@
         ],
         "type": "object"
       },
-      "brief": "Locks or unlocks the blueprint layout to prevent panel close and layout edits.",
+      "brief": "Locks or unlocks the blueprint layout for edits and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -10290,7 +10290,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Saves the active blueprint and its manifest as a workspace instrument.",
+      "brief": "Writes or overwrites instrument files without undo and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -10358,7 +10358,7 @@
         ],
         "type": "object"
       },
-      "brief": "Copies a saved or bundled blueprint instrument to a new workspace ID.",
+      "brief": "Copies a saved or bundled instrument to a new ID and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -10414,7 +10414,7 @@
         ],
         "type": "object"
       },
-      "brief": "Renames the workspace ID and folder of a saved blueprint instrument.",
+      "brief": "Renames the workspace ID of a saved instrument and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -10462,7 +10462,7 @@
         ],
         "type": "object"
       },
-      "brief": "Deletes a saved blueprint instrument from the workspace after user approval.",
+      "brief": "Deletes a saved workspace blueprint instrument and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -10509,7 +10509,7 @@
         ],
         "type": "object"
       },
-      "brief": "Opens a saved workspace instrument by ID as the active blueprint.",
+      "brief": "Opens a saved workspace instrument by ID and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -10953,7 +10953,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds a slider, button, or step transport control to the active blueprint.",
+      "brief": "Adds a slider, button, or transport control and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11250,7 +11250,7 @@
         ],
         "type": "object"
       },
-      "brief": "Changes a blueprint control kind, title, target, or range options with a merge patch.",
+      "brief": "Patches a control kind, title, target, or range and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11496,7 +11496,7 @@
         ],
         "type": "object"
       },
-      "brief": "Removes a closable control from the active blueprint and its layout.",
+      "brief": "Removes a closable control from the blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11625,7 +11625,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds a typed shared state variable with bounds or choices to the active blueprint.",
+      "brief": "Adds a typed shared blueprint state variable and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11721,7 +11721,7 @@
         ],
         "type": "object"
       },
-      "brief": "Updates the title, default, bounds, or choices of a blueprint state variable.",
+      "brief": "Patches a blueprint state variable or its bounds and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11811,7 +11811,7 @@
         ],
         "type": "object"
       },
-      "brief": "Removes an unused state variable from the active blueprint.",
+      "brief": "Removes an unused blueprint state variable and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -12211,7 +12211,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds or replaces a 3D scene entity on a scene panel of the active blueprint.",
+      "brief": "Adds or replaces a 3D scene panel entity and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -12310,7 +12310,7 @@
         ],
         "type": "object"
       },
-      "brief": "Removes a 3D scene entity by path from a scene panel of the active blueprint.",
+      "brief": "Removes a 3D scene entity by path from a panel and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -12402,7 +12402,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds or replaces a label, threshold, band, or marker annotation on a panel.",
+      "brief": "Adds or replaces a panel annotation or marker and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -12504,7 +12504,7 @@
         ],
         "type": "object"
       },
-      "brief": "Removes an annotation by ID from a panel of the active blueprint.",
+      "brief": "Removes an annotation by ID from a panel and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -13132,7 +13132,7 @@
         ],
         "type": "object"
       },
-      "brief": "Saves the current 3D orbit camera pose of a scene panel under a preset name.",
+      "brief": "Saves a 3D scene panel camera pose as a preset and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -13419,7 +13419,7 @@
         ],
         "type": "object"
       },
-      "brief": "Queues a parameter update such as learning rate for the next step of a script run.",
+      "brief": "Queues a script parameter update for the next step and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -13485,7 +13485,7 @@
         ],
         "type": "object"
       },
-      "brief": "Triggers a registered action such as checkpoint save on the next step of a run.",
+      "brief": "Triggers a script action on the next run step and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -13550,7 +13550,7 @@
         ],
         "type": "object"
       },
-      "brief": "Pauses, resumes, or single-steps an attached or managed script run.",
+      "brief": "Pauses, resumes, or steps an attached script run and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -13827,7 +13827,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Starts a managed Python script or local model inference run after user approval.",
+      "brief": "Starts a managed Python script or model run and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -14171,7 +14171,7 @@
         ],
         "type": "object"
       },
-      "brief": "Forks a managed run from a checkpoint with updated parameters or interventions.",
+      "brief": "Forks a managed Python run from a checkpoint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -14343,7 +14343,7 @@
         ],
         "type": "object"
       },
-      "brief": "Stops a managed workspace run at its next checkpoint or terminates it after a delay.",
+      "brief": "Stops or terminates a managed workspace run and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -16355,7 +16355,7 @@
         ],
         "type": "object"
       },
-      "brief": "Adds a WGSL compute program or piece instance to the active blueprint.",
+      "brief": "Adds a WGSL compute program or piece instance and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -16873,7 +16873,7 @@
         ],
         "type": "object"
       },
-      "brief": "Changes a GPU program source, inputs, output, limits, or piece parameters.",
+      "brief": "Patches a GPU program source, bindings, or params and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -17292,7 +17292,7 @@
         ],
         "type": "object"
       },
-      "brief": "Stops and removes a GPU program or piece instance from the active blueprint.",
+      "brief": "Stops and removes a GPU program or piece instance and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -21055,7 +21055,7 @@
         ],
         "type": "object"
       },
-      "brief": "Deletes an unused version of a workspace piece after user approval.",
+      "brief": "Deletes an unused workspace piece version and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -21519,7 +21519,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Queues a circuit attribution graph trace for a prompt on the attached model.",
+      "brief": "Queues a circuit attribution trace on the model and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -21747,7 +21747,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Queues a clean-to-corrupted activation patch sweep across layers and token positions.",
+      "brief": "Queues an activation patch sweep on the model and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -21809,7 +21809,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Queues faithfulness validation of the latest attribution trace and interventions.",
+      "brief": "Queues faithfulness validation of the latest trace and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -22104,7 +22104,7 @@
         ],
         "type": "object"
       },
-      "brief": "Schedules an ablate, add, scale, clamp, or patch intervention on a model point.",
+      "brief": "Schedules an intervention on a model probe point and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -22160,7 +22160,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Clears active model interventions on one probe point or across all points.",
+      "brief": "Clears active interventions on one or all points and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
