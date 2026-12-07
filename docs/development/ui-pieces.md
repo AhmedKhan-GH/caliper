@@ -478,6 +478,8 @@ A scan piece calls `ui.scan_progress(completed, total)` until it has a complete 
 
 A piece can test `ctx.can_evaluate` before it starts a model scan. This field is false in a frozen replay. Its controls can still use the stored inputs.
 
+A piece can read `ctx.run_state` to learn what the attached run does now. The field holds one of the words of `run.state`: `none`, `running`, `pausing`, `paused`, `stepping` or `finished`. The value `none` means a script is attached but has not made its first step. The field is nil when no script is attached, and the field is nil after the run's script exits or fails, because Caliper App has no separate state for an ended run. Caliper App reads it in the same frame as the sources. Caliper Web gives the same values with one difference: it sets the field only when the panel's instrument is the open document, so a UI panel of another instrument reads nil there while a run is attached.
+
 The bar advances from reported units. If a piece discovers another source, the count changes and the bar holds its previous fill until the new ratio exceeds it. A stage without a total shows a moving mark and elapsed time. A counted stage also shows them when its ratio cannot advance the held fill. Time alone adds no fill.
 
 For each saved instrument, the app uses the stage durations from its last complete cold load on this machine. If the previous load has no duration for a stage, its own measured fraction can advance the bar. The app reads that record once per selection and stores new durations in its local data folder. A canceled load or a wait over retained content keeps the previous record.
@@ -685,7 +687,7 @@ Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` up
 | `state` | `state.get(id)`, `state.set(id, value)` | Session `ValueStore` in Caliper App, page-local `localState` in Caliper Web |
 | `params` | `params.get(name)` | Read-only resolved program parameters and blueprint references |
 | `sources` | `sources.series(slot)`, `sources.tensor(slot)`, `sources.table(slot)`, `sources.resource(name)` | Read-only data snapshots and published piece resources at `ctx.step` |
-| `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only` | Read-only per-frame panel dimensions, timing, cursor step, and viewer flag |
+| `ctx` | `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, `ctx.viewer_only`, `ctx.run_state` | Read-only per-frame panel dimensions, timing, cursor step, viewer flag, and run state (`none` means attached before the first step, nil means no run is attached) |
 | `cursor` | `cursor.get()`, `cursor.set(target)`, `cursor.step(delta)`, `cursor.follow()` | Read-only `CursorInfo` snapshot and continuous step scrub in Caliper App and Caliper Web |
 | `picks` | `picks.selection(space_or_panel?)`, `picks.hovered(space_or_panel?)`, `picks.select(target?)`, `picks.hover(target?)`, `picks.version(space?)`, `picks.count(space?)`, `picks.mask(space?)`, `picks.is_selected(key, space?)` | Versioned linked hover and selection state across key spaces |
 | `anim` | `anim.value(id, target, opts?)`, `anim.vec2(id, tx, ty, opts?)`, `anim.settled(id?)` | Deterministic host-owned eased channels per VM |
@@ -744,7 +746,7 @@ The embedded `.d.luau` declarations define exact field names and types for every
 
 | Type Name | Fields |
 |---|---|
-| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean`, `can_evaluate: boolean` |
+| `UiContext` | `width: number`, `height: number`, `dt: number`, `frame: number`, `step: number?`, `viewer_only: boolean`, `can_evaluate: boolean`, `run_state: string?` |
 | `SliderOpts` | `logarithmic: boolean?`, `format: string?` |
 | `InputTextOpts` | `hint: string?`, `max_length: number?`, `enter_only: boolean?` |
 | `TableOpts` | `borders: boolean?`, `row_bg: boolean?`, `resizable: boolean?`, `scroll_y: boolean?`, `width: number?`, `height: number?` |
@@ -810,7 +812,7 @@ A UI piece evaluates interactive inputs on the watched model through `cmd.run("r
 
 Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, thus a `3x512x512` (`3 MiB`) input transfers cleanly. Payloads up to `16,384` elements use `data_b64` base64 chunks, and larger payloads use a Caliper Net v3.2 binary `Section` named `"input"`. `CommandJournal` stores compact metadata (`buffer_bytes` and `shape`, or `source` and `shape`) on both success and failure. A `3x512x512` `run.eval` buffer call writes a `213 B` journal line in `0.285 ms`.
 
-`RunControls` keeps at most one `run.eval` request in flight on the wire. While that request waits for a reply, newer calls overwrite a single pending slot. When the reply arrives, the transport dispatches the newest pending input immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
+`RunControls` keeps at most one `run.eval` request in flight on the wire for each requester. A request without a key is one requester, and each `key` of a scores request is another requester ([Requests by Key](#requests-by-key)). While the request of a requester waits for a reply, newer calls of that requester overwrite its single pending slot. When the reply arrives, the transport dispatches the newest pending input of that requester immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
 
 A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Use a newer `eval.classification` snapshot to pair class scores with their input. Check its input values too, because other controls can submit evaluations.
 
@@ -853,7 +855,7 @@ A panel that needs only the class scores of a batch sends `reply = "scores"`. Th
 
 `live:eval.reply` is a `float32` tensor of shape `[R, 2 + K]`, with one row for each evaluated row. Column 0 holds the tag of the request. Column 1 holds the model step, or `-1` before the first step. The last `K` columns hold the log-probabilities from `log_softmax` of the model output. When the output already holds probabilities, these columns hold their logarithm, and a zero probability becomes the logarithm of `1.17549435e-38`, the smallest normal `float32`. The reply result adds `tag` to the summary, and its `sources` list is `["eval.reply"]`.
 
-`tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
+`tag` is an optional integer from `0` to `16,777,215` (`eval_reply_tag_max`), and it is `0` when absent. `float32` holds each of these integers exactly. A newer request replaces an older request of the same requester that still waits, both in `RunControls` and in the run. Each caller then receives the reply of the newer request, and the tag in column 0 names the request that the reply answers. The model step comes from the run, thus a panel does not compute a step.
 
 `expand` builds the batch from one input of shape `[1, C, H, W]` on the model device. Row 0 is always the input. A scores reply holds at most `4,096` rows (`eval_reply_rows_max`), the largest heatmap extent of the wire, so that `eval.reply` keeps every row, and the run refuses a longer request. The batch also holds at most `4,194,304` values (`eval_input_elements_max`). `fill` is in model input space. Thus `0` is the dataset mean of a normalized model, a gray square as in the occlusion of Zeiler and Fergus, and an empty pixel of the normalized MNIST model is `(0 - 0.1307) / 0.3081`.
 
@@ -878,11 +880,34 @@ cmd.run("run.eval", {
 })
 ```
 
+#### Requests by Key
+
+`key` is an optional name of the requester of a scores request, such as one panel. It is valid only with `reply = "scores"`. It follows the grammar of a view name, `[A-Za-z0-9_][A-Za-z0-9_.-]*`, with at most `52` bytes, so that `eval.reply.<key>` fits the `63` bytes of a view name (`wire_name_max`). A key outside the grammar or the length gets `command.invalid_args`, and so does an empty key. Only a request with no key, or with a null key, is a request without a key.
+
+A key names a requester, not a request. Each panel keeps one fixed key, and the `tag` names each request. Do not put a counter or a tag in the key. The view of each key stays for the run, and a session holds at most `256` views (`wire_max_views`). Thus the run refuses a new key whose view would pass that limit at once with `interpret.refused`, and the message names the limit. When other views take the room while the key waits, the run refuses the key at the checkpoint in the same way, before its forward pass. The views and the waiting requests of the other keys stay as they are. A key whose view name is already another view of the run, such as `eval.reply.act`, the activation of a module named `reply`, also gets `interpret.refused`.
+
+The reply of a keyed request is the view `live:eval.reply.<key>`, with the same columns, tag and step as `live:eval.reply`, and its `sources` list is `["eval.reply.<key>"]`. A newer request replaces only the waiting request of its own key. It never replaces or delays a request of another key. A request without a key is one requester, as before keys, and the full form of `run.eval` is that requester too. Thus two panels of one instrument send two keys, and neither panel replaces the request of the other.
+
+At a checkpoint, the run serves every key that waits, with one evaluation each, in the order in which the keys began to wait. All of these evaluations use the same model state, thus their replies carry the same step, and the panels of one instrument agree on the step. The run publishes the reply views of the checkpoint in one batch after the last forward pass, and it sends the replies after that batch. Serving two keys at one checkpoint costs the two forward passes that two checkpoints cost. At most `256` requests wait in the run (`eval_waiters_max`). At most `64` keys, the requester without a key included, wait in the run or have a request in flight in `RunControls` (`live_interpretations_max`). `RunControls` keeps `64` interpretation requests with their replies, and the other interpretation methods share them. A request past these bounds gets `interpret.busy`.
+
+A blueprint binds the reply of this call as `live:eval.reply.scan`:
+
+```luau
+cmd.run("run.eval", {
+    shape = { 1, 1, 28, 28 },
+    values = normalized,
+    reply = "scores",
+    key = "scan",
+    tag = request_tag,
+    expand = { occlude = { size = 6, stride = 1, fill = 0 } },
+})
+```
+
 ### Example Instruments
 
 The built-in MNIST workspace (`examples/mnist/`) ships four blueprint instruments in `examples/mnist/instruments/` backed by versioned pieces in `examples/mnist/pieces/`:
 
-1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@2` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
+1. **Class Separation** uses `mnist_class_axes@3` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@3` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#class-separation)
 2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw)): Pairs `digit_draw_pad@3` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
 3. **Digit Occlusion** ([MNIST](../examples/mnist.md#digit-occlusion)): Moves an occlusion square over a probe digit and shows the linked class scores through `run.eval`.
 4. **Spatial Invariance** ([MNIST](../examples/mnist.md#spatial-invariance)): Moves a translation handle over a probe digit and shows the prediction across nine shifts through `run.eval`.
@@ -1069,7 +1094,7 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 ### Reference Gallery
 
-The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the four MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, `exemplars/digit_occlusion.png`, and `exemplars/spatial_invariance.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`). It also holds `linked_picks/linked_picks.blueprint.toml`, its hover replay (`linked_picks/gestures.json`), and its `baseline.png` and `hovered.png` captures.
+The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the four MNIST exemplars (`exemplars/class_separation.png`, `exemplars/draw.png`, `exemplars/digit_occlusion.png`, and `exemplars/spatial_invariance.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`). It also holds `linked_picks/linked_picks.blueprint.toml`, its hover replay (`linked_picks/gestures.json`), and its `baseline.png` and `hovered.png` captures.
 
 Four bad-data furniture fixtures under `tests/gallery/furniture/` cover empty, NaN, constant, and oversized data at `960x600`.
 

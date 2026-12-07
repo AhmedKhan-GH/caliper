@@ -4,7 +4,7 @@ An agent that uses only Caliper MCP (`caliper-mcp`) can write the graphics of an
 
 The sandbox checks both halves before anything runs. Every access of a piece to a buffer stays bounds-checked. A piece never writes a model tensor, and it never adds a message per training step. [GPU Programs](gpu-programs.md) describes the one-pass programs, the sandbox and the shared cadence that the derive half uses. [Piece Format Reference](../reference/piece-format.md) lists the generated manifest schema, resource limits, and check codes.
 
-A piece can add `ui.luau` for interactive panels over Dear ImGui, ImPlot, and a 2-D vector surface through `canvas` ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`. A panel that needs only class scores sends `reply = "scores"` and reads the one source `live:eval.reply` ([Scores Reply](../development/ui-pieces.md#scores-reply)).
+A piece can add `ui.luau` for interactive panels over Dear ImGui, ImPlot, and a 2-D vector surface through `canvas` ([UI Pieces](../development/ui-pieces.md)). Scripts in `ui.luau` draw paths, Bezier curves, nested transforms, and hit-tested shapes inside `canvas.begin`, and they submit custom model inputs through `cmd.run("run.eval", ...)`. A panel that needs only class scores sends `reply = "scores"` and reads the one source `live:eval.reply` ([Scores Reply](../development/ui-pieces.md#scores-reply)). Two such panels of one instrument send two keys and read `live:eval.reply.<key>`, so that neither panel replaces the request of the other ([Requests by Key](../development/ui-pieces.md#requests-by-key)).
 
 ## Piece Folder
 
@@ -445,7 +445,7 @@ Undo and Redo also protect the workspace versions they can restore.
 
 The `pinned_by` array lists program IDs in the open blueprint. After a pin edit, save the instrument to update its entry in `instruments`.
 
-For example, open a copy of Grand Tour and request `mnist_class_axes` version 2 with `piece.show`.
+For example, open a copy of Class Separation and request `mnist_class_axes` version 3 with `piece.show`.
 Edit the returned piece, omit its hash and version, and send it to `piece.update` with `base_version` set to 2.
 The command checks the new piece and its program bindings before it writes the version.
 All matching programs in the open copy take the new version and hash in one undo step.

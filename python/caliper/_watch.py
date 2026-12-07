@@ -196,6 +196,7 @@ def _register_groups(h, picked, activations, gradients, rate, prefix):
         if sources:
             e = _dataview.REGISTRY.register(prefix + name, "heatmap", sources, rate=rate,
                                             options={"cmap": CMAPS[cmap]})
+            e.library = name == "weights"   # read through its own getter: live state (rule G2)
             h._entries.append(e)
             h.groups.append(e.name)
         out.append(e)

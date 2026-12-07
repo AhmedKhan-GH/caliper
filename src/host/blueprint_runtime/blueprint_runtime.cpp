@@ -928,9 +928,12 @@ caliper_ui::UiFrameInput build_ui_frame_input(
                 const auto it = ui_data.raw_sources.find(slot);
                 const bool on_demand = caliper::is_on_demand_catalog(
                     blueprint_source_origin(shown, blueprint_root_source_id(shown, binding.bindings.front())));
-                input.bound_sources.push_back({binding.bindings.front(), slot,
+                const std::string& bound = binding.bindings.front();
+                const auto* source = shown.find_source(bound.substr(0, bound.find('.')));
+                const bool no_history = source && caliper_builder::keeps_no_history(shown, *source);
+                input.bound_sources.push_back({bound, slot,
                     it == ui_data.raw_sources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
-                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step, on_demand});
+                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step, on_demand, no_history});
             }
         }
     }
@@ -2535,6 +2538,8 @@ struct BlueprintRuntime::UiPanelStates {
     std::unique_ptr<ProgramHost> isolated_host;
     std::string isolated_workspace;
     bool can_evaluate = true;
+    // The run state of this frame: the words of run.state, or none when no script is attached.
+    std::optional<std::string> run_state;
     caliper_live_views::UiSceneHost scene_host;
     std::map<std::string, std::unique_ptr<caliper_ui::UiPanelHost>> hosts;
     std::map<std::string, caliper_ui::UiPanelDrawOutput> outputs;
@@ -3600,7 +3605,16 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     std::optional<caliper_builder::DataSources::Frame> frame;
     if (caliper_builder::DataSources* sources = source_ ? source_->frame_sources() : nullptr) frame.emplace(*sources);
     // The blueprint shown: the open one, or a preview of the whole blueprint.
-    ui_states_->active_program_host().host.set_attachment(run_ ? std::optional<bool>(run_->state().attached) : std::nullopt);
+    {
+        std::optional<bool> attached;
+        ui_states_->run_state.reset();
+        if (run_) {
+            const caliper_builder::RunState run_now = run_->state();
+            attached = run_now.attached;
+            if (run_now.attached) ui_states_->run_state = run_now.state;
+        }
+        ui_states_->active_program_host().host.set_attachment(attached);
+    }
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
     // The instruments' keys and the transport's play, once a frame
     // (blueprint_shortcuts.h, blueprint_transport.h).
@@ -3885,6 +3899,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
+                    input.run_state = ui_states_->run_state;
                     input.held_mark_in_chrome = title_strip;
 
                     // Scene uniforms use private values until the complete frame is visible.
