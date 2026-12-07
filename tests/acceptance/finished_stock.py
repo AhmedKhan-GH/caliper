@@ -178,6 +178,12 @@ def spatial_final_evaluation(s: Session, digit: int, step: int) -> tuple[list[fl
     return ((pixels - .1307) / .3081).astype(np.float32).tolist(), probabilities[0]
 
 
+def spatial_curves(s: Session) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    data = s.call("panel_data", {"panel": "robustness_chart"})["data"]["series"]
+    return {name: (decode_values(data[name]["x"]), decode_values(data[name]["y"]))
+            for name in ("natural", "random", "worst")}
+
+
 def check_occlusion_map(s: Session) -> None:
     s.call("cursor_set", {"live": True})
     s.until("occlusion live scan before direct validation", lambda: s.call("state_get", {"ids": ["completed"]})
@@ -237,10 +243,11 @@ def check_occlusion_map(s: Session) -> None:
 def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
     blueprint = s.call("blueprint_get")["json"]
     for item in blueprint["panel"]:
-        data = s.call("panel_data", {"panel": item["id"]}).get("data") or {}
-        gate = data.get("source_gate") or {}
-        if gate.get("unavailable") or data.get("loading"):
-            raise Fail(f"{name}/{item['id']} is incomplete: {json.dumps(data)[:600]}")
+        reply = s.call("panel_data", {"panel": item["id"]})
+        data = reply.get("data") or {}
+        gate = reply.get("source_gate") or {}
+        if reply.get("error") or gate.get("unavailable") or data.get("loading"):
+            raise Fail(f"{name}/{item['id']} is incomplete: {json.dumps(gate)}; {reply.get('error')}")
         piece = data.get("ui_piece")
         if piece and (piece.get("state") != "ready" or piece.get("error")):
             raise Fail(f"{name}/{item['id']} has a UI error: {json.dumps(piece)}")
@@ -304,6 +311,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             s.until("complete Draw evaluations", lambda: draw_complete(s), 60)
         spatial = None
         if name == "spatial_robustness":
+            s.call("cursor_set", {"live": True})
             spatial = wait_spatial_measurements(s, 400)
         if name == "digit_occlusion":
             s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
@@ -346,6 +354,10 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         elif spatial is not None:
             direct_input, natural_probabilities = spatial_final_evaluation(s, spatial["sr_digit"], 400)
             direct_prediction = int(natural_probabilities.argmax())
+            curves_at_finish = spatial_curves(s)
+            for measure, (steps, accuracy) in curves_at_finish.items():
+                if not steps.size or not np.isfinite(accuracy).all():
+                    raise Fail(f"Spatial Robustness has no complete {measure} history: {steps}, {accuracy}")
         else:
             shape, flat = final_values["eval_result"]
             if len(shape) != 2 or shape[1] != 795:
@@ -383,6 +395,12 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             replay = complete_frame(s, name, panel, gesture)
             if name != "class_separation":
                 check_recorded_values(s, name, early_values[name])
+            if spatial is not None:
+                for measure, (steps, accuracy) in spatial_curves(s).items():
+                    finished_steps, finished_accuracy = curves_at_finish[measure]
+                    visible = finished_steps <= held_step
+                    np.testing.assert_array_equal(steps, finished_steps[visible])
+                    np.testing.assert_array_equal(accuracy, finished_accuracy[visible])
             if name == "class_separation":
                 actual = values_snapshot(s, name)
                 final_steps = final_values["accuracy_x"][1]
