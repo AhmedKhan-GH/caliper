@@ -586,21 +586,25 @@ def test_step_marks_report_each_completion_in_order():
 
 def test_a_declaration_is_refused_before_any_pass(monkeypatch):
     monkeypatch.setitem(P._STATE, "model", Net())
-    decl, src = _geometry(4)
-    item = P.install("g", decl, src, scene=None)
-    assert item["state"] == "refused" and item["error"]["code"] == "program.bad_target"
-    item = P.install("g", decl, src, scene="s")       # a CPU tensor cannot be imported in place
-    assert item["state"] == "refused" and item["error"]["code"] == "program.import_refused"
-    decl, src = _geometry(4, source="live:nothing.here")
-    item = P.install("g", decl, src, scene="s")
-    assert item["state"] == "refused" and item["error"]["code"] == "program.unknown_input"
-    decl["limits"]["time_ms"] = 60
-    assert P.install("g", decl, src, scene="s")["error"]["code"] == "program.over_limits"
-    assert set(item) == {"id", "kind", "state", "every", "every_min", "last_pass_ms", "median_pass_ms",
-                         "last_cost_ms", "step_ms", "overhead_share", "passes_per_s", "last_step", "runs",
-                         "memory_bytes", "memory_limit_bytes", "error", "warning", "sha256"}
-    P.remove("g")
-    assert P.status() == [] and not P.ACTIVE
+    try:
+        decl, src = _geometry(4)
+        item = P.install("g", decl, src, scene=None)
+        assert item["state"] == "refused" and item["error"]["code"] == "program.bad_target"
+        item = P.install("g", decl, src, scene="s")       # a CPU tensor cannot be imported in place
+        assert item["state"] == "refused" and item["error"]["code"] == "program.import_refused"
+        decl, src = _geometry(4, source="live:nothing.here")
+        item = P.install("g", decl, src, scene="s")
+        assert item["state"] == "refused" and item["error"]["code"] == "program.unknown_input"
+        decl["limits"]["time_ms"] = 60
+        assert P.install("g", decl, src, scene="s")["error"]["code"] == "program.over_limits"
+        assert set(item) == {"id", "kind", "state", "every", "every_min", "last_pass_ms", "median_pass_ms",
+                             "last_cost_ms", "step_ms", "overhead_share", "passes_per_s", "last_step", "runs",
+                             "memory_bytes", "memory_limit_bytes", "error", "warning", "sha256"}
+        P.remove("g")
+        assert P.status() == [] and not P.ACTIVE
+    finally:                                         # one failure leaves no program for the next test
+        if any(i["id"] == "g" for i in P.status()):
+            P.remove("g")
 
 
 def test_the_runtime_loads_only_at_the_first_program():
