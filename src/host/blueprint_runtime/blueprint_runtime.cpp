@@ -47,6 +47,7 @@
 #include <cctype>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 // The live views' categorical palette (the scene core's, scene/scene.h) and
 // point sizes (live_views_draw.cpp), so a blueprint panel and a live view share them.
@@ -2754,6 +2755,7 @@ void BlueprintRuntime::set_instruments(caliper_builder::EventSink* events, calip
 
 void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history) {
     values_ = values;
+    if (history_ != history) bound_evaluations_.values.clear();
     history_ = history;
     ProgramHost& ph = ui_states_->active_program_host();
     if ((values || history) && !ui_states_->isolated_host) ph.state_owner = this;
@@ -2800,13 +2802,24 @@ caliper_builder::ChainContext BlueprintRuntime::chain_context() const {
 }
 
 BlueprintLiveHost BlueprintRuntime::instrument_host(const blueprint::Blueprint* shown) const {
+    if (frame_instruments_) {
+        BlueprintLiveHost h = *frame_instruments_;
+        if (shown != h.blueprint) h.bound_evaluations = nullptr;
+        h.blueprint = shown;
+        return h;
+    }
     BlueprintLiveHost h;
     h.events = events_;
     h.run = run_;
     h.values = values_;
     h.history = history_;
     h.blueprint = shown;
+    const bool held = source_ && source_->frame_held();
     h.sources = source_ ? source_->frame_sources() : nullptr;
+    h.hold_evaluations = held && !h.sources;
+    if ((h.sources || h.hold_evaluations) && !blueprint_preview_ && blueprint_ && shown == &*blueprint_ &&
+        scope_ && *scope_ == current_scope())
+        h.bound_evaluations = &bound_evaluations_;
     return h;
 }
 
@@ -3042,6 +3055,7 @@ BlueprintRuntime::~BlueprintRuntime() {
 
 void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
     if (blueprint_ && *blueprint_ == s) return;
+    bound_evaluations_.values.clear();
     ui_states_->active_program_host().host.reconcile(s);   // the programs of its scene panels
     // A panel whose fragment or sources changed is resolved again; sources
     // are shared, so any change of a source marks every panel.
@@ -3107,6 +3121,7 @@ void BlueprintRuntime::clear_blueprint() {
 }
 
 void BlueprintRuntime::set_source(BlueprintPanelSource* source) {
+    if (source_ != source) bound_evaluations_.values.clear();
     source_ = source;
     invalidate();
 }
@@ -3217,6 +3232,7 @@ BlueprintRuntime::Scope BlueprintRuntime::current_scope() const {
 void BlueprintRuntime::sync_scope() {
     const Scope now = current_scope();
     if (scope_ && *scope_ == now) return;
+    bound_evaluations_.values.clear();
     if (scope_) {
         // Another run, a new run, a fork that becomes the shown run, or another instrument replaces
         // every panel's input: the kept frames and prepared views of the old scope go now.
@@ -3604,6 +3620,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     if (!blueprint_) return;
     const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
     BlueprintLiveHost instruments = instrument_host(&shown);
+    // Scene annotations and the panel layout read the same sources throughout this draw.
+    struct RestoreFrameInstruments {
+        const BlueprintLiveHost*& frame;
+        const BlueprintLiveHost* previous;
+        ~RestoreFrameInstruments() { frame = previous; }
+    } restore{frame_instruments_, std::exchange(frame_instruments_, &instruments)};
     // Every read of a served source in this frame comes from one state of it (DataSources::Frame).
     std::optional<caliper_builder::DataSources::Frame> frame;
     if (instruments.sources) frame.emplace(*instruments.sources);

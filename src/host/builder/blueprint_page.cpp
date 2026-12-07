@@ -93,8 +93,10 @@ public:
     }
 
     cb::DataSources* frame_sources() override {
-        return app_.worker_busy() ? nullptr : inner_.frame_sources();
+        return frame_held() ? nullptr : inner_.frame_sources();
     }
+
+    bool frame_held() const override { return app_.worker_busy(); }
 
     // A panel's served generation (live views, feed channels, metrics), the
     // last one read while a worker runs, so that a frame never waits on it.

@@ -83,6 +83,12 @@ class BlueprintScene;   // blueprint_entities.h
 
 struct BlueprintLiveHost;   // blueprint_live_host.h
 
+struct BoundEvaluationFields {
+    std::int64_t step = 0;
+    bool live = true;
+    std::map<std::string, nlohmann::json> values;
+};
+
 // The type and colours the runtime draws with. house_blueprint_look() gives the
 // Sternbild faces and tokens; the defaults are the same tokens with ImGui's
 // current font, for a context without the house fonts.
@@ -174,6 +180,8 @@ public:
     virtual caliper_builder::PanelData resolve(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) = 0;
     // The served sources that a drawn frame reads through one frame (DataSources::Frame), or null.
     virtual caliper_builder::DataSources* frame_sources() { return nullptr; }
+    // Source reads wait for a worker. A settled panel keeps its drawn data during the wait.
+    virtual bool frame_held() const { return false; }
     // Grows when the data behind the panels may have changed.
     virtual uint64_t revision() const { return 0; }
     // The generation of one panel's served data (caliper_builder::
@@ -585,6 +593,8 @@ private:
     caliper_builder::RunControl* run_ = nullptr;
     caliper_builder::ValueStore* values_ = nullptr;
     caliper_builder::StepHistorySource* history_ = nullptr;
+    mutable BoundEvaluationFields bound_evaluations_;
+    const BlueprintLiveHost* frame_instruments_ = nullptr;
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
