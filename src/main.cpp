@@ -1666,6 +1666,8 @@ private:
             return;
         }
         switch_workspace(folder, from);
+        // The recent-list update can arrive after Home draws its first frame.
+        landing_.select_project(workspace_dir_);
         remember_project(workspace_dir_);
         show_project_workspace();
     }
