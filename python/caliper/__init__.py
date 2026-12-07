@@ -242,6 +242,74 @@ def _route_attached(r, name: str | None = None) -> bool:
     return getattr(r.transport, "n_attached", 0) > 0 and hasattr(ring, "views") and name not in ring.views
 
 
+def _untaken(r, name: str, source) -> None:
+    """Route ``r`` took no snapshot of a ``caliper.update`` call of source ``source`` of offered view
+    ``name``. The network ring keeps the step of that call, one number for each view and source,
+    which the finish needs (rule G2, ``_send_final_reads``). Nothing else is kept: no tensor, no
+    clone and no getter call."""
+    untaken = getattr(r.ring, "untaken", None)
+    if untaken is not None:
+        untaken[(name, source)] = _CTL.n
+
+
+def _took(r, name: str, source) -> None:
+    """Route ``r`` took a snapshot of source ``source`` of view ``name`` read through its getter: the
+    network ring forgets the skipped update and keeps the step of the snapshot."""
+    ring = r.ring
+    untaken = getattr(ring, "untaken", None)
+    if untaken is not None:
+        untaken.pop((name, source), None)
+        ring.taken_steps[(name, source)] = ring.stamp_step
+
+
+def _send_final_reads() -> None:
+    """Rule G2, at the end of a run: each network route reads once each offered source that a
+    subscription selects and that the viewer does not hold at the step it belongs to, through the
+    same reduction as a pass, and sends it with that step before the run announces its finished
+    state. A tensor source that the script updates with ``caliper.update`` belongs to the step of
+    its last update, and goes out when no pass took that update. A callable source, a tensor source
+    without updates and the weights of ``watch`` are live state, which belongs to the run's last
+    completed step. A value that the script
+    passes to a view call cannot be read again: it keeps the step of its newest frame. A read that
+    fails is skipped with a warning, and nothing raises into the script."""
+    last = _CTL.n
+    entries = _dataview.REGISTRY.fetchable()
+    for r in list(_routes):
+        ring = r.ring
+        untaken = getattr(ring, "untaken", None)
+        if untaken is None:
+            continue
+        with LOCK:                              # the snapshot of what to send
+            records = dict(untaken)
+            untaken.clear()
+            taken = dict(ring.taken_steps)
+        reads = []
+        for e in entries:
+            for src, s in list(e.sources.items()):
+                if s.get is None or not ring.selects(e.name, src):
+                    continue
+                if src in e.updated and not e.library and not s.live:
+                    step = records.get((e.name, src))
+                    if step is None:
+                        continue                # a pass took its last update
+                else:
+                    step = last
+                    got = taken.get((e.name, src))
+                    if got is not None and step is not None and got >= step:
+                        continue                # the viewer holds the last step
+                reads.append((step if step is not None else -1, e, src))
+        for step, e, src in sorted(reads, key=lambda read: read[0]):
+            try:
+                with ring.immediate_publish(step=None if step < 0 else step):
+                    _dv_dispatch(e, src)
+            except Exception as ex:             # noqa: BLE001 - the other sources still go out
+                warnings.warn(f"caliper: source {src!r} of view {e.name!r} could not be read at the "
+                              f"finish: {ex!r}", RuntimeWarning, stacklevel=2)
+        with LOCK:
+            for _, e, src in reads:             # a read at the finish leaves no record behind
+                untaken.pop((e.name, src), None)
+
+
 def _dispatch(kind, name, rate, make, a, b, c, d, e):
     """Offer one snapshot to every attached route (the module lock held)."""
     now = time.perf_counter()
@@ -345,15 +413,15 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
     cm = _cmap(cmap)
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
+    args = ((KIND_HEATMAP, name, rate, _dv_show_plan, t, cm, vmin, vmax, (_raw, name, dims, data_view))
+            if dims is not None or data_view is not None else
+            (KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
         return False
-    if dims is not None or data_view is not None:
-        return _dispatch(KIND_HEATMAP, name, rate, _dv_show_plan, t, cm, vmin, vmax,
-                         (_raw, name, dims, data_view))
-    return _dispatch(KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw)
+    return _dispatch(*args)
 
 
 def _points_plan(z, labels, classes, cm, rng):
@@ -406,15 +474,15 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
     cm = _cmap(cmap)
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
+    args = ((KIND_POINTS, name, rate, _dv_points_plan, z, labels, classes, cm, (vmin, vmax, name, dims, data_view))
+            if dims is not None or data_view is not None else
+            (KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax)))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
         return False
-    if dims is not None or data_view is not None:
-        return _dispatch(KIND_POINTS, name, rate, _dv_points_plan, z, labels, classes, cm,
-                         (vmin, vmax, name, dims, data_view))
-    return _dispatch(KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax))
+    return _dispatch(*args)
 
 
 def _hist_plan(t, bins, _c, _d, _e):
@@ -450,15 +518,15 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
         DataViewError: When `data_view` does not fit `t`.
     """
     _name_ok(name)
+    args = ((KIND_HISTOGRAM, name, rate, _dv_hist_plan, t, bins, name, dims, data_view)
+            if dims is not None or data_view is not None else
+            (KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
         return False
-    if dims is not None or data_view is not None:
-        return _dispatch(KIND_HISTOGRAM, name, rate, _dv_hist_plan, t, bins, name, dims,
-                         data_view)
-    return _dispatch(KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None)
+    return _dispatch(*args)
 
 
 def series(value, name: str = "series", rate=None, *, items=None):
@@ -627,7 +695,14 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
             weights change, in place of a `time.sleep` in the training loop. During the hold the
             run serves model evaluations, actions and new parameter values as it does in a pause,
             so a viewer gets its reply without waiting for the next step. A pause that arrives ends
-            the hold. `0`, the default, holds nothing.
+            the hold. `0`, the default, holds nothing. While a pass of the views and GPU programs
+            takes at most 2 % of the pace, each step publishes their data, so a viewer keeps every step.
+            Above that share, the passes are N steps or more apart, where N, the number of steps
+            from one pass to the next, grows with the cost of a pass. A due pass can wait up to
+            N - 1 steps for a step at which an offered view that the script updates at a steady
+            interval updates, and the view whose last kept update is the oldest decides that step.
+            A view counts while its last two updates give an interval, and it stops at the first
+            pass placed for it that misses its update, until two new updates give an interval again.
 
     Returns:
         WatchHandle: The handle of the hooks. Its `remove()` takes them off, with the parameter
@@ -730,9 +805,29 @@ def offer(name: str, sources, kind: str = "heatmap", dims=None, *, data_view=Non
     if items is not None:
         _CTL.view_items_call(name, kind, items)
     opts = _dv_options(kind, options)
-    _dataview.REGISTRY.offer_view(name, sources, kind, dims, default=data_view, rate=rate,
-                                  options=opts)
+    entry = _dataview.REGISTRY.offer_view(name, sources, kind, dims, default=data_view, rate=rate,
+                                          options=opts)
+    for r in _routes:
+        _list_offered(r.ring, [entry])
     return _dataview.REGISTRY.resolved(name)
+
+
+def _list_offered(ring, entries) -> None:
+    """List offered views on the network route's ring (``ring``) before their first update, both
+    for an ``offer()`` after ``serve()`` and, from ``serve()``, for one before it: a viewer then
+    sees them in VIEWS and subscribes before the script's first ``update()``, so that the first
+    update takes the run's first frame. The offer comes from the registry, with no device work."""
+    take_call = getattr(ring, "take_call", None)
+    if take_call is None:
+        return
+    now = time.perf_counter()
+    with LOCK:
+        for e in entries:
+            source = e.sources.get(e.state[2])
+            if e.name in ring.views or source is None or source.get is None:
+                continue
+            call = _dataview.DataCall(e, source.name, None, e.options)
+            take_call(e.name, _dataview.net_plan(call), now, None)   # registers the view, takes nothing
 
 
 def update(name: str | None = None):
@@ -741,6 +836,10 @@ def update(name: str | None = None):
     With `name`, the call takes a snapshot of that view only. It takes each snapshot of the source
     that each route needs: the one of the default data view for the window and the session, and the
     ones of the subscriptions for a server. Call it in the training loop.
+
+    After `update`, the content of a tensor source belongs to the step of the call until the next
+    `update`, so a script that calls `update` writes that tensor only there. A callable source
+    gives the current state, so at the end of a run it goes out with the last step.
 
     Args:
         name (str | None): The view to update. `None` updates every view that is due.
@@ -758,6 +857,7 @@ def update(name: str | None = None):
         if e is None:
             raise ValueError(f"no view {name!r} was offered")
         entries = [e]
+    _programs.note_update([e.name for e in entries or _dataview.REGISTRY.fetchable() if not e.library])
     for r in _routes or _auto_routes():
         if _route_attached(r, name) or (
             name is None and getattr(r.transport, "n_attached", 0) > 0
@@ -766,9 +866,19 @@ def update(name: str | None = None):
         ):
             break
     else:
+        for e in entries or _dataview.REGISTRY.fetchable():
+            if e.library:
+                continue
+            for src, s in list(e.sources.items()):
+                if s.get is not None and not s.live:
+                    e.updated.add(src)
+                    for r in _routes:
+                        _untaken(r, e.name, src)
         return False
     taken = False
     for e in entries or _dataview.REGISTRY.fetchable():
+        if not e.library:
+            e.updated.update(src for src, s in list(e.sources.items()) if s.get is not None and not s.live)
         for src, s in list(e.sources.items()):
             if s.get is not None:
                 got = _dv_dispatch(e, src)
@@ -867,10 +977,15 @@ def _dv_dispatch(entry, source, tensor=None):
     taken = False
     sync = None
     name = entry.name
+    src_obj = entry.sources.get(source)
+    # an offered tensor source, read for caliper.update (a callable source is live state)
+    update_call = tensor is None and not entry.library and not (src_obj is not None and src_obj.live)
     with LOCK:
         call = plan = net = None
         for r in _routes:
             if not _route_attached(r, name):
+                if update_call:
+                    _untaken(r, name, source)
                 continue
             ring = r.ring
             take_call = getattr(ring, "take_call", None)
@@ -881,6 +996,8 @@ def _dv_dispatch(entry, source, tensor=None):
                 continue
             iv = ring.default_interval if entry.rate is None else rate_interval(entry.rate)
             if not ring.due(name, iv, now):
+                if update_call:
+                    _untaken(r, name, source)
                 continue
             if call is None:
                 call = _dataview.DataCall(entry, source, tensor, entry.options)
@@ -896,8 +1013,12 @@ def _dv_dispatch(entry, source, tensor=None):
                 ok = take_call(name, net, now, None)
             if ok:
                 taken = True
+                if tensor is None:
+                    _took(r, name, source)
                 if r.sync:
                     sync = r
+            elif update_call:
+                _untaken(r, name, source)
         if sync is not None:
             sync.complete(name)
             res = _sync_result(sync, name, plan.kind, now)
@@ -1634,6 +1755,11 @@ def finish() -> None:
 
     Call this after the last update and before explicit watch or stream cleanup.
     Standalone scripts return immediately.
+
+    A viewer gets the data of the final step before the finished state. A view of a value that the
+    script passes to `show`, `points` or `histogram`, or that `watch` gets from a hook, keeps the
+    step of its newest frame, which in a run without a pace can be up to N - 1 steps before the end,
+    where N is the number of steps between passes.
     """
     from . import _managed
     managed = _managed.current()

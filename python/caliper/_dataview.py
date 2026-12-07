@@ -930,7 +930,7 @@ class Source:
     ``get`` is None (the view call or a hook passes it) or a callable returning
     the current tensor or None (called under no_grad). ``namer(n)`` names the
     dims of a source whose rank is only known from its tensor."""
-    __slots__ = ("name", "meta", "get", "namer")
+    __slots__ = ("name", "meta", "get", "namer", "live")
 
     def __init__(self, name, dims=None, sizes=None, dtype=None, get=None, namer=None):
         _check_name(name, "source name")
@@ -940,6 +940,7 @@ class Source:
         self.meta = (dims, None if sizes is None else tuple(sizes), dtype)
         self.get = get
         self.namer = namer
+        self.live = False           # a callable of the script's: its value is the current state
 
     def spec(self) -> SourceSpec | None:
         dims, sizes, dtype = self.meta
@@ -988,7 +989,7 @@ class _Entry:
     explicit request) or None for the registered default, ``selected`` the
     source it reads. ``cache`` belongs to the view call (the caliper lock)."""
     __slots__ = ("name", "kind", "sources", "given", "rate", "options", "call", "state",
-                 "pending", "cache", "warned")
+                 "pending", "cache", "warned", "library", "updated")
 
     def __init__(self, name, kind, sources, given, rate, options, call):
         self.name = name
@@ -1004,6 +1005,8 @@ class _Entry:
         self.pending = None
         self.cache = None
         self.warned = -1
+        self.library = False        # read through a getter of the library's own (watch's weights)
+        self.updated = set()        # sources that a caliper.update call read (rule G2)
 
     def specs(self) -> tuple:
         return tuple(s for s in (src.spec() for src in self.sources.values()) if s is not None)
@@ -1098,6 +1101,7 @@ class Registry:
             get = v if callable(v) else (lambda t=v: t)
             src = Source(sname, None if sd is None else _check_dims(sd), get=get,
                          namer=_auto_dims if sd is None else None)
+            src.live = callable(v)
             t = src.fetch()
             if t is not None:
                 self._observe(kind, src, _as_tensor(t))
