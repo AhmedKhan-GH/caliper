@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from hashlib import sha256
 
 import numpy as np
 
@@ -98,6 +99,63 @@ def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
     if tensor.get("truncated"):
         raise Fail(f"{name} is truncated")
     return tuple(tensor["shape"]), decode_values(tensor["values"]).copy()
+
+
+def check_morph_input(data: dict, row: np.ndarray) -> None:
+    _, bank_values = tensor_value(data, "bank")
+    atlas = bank_values.reshape(10, 28, 8, 28)
+    state = data["states"]
+    left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
+    expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
+    np.testing.assert_allclose(row[1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
+
+
+def check_morph_newest(s: Session, held_step: int, captures: Path) -> None:
+    def cursor_position():
+        cursor = s.call("cursor_get")["cursor"]
+        return cursor.get("live"), cursor.get("step")
+
+    def classification_id(data):
+        sources = {item["slot"]: item for item in data.get("bound_sources", [])}
+        identity = sources.get("eval_result", {}).get("evaluation_id")
+        return identity if identity == sources.get("eval_probs", {}).get("evaluation_id") else None
+
+    def matching_replies():
+        held = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
+        live = s.call("panel_data", {"panel": "morph_stage", "cursor_step": None}).get("data") or {}
+        identity = classification_id(held)
+        if identity and identity == classification_id(live):
+            return held, live, identity
+        return None
+
+    before = cursor_position()
+    if before != (False, held_step):
+        raise Fail(f"Morph cursor moved before the newest reply check: {before}")
+    held, live, evaluation_id = s.until("same newest Morph reply at live and held cursors", matching_replies, 45)
+    after = cursor_position()
+    if after != before:
+        raise Fail(f"Morph live lookup changed the held cursor from {before} to {after}")
+
+    shape, held_flat = tensor_value(held, "eval_result")
+    live_shape, live_flat = tensor_value(live, "eval_result")
+    if len(shape) != 2 or shape[0] < 1 or shape[1] != 795 or live_shape != shape:
+        raise Fail(f"Morph newest evaluation shapes differ or are incomplete: held {shape}, live {live_shape}")
+    np.testing.assert_array_equal(held_flat, live_flat)
+    rows = live_flat.reshape(shape)
+    np.testing.assert_array_equal(rows[:, 0], 400)
+    check_morph_input(live, rows[0])
+    probabilities = rows[:, 785:]
+    if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
+        raise Fail("The newest Morph probabilities are invalid.")
+    for data in (held, live):
+        probs_shape, probs = tensor_value(data, "eval_probs")
+        if probs_shape != (shape[0], 10):
+            raise Fail(f"The newest Morph probability tensor has shape {probs_shape}.")
+        np.testing.assert_allclose(probs.reshape(probs_shape), probabilities, rtol=0, atol=1e-7)
+    (captures / "finished-morph-newest.json").write_text(json.dumps({
+        "cursor_before": before, "cursor_after": after, "evaluation_id": evaluation_id, "step": 400,
+        "shape": shape, "content_sha256": sha256(live_flat.tobytes()).hexdigest(),
+    }, indent=2))
 
 
 def class_projection_values(s: Session, cursor_step: int | None = None) -> dict:
@@ -462,12 +520,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
             if name == "morph":
                 data = s.call("panel_data", {"panel": panel})["data"]
-                _, bank_values = tensor_value(data, "bank")
-                atlas = bank_values.reshape(10, 28, 8, 28)
-                state = data["states"]
-                left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
-                expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
-                np.testing.assert_allclose(rows[0, 1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
+                check_morph_input(data, rows[0])
         s.call("cursor_set", {"live": True})
         final_check = complete_frame(s, name, panel, gesture)
         final_capture = s.capture(f"finished-{name}")
@@ -487,13 +540,15 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             replay = complete_frame(s, name, panel, gesture)
             if name in ("stroke_evidence", "spatial_robustness"):
                 check_recorded_values(s, name, early_values[name])
-            elif name in ("morph", "digit_occlusion"):
+            elif name == "morph":
+                # The live selection can complete after the first finished snapshot.
+                # Compare the held and live reads of the same newest reply.
+                check_morph_newest(s, held_step, captures)
+            elif name == "digit_occlusion":
                 # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
                 # Each row holds the model step, the 784 input pixels and the 10 class scores.
                 shape, flat = values_snapshot(s, name)["eval_result"]
-                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
-                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
-                if name == "digit_occlusion" and shape != (17, 795):
+                if shape != (17, 795):
                     raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
                 rows = flat.reshape(shape)
                 if np.any(rows[:, 0] != 400):
