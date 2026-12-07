@@ -7251,10 +7251,12 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
         for (const auto& write : out.state_writes) input.states[write.id] = write.value;
         return out;
     };
-    auto displays = [&](std::string_view text) {
-        return std::any_of(backend.labels.begin(), backend.labels.end(), [&](const std::string& label) {
-            return label.find(text) != std::string::npos;
-        });
+    auto displays_confidence = [&](std::string_view text) {
+        // The prediction is right-aligned to five characters before the percent sign.
+        // Match its complete label so that a margin cannot look like a prediction.
+        std::string label = " ";
+        label += text;
+        return std::find(backend.labels.begin(), backend.labels.end(), label) != backend.labels.end();
     };
 
     input.states["stamp_digit"] = 3;
@@ -7277,13 +7279,13 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     auto current = mnist_classification_reply(current_call, 12, 7, 0.875, 2);
     CHECK(backend.loading);
     CHECK(backend.ink == edited_ink);
-    CHECK_FALSE(displays("75.0%"));
+    CHECK_FALSE(displays_confidence("75.0%"));
 
     input.tensors["eval_result"] = current;
     set_evaluation_id(input, "eval_result", current_call);
     frame();
     CHECK_FALSE(backend.loading);
-    CHECK(displays("87.5%"));
+    CHECK(displays_confidence("87.5%"));
     CHECK(backend.digits == std::vector<std::string>{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"});
 
     input.cursor.live = false;
@@ -7293,14 +7295,14 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     set_evaluation_id(input, "eval_result", old_call);
     CHECK(frame().commands.empty());
     CHECK_FALSE(backend.loading);
-    CHECK(displays("75.0%"));
+    CHECK(displays_confidence("75.0%"));
     CHECK(backend.ink == old_ink);
 
     input.cursor.live = true;
     input.tensors["eval_result"] = current;
     set_evaluation_id(input, "eval_result", current_call);
     frame();
-    CHECK(displays("87.5%"));
+    CHECK(displays_confidence("87.5%"));
     CHECK(backend.ink == edited_ink);
 
     older.generation = 3;
@@ -7308,7 +7310,9 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     set_evaluation_id(input, "eval_result", old_call);
     frame();
     CHECK(backend.ink == edited_ink);
-    CHECK_FALSE(displays("75.0%"));
+    CHECK(displays_confidence("87.5%"));
+    CHECK(std::find(backend.labels.begin(), backend.labels.end(), "margin +75.0%") != backend.labels.end());
+    CHECK_FALSE(displays_confidence("75.0%"));
 
     // A repeated stamp at the same paused step needs a fresh reply with its own ID.
     input.states["stamp_digit"] = 7;
@@ -7321,12 +7325,12 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     set_evaluation_id(input, "eval_result", current_call);
     frame();
     CHECK(backend.loading);
-    CHECK_FALSE(displays("87.5%"));
+    CHECK_FALSE(displays_confidence("87.5%"));
 
     input.tensors["eval_result"] = std::move(repeated);
     set_evaluation_id(input, "eval_result", repeated_call);
     frame();
-    CHECK(displays("62.5%"));
+    CHECK(displays_confidence("62.5%"));
 }
 
 TEST_CASE("ui_piece: Draw Clear removes every result of the old ink in the same frame") {
