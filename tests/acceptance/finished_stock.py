@@ -280,7 +280,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
         ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
-        ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .17, "fy": .55, "fx2": .20, "fy2": .55, "frames": 4, "expect_linked_change": True}),
+        ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "frames": 4, "expect_linked_change": True}),
     ]
     results = {}
     accuracy_flush_trace = []
