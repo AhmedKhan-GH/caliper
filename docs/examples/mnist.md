@@ -28,7 +28,7 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 ## Built-In Demo
 
 MNIST ships in Caliper App under `examples/mnist/`.
-Open **MNIST** under **Projects** on Home, then approve its run review card.
+On Home, select **Demos**, select **MNIST**, and click **Launch**.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
