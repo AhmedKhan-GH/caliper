@@ -1833,6 +1833,46 @@ def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
         handle.remove()
 
 
+def test_owned_reply_storage_follows_watch_replacement(eval_env, monkeypatch):
+    from caliper import _programs
+    from caliper.interp import publish
+
+    model = _RecordingClassifier(4, 3)
+    handles = [caliper.watch(model, activations=False, groups=False)]
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        ink = torch.zeros((1, 4))
+        old = _serve(eval_env.eval_service, _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32), 20)
+        full, single = old["sources"]
+        retained = _publish._TENSORS[full]
+        limit = retained.numel() * retained.element_size()
+        monkeypatch.setattr(_programs, "PUBLISHED_BYTES_MAX", limit)
+
+        # A newer user publication may reuse the name of an old evaluation.
+        custom = torch.tensor([1.0, 2.0])
+        publish(full, custom)
+        publish("user.samples", custom)
+        handles.append(caliper.watch(model, activations=False, groups=False))
+        assert single not in _publish._TENSORS
+        assert torch.equal(_publish._TENSORS[full], custom)
+        assert torch.equal(_publish._TENSORS["user.samples"], custom)
+        replacement = _serve(eval_env.eval_service,
+                             _scores_request(ink, reply="full", key="morph", eval_id="b" * 32), 20)
+        assert all(name in _publish._TENSORS for name in replacement["sources"])
+
+        other_model = _RecordingClassifier(4, 3)
+        handles.append(caliper.watch(other_model, activations=False, groups=False))
+        assert all(name not in _publish._TENSORS for name in replacement["sources"])
+        new = _serve(eval_env.eval_service,
+                     _scores_request(ink, reply="full", key="morph", eval_id="c" * 32), 20)
+        assert new["eval_id"] != replacement["eval_id"]
+        assert all(name in _publish._TENSORS for name in new["sources"])
+    finally:
+        for handle in reversed(handles):
+            handle.remove()
+
+
 def test_unkeyed_and_keyed_requests_do_not_replace_each_other(eval_env):
     model = _RecordingClassifier(4, 3)
     handle = caliper.watch(model, activations=False, groups=False)

@@ -28,6 +28,7 @@ EVAL_WAITERS_MAX = 256
 # in flight with their replies (limit live_interpretations_max), so that the app and the run agree.
 EVAL_KEYS_MAX = 64
 REPLY_VIEW = protocol.EVAL_REPLY_VIEW
+_OWNED_REPLY_PREFIXES = (f"{protocol.EVAL_OWNED_VIEW}.", f"{protocol.EVAL_OWNED_SINGLE_VIEW}.")
 FLOAT32_MIN_NORMAL = 1.17549435e-38
 
 
@@ -299,6 +300,7 @@ class WatchEvalService:
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
         self._last_replies: dict[str, tuple[str, Any, dict]] = {}   # by reply view
+        self._owned_publications: dict[str, int] = {}
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
         self._has_pending = False
@@ -353,6 +355,11 @@ class WatchEvalService:
             self._republish_views.clear()
             self._last_views.clear()
             self._last_replies.clear()
+            if self._owned_publications:
+                from . import _publish
+
+                _publish._remove_versions(self._owned_publications)
+                self._owned_publications.clear()
             self._last_view_names = ()
             self._seen_subs.clear()
             self._has_pending = False
@@ -545,8 +552,7 @@ class WatchEvalService:
         publications = []
         outcomes = []
         coming: list[str] = []
-        owned_prefixes = (f"{protocol.EVAL_OWNED_VIEW}.", f"{protocol.EVAL_OWNED_SINGLE_VIEW}.")
-        owned = {name: tensor for name, tensor, _ in cached_views if name.startswith(owned_prefixes)}
+        owned = {name: tensor for name, tensor, _ in cached_views if name.startswith(_OWNED_REPLY_PREFIXES)}
         for item in waiting:
             publication = None
             try:
@@ -631,7 +637,12 @@ class WatchEvalService:
                 and (attached_model is None or not _publish._model_name(attached_model, name))
             }
             try:
-                if safe_pub:
+                if any(name.startswith(_OWNED_REPLY_PREFIXES) for name in safe_pub):
+                    with self._lock:
+                        if self._closed:
+                            raise Refused(INTERPRET_CLOSED, "The model evaluation service closed.")
+                        _publish._publish_many(safe_pub, versions=self._owned_publications)
+                elif safe_pub:
                     _publish._publish_many(safe_pub)
             except Exception as exc:
                 failed[id(publication)] = exc
