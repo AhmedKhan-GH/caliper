@@ -7078,6 +7078,105 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     CHECK(displays("62.5%"));
 }
 
+TEST_CASE("ui_piece: MNIST occlusion map labels its range and recolors the same scores") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/mnist_transform_probe/5/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct MapBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        std::vector<std::uint32_t> colors;
+        int palette = 1;
+
+        std::pair<int, bool> combo(std::string_view label, int current, const std::vector<std::string>&) override {
+            if (label == "Colormap") return {palette, palette != current};
+            return {current, false};
+        }
+
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            labels.emplace_back(text);
+        }
+
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (w != 28 || h != 28) colors.assign(rgba, rgba + w * h);
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 640;
+    input.height = 600;
+    input.step = 12;
+    input.cursor.step = input.cursor.latest = 12;
+    input.states = {{"cover_index", 3}};
+    for (int page = 0; page < 8; ++page)
+        input.tensors["images_" + std::to_string(page)] = {{64, 784}, "f32", std::vector<double>(64 * 784, 0.25)};
+    input.tensors["labels"] = {{1}, "f32", {7}};
+
+    auto frame = [&]() {
+        backend.labels.clear();
+        backend.colors.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto displays = [&](std::string_view label) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(), [&](const auto& entry) { return entry == label; });
+    };
+    auto request = frame();
+    std::uint64_t generation = 0;
+    constexpr int positions = 23 * 23;
+    for (int sent = 0; sent < positions;) {
+        REQUIRE(request.commands.size() == 1);
+        const auto& bytes = *request.commands[0].buffers.at("values");
+        const std::size_t rows = bytes.size() / (784 * sizeof(float));
+        REQUIRE(rows == static_cast<std::size_t>(std::min(32, positions - sent)));
+        std::vector<double> values(rows * 795, 0.0);
+        for (std::size_t row = 0; row < rows; ++row) {
+            const std::size_t offset = row * 795;
+            values[offset] = 12;
+            for (std::size_t pixel = 0; pixel < 784; ++pixel) {
+                float value;
+                std::memcpy(&value, bytes.data() + (row * 784 + pixel) * sizeof(float), sizeof(float));
+                values[offset + 1 + pixel] = value;
+            }
+            const double probability = (sent + row) % 2 == 0 ? 0.984375 : 0.98828125;
+            values[offset + 785 + 7] = probability;
+            values[offset + 785 + 8] = 1.0 - probability;
+        }
+        sent += static_cast<int>(rows);
+        input.tensors["eval_result"] = {{static_cast<std::int64_t>(rows), 795}, "f32", std::move(values), false,
+                                        ++generation};
+        request = frame();
+        if (sent < positions) CHECK(backend.colors.empty());
+    }
+    CHECK(input.states.at("completed") == positions);
+    CHECK(displays("0.984375"));
+    CHECK(displays("0.98828125"));
+    REQUIRE(backend.colors.size() == positions);
+    const auto viridis = backend.colors;
+    CHECK(std::set<std::uint32_t>(viridis.begin(), viridis.end()).size() == 2);
+
+    backend.palette = 3;
+    CHECK(frame().commands.empty());
+    CHECK(backend.colors != viridis);
+    CHECK(displays("0.984375"));
+    CHECK(displays("0.98828125"));
+
+    input.states["cover_index"] = 4;
+    input.step = input.cursor.step = input.cursor.latest = 13;
+    auto uniform = mnist_classification_reply(frame(), 13, 7, 0.875, generation + 1);
+    CHECK(backend.colors.empty());
+    CHECK_FALSE(displays("0.984375"));
+    input.tensors["eval_result"] = std::move(uniform);
+    frame();
+    REQUIRE(backend.colors.size() == 1);
+    CHECK(std::count(backend.labels.begin(), backend.labels.end(), "0.875") == 2);
+    CHECK(input.states.at("score_step") == 13);
+}
+
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
