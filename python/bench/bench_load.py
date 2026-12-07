@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "acceptance"))
 
-from grand_tour_instrument import (  # noqa: E402
+from class_separation_instrument import (  # noqa: E402
     DEFAULT_DATA_DIR,
     EXAMPLE_DIR,
     AgentSession,
@@ -33,13 +33,13 @@ from grand_tour_instrument import (  # noqa: E402
     stop_proc,
 )
 
-TABS = ("digit_occlusion", "draw", "spatial_invariance", "grand_tour")
+TABS = ("digit_occlusion", "draw", "spatial_invariance", "class_separation")
 # The first five live passes recorded publications up to 6.10 seconds after a switch.
 # Ten seconds is an observation window estimate and carries no readiness requirement.
 OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}
 POLL_S = 0.05
 SETTLE_NS = 150_000_000  # Allow several frames after a logged state change.
-GUARD_S = 90  # Grand Tour startup guard. An expired guard fails the pass.
+GUARD_S = 90  # Class Separation startup guard. An expired guard fails the pass.
 FINISH_GUARD_S = 180
 STEPS = 400
 # The default Mac Studio run finished in 2.29 s. Ten such intervals allow five live observations.
@@ -385,7 +385,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
     ui = "; ".join([
         f"patience {GUARD_S + FINISH_GUARD_S}", "setup dismiss", "page landing",
         "click demo:mnist", "touch launch.ready", "wait-file launch.go",
-        "click demo-launch:mnist", "page blueprint", "cards 1", "tab grand_tour", "touch launch.selected",
+        "click demo-launch:mnist", "page blueprint", "cards 1", "tab class_separation", "touch launch.selected",
         *[action for tab in TABS for action in (
             f"wait-file {tab}.go", f"click tab:{tab}", f"tab {tab}", "leave", f"touch {tab}.selected",
         )],
@@ -419,24 +419,24 @@ def switch_pass(args, work, state, repeat, programs, rows):
                          and entry.get("attached") and entry.get("step") else None),
             )
             paused_step = paused["step"]
-        launch = observe(app, trace, "grand_tour", "launch", launch_start, programs["grand_tour"], ())
+        launch = observe(app, trace, "class_separation", "launch", launch_start, programs["class_separation"], ())
         first_entry = run_status(session, run)
         outcome, end, before, window, publication = launch
         if not any(e.stage in REBUILD for e in window):
             raise Fail(f"No viewer load records for the landing launch in {work.name}")
         rows.extend(describe({
-            "state": "launch", "pass_state": state, "pass": repeat, "from": "landing", "tab": "grand_tour",
+            "state": "launch", "pass_state": state, "pass": repeat, "from": "landing", "tab": "class_separation",
             "start_ns": launch_start, "end_ns": end, "view": outcome, "valid_state": True,
             "viewer_pid": app.pid, "run_id": run, "run_after": first_entry, "work": work.name,
             "load_1m": [load_start, os.getloadavg()[0]],
-        }, before, window, publication, args.blueprints["grand_tour"]))
+        }, before, window, publication, args.blueprints["class_separation"]))
 
         if state == "ended":
             finish_run(app, session, work, run)
         elif state == "live":
             wait_for(app, "a running MNIST checkpoint", lambda: check_state("live", run_status(session, run), None))
 
-        previous = "grand_tour"
+        previous = "class_separation"
         for tab in TABS:
             prior = run_status(session, run)
             if not check_state(state, prior, paused_step):
@@ -528,7 +528,7 @@ def report(stream, mode, metadata, rows):
     print(f"# MNIST {'Tab Switches' if mode == 'switch' else 'Shared Program Training Rate'}", file=stream)
     if mode == "switch":
         print("\nThe app opens the MNIST demo from the landing page. Paused and ended runs use the default 400 steps. "
-              f"Live passes use the same training arguments with {LIVE_STEPS} steps. The return to Grand Tour follows its use at launch. "
+              f"Live passes use the same training arguments with {LIVE_STEPS} steps. The return to Class Separation follows its use at launch. "
               "A host frame records renderer submission after the gate clears. "
               "An unresolved state records only the bounded observation.", file=stream)
         print("\nView times and run wait start at instrument.open when the command has a trace. "
