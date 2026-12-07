@@ -848,14 +848,32 @@ return {
 				end
 				if tick then
 					-- The columns of the paper's grid: their shift and a tick mark down to the map.
+					-- The label is centred on its column and stays inside the map's width, so the last one ends at the
+					-- map's right edge.
 					local cx = map_x + dxi * cell_w + cell_w / 2
-					canvas.text(cx - 12, top + th + 1, string.format("%+.1f", SHIFTS[dxi + 1]), theme.secondary, true)
+					local label = string.format("%+.1f", SHIFTS[dxi + 1])
+					local label_w = canvas.text_size(label, true)
+					local label_x = math.max(map_x, math.min(cx - label_w / 2, map_x + map_w - label_w))
+					canvas.text(label_x, top + th + 1, label, theme.secondary, true)
 					canvas.line(cx - 3, map_y - 7, cx, map_y - 2, theme.secondary, 1.5)
 					canvas.line(cx + 3, map_y - 7, cx, map_y - 2, theme.secondary, 1.5)
 				end
 			end
-			for a = 0, ANGLE_COUNT - 1, 10 do
-				canvas.text(rx, map_y + (ANGLE_COUNT - 1 - a) * cell_h + cell_h / 2 - th / 2, string.format("%+d", ANGLES[a + 1]), theme.secondary, true)
+			-- The angle labels +30, -30, +10 and -10, the two ends first: a label shows only where it has its own line
+			-- height free of the labels already placed.
+			local placed: { number } = {}
+			for _, a in { ANGLE_COUNT - 1, 0, 20, 10 } do
+				local y = map_y + (ANGLE_COUNT - 1 - a) * cell_h + cell_h / 2 - th / 2
+				local free = true
+				for _, other in placed do
+					if math.abs(other - y) < th then
+						free = false
+					end
+				end
+				if free then
+					table.insert(placed, y)
+					canvas.text(rx, y, string.format("%+d", ANGLES[a + 1]), theme.secondary, true)
+				end
 			end
 			for dxi = 0, SHIFT_COUNT - 1 do
 				for a = 0, ANGLE_COUNT - 1 do
