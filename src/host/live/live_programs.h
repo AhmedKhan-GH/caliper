@@ -1111,6 +1111,11 @@ private:
             if (p.piece) {
                 piece = find_piece(*p.piece);
                 if (piece) {
+                    const auto ui_file = piece->files.find("ui.luau");
+                    // The panel host runs UI-only pieces. This host sends only GPU work to the script.
+                    if (piece->ui && !piece->derive && !piece->draw &&
+                        ui_file != piece->files.end() && !ui_file->second.empty())
+                        continue;
                     resource_info_[p.id] = resource_infos(*piece);
                     for (const sp::PieceParam& pp : piece->params)
                         fields.push_back({pp.name, static_cast<caliper_builder::programs::ParamType>(pp.type)});

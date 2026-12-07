@@ -1,6 +1,6 @@
 # Caliper Net 3.2
 
-This page specifies the built parts of Caliper Net wire protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots from the two senders of `caliper.serve()` ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Net](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
+This page specifies the built parts of Caliper Net wire protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots and series from `caliper.serve()`, C++ `Session`, and the hub ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Net](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
 
 !!! note "Status"
     A draft. The minor version 2, the capabilities, the kinds 6 to 8, the message types `0x0070` to `0x0074`, `0x0078` to `0x007B` and `0x0080` to `0x0082`, the dtype 6 and the error codes are proposals that the owners of the protocol have not confirmed, so they may still be renumbered. They are one line each in a separate block at the end of `include/caliper/live_net.h` and of each codec. Senders keep writing minor 1 in their frames until 3.2 is confirmed; a peer decides by a capability, never by the minor version. Every 3.1 message keeps its meaning and its encoding.
@@ -9,7 +9,7 @@ This page specifies the built parts of Caliper Net wire protocol version 3.2. Pr
 
 | Piece | Built |
 |---|---|
-| Capability | `scenes`, `scene_pieces`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, and `finished_runs` |
+| Capability | `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, and `finished_runs` |
 | Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera` |
 | Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (color, depth, segmentation and encoded) and `camera`. Also SCENE_TRANSFORMS, SCENE_CLEAR, SCENE_CLASSES, the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
 | Dtype | `u16` (6) |
@@ -24,7 +24,7 @@ This page specifies the built parts of Caliper Net wire protocol version 3.2. Pr
 | Colormaps | All 16 live wire colormaps (`0` to `15`), generated from `scripts/shared_colors.json` |
 | Viewers | Caliper App, Caliper Viewer, and Caliper JS announce `scenes` and draw every part except encoded images with one scene view. They also apply SCENE_TRANSFORMS and SCENE_CLASSES. The TypeScript client announces `scenes` and hands scenes from `<caliper-view>` and the browser page to the WebAssembly views |
 
-Both senders of `caliper.serve()` and Caliper App support timelines for snapshots ([Timelines](#timelines-text-logs-bar-charts-and-recordings)). To a peer that announces `timelines`, each sender declares `step` and `time` and stamps each SNAPSHOT with the step at that view call. The app announces `timelines` and stores the step of the newest snapshot of each live view. Other senders, series timelines, text logs, bar charts in Caliper Py and viewers, split updates, and server recordings exist only in the codecs. Non-default scene data views and scene events are not built yet. [Versioning](#versioning) states how a receiver handles each case.
+Both senders of `caliper.serve()`, C++ `Session`, the hub, and Caliper App support timelines for snapshots and series ([Timelines](#timelines-text-logs-bar-charts-and-recordings)). To a peer that announces `timelines`, each sender declares `step` and `time`. Each sender stamps every SNAPSHOT and every SERIES value with the run step and wall time at the call. The hub announces `timelines`, forwards `VIEWS.timelines`, and retains and forwards SERIES stamps to viewers with `timelines`. Caliper App announces `timelines` and keeps each snapshot and series value at its stamped step. Text logs, bar charts in Caliper Py and viewers, split updates, and server recordings exist only in the codecs. Non-default scene data views and scene events are not built yet. [Versioning](#versioning) states how a receiver handles each case.
 
 ## Capability
 
@@ -92,7 +92,7 @@ Every scene message has the keys `sub`, `view`, `seq` and `stamp_ns`, and may ca
 
 ### Stamp
 
-A **stamp** is T signed 64-bit integers, one per timeline in the order of their ids, from 1 to 8 (`CALIPER_NET_MAX_TIMELINES`) of them; the value −2<sup>63</sup> (`CALIPER_NET_STAMP_ABSENT`) means absent on that timeline. A scene message carries its stamp in the section `stamp`, i64 (T,), written after every other section; SCENE_TRANSFORMS may instead carry `stamps`, i64 (K, T), one stamp per entity transform. A message with `static` true carries neither. The native sender and the Python sender of `caliper.serve()` announce `timelines`. They declare the timelines `step` (sequence) and `time` (time, with an epoch) in VIEWS when the peer announces `timelines`. They stamp each SNAPSHOT to that peer with the step of the run at the view call that took the snapshot, or the absent value before the first step, and the time of the call in nanoseconds. A snapshot thus keeps its step when it arrives steps later. The other senders declare no timelines and send no stamp. A receiver checks a stamp and keeps it with the message.
+A **stamp** is T signed 64-bit integers, one per timeline in the order of their ids, from 1 to 8 (`CALIPER_NET_MAX_TIMELINES`) of them; the value −2<sup>63</sup> (`CALIPER_NET_STAMP_ABSENT`) means absent on that timeline. A scene message carries its stamp in the section `stamp`, i64 (T,), written after every other section; SCENE_TRANSFORMS may instead carry `stamps`, i64 (K, T), one stamp per entity transform. A message with `static` true carries neither. The senders of `caliper.serve()`, C++ `Session`, and the hub announce `timelines`. They declare the timelines `step` (sequence) and `time` (time, with an epoch) in VIEWS when the peer announces `timelines`. Each sender stamps every SNAPSHOT and every SERIES value with the checkpoint step at the call and the wall time in nanoseconds. A snapshot or series value thus keeps its own step when it arrives later. The in-process and shared-memory senders declare no timelines and send no stamp. A receiver checks a stamp and keeps it with the message.
 
 ### scene_update
 
@@ -322,7 +322,7 @@ Where the draft of 3.2 is silent or ambiguous, this version reads it as follows:
 
 ## Timelines, Text Logs, Bar Charts and Recordings
 
-The codecs build these parts of the draft; no producer or server sends them yet. Each belongs to a capability, which a peer announces as it does `scenes`:
+The codecs build all of these parts of the draft. Senders and the hub send timelines and stamps on SNAPSHOT and SERIES frames, while no producer or server sends text logs, bar charts, or recordings yet. Each belongs to a capability, which a peer announces as it does `scenes`:
 
 | Capability | Adds |
 |---|---|

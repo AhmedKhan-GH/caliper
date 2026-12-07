@@ -133,6 +133,12 @@ struct Document {
 
     bool saved_file_changed = false;
     bool dirty() const { return saved_file_changed || !path || blueprint::to_toml(blueprint) != saved_text; }
+    void display_working() {
+        displayed_blueprint = blueprint;
+        displayed_instrument_id = instrument_id;
+        displayed_path = path;
+        displayed_saved_text = saved_text;
+    }
 };
 
 nlohmann::json document_fields(const Document& d);
@@ -214,7 +220,7 @@ struct Session::Impl {
     void write_state();
     bool restore_state();
     void restore_preview(const nlohmann::json& item);
-    void check_saved_file(Document& document) const;
+    bool check_saved_file(Document& document, bool refresh_bundled = false) const;
     void state_problem(const char* code, const std::string& message) const;
     std::map<std::string, double> last_elapsed;  // by loader id; touched only by handlers
     // Invocations from agent, mcp and api that the policy asked about because
@@ -286,7 +292,8 @@ struct Session::Impl {
     std::string rel(const std::filesystem::path& p) const;
     std::filesystem::path ws() const;
     std::string blueprint_label() const;
-    LoadedBlueprint load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res) const;
+    LoadedBlueprint load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res,
+                                        std::string* raw_digest = nullptr) const;
     LoadedBlueprint load_instrument(const std::string& id, const blueprint::SourceResolver& res) const;
     void refuse_unresolved_pins(const blueprint::Blueprint& s);
     void bind_document_undo();

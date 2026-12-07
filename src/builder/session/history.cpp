@@ -743,17 +743,22 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         Impl::Ring ring;
         const auto old = impl_->rings.find(source.id);
         const auto saved = restored.find(source.id);
-        if (old != impl_->rings.end() && old->second.plan.catalog == plan->catalog &&
-            old->second.plan.prefix == plan->prefix) {
+        const auto raw = next.find(plan->catalog);
+        const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
+        const bool series = raw != next.end() && raw->second.series;
+        // An implicit series reads the raw ring. A declared series rebuilds from it
+        // when the previous source did not keep its own samples.
+        const auto matches = [&](const Impl::Ring& existing) {
+            return existing.plan.catalog == plan->catalog && existing.plan.prefix == plan->prefix &&
+                   (!series || evaluation || existing.plan.declared == plan->declared);
+        };
+        if (old != impl_->rings.end() && matches(old->second)) {
             ring = std::move(old->second);   // the same chain keeps its steps
-        } else if (saved != restored.end() && saved->second.plan.catalog == plan->catalog &&
-                   saved->second.plan.prefix == plan->prefix) {
+        } else if (saved != restored.end() && matches(saved->second)) {
             ring = std::move(saved->second);
         } else {
             ring.steps = prefix_steps(plan->prefix);
-            const auto raw = next.find(plan->catalog);
-            const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
-            if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
+            if (!evaluation && raw != next.end() && (!series || plan->declared)) {
                 for (const auto& [step, value] : raw->second.values) {
                     TensorData kept = value;
                     if (!ring.steps.empty()) {
@@ -903,6 +908,114 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
     if (one.error) return;
     *reinterpret_cast<float*>(one.tensor.mutable_data()) = static_cast<float>(value.element(value.numel() - 1));
     append_to(catalog_id, step, one.tensor, true, true, kind, {});
+}
+
+void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
+                              const TensorData& value, std::size_t offset, std::uint32_t kind,
+                              const SeriesCorrections& corrections) {
+    if (!value.valid()) return;
+    const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
+    offset = std::min(offset, count);
+    constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
+    std::vector<std::pair<std::int64_t, TensorData>> entries;
+    entries.reserve(corrections.values.size() + count - offset);
+    const auto add = [&](std::int64_t step, float sample) {
+        TensorResult one = TensorData::allocate(DType::f32, {});
+        if (one.error) return false;
+        *reinterpret_cast<float*>(one.tensor.mutable_data()) = sample;
+        entries.emplace_back(step, std::move(one.tensor));
+        return true;
+    };
+    for (const auto& [step, sample] : corrections.values)
+        if (!sample) entries.emplace_back(step, TensorData{});
+        else if (!add(step, *sample)) return;
+    const std::size_t first_new = entries.size();
+    for (std::size_t i = offset; i < count; ++i)
+        if (steps[i] != absent && !add(steps[i], static_cast<float>(value.element(i)))) return;
+    if (entries.empty()) return;
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    bool resized = false;
+    if (catalog_id.rfind("live:", 0) == 0) {
+        auto raw = impl_->rings.find(catalog_id);
+        const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
+                                             [](const auto& entry) { return entry.second.raw_view; });
+        if (raw == impl_->rings.end() && raw_count < 256) {
+            Impl::Ring ring;
+            ring.raw_view = true;
+            ring.series = true;
+            ring.plan.catalog = catalog_id;
+            ring.plan.declared = true;
+            ring.plan.requested = impl_->raw_request(catalog_id);
+            ring.depth = ring.plan.requested;
+            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
+        }
+        if (raw != impl_->rings.end()) {
+            raw->second.series = true;
+            raw->second.kind = kind;
+            raw->second.dims.clear();
+            const std::int64_t want = impl_->raw_request(catalog_id);
+            if (want > raw->second.plan.requested) {
+                raw->second.plan.requested = want;
+                resized = true;
+            }
+        }
+    }
+    std::vector<Impl::Ring*> targets;
+    for (auto& [id, r] : impl_->rings)
+        if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
+    if (targets.empty()) return;
+
+    // Moving the last existing stamp can change the boundary for a new tail.
+    // A different marker means another source already moved the run to a new epoch.
+    if (const auto old = impl_->newest.find(catalog_id);
+        old != impl_->newest.end() && corrections.previous_last == old->second) {
+        if (corrections.last) old->second = *corrections.last;
+        else impl_->newest.erase(old);
+    }
+
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& [step, scalar] = entries[i];
+        if (i >= first_new) {
+            const auto seen = impl_->newest.find(catalog_id);
+            if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
+            impl_->newest[catalog_id] = step;
+        }
+        for (Impl::Ring* rp : targets) {
+            if (!scalar.valid()) {
+                const auto old = rp->values.find(step);
+                if (old != rp->values.end()) {
+                    rp->bytes -= old->second.nbytes();
+                    rp->values.erase(old);
+                }
+                continue;
+            }
+            TensorData kept = scalar;
+            if (!rp->steps.empty()) {
+                TensorResult t = apply_transforms(scalar, rp->steps);
+                if (t.error) continue;
+                kept = std::move(t.tensor);
+            }
+            rp->shape = kept.shape();
+            rp->dtype = kept.dtype();
+            if (kept.nbytes() > rp->step_bytes) {
+                rp->step_bytes = kept.nbytes();
+                resized = true;
+            }
+            const auto old = rp->values.find(step);
+            if (old != rp->values.end()) rp->bytes -= old->second.nbytes();
+            rp->bytes += kept.nbytes();
+            rp->values[step] = std::move(kept);
+            if (!resized) impl_->trim(*rp);
+        }
+        if (resized) {
+            impl_->apply_budget();
+            resized = false;
+        }
+        impl_->cursor.latest = std::max(impl_->cursor.latest, step);
+    }
+    impl_->fit_inactive();
+    impl_->bounds();
 }
 
 void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,

@@ -4460,3 +4460,70 @@ TEST_CASE("live/net: read-only connection without WELCOME control still sends ru
     CHECK(sent_method == "run.eval");
     caliper_core_shutdown(core);
 }
+
+TEST_CASE("live/net: stamped series deltas fill per-value steps and view step while unstamped series do not") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> cleanup(core, &caliper_core_shutdown);
+
+    {
+        FakeProducer plain;
+        plain.start();
+        REQUIRE(caliper_core_live_attach_url(core, plain.url().c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return plain.call([](FakeProducer& f) { return f.sub_of.count("loss"); }) == 1; }));
+        plain.call([](FakeProducer& f) {
+            f.append({1.0f, 2.0f, 3.0f});
+            return 0;
+        });
+        REQUIRE(poll_until(core, [&] { return values(core, "loss").size() == 3; }));
+        std::vector<int64_t> steps;
+        REQUIRE(caliper_live_stream(core) != nullptr);
+        CHECK_FALSE(caliper_live_stream(core)->series_steps("loss", 0, 3, &steps));
+        CHECK(view_info(core, "loss").step == INT64_MIN);
+        caliper_core_live_detach(core);
+    }
+
+    FakeProducer p;
+    Json step = Json::object(), time_tl = Json::object();
+    step.set("name", "step");
+    step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+    time_tl.set("name", "time");
+    time_tl.set("kind", CALIPER_NET_TIMELINE_TIME);
+    p.timelines = Json::array();
+    p.timelines.push(step);
+    p.timelines.push(time_tl);
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_TIMELINES};
+    p.start();
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.count("loss"); }) == 1; }));
+
+    p.call([](FakeProducer& f) {
+        auto send_delta = [&](uint64_t start, uint64_t total, const std::vector<float>& vals,
+                              const std::vector<int64_t>& stamps) {
+            wire::Series s;
+            s.sub = f.sub_of.at("loss");
+            s.view = "loss";
+            s.start = start;
+            s.total = total;
+            s.stamp_ns = 1000;
+            s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()},
+                                           vals.data(), vals.size() * sizeof(float));
+            s.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)vals.size(), 2},
+                                           stamps.data(), stamps.size() * sizeof(int64_t));
+            f.send(s);
+        };
+        send_delta(0, 3, {10.0f, 20.0f, 30.0f}, {0, 100, 1, 200, 4, 400});
+        send_delta(2, 4, {35.0f, 40.0f}, {5, 500, 8, 800});
+        send_delta(6, 8, {70.0f, 80.0f}, {CALIPER_NET_STAMP_ABSENT, 900, 12, 1200});
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return values(core, "loss").size() == 8; }));
+
+    std::vector<int64_t> steps;
+    REQUIRE(caliper_live_stream(core) != nullptr);
+    REQUIRE(caliper_live_stream(core)->series_steps("loss", 0, 8, &steps));
+    CHECK(steps == std::vector<int64_t>{0, 1, 5, 8, INT64_MIN, INT64_MIN, INT64_MIN, 12});
+    CHECK(view_info(core, "loss").step == 12);
+}

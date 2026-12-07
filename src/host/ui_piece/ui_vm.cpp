@@ -707,6 +707,20 @@ int l_sources_series_nearest(lua_State* state) {
     return 2;
 }
 
+int l_sources_tensor_step(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string_view slot = luaL_checkstring(state, 1);
+    for (const auto& source : self->active_input->bound_sources) {
+        if (source.slot == slot && source.step && source.state == caliper::SourceState::ready) {
+            lua_pushnumber(state, static_cast<double>(*source.step));
+            return 1;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
 int l_sources_tensor(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1962,6 +1976,7 @@ int setup_vm_protected(lua_State* state) {
         {"series_bounds", &l_sources_series_bounds},
         {"series_nearest", &l_sources_series_nearest},
         {"tensor", &l_sources_tensor},
+        {"tensor_step", &l_sources_tensor_step},
         {"table", &l_sources_table},
         {"resource", &l_sources_resource},
         {nullptr, nullptr},
