@@ -644,7 +644,7 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
         {
             CommandDescriptor d;
             d.name = "provenance.approve";
-            d.brief = "Approves a reviewed GPU program hash in a foreign blueprint.";
+            d.brief = "Approves a reviewed piece or program hash in a foreign blueprint.";
             d.summary = "Approves a reviewed program hash in a foreign blueprint.";
             d.mutates = true;
             d.destructive = false;

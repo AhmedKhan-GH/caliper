@@ -97,6 +97,10 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
     CHECK(f.s->registry().descriptors().size() == command_table().size() + 1);
     CHECK(f.s->registry().is_bound("provenance.approve"));
     CHECK(find_command_descriptor("provenance.approve") == nullptr);
+    const auto prov = f.s->registry().descriptor("provenance.approve");
+    REQUIRE(prov.has_value());
+    CHECK_FALSE(prov->agents);
+    CHECK(prov->brief.find("piece or program") != std::string::npos);
     for (const auto& d : command_table()) {
         CAPTURE(d.name);
         const bool app = std::find(session_host_commands().begin(), session_host_commands().end(), d.name) !=
