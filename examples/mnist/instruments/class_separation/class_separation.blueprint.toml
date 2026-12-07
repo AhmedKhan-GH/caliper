@@ -20,6 +20,8 @@ history = 0
 [[source]]
 id = "loss"
 catalog = "live:loss"
+# Keep the first training batch available when the cursor returns to step zero.
+history = 65536
 
 [[source]]
 id = "accuracy"
