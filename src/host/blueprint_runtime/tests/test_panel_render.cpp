@@ -557,6 +557,445 @@ TEST_CASE("blueprint.check: old M9 MNIST dashboard is rejected with dashboard li
     s.close();
 }
 
+TEST_CASE("blueprint.check: design lints return warnings with ok true while correctness lints fail ok") {
+    if (!canvas()) return;
+
+    const std::string ws = fresh_dir("check-design-warnings");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+    s.set_review(caliper_builder::CommandOrigin::agent, false);
+
+    auto live = std::make_shared<SyntheticLiveSource>();
+    std::vector<float> grid(8 * 8, 0.0f);
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            grid[static_cast<std::size_t>(r * 8 + c)] = 0.1f * static_cast<float>(r + c);
+        }
+    }
+    live->set_tensor("live:probe_grid", make_f32_tensor({2, 4, 8}, grid));
+    live->set_tensor("live:flat_grid", make_f32_tensor({8, 8}, grid));
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+    auto host = std::make_shared<FakeHost>(canvas(), &s);
+    s.set_host(host);
+
+    auto make_ui_bp = [](const std::string& piece_name, const std::string& luau, bool with_linked_heatmap = false) {
+        caliper_builder::blueprint::Piece piece;
+        piece.name = piece_name;
+        piece.version = 1;
+        piece.ui = caliper_builder::blueprint::Ui{16.0};
+        piece.files["ui.luau"] = luau;
+        piece.hash = caliper_builder::programs::piece_hash(piece);
+
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Lint Check";
+        caliper_builder::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = caliper_builder::blueprint::StateType::integer;
+        sv.default_value = std::int64_t{0};
+        sv.min = 0.0;
+        sv.max = 1.0;
+        bp.states.push_back(sv);
+
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "main";
+        panel.primitive = caliper_builder::blueprint::Primitive::ui;
+        panel.title = "Main";
+        bp.panels.push_back(panel);
+
+        if (with_linked_heatmap) {
+            caliper_builder::blueprint::Source raw;
+            raw.id = "raw";
+            raw.catalog = "live:probe_grid";
+            bp.sources.push_back(raw);
+
+            caliper_builder::blueprint::Source sliced;
+            sliced.id = "sliced";
+            sliced.from = "raw";
+            caliper_builder::blueprint::Transform tr;
+            tr.op = caliper_builder::blueprint::TransformOp::slice;
+            tr.axis = {0};
+            caliper_builder::blueprint::Reference ref;
+            ref.kind = caliper_builder::blueprint::Reference::Kind::state;
+            ref.target = "v";
+            tr.references["index"] = std::move(ref);
+            sliced.transforms.push_back(std::move(tr));
+            bp.sources.push_back(std::move(sliced));
+
+            caliper_builder::blueprint::Panel heat;
+            heat.id = "view";
+            heat.primitive = caliper_builder::blueprint::Primitive::heatmap;
+            heat.title = "View";
+            heat.bind["values"] = caliper_builder::blueprint::SlotValue{{"sliced"}};
+            bp.panels.push_back(std::move(heat));
+
+            caliper_builder::blueprint::Control ctrl;
+            ctrl.id = "v_slider";
+            ctrl.kind = caliper_builder::blueprint::ControlKind::slider;
+            ctrl.bind = "state:v";
+            ctrl.options.min = 0.0;
+            ctrl.options.max = 1.0;
+            ctrl.options.step = 1.0;
+            bp.controls.push_back(std::move(ctrl));
+        }
+
+        bp.pieces.push_back(piece);
+        caliper_builder::blueprint::Program prog;
+        prog.id = "main_ui";
+        prog.panel = "main";
+        prog.piece = caliper_builder::blueprint::PieceRef{
+            piece.name, piece.version, piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+        return caliper_builder::blueprint::to_toml(bp);
+    };
+
+    // 1. Blueprint with only blueprint.lint_no_continuous_link passes blueprint.check, reveals staged draft,
+    //    and returns the warning with its concrete remedy, source citation, and doc section.
+    {
+        ok(s, "blueprint.new", {{"title", "Static Pair"}, {"staged", true}});
+        ok(s, "source.add", {{"id", "grid"}, {"catalog", "live:flat_grid"}});
+        ok(s, "panel.create",
+           {{"id", "heat"}, {"primitive", "heatmap"}, {"title", "Confusion"}, {"bind", {{"values", "grid"}}}});
+        CHECK(s.open_blueprint_staged());
+
+        const json r = ok(s, "blueprint.check", {{"width", 960}, {"height", 600}});
+        INFO("no_continuous_link=", r.dump(2));
+        CHECK(r["ok"] == true);
+        CHECK(r["staged"] == false);
+        CHECK(r["revealed"] == true);
+        CHECK_FALSE(s.open_blueprint_staged());
+        REQUIRE(r["lint"].size() == 1);
+        CHECK(r["lint"][0]["code"] == "blueprint.lint_no_continuous_link");
+        CHECK(r["lint"][0]["severity"] == "warning");
+        const std::string msg = r["lint"][0]["message"].get<std::string>();
+        CHECK(msg.find("add a slider or the step transport and link it to a view") != std::string::npos);
+        CHECK(msg.find("Shneiderman, IEEE Computer 16(8):57-69, 1983") != std::string::npos);
+        CHECK(msg.find("docs/agents/instrument-design.md#continuous-control") != std::string::npos);
+
+        // Multi-size and bad-data probes also keep ok == true and populate severity on check lints.
+        const json probed =
+            ok(s, "blueprint.check", {{"width", 960}, {"height", 600}, {"check_sizes", true}, {"check_bad_data", true}});
+        INFO("probed=", probed.dump(2));
+        CHECK(probed["ok"] == true);
+        for (const auto& item : probed["lint"]) {
+            CHECK((item["severity"] == "warning" || item["severity"] == "error"));
+        }
+        for (const auto& chk : probed["checks"]) {
+            for (const auto& item : chk["lint"]) {
+                CHECK((item["severity"] == "warning" || item["severity"] == "error"));
+            }
+        }
+    }
+
+    // 2. Blueprint with only correctness lints still fails with severity == "error".
+    {
+        const std::string clipped_bp = make_ui_bp("only_clipped", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 200, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(10, 10, 60, 40, theme.accent)
+        canvas.text(175, 20, "Clipped label extending past right edge", theme.text)
+        canvas.finish()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", clipped_bp}, {"width", 640}, {"height", 480}});
+        INFO("only_clipped=", r.dump(2));
+        CHECK(r["ok"] == false);
+        bool saw_clipped_error = false;
+        for (const auto& item : r["lint"]) {
+            CHECK(item["severity"] == "error");
+            if (item["code"] == "piece.ui_lint_text_clipped") saw_clipped_error = true;
+        }
+        CHECK(saw_clipped_error);
+
+        const std::string empty_bp = make_ui_bp("only_empty_ui", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local _w, _h = ui.avail_size()
+    end,
+}
+)luau", true);
+        const json empty_r = ok(s, "blueprint.check", {{"text", empty_bp}, {"width", 960}, {"height", 600}});
+        INFO("only_empty_ui=", empty_r.dump(2));
+        CHECK(empty_r["ok"] == false);
+        bool saw_empty_panel = false;
+        bool saw_empty_render = false;
+        for (const auto& item : empty_r["lint"]) {
+            CHECK(item["severity"] == "error");
+            if (item["code"] == "piece.ui_lint_empty_panel") saw_empty_panel = true;
+            if (item["code"] == "blueprint.lint_empty_render") saw_empty_render = true;
+        }
+        CHECK(saw_empty_panel);
+        CHECK(saw_empty_render);
+    }
+
+    // 3. Blueprint with both a design warning and a correctness error fails, stays staged, and returns both.
+    {
+        const std::string both_bp = make_ui_bp("both_warn_and_err", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 200, 120)
+        canvas.rect_filled(10, 10, 60, 40, theme.accent)
+        canvas.text(175, 20, "Clipped label extending past right edge", theme.text)
+        canvas.finish()
+    end,
+}
+)luau");
+        ok(s, "blueprint.set_text", {{"text", both_bp}, {"staged", true}});
+        CHECK(s.open_blueprint_staged());
+
+        const json r = ok(s, "blueprint.check", {{"width", 640}, {"height", 480}});
+        INFO("both=", r.dump(2));
+        CHECK(r["ok"] == false);
+        CHECK(r["staged"] == true);
+        CHECK(r["revealed"] == false);
+        bool saw_warning = false;
+        bool saw_error = false;
+        for (const auto& item : r["lint"]) {
+            if (item["code"] == "blueprint.lint_no_continuous_link" && item["severity"] == "warning") {
+                saw_warning = true;
+            }
+            if (item["code"] == "piece.ui_lint_text_clipped" && item["severity"] == "error") {
+                saw_error = true;
+            }
+        }
+        CHECK(saw_warning);
+        CHECK(saw_error);
+    }
+
+    // 4. Every reclassified design lint passes blueprint.check with severity == "warning" and a concrete remedy.
+    auto check_single_warning = [&](const char* label, const std::string& bp_toml, const char* expected_code,
+                                    const char* expected_remedy, const char* expected_source) {
+        CAPTURE(label);
+        const json r = ok(s, "blueprint.check", {{"text", bp_toml}, {"width", 1440}, {"height", 900}});
+        INFO(label, "=", r.dump(2));
+        CHECK(r["ok"] == true);
+        REQUIRE(r["lint"].size() == 1);
+        CHECK(r["lint"][0]["code"] == expected_code);
+        CHECK(r["lint"][0]["severity"] == "warning");
+        const std::string msg = r["lint"][0]["message"].get<std::string>();
+        CHECK(msg.find(expected_remedy) != std::string::npos);
+        CHECK(msg.find(expected_source) != std::string::npos);
+    };
+
+    check_single_warning(
+        "unreadable_text_small",
+        make_ui_bp("warn_tiny_text", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 320, 200)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(12, 12, 80, 50, theme.accent)
+        canvas.text(12, 80, "Small", theme.text, { size = 7 })
+        canvas.finish()
+    end,
+}
+)luau"),
+        "piece.ui_lint_unreadable_text",
+        "use theme.small_size, theme.ui_size, or theme.mono_size, or set size between 9 and 72",
+        "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability");
+
+    check_single_warning(
+        "unreadable_text_large",
+        make_ui_bp("warn_huge_text", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 360, 240)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(12, 12, 80, 50, theme.accent)
+        canvas.text(12, 80, "A", theme.text, { size = 80 })
+        canvas.finish()
+    end,
+}
+)luau"),
+        "piece.ui_lint_unreadable_text",
+        "use theme.small_size, theme.ui_size, or theme.mono_size, or set size between 9 and 72",
+        "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability");
+
+    check_single_warning(
+        "stock_chart_stack",
+        make_ui_bp("warn_chart_stack", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local xs: { number } = { 0, 1, 2 }
+        local ys: { number } = { 0.2, 0.8, 0.5 }
+        if plot.begin("Chart A", { height = 180 }) then
+            plot.line("A", xs, ys)
+            plot.finish()
+        end
+        if plot.begin("Chart B", { height = 180 }) then
+            plot.line("B", xs, ys)
+            plot.finish()
+        end
+        if plot.begin("Chart C", { height = 180 }) then
+            plot.line("C", xs, ys)
+            plot.finish()
+        end
+    end,
+}
+)luau", true),
+        "piece.ui_lint_stock_chart_stack",
+        "merge series into at most 2 plots or draw custom geometry with canvas or scene",
+        "Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid");
+
+    check_single_warning(
+        "button_panel_run_deck",
+        make_ui_bp("warn_run_deck", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 220, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(12, 12, 80, 50, theme.accent)
+        canvas.finish()
+        if ui.button("Pause") then cmd.run("run.pause", { op = "pause" }) end
+        if ui.button("Step") then cmd.run("run.pause", { op = "step", count = 1 }) end
+        if ui.button("Resume") then cmd.run("run.pause", { op = "resume" }) end
+    end,
+}
+)luau"),
+        "piece.ui_lint_button_panel",
+        "replace run-mutation buttons with a blueprint transport control or at most 2 run actions",
+        "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid");
+
+    check_single_warning(
+        "button_panel_fader_bank",
+        make_ui_bp("warn_fader_bank", R"luau(
+--!strict
+local a, b, c = 0.2, 0.5, 0.8
+return {
+    draw = function(_ctx: UiContext): ()
+        a = ui.slider("Alpha", a, 0.0, 1.0)
+        b = ui.slider("Beta", b, 0.0, 1.0)
+        c = ui.slider("Gamma", c, 0.0, 1.0)
+    end,
+}
+)luau", true),
+        "piece.ui_lint_button_panel",
+        "add a canvas, scene, or plot view or move standalone sliders to [[control]] entries",
+        "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid");
+
+    check_single_warning(
+        "button_panel_grid",
+        make_ui_bp("warn_button_grid", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        for i = 0, 3 do
+            if ui.button("Class " .. tostring(i)) then
+                state.set("v", i % 2)
+            end
+        end
+    end,
+}
+)luau", true),
+        "piece.ui_lint_button_panel",
+        "add a canvas, scene, or plot view and select items directly on that geometry",
+        "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid");
+
+    check_single_warning(
+        "discrete_filter_table",
+        make_ui_bp("warn_filter_table", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        if ui.begin_table("tbl", 2) then
+            ui.table_setup_column("Class", 90)
+            ui.table_setup_column("Count", 90)
+            ui.table_headers_row()
+            ui.table_next_row()
+            ui.table_next_column()
+            if ui.selectable("Digit 4", false) then state.set("v", 0) end
+            ui.table_next_column()
+            ui.text("18")
+            ui.end_table()
+        end
+    end,
+}
+)luau", true),
+        "piece.ui_lint_discrete_filter_table",
+        "add a canvas, scene, or plot view or link a slider or canvas.drag control to the selection",
+        "Shneiderman, IEEE Computer 16(8):57-69, 1983; docs/agents/instrument-design.md#dashboard-patterns-to-avoid");
+
+    check_single_warning(
+        "raw_color",
+        make_ui_bp("warn_raw_color", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 220, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(12, 12, 80, 50, theme.rgba(210, 90, 60, 255))
+        canvas.finish()
+    end,
+}
+)luau"),
+        "piece.ui_lint_raw_color",
+        "Use a theme color token, theme.series_color, or theme.colormap instead of a constant color",
+        "docs/agents/instrument-design.md#ui-lint-rules");
+
+    check_single_warning(
+        "raw_spacing",
+        make_ui_bp("warn_raw_spacing", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 220, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(12, 12, 80, 50, theme.accent)
+        canvas.finish()
+        ui.text("Left")
+        ui.same_line(0, 12)
+        ui.text("Right")
+    end,
+}
+)luau"),
+        "piece.ui_lint_raw_spacing",
+        "Use theme.pad, theme.gap, theme.space_1, theme.space_2, theme.space_3, or theme.row_height instead of a pixel spacing constant",
+        "docs/agents/instrument-design.md#ui-lint-rules");
+
+    check_single_warning(
+        "manual_drag",
+        make_ui_bp("warn_manual_drag", R"luau(
+--!strict
+local dragging = false
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 220, 120)
+        local p = canvas.local_pointer()
+        local dx = p.x - 50
+        local dy = p.y - 50
+        if p.pressed and dx * dx + dy * dy < 100 then dragging = true end
+        if dragging and p.down then state.set("v", math.floor(p.x)) end
+        if p.released then dragging = false end
+        canvas.rect_filled(12, 12, 80, 50, theme.accent)
+        canvas.finish()
+    end,
+}
+)luau"),
+        "piece.ui_lint_manual_drag",
+        "Replace manual pointer capture state with canvas.drag, canvas.brush, or canvas.lasso",
+        "docs/agents/instrument-design.md#ui-lint-rules");
+
+    s.set_host(nullptr);
+    s.close();
+}
+
 TEST_CASE("blueprint.check: detects runtime error, NaN, missing source, clipped text, overlapping text, and blank render") {
     if (!canvas()) return;
 
@@ -948,6 +1387,7 @@ return {
         CHECK(r["ok"] == false);
         REQUIRE(r["lint"].size() == 1);
         CHECK(r["lint"][0].value("code", "") == "piece.ui_lint_baked_data");
+        CHECK(r["lint"][0].value("severity", "") == "error");
     }
 
     s.set_host(nullptr);

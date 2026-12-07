@@ -83,6 +83,10 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         if (target.blueprint) before = std::move(*target.blueprint);
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
         diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, doc->blueprint)) {
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+                diagnostics.push_back(std::move(d));
+        }
     } else if (replaces_document(inv.name)) {
         // The open blueprint with unsaved changes against the one that would replace it.
         if (!doc->dirty()) return out;
@@ -99,6 +103,10 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
             next = std::move(loaded.blueprint);
             diagnostics = std::move(loaded.diagnostics);
             next_label = loaded.path;
+        }
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, next)) {
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+                diagnostics.push_back(std::move(d));
         }
         before = blueprint::to_toml(doc->blueprint);
         after = blueprint::to_toml(next);

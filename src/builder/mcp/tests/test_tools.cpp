@@ -326,6 +326,36 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     const json err = error_of(tool_result_from_command(*d, bad));
     CHECK(err["code"] == "mcp.invalid_result");
     CHECK(err["where"] == "result.panels[1].png_base64");
+
+    // Lint items carry severity ("warning" or "error") in both top-level lint and checks[*].lint.
+    json with_lint = raw;
+    with_lint["lint"] = json::array({{
+        {"severity", "warning"},
+        {"code", "blueprint.lint_no_continuous_link"},
+        {"message", "Add a slider or the step transport and link it to a view."},
+        {"where", ""},
+        {"line", 0},
+        {"column", 0},
+    }});
+    with_lint["checks"] = json::array({{
+        {"fixture", "live"},
+        {"width", 960},
+        {"height", 600},
+        {"panels", json::array({{{"id", "stage"}, {"width", 960}, {"height", 600}, {"png_base64", b64}}})},
+        {"replay", json::array()},
+        {"lint", json::array({{
+            {"severity", "error"},
+            {"code", "piece.ui_lint_text_clipped"},
+            {"message", "Panel 'stage': Clipped label."},
+            {"where", "panel.stage"},
+            {"line", 0},
+            {"column", 0},
+        }})},
+    }});
+    const json lint_res = tool_result_from_command(*d, with_lint);
+    REQUIRE_MESSAGE(lint_res["isError"] == false, lint_res.dump());
+    CHECK(lint_res["structuredContent"]["lint"][0]["severity"] == "warning");
+    CHECK(lint_res["structuredContent"]["checks"][0]["lint"][0]["severity"] == "error");
 }
 
 TEST_CASE("an error becomes a tool error that carries its code") {

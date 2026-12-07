@@ -104,6 +104,7 @@ struct BlueprintCheckLint {
     std::string where;
     int line = 0;
     int column = 0;
+    std::string severity = "error";
 };
 
 // Offscreen check telemetry and PNG output for a single panel.

@@ -1435,6 +1435,112 @@ TEST_CASE("app session: blueprint.check with reveal=false keeps blueprint staged
     CHECK(loop.session.blueprints_opened() == 1);
 }
 
+TEST_CASE("app session: blueprint.check reveals staged blueprint on design warnings and blocks on correctness errors") {
+    TempDir t("staged-design-warnings");
+    FrameLoop loop;
+    loop.run(options(t.str("ws")));
+    cb::Session& s = loop.open();
+    s.set_review(cb::CommandOrigin::agent, false);
+
+    const std::string tiny_png_b64 = b64(std::string("\x89PNG\r\n\x1a\n", 8) + std::string("\0\0\0\x0d", 4) +
+                                         "IHDR" + std::string("\0\0\0\x02", 4) + std::string("\0\0\0\x03", 4) +
+                                         std::string(17, '\0'));
+
+    class LintSeam final : public caliper_host::PanelRenderSeam {
+    public:
+        std::atomic<bool> emit_blank_error{false};
+        std::string png_b64;
+        explicit LintSeam(std::string png) : png_b64(std::move(png)) {}
+        cb::CommandOutput render_panel(const cb::blueprint::Blueprint&, const cb::PanelData&, int width,
+                                       int height) override {
+            return cb::CommandOutput::ok({{"png_base64", png_b64}, {"width", width}, {"height", height}});
+        }
+        cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& bp, const std::vector<cb::PanelData>&,
+                                          int width, int height) override {
+            json panels = json::array();
+            json lint = json::array();
+            for (const auto& p : bp.panels) {
+                panels.push_back({
+                    {"id", p.id},
+                    {"primitive", cb::blueprint::to_string(p.primitive)},
+                    {"width", width},
+                    {"height", height},
+                    {"png_base64", png_b64},
+                    {"frame_ms", 1.0},
+                    {"runtime_error", ""},
+                    {"missing_sources", json::array()},
+                    {"empty_sources", json::array()},
+                    {"nan_sources", json::array()},
+                    {"clipped_text", json::array()},
+                    {"overlapping_text", json::array()},
+                });
+                if (emit_blank_error.load()) {
+                    lint.push_back({
+                        {"severity", "error"},
+                        {"code", "blueprint.lint_empty_render"},
+                        {"message", "Panel '" + p.id + "' rendered a blank content area."},
+                        {"where", "panel." + p.id},
+                        {"line", 0},
+                        {"column", 0},
+                    });
+                }
+            }
+            return cb::CommandOutput::ok({
+                {"total_frame_ms", 1.0 * static_cast<double>(bp.panels.size())},
+                {"panels", std::move(panels)},
+                {"runtime_errors", json::array()},
+                {"missing_sources", json::array()},
+                {"empty_sources", json::array()},
+                {"nan_values", json::array()},
+                {"clipped_text", json::array()},
+                {"overlapping_text", json::array()},
+                {"lint", std::move(lint)},
+            });
+        }
+    };
+
+    auto seam = std::make_shared<LintSeam>(tiny_png_b64);
+    loop.session.set_panel_renderer(seam);
+
+    // 1. Staged blueprint with no slider or transport emits blueprint.lint_no_continuous_link as a warning,
+    //    passes blueprint.check, and reveals the staged blueprint.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Confusion Pair"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+
+    // When both a warning and a correctness lint are present, blueprint.check fails and returns both.
+    seam->emit_blank_error.store(true);
+    const cb::CommandResult both = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(both.ok);
+    CHECK(both.result["ok"] == false);
+    CHECK(both.result["staged"] == true);
+    CHECK(both.result["revealed"] == false);
+    REQUIRE(both.result["lint"].size() == 2);
+    CHECK(both.result["lint"][0]["code"] == "blueprint.lint_no_continuous_link");
+    CHECK(both.result["lint"][0]["severity"] == "warning");
+    CHECK(both.result["lint"][1]["code"] == "blueprint.lint_empty_render");
+    CHECK(both.result["lint"][1]["severity"] == "error");
+
+    // When only the continuous-link warning remains, blueprint.check passes and reveals the blueprint.
+    seam->emit_blank_error.store(false);
+    const cb::CommandResult warn_only = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(warn_only.ok);
+    CHECK(warn_only.result["ok"] == true);
+    CHECK(warn_only.result["staged"] == false);
+    CHECK(warn_only.result["revealed"] == true);
+    REQUIRE(warn_only.result["lint"].size() == 1);
+    CHECK(warn_only.result["lint"][0]["code"] == "blueprint.lint_no_continuous_link");
+    CHECK(warn_only.result["lint"][0]["severity"] == "warning");
+    CHECK(warn_only.result["lint"][0]["message"].get<std::string>().find(
+              "add a slider or the step transport and link it to a view") != std::string::npos);
+    CHECK(loop.session.blueprints_opened() == 1);
+}
+
 TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whether a panel has the focus") {
     using caliper_host::blueprint_key_action;
     using A = caliper_host::BlueprintKeyAction;

@@ -2471,6 +2471,7 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
     nlohmann::json lint = nlohmann::json::array();
     for (const BlueprintCheckLint& l : result.lint) {
         lint.push_back({
+            {"severity", l.severity == "warning" ? "warning" : "error"},
             {"code", l.code},
             {"message", l.message},
             {"where", l.where},
