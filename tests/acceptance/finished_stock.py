@@ -16,6 +16,9 @@ import numpy as np
 from agent_instrument import Fail, Mcp, ROOT, Session, Skip, build_parser
 from mnist_exemplars import decode_values
 
+SPATIAL_DIGITS = 512
+SPATIAL_SHIFTS = 13
+
 
 def evaluate(s: Session, values: list[float], shape: list[int] | None = None) -> dict:
     reply = s.call("run_eval", {"shape": shape or [1, 1, 28, 28], "values": values})
@@ -99,6 +102,11 @@ def values_snapshot(s: Session, name: str) -> dict:
             "eval_fc1": tensor_value(dense, "eval_fc1"),
             "eval_fc2": tensor_value(dense, "eval_fc2"),
         }
+    if name == "spatial_robustness":
+        # Only the draws keep history. The probe labels and images are fixed, and the keyed reply
+        # views expose the newest publications even when the chart cursor is held.
+        data = s.call("panel_data", {"panel": "landscape"})["data"]
+        return {key: tensor_value(data, key) for key in ("labels", "images_0", "draws")}
     data = s.call("panel_data", {"panel": "probe_stage"})["data"]
     return {"eval_result": tensor_value(data, "eval_result")}
 
@@ -116,6 +124,58 @@ def check_recorded_values(s: Session, name: str, expected: dict) -> None:
             np.testing.assert_array_equal(values, old_values)
         except AssertionError as error:
             raise Fail(f"{name}/{key} historical values differ: {error}") from error
+
+
+def wait_spatial_measurements(s: Session, step: int) -> dict:
+    expected = {
+        "sr_land_done": SPATIAL_SHIFTS, "sr_land_total": SPATIAL_SHIFTS,
+        "sr_step_lo": step, "sr_step_hi": step,
+        "sr_scan_digits": SPATIAL_DIGITS, "sr_scan_total": SPATIAL_DIGITS,
+        "sr_scan_step_lo": step, "sr_scan_step_hi": step, "sr_grid_step": step,
+    }
+    ids = [*expected, "probe_digit", "sr_digit", "sr_wrong", "sr_grid_value"]
+    states = {}
+
+    def completed():
+        nonlocal states
+        states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
+        if any(states.get(key) != value for key, value in expected.items()):
+            return None
+        if states["sr_digit"] != states["probe_digit"] or states["sr_wrong"] < 0:
+            return None
+        return states if 0.0 <= states["sr_grid_value"] <= 1.0 else None
+
+    try:
+        return s.until(f"Spatial Robustness measurements at step {step}", completed, 180)
+    except Fail as error:
+        raise Fail(f"{error}; observed={json.dumps(states)}") from error
+
+
+def spatial_reply(data: dict, slot: str, expected_rows: int, step: int) -> np.ndarray:
+    shape, flat = tensor_value(data, slot)
+    if shape != (expected_rows, 12):
+        raise Fail(f"Spatial Robustness {slot} shape is {shape}, expected {(expected_rows, 12)}")
+    rows = flat.reshape(shape)
+    if not np.isfinite(rows).all() or np.any(rows[:, 0] != rows[0, 0]) or np.any(rows[:, 1] != step):
+        raise Fail(f"Spatial Robustness {slot} has inconsistent scores, tags or model steps")
+    probabilities = np.exp(rows[:, 2:])
+    if not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
+        raise Fail(f"Spatial Robustness {slot} has invalid probabilities")
+    return probabilities
+
+
+def spatial_final_evaluation(s: Session, digit: int, step: int) -> tuple[list[float], np.ndarray]:
+    landscape = s.call("panel_data", {"panel": "landscape"})["data"]
+    scores = s.call("panel_data", {"panel": "probe_scores"})["data"]
+    # The landscape splits the 13 shifts into seven and six. Each reply starts with the unchanged digit.
+    probabilities = spatial_reply(landscape, "eval_reply", 1 + SPATIAL_SHIFTS * 6 * 31, step)
+    # The shift scan splits the bank into two equal groups. The grid pass sends one digit per request.
+    spatial_reply(scores, "eval_reply", (SPATIAL_DIGITS // 2) * 9, step)
+    spatial_reply(scores, "grid_reply", 1 + 5 * 5 * 31, step)
+    page, index = divmod(digit, 64)
+    _, values = tensor_value(landscape, f"images_{page}")
+    pixels = values.reshape(64, 784)[index].astype(np.float64)
+    return ((pixels - .1307) / .3081).astype(np.float32).tolist(), probabilities[0]
 
 
 def check_occlusion_map(s: Session) -> None:
@@ -242,10 +302,12 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         s.until(f"{name} complete model data", ready, 90)
         if name == "draw":
             s.until("complete Draw evaluations", lambda: draw_complete(s), 60)
-        if panel == "probe_stage":
-            expected = 23 * 23 if name == "digit_occlusion" else 512 * 9
+        spatial = None
+        if name == "spatial_robustness":
+            spatial = wait_spatial_measurements(s, 400)
+        if name == "digit_occlusion":
             s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
-                    ["states"][0]["value"] == expected, 180)
+                    ["states"][0]["value"] == 23 * 23, 180)
         if name == "class_separation":
             def final_accuracy_ready():
                 cursor = s.call("cursor_get", {})
@@ -281,6 +343,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             accuracy = final_values["accuracy_y"][1]
             if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
                 raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
+        elif spatial is not None:
+            direct_input, natural_probabilities = spatial_final_evaluation(s, spatial["sr_digit"], 400)
+            direct_prediction = int(natural_probabilities.argmax())
         else:
             shape, flat = final_values["eval_result"]
             if len(shape) != 2 or shape[1] != 795:
@@ -291,8 +356,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             probabilities = rows[:, 785:]
             if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
                 raise Fail(f"{name} final probabilities are invalid")
+            natural_probabilities = probabilities[0]
             direct_input = rows[0, 1:785].tolist()
-            direct_prediction = int(probabilities[0].argmax())
+            direct_prediction = int(natural_probabilities.argmax())
             if name == "draw":
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
@@ -332,10 +398,12 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         if name == "digit_occlusion":
             check_occlusion_map(s)
         elif direct_input is not None:
-            check_direct_evaluation(s, name, direct_input, probabilities[0], direct_prediction)
+            check_direct_evaluation(s, name, direct_input, natural_probabilities, direct_prediction)
         s.call("cursor_set", {"live": True})
         results[name] = {"final": final_capture, "history": history_capture,
                          "check": final_check.get("ok") and replay.get("ok"), "step": 400}
+        if spatial is not None:
+            results[name]["measurements"] = spatial
     child = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"})["run"]["id"]
     s.until("fork advances past final weights", lambda: (s.runs().get(child, {}).get("step") or 0) > 400, 90)
     if not (run_dir / "checkpoint-400.pt").is_file():
@@ -492,19 +560,14 @@ def main(args) -> dict:
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
                         ["states"][0]["value"] == 23 * 23, 180)
             if instrument == "spatial_robustness":
-                # The landscape of the shown digit is complete when it has counted its wrong grid points.
-                # The landscape answered: it counted the wrong grid points of the shown digit.
-                s.until(f"early {instrument} landscape", lambda: s.call("state_get", {"ids": ["sr_wrong"]})
-                        ["states"][0]["value"] >= 0, 180)
-                # The shift scan completed over every probe digit: its digits equal the probe set, which the
-                # piece reads from the data.
-                def scan_digits():
-                    got = {x["id"]: x["value"] for x in s.call("state_get", {"ids": ["sr_scan_digits", "sr_scan_total"]})["states"]}
-                    return got["sr_scan_total"] > 0 and got["sr_scan_digits"] == got["sr_scan_total"]
-                s.until(f"early {instrument} scan", scan_digits, 180)
+                wait_spatial_measurements(s, history_step)
+                # Take the same kept draw snapshot that the finished replay will read.
+                s.call("cursor_set", {"step": history_step})
             early_values[instrument] = values_snapshot(s, instrument)
             early_history = s.call("cursor_get", {})
             (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))
+            if instrument == "spatial_robustness":
+                s.call("cursor_set", {"live": True})
         s.call("instrument_open", {"id": "class_separation"})
         def reopened_history():
             values = values_snapshot(s, "class_separation")
