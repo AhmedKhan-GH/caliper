@@ -82,7 +82,7 @@ The cursor is live when a blueprint opens, and it moves to each new step. While 
 
 ## Latest at the Cursor
 
-Each panel shows, for each timed source, the newest kept value at or before the cursor. An evaluation source with no `history` or `history = 0` shows its newest reply at any cursor step. It contributes no step to the source gate. At a held cursor, its data sets `live_only`. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If the first publication comes after the cursor, the panel reports the source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
+Each panel shows, for each timed source, the newest kept value at or before the cursor. An evaluation source with no `history` or `history = 0` shows its newest reply at any cursor step. It contributes no step to the source gate. At a held cursor, its data sets `live_only`. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If a timed source has its first publication after the cursor, the panel reports that source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
 
 Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves sources and resources at that step. The app cursor stays in place.
 
