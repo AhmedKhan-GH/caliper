@@ -515,6 +515,7 @@ inline constexpr char kRunBadId[] = "run.bad_id";
 inline constexpr char kRunBadValue[] = "run.bad_value";
 inline constexpr char kRunControlNotAllowed[] = "run.control_not_allowed";
 inline constexpr char kRunExists[] = "run.exists";
+inline constexpr char kRunForkUnavailable[] = "run.fork_unavailable";
 inline constexpr char kRunNoStep[] = "run.no_step";
 inline constexpr char kRunNotAttached[] = "run.not_attached";
 inline constexpr char kRunNotFound[] = "run.not_found";
