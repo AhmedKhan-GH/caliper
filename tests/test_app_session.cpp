@@ -660,10 +660,11 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     CHECK(err.find("[session] command panel.create (agent): panel.exists\n") != std::string::npos);
 }
 
-// A command of the person's own, from the "ui" origin, goes to log_own, which
-// the start screen's status bar skips; the other origins go to log. Without
-// log_own every line goes to log (the test above).
-TEST_CASE("app session: the journal line of a command from the ui origin goes to log_own") {
+// A command of the person's own that succeeded, from the "ui" origin, goes to
+// log_own, which the start screen's status bar skips; its failure and the other
+// origins go to log, so an error always shows. Without log_own every line goes
+// to log (the test above).
+TEST_CASE("app session: the journal line of a command from the ui origin goes to log_own, and its failure to log") {
     TempDir t("own");
     std::mutex m;
     std::vector<std::array<std::string, 3>> own;
@@ -682,17 +683,19 @@ TEST_CASE("app session: the journal line of a command from the ui origin goes to
     const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}};
     REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
     REQUIRE(call(s, inv("panel.create", note, cb::CommandOrigin::api)).ok);
+    CHECK(call(s, inv("panel.create", note)).error.code == "panel.exists");   // the person's own, failed
     const auto until = std::chrono::steady_clock::now() + 5s;
-    while ((own_lines().empty() || loop.lines().size() < 2) && std::chrono::steady_clock::now() < until)
+    while ((own_lines().empty() || loop.lines().size() < 3) && std::chrono::steady_clock::now() < until)
         std::this_thread::sleep_for(2ms);
     loop.finish();
     const auto mine = own_lines();
     REQUIRE(mine.size() == 1);
     CHECK(mine[0] == std::array<std::string, 3>{"ui command", "blueprint.new", ""});
     const auto lines = loop.lines();
-    REQUIRE(lines.size() == 2);
+    REQUIRE(lines.size() == 3);
     CHECK(lines[0][0] == "workspace");
     CHECK(lines[1] == std::array<std::string, 3>{"api command", "panel.create", ""});
+    CHECK(lines[2] == std::array<std::string, 3>{"ui command", "panel.create", "panel.exists"});
 }
 
 TEST_CASE("app session: the default workspace opens only on demand, a chosen one after the first frame") {

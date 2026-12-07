@@ -548,7 +548,7 @@ struct AppSession::Impl {
     struct Line {
         std::string name, origin, error, allowed_by;
         bool ok = true;
-        bool own = false;   // from the "ui" origin: the person's own action
+        bool own = false;   // from the "ui" origin and done: the person's own action
     };
     struct ActivityLog {
         std::string event, object, detail;
@@ -884,7 +884,8 @@ struct AppSession::Impl {
         Line l;
         l.name = e.name;
         l.origin = cb::command_origin_name(e.origin);
-        l.own = e.origin == cb::CommandOrigin::ui;
+        // A failure is news, also of the person's own command: it goes to log.
+        l.own = e.origin == cb::CommandOrigin::ui && e.ok;
         l.ok = e.ok;
         l.error = e.error;
         l.allowed_by = e.allowed_by;

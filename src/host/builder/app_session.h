@@ -251,8 +251,9 @@ public:
         std::function<bool(const uint8_t* rgba, uint32_t w, uint32_t h, std::string* png)> encode_png;
         // One Activity line (WHEN / EVENT / OBJECT / DETAIL).
         std::function<void(const std::string& event, const std::string& object, const std::string& detail)> log;
-        // The same for a journaled command of the person's own, from the "ui"
-        // origin, which the start screen's status bar skips; unset, it goes to log.
+        // The same for a journaled command of the person's own that succeeded,
+        // from the "ui" origin, which the start screen's status bar skips (a
+        // failure goes to log); unset, it goes to log.
         std::function<void(const std::string& event, const std::string& object, const std::string& detail)> log_own;
         std::ostream* err = nullptr;   // the [session] lines; standard error when null
     };
