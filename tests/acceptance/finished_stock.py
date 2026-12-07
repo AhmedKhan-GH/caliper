@@ -385,12 +385,17 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         s.call("cursor_set", {"live": True})
         results[name] = {"final": final_capture, "history": history_capture,
                          "check": final_check.get("ok") and replay.get("ok"), "step": 400}
-    child = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"})["run"]["id"]
-    s.until("fork advances past final weights", lambda: (s.runs().get(child, {}).get("step") or 0) > 400, 90)
-    if not (run_dir / "checkpoint-400.pt").is_file():
-        raise Fail("fork did not write the final checkpoint at step 400")
-    s.call("run_stop", {"run": child})
-    s.until("fork stopped", lambda: s.runs()[child]["state"] == "exited", 45)
+    fork_reply = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"}, allow_error=True)
+    if not fork_reply.get("isError"):
+        raise Fail(f"run_fork unexpectedly succeeded: {fork_reply}")
+    fork_err = json.loads(fork_reply["content"][0]["text"]).get("error", {})
+    if fork_err.get("code") != "run.fork_unavailable":
+        raise Fail(f"run_fork returned {fork_err.get('code')!r}, expected 'run.fork_unavailable'")
+    expected_msg = "Forking a run arrives with the Training Debugger. This version cannot fork a run."
+    if fork_err.get("message") != expected_msg:
+        raise Fail(f"run_fork message was {fork_err.get('message')!r}, expected {expected_msg!r}")
+    if list(s.runs()) != [rid]:
+        raise Fail(f"run_fork started an unexpected run: {list(s.runs())}")
     s.call("run_stop", {"run": rid})
     s.until("parent stopped", lambda: s.runs()[rid]["state"] == "exited", 45)
     return results

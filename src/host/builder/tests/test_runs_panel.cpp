@@ -324,6 +324,116 @@ TEST_CASE("demo launch: an agent run.start raises a card, Approve starts the run
     }
 }
 
+TEST_CASE("demo launch: shipped registry schedules no fork and attached user runs never fork") {
+    const auto empty_dir = fresh_dir("demo-shipped-catalog");
+    std::vector<caliper_host::DemoSpec> catalog;
+    std::string source;
+    std::string error;
+    REQUIRE_MESSAGE(caliper_host::load_demo_catalog(&catalog, &source, &error, "", empty_dir), error);
+    CHECK(source == "built-in");
+    REQUIRE_FALSE(catalog.empty());
+
+    bool saw_stable_diffusion = false;
+    bool saw_finetune = false;
+    for (const auto& entry : catalog) {
+        for (const auto& spec : entry.runs) {
+            CHECK(spec.fork_id.empty());
+            CHECK(spec.fork_step == 0);
+            CHECK(spec.fork_params_json == "{}");
+            if (entry.id == "stable-diffusion" && spec.id == "finetune-1") saw_finetune = true;
+        }
+        if (entry.id == "stable-diffusion") {
+            saw_stable_diffusion = true;
+            CHECK(entry.summary.find("fork") == std::string::npos);
+        }
+    }
+    CHECK(saw_stable_diffusion);
+    CHECK(saw_finetune);
+
+    // Load BuiltInDemo records through the same path the app uses, plus any built-in demos with runs.
+    std::vector<caliper_host::BuiltInDemo> shipped = caliper_host::discover_external_demos(empty_dir, catalog);
+    for (const auto& entry : catalog) {
+        if (entry.kind != "external" && !entry.runs.empty()) {
+            caliper_host::BuiltInDemo demo;
+            demo.id = entry.id;
+            demo.title = entry.title;
+            demo.summary = entry.summary;
+            demo.runs = entry.runs;
+            shipped.push_back(std::move(demo));
+        }
+    }
+    REQUIRE_FALSE(shipped.empty());
+
+    FakeRunner runner;
+    for (const auto& demo : shipped) {
+        for (const auto& spec : demo.runs) {
+            cb::RunEntry managed;
+            managed.id = spec.id;
+            managed.managed = true;
+            managed.state = "running";
+            managed.script = spec.script;
+            managed.step = std::max<std::uint64_t>(100, spec.fork_step);
+            if (!spec.fork_id.empty()) {
+                managed.params["fork_id"] = spec.fork_id;
+                managed.params["fork_step"] = spec.fork_step;
+                const json fork_params = json::parse(spec.fork_params_json);
+                for (const auto& [key, value] : fork_params.items()) managed.params["fork_" + key] = value;
+            } else {
+                managed.params = json{{"fork_id", "finetune-2"}, {"fork_step", 100}, {"fork_lr", 0.001}};
+            }
+            runner.runs.push_back(std::move(managed));
+        }
+    }
+
+    cb::RunEntry attached_user;
+    attached_user.id = cb::kUserRunId;
+    attached_user.managed = false;
+    attached_user.attached = true;
+    attached_user.state = "running";
+    attached_user.script = "src/caliper_diffusion/finetune.py";
+    attached_user.step = 100;
+    runner.runs.push_back(attached_user);
+
+    std::set<std::string> attempted;
+    for (const auto& demo : shipped) {
+        CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    }
+    CHECK(runner.forks.empty());
+    CHECK(runner.starts.empty());
+    CHECK(attempted.empty());
+
+    // Even when a demo spec carries fork fields, an attached user run without approved fork params never forks.
+    caliper_host::BuiltInDemo synthetic_demo;
+    synthetic_demo.id = "stable-diffusion";
+    caliper_host::DemoRunSpec synthetic_spec;
+    synthetic_spec.id = "finetune-1";
+    synthetic_spec.script = "src/caliper_diffusion/finetune.py";
+    synthetic_spec.fork_id = "finetune-2";
+    synthetic_spec.fork_step = 100;
+    synthetic_spec.fork_params_json = R"({"lr":0.001})";
+    synthetic_demo.runs.push_back(synthetic_spec);
+
+    // Case 1: attached user run with the app's kUserRunId ("user").
+    FakeRunner attach_runner;
+    attach_runner.runs.push_back(attached_user);
+    std::set<std::string> attach_attempted;
+    CHECK(caliper_host::advance_demo_forks(synthetic_demo, attach_runner, attach_attempted).empty());
+    CHECK(attach_runner.forks.empty());
+    CHECK(attach_runner.starts.empty());
+    CHECK(attach_attempted.empty());
+
+    // Case 2: attached user run with the same id as the spec ("finetune-1"), so the result does not rest on id mismatch.
+    cb::RunEntry attached_same_id = attached_user;
+    attached_same_id.id = synthetic_spec.id;
+    FakeRunner same_id_runner;
+    same_id_runner.runs.push_back(attached_same_id);
+    std::set<std::string> same_id_attempted;
+    CHECK(caliper_host::advance_demo_forks(synthetic_demo, same_id_runner, same_id_attempted).empty());
+    CHECK(same_id_runner.forks.empty());
+    CHECK(same_id_runner.starts.empty());
+    CHECK(same_id_attempted.empty());
+}
+
 TEST_CASE("demo launch: saved run folders do not collide with the next session") {
     const auto ws = fresh_dir("demo-run-bindings");
     fs::create_directories(fs::path(ws) / "runs/finetune-1");
@@ -524,7 +634,7 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     CHECK(runner.starts[0].params == values);
 
     // The fork's field holds the parent's parameters as the card writes them
-    // (by name), and a fork with them unchanged runs with the same values.
+    // (by name), and submitting it through run.fork refuses in the beta.
     runner.runs[0].state = "running";
     panel.frame(s.get(), &runner);
     panel.begin_fork("train-1");
@@ -532,12 +642,10 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     CHECK(panel.params() == field);
     REQUIRE_MESSAGE(panel.review(), panel.problem());
     tick(*s, panel, &runner);
-    CHECK(panel.card() == "Fork the run train-1 at its next checkpoint, with the parameters " + field +
-                              ". The fork runs train.py as Python code beside its parent.");
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].params == values);
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
+    CHECK(runner.forks.empty());
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
 }
 
 TEST_CASE("runs panel: the suggested id and the workspace's scripts") {
@@ -770,17 +878,13 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     panel.set_params("lr=0.01");
     REQUIRE(panel.review());
     tick(*s, panel, &runner);
-    CHECK(panel.card() == "Fork the run train-1 at its next checkpoint, with the parameters lr=0.01. The fork runs "
-                          "scripts/train.py as Python code beside its parent.");
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
     CHECK(runner.forks.empty());
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].parent == "train-1");
-    CHECK(runner.forks[0].params == json{{"lr", 0.01}});
-    CHECK(runner.forks[0].id == "train-2");
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    panel.cancel_fork();
     CHECK(panel.fork_of().empty());
-    CHECK(panel.last_run() == "train-2");
+    CHECK(panel.last_run() == "train-1");
 
     // Stop: at once, with the default limit.
     REQUIRE(panel.stop("train-1"));
@@ -822,9 +926,10 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     CHECK(runner.starts.size() == 2);
 
     const std::vector<std::string> shown = panel.visible_text();
-    for (const char* t : {"Runs", "Id", "State", "Script", "Parent", "Step", "Detail", "train-1", "train-2", "STARTING",
+    for (const char* t : {"Runs", "Id", "State", "Script", "Parent", "Step", "Detail", "train-1",
                           "RUNNING", "stopping", "Start", "Parameters"})
         CHECK_MESSAGE(std::find(shown.begin(), shown.end(), std::string(t)) != shown.end(), t);
+    CHECK(std::find(shown.begin(), shown.end(), std::string("train-2")) == shown.end());
     s->set_model_runner(nullptr);
 }
 
@@ -898,21 +1003,16 @@ TEST_CASE("runs panel: a run and its fork over the model runner, from the start 
     panel.set_params("lr=0.01");
     REQUIRE(panel.review());
     tick(*s, panel, &runner);
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE_MESSAGE(panel.problem().empty(), panel.problem());
-    const std::string fork = panel.last_run();
-    CHECK(fork == "stand-in-run-2");
-    REQUIRE(state_is(fork, "running"));
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    panel.cancel_fork();
     panel.frame(s.get(), &runner);
-    REQUIRE(panel.runs().size() == 2);
-    CHECK(panel.runs()[1].parent == base);
+    REQUIRE(panel.runs().size() == 1);
+    CHECK(panel.runs()[0].id == base);
 
-    REQUIRE(panel.stop(fork));
-    tick(*s, panel, &runner);
     REQUIRE(panel.stop(base));
     tick(*s, panel, &runner);
-    CHECK(state_is(fork, "exited"));
     CHECK(state_is(base, "exited"));
     CHECK(runner.running_pids().empty());
 }
