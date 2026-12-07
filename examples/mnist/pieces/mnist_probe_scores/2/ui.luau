@@ -304,6 +304,17 @@ local function grid_receive(pass: GridPass, labels: TensorData): boolean
 			return false
 		end
 	end
+	-- A pass must contain replies from one actual model step. Discard a mixed pass and start again.
+	for row = 1, GRID_ROWS - 1 do
+		if v[row * REPLY_COLS + 1] ~= pass.tag or v[row * REPLY_COLS + 2] ~= v[2] then
+			pass.step = -1
+			return false
+		end
+	end
+	if pass.digit > 0 and v[2] ~= pass.reply_step then
+		pass.step = -1
+		return false
+	end
 	local label = math.floor((labels.values[pass.digit + 1] or -1) + 0.5)
 	local right = true
 	for row = 1, GRID_ROWS - 1 do

@@ -601,3 +601,16 @@ TEST_CASE("grid pass: a panel that cannot evaluate sends no grid request") {
     CHECK(grid_count(p) == 0);
 }
 
+TEST_CASE("grid pass: replies from different model steps discard the pass") {
+    Probe p;
+    p.input.run_state = "paused";
+    p.model_step(12);
+    p.frame();
+    REQUIRE(grid_count(p) == 1);
+    answer_grid(p, 12.0);
+    REQUIRE(grid_count(p) == 2);
+    answer_grid(p, 13.0);
+    for (int k = 0; k < 6 && grid_count(p) < 3; ++k) p.frame();
+    CHECK(grid_count(p) == 3);
+    CHECK_FALSE(p.input.states.contains("sr_grid_value"));
+}

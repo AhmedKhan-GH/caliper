@@ -11,8 +11,7 @@
 #include <string>
 #include <vector>
 
-// The training chart of Spatial Robustness: the values at the cursor step are computed when the step or the points
-// change, and the frames in between write nothing.
+// The training chart updates cursor values when the source data changes and does not repeat unchanged writes.
 
 namespace {
 
@@ -187,4 +186,25 @@ TEST_CASE("robustness chart: each series has one legend entry and the cursor has
         CHECK(c.backend.scatter_points.count(name) == 1);
     }
     for (const auto& name : c.backend.names) CHECK_MESSAGE(name.find("points") == std::string::npos, name);
+}
+
+TEST_CASE("robustness chart: a same-length correction updates the cursor value") {
+    Chart c;
+    c.frame();
+    c.input.series["natural"].y[49] = 0.42;
+    c.frame();
+    CHECK(c.input.states.at("sr_acc_natural").get<double>() == doctest::Approx(0.42));
+    c.input.series["natural"].x[49] = 101.0;
+    c.frame();
+    CHECK(c.input.states.at("sr_acc_natural").get<double>() == doctest::Approx(0.9 + 0.0001 * 48));
+}
+
+TEST_CASE("robustness chart: a grid pass does not change the series step label") {
+    Chart c;
+    c.input.cursor.step = 101;
+    c.input.states["sr_grid_step"] = 101;
+    c.input.states["sr_grid_value"] = 0.4;
+    c.frame();
+    CHECK(c.input.states.at("sr_acc_step").get<double>() == 100.0);
+    CHECK(c.input.states.at("sr_acc_grid").get<double>() == doctest::Approx(0.4));
 }

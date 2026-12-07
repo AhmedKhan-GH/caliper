@@ -33,7 +33,6 @@ return {
 	draw = function(_ctx: UiContext): ()
 		local cur = cursor.get()
 		local all: { SeriesData? } = {}
-		local points = 0
 		for k, name in SOURCES do
 			all[k] = sources.series(name)
 		end
@@ -43,22 +42,22 @@ return {
 		if pass_step >= 0 and pass_value >= 0 then
 			all[4] = { x = { pass_step }, y = { pass_value } }
 		end
+		-- Track the actual values at the cursor, including corrections and same-length history changes.
+		local values, steps = {}, {}
+		local key = ""
 		for k = 1, #NAMES do
-			local series = all[k]
-			if series ~= nil then
-				points += #series.x
-			end
+			values[k], steps[k] = value_at(all[k], cur.step)
+			key ..= string.format("%.17g:%.17g;", values[k], steps[k])
 		end
-
-		-- Computed when the cursor step or the number of points changes, not in every frame.
-		local key = string.format("%d:%d:%d:%d:%g", cur.step, points, if cur.live then 1 else 0, pass_step, pass_value)
 		if key ~= cached_key then
 			cached_key = key
 			local shown_step = -1
 			for k = 1, #NAMES do
-				local value, at = value_at(all[k], cur.step)
+				local value, at = values[k], steps[k]
 				state.set(STATES[k], value)
-				shown_step = math.max(shown_step, at)
+				if k <= #SOURCES then
+					shown_step = math.max(shown_step, at)
+				end
 			end
 			state.set("sr_acc_step", shown_step)
 		end
