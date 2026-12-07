@@ -17565,6 +17565,11 @@
                     "null"
                   ]
                 },
+                "failed_passes": {
+                  "description": "The number of passes that the GPU driver ended with an error.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "host": {
                   "description": "Where it runs: script for a program in the attached script, viewer for the draw half of a piece, none when nothing runs it.",
                   "enum": [
@@ -17595,6 +17600,38 @@
                     "number",
                     "null"
                   ]
+                },
+                "last_failure": {
+                  "additionalProperties": false,
+                  "description": "The latest GPU failure, when present.",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "occurrence": {
+                      "description": "The number of GPU failures that affected this program.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "line",
+                    "column"
+                  ],
+                  "type": "object"
                 },
                 "last_pass_ms": {
                   "description": "The GPU time of the last pass or frame in milliseconds, or null.",
@@ -17680,7 +17717,7 @@
                   "type": "object"
                 },
                 "runs": {
-                  "description": "The count of passes.",
+                  "description": "The number of successful passes.",
                   "minimum": 0,
                   "type": "integer"
                 },
