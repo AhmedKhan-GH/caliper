@@ -653,7 +653,7 @@ The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp`
 
 The workspace pieces live in `tests/programmable_graphics/pieces/`. The piece `digit_ring` computes per-digit probe accuracy, error counts, and confidence in its derive half. Its draw half renders ten 3-D columns on a ring with picks and digit labels. The piece `confusion_grid` computes the 10x10 row-normalized confusion matrix and draws it with a fragment-only pass and row labels. Its parameters follow the `digit` state and the last pick in `digits`.
 
-The agent writes both pieces with `piece_check` and `piece_update`, and places them with `program_create`. After training improves probe accuracy, `cursor_set` scrubs between the first kept step and the live step. A pick with `selection_set` returns the digit fields, updates the `digit` state, and highlights the selected row in `confusion_grid`. An ablation on `fc1` drops probe accuracy, a clear restores it, and a fork from an early step with `fc1` ablated stays unlearned.
+The agent writes both pieces with `piece_check` and `piece_update`, and places them with `program_create`. After training improves probe accuracy, `cursor_set` scrubs between the first kept step and the live step. A pick with `selection_set` returns the digit fields, updates the `digit` state, and highlights the selected row in `confusion_grid`. An ablation on `fc1` drops probe accuracy, and a clear restores it. The Training Debugger adds run forks. Until then, `run_fork` refuses.
 
 ## Limits
 

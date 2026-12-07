@@ -479,7 +479,11 @@ TEST_CASE("every command that the permission code can gate has a brief that name
         CHECK(d.brief.find("after user approval") == std::string::npos);
         if (!gated(d)) continue;
         ++checked;
-        CHECK(d.brief.find("waits for approval unless allowed") != std::string::npos);
+        if (d.name == "run.fork") {
+            CHECK(d.brief == "Refuses until the Training Debugger arrives.");
+        } else {
+            CHECK(d.brief.find("waits for approval unless allowed") != std::string::npos);
+        }
     }
     CHECK(checked == 48);
 }

@@ -368,6 +368,12 @@ class DemosRegistryTest(unittest.TestCase):
             by_id["stable-diffusion"]["downloads"][0]["license"],
             "CreativeML OpenRAIL-M",
         )
+        self.assertNotIn("fork", by_id["stable-diffusion"]["summary"].lower())
+        for demo in json_payload["demos"]:
+            for run in demo.get("runs", []):
+                self.assertNotIn("fork_id", run)
+                self.assertNotIn("fork_step", run)
+                self.assertNotIn("fork_params", run)
 
         py_ns: dict[str, Any] = {}
         py_src = (REPO_ROOT / registry_demos.DEMOS_PYTHON_REL).read_text(encoding="utf-8")

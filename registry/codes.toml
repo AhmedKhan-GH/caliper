@@ -4380,6 +4380,14 @@ copies = [
     { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '\bcaliper_codes::kRunExists\b' },
 ]
 
+[entries."run.fork_unavailable"]
+summary = "The Training Debugger adds run forks. Until then, run.fork refuses."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '\bcaliper_codes::kRunForkUnavailable\b' },
+]
+
 [entries."run.no_step"]
 summary = "The attached script does not reach step 1 yet and cannot pause or step."
 source = "src/builder/include/caliper_builder/session/run_control.h"

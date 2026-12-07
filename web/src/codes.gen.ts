@@ -462,6 +462,7 @@ export const CODES = {
   "run.bad_value": "run.bad_value",
   "run.control_not_allowed": "run.control_not_allowed",
   "run.exists": "run.exists",
+  "run.fork_unavailable": "run.fork_unavailable",
   "run.no_step": "run.no_step",
   "run.not_attached": "run.not_attached",
   "run.not_found": "run.not_found",
@@ -1031,6 +1032,7 @@ export const RUN_BAD_ID = "run.bad_id";
 export const RUN_BAD_VALUE = "run.bad_value";
 export const RUN_CONTROL_NOT_ALLOWED = "run.control_not_allowed";
 export const RUN_EXISTS = "run.exists";
+export const RUN_FORK_UNAVAILABLE = "run.fork_unavailable";
 export const RUN_NO_STEP = "run.no_step";
 export const RUN_NOT_ATTACHED = "run.not_attached";
 export const RUN_NOT_FOUND = "run.not_found";
