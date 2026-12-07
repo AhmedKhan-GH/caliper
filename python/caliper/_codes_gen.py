@@ -464,6 +464,7 @@ CODES: dict[str, str] = {
     "run.bad_value": "run.bad_value",
     "run.control_not_allowed": "run.control_not_allowed",
     "run.exists": "run.exists",
+    "run.fork_unavailable": "run.fork_unavailable",
     "run.no_step": "run.no_step",
     "run.not_attached": "run.not_attached",
     "run.not_found": "run.not_found",
@@ -1033,6 +1034,7 @@ RUN_BAD_ID = "run.bad_id"
 RUN_BAD_VALUE = "run.bad_value"
 RUN_CONTROL_NOT_ALLOWED = "run.control_not_allowed"
 RUN_EXISTS = "run.exists"
+RUN_FORK_UNAVAILABLE = "run.fork_unavailable"
 RUN_NO_STEP = "run.no_step"
 RUN_NOT_ATTACHED = "run.not_attached"
 RUN_NOT_FOUND = "run.not_found"

@@ -78,7 +78,7 @@ META = {
 }
 # Commands that may wait for a person's approval card in the hidden app.
 CARDS = {
-    "blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
+    "blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_stop",
     "piece_update", "state_create", "state_set", "panel_create", "panel_patch",
     "program_create", "source_add", "layout_place", "layout_set", "control_create",
     "control_patch", "cursor_set", "selection_set", "intervene_set", "intervene_clear",

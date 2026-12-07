@@ -306,7 +306,7 @@ In CI, the `macos` job builds a Python with torch, torchvision and the native se
 
 ## Hosted Runs Acceptance
 
-The ctest entry `caliper_hosted_runs_acceptance` (`tests/hosted_runs/driver.py`) is the hosted runs acceptance test. It starts the hidden app with no script and `caliper-mcp` as a child. The driver copies `python/caliper/examples/mnist.py` and `tests/hosted_runs/infer.py` into a throwaway workspace and sends `tests/hosted_runs/transcript.jsonl` through Caliper MCP tools. The model runner of the app starts, forks and stops the scripts as managed runs.
+The ctest entry `caliper_hosted_runs_acceptance` (`tests/hosted_runs/driver.py`) is the hosted runs acceptance test. It starts the hidden app with no script and `caliper-mcp` as a child. The driver copies `python/caliper/examples/mnist.py` and `tests/hosted_runs/infer.py` into a throwaway workspace and sends `tests/hosted_runs/transcript.jsonl` through Caliper MCP tools. The model runner of the app starts and stops the scripts as managed runs. The Training Debugger adds run forks, and the test verifies that `run_fork` refuses until then.
 
 The test waits on events and published state, never for a fixed time. `tests/CMakeLists.txt` defines it only when the platform is not Windows, `CALIPER_WITH_BUILDER` is on and the Python of the instrument test is set. It has the labels `hosted_runs` and `acceptance` and a timeout of 300 seconds. It runs with the Python that `CALIPER_ACCEPTANCE_PYTHON` names, and it exits with code 77, which ctest reports as skipped, when the app, Metal or torch is missing.
 
@@ -362,10 +362,10 @@ The ctest entry `caliper_programmable_graphics_acceptance` (`tests/programmable_
 7. As training progresses, probe accuracy rises well above uniform chance while the loss falls, and `cursor_set` scrubs between the first kept step and the live step.
 8. `selection_set` on a digit column gives the event `pick` with `digit`, `total`, `correct`, `errors` and `accuracy`. The state `digit` equals the picked digit, and the capture of `matrix` changes.
 9. After accuracy settles, the driver pauses the run and ablates `fc1` with `intervene_set`. Advancing single steps drops probe accuracy near random chance, and clearing the intervention restores accuracy.
-10. `run_fork` from an early step with `fc1` ablated produces a child run whose accuracy remains unlearned while the parent stays trained, and the two dashboards differ.
+10. The Training Debugger adds run forks. Until then, `run_fork` refuses with `run.fork_unavailable`, shows no card, and starts no child run.
 11. A slow copy of `confusion_grid` whose fragment pass loops (`burn_fs`) states a `draw.frame_ms` of 4 ms. It is written as a piece and placed in a panel of its own. The event `warned` names the program, `program.draw_over_time` and a draw pass. Both programs keep drawing, and the step of the run still rises.
 12. The `overhead_share` of each derive half is printed with its target of 0.02. A share above 0.02 gives a warning, and a share above 0.04 fails.
-13. After both runs stop, no process that the test started is alive, and the SHA-256 of the files has not changed.
+13. After the run stops, no process that the test started is alive, and the SHA-256 of the files has not changed.
 
 The driver waits on events and published state, never for a fixed time. The entry has the labels `programmable_graphics` and `acceptance` and a timeout of 900 seconds. It exits with code 77, which ctest reports as skipped, with the reason printed, when the app, Metal, torch, torchvision, the native sender or the producer module is missing. The captures go to `tests/programmable_graphics-captures` in the build folder.
 
