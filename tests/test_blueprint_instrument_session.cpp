@@ -66,7 +66,7 @@ TEST_CASE("a demo update preserves the local piece version and the hash pin of a
     auto local = caliper_builder::Session::open(ws);
     REQUIRE(local.session);
     auto& s = *local.session;
-    run(s, "instrument.copy", {{"from", "grand_tour"}, {"id", "tour_copy"}});
+    run(s, "instrument.copy", {{"from", "class_separation"}, {"id", "tour_copy"}});
     run(s, "instrument.open", {{"id", "tour_copy"}});
     const auto original = s.open_blueprint();
     REQUIRE(original);

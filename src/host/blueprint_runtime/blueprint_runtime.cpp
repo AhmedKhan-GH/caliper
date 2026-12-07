@@ -928,9 +928,12 @@ caliper_ui::UiFrameInput build_ui_frame_input(
                 const auto it = ui_data.raw_sources.find(slot);
                 const bool on_demand = caliper::is_on_demand_catalog(
                     blueprint_source_origin(shown, blueprint_root_source_id(shown, binding.bindings.front())));
-                input.bound_sources.push_back({binding.bindings.front(), slot,
+                const std::string& bound = binding.bindings.front();
+                const auto* source = shown.find_source(bound.substr(0, bound.find('.')));
+                const bool no_history = source && caliper_builder::keeps_no_history(shown, *source);
+                input.bound_sources.push_back({bound, slot,
                     it == ui_data.raw_sources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
-                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step, on_demand});
+                    it == ui_data.raw_sources.end() ? std::nullopt : it->second.step, on_demand, no_history});
             }
         }
     }

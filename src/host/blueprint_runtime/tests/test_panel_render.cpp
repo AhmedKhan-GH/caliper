@@ -96,7 +96,7 @@ private:
 std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     auto live = std::make_shared<SyntheticLiveSource>();
 
-    // Grand Tour tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
+    // Class Separation tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
     std::vector<float> logits(512 * 10, -2.0f);
     std::vector<float> labels(512, 0.0f);
     for (int i = 0; i < 512; ++i) {
@@ -442,7 +442,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -468,7 +468,7 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
         std::size_t expected_panels;
     };
     const Case cases[] = {
-        {"grand_tour", "instruments/grand_tour/grand_tour.blueprint.toml", true, 2},
+        {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
         {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 5},
         {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 5},
     };
@@ -489,7 +489,7 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
 
         REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
         // Seed the trajectory and accuracy windows from the fixture.
-        if (std::string(c.name) == "grand_tour") {
+        if (std::string(c.name) == "class_separation") {
             const auto logits_served = live->read("live:program.probe_logits", {});
             const auto accuracy = live->read("live:accuracy", {});
             for (int step = 10; step <= 40; step += 10) {
