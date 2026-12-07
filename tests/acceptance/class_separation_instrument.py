@@ -663,9 +663,9 @@ def drive(args) -> dict:
             entry["id"]: entry for entry in s.call("catalog_list", {"kind": "live"})["entries"]
         }
         for source, shape in {
-            "live:probe.logits": [512, 10],
-            "live:probe.labels": [1, 512],
-            "live:probe.images": [512, 784],
+            "live:probe.class_separation.logits": [512, 10],
+            "live:probe.class_separation.labels": [1, 512],
+            "live:probe.class_separation.images": [512, 784],
         }.items():
             if live_catalog.get(source, {}).get("shape") != shape:
                 raise Fail(f"expected {source} with shape {shape}, got {live_catalog.get(source)}")

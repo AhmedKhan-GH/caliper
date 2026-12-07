@@ -106,8 +106,8 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
             logits[i * 10 + c] = (c == cls) ? 4.5f : (-1.5f + 0.1f * static_cast<float>((i + c) % 5));
         }
     }
-    live->set_tensor("live:probe.logits", make_f32_tensor({512, 10}, logits));
-    live->set_tensor("live:probe.labels", make_f32_tensor({1, 512}, labels));
+    live->set_tensor("live:probe.class_separation.logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.class_separation.labels", make_f32_tensor({1, 512}, labels));
 
     std::vector<float> images(512 * 784, 0.0f);
     for (int i = 0; i < 512; ++i) {
@@ -115,7 +115,7 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
             images[i * 784 + p] = static_cast<float>((p % 28) > 6 && (p % 28) < 22) * 0.8f;
         }
     }
-    live->set_tensor("live:probe.images", make_f32_tensor({512, 784}, images));
+    live->set_tensor("live:probe.class_separation.images", make_f32_tensor({512, 784}, images));
 
     // Scalar training series.
     std::vector<std::pair<int, double>> loss_pts, acc_pts;
@@ -478,10 +478,10 @@ TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check 
         REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
         // Seed the trajectory and accuracy windows from the fixture.
         if (std::string(c.name) == "class_separation") {
-            const auto logits_served = live->read("live:probe.logits", {});
+            const auto logits_served = live->read("live:probe.class_separation.logits", {});
             const auto accuracy = live->read("live:accuracy", {});
             for (int step = 10; step <= 40; step += 10) {
-                s.history().append("live:probe.logits", step, logits_served.tensor);
+                s.history().append("live:probe.class_separation.logits", step, logits_served.tensor);
                 s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
             }
             // Accuracy updates every optimizer step, including between the 1,024 kept projections.

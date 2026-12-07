@@ -5,12 +5,12 @@ title = "Class Separation"
 
 [[source]]
 id = "probe_logits"
-catalog = "live:probe.logits"
+catalog = "live:probe.class_separation.logits"
 history = 1024
 
 [[source]]
 id = "probe_labels"
-catalog = "live:probe.labels"
+catalog = "live:probe.class_separation.labels"
 history = 0
   [[source.transform]]
   op = "slice"
@@ -49,7 +49,7 @@ from = "probe_logits"
 
 [[source]]
 id = "probe_images"
-catalog = "live:probe.images"
+catalog = "live:probe.class_separation.images"
 history = 0
 
 [[source]]

@@ -1036,7 +1036,7 @@ def test_mnist_retains_step_zero_until_the_first_probe_subscription(server, ctl,
         torch.manual_seed(1)
         untrained = mnist.Net().eval()(pixels)
 
-    views = ["probe.logits", "probe.labels", "probe.images"]
+    views = ["probe.class_separation.logits", "probe.class_separation.labels", "probe.class_separation.images"]
 
     async def go():
         async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES]) as v:
@@ -1053,14 +1053,14 @@ def test_mnist_retains_step_zero_until_the_first_probe_subscription(server, ctl,
                     snap = await v.expect(w.Snapshot, lambda m: m.view == name)
                     assert snap.stamp.array().tolist()[0] == 0, name
                     values = torch.from_numpy(snap.data.array().copy())
-                    if name == "probe.labels":
+                    if name == "probe.class_separation.labels":
                         torch.testing.assert_close(values, labels.int().unsqueeze(0), check_dtype=False)
-                    elif name == "probe.images":
+                    elif name == "probe.class_separation.images":
                         images = (pixels.flatten(1) * mnist.MNIST_STD[0] + mnist.MNIST_MEAN[0]).clamp(0, 1)
                         torch.testing.assert_close(values, images)
                     else:
                         torch.testing.assert_close(values, untrained)
-                trained = await v.expect(w.Snapshot, lambda m: m.view == "probe.logits")
+                trained = await v.expect(w.Snapshot, lambda m: m.view == "probe.class_separation.logits")
                 assert trained.stamp.array().tolist()[0] >= 4
                 assert not torch.equal(torch.from_numpy(trained.data.array().copy()), untrained)
             finally:

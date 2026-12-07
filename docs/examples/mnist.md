@@ -56,9 +56,9 @@ The Logits space divides the centered logits by the fixed number 14, kept from t
 
 The instrument binds to three views that `python/caliper/examples/mnist.py` offers:
 
-- `probe_logits` binds to `live:probe.logits` (`[512, 10]` `f32` log probabilities). It keeps up to 1024 probe steps in `StepHistory`.
-- `probe_labels` binds to `live:probe.labels` (`[1, 512]` class indices `0..9`). It takes the first row and uses `history = 0`.
-- `probe_images` binds to `live:probe.images` (`[512, 784]` `f32` pixels in `[0, 1]`). It uses `history = 0`.
+- `probe_logits` binds to `live:probe.class_separation.logits` (`[512, 10]` `f32` log probabilities). It keeps up to 1024 probe steps in `StepHistory`.
+- `probe_labels` binds to `live:probe.class_separation.labels` (`[1, 512]` class indices `0..9`). It takes the first row and uses `history = 0`.
+- `probe_images` binds to `live:probe.class_separation.images` (`[512, 784]` `f32` pixels in `[0, 1]`). It uses `history = 0`.
 
 Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. The result has at most `5,120` floats. The `selected_img_top` and `selected_img_bot` sources select one row of `probe_images` and take 392 pixels each. The inspector joins both halves into a `28x28` digit image.
 
