@@ -14587,7 +14587,7 @@
                     "type": "array"
                   },
                   "fill": {
-                    "description": "The value of samples outside the input, in model input space.",
+                    "description": "Values are in model input space: what the training script gives the model after its own normalization. Gives the fill value of samples outside the input.",
                     "type": "number"
                   }
                 },
@@ -14604,7 +14604,7 @@
                 "description": "Row 0 is the input, then one row for each square origin, oy outer and ox inner, from 0 to H - size and W - size in steps of stride, on every channel.",
                 "properties": {
                   "fill": {
-                    "description": "The value of the covered square, in model input space.",
+                    "description": "Values are in model input space: what the training script gives the model after its own normalization. Gives the fill value of the covered square.",
                     "type": "number"
                   },
                   "size": {
@@ -14661,7 +14661,7 @@
             "type": "array"
           },
           "source": {
-            "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID whose float32 tensor supplies the evaluation input without marshalling through JSON.",
+            "description": "Values are in model input space: what the training script gives the model after its own normalization. Names the blueprint source ID, bound UI slot, or catalog tensor ID whose float32 tensor supplies the evaluation input.",
             "maxLength": 255,
             "minLength": 1,
             "type": "string"
@@ -14674,7 +14674,7 @@
           },
           "values": {
             "additionalProperties": false,
-            "description": "Flat row-major finite float32 input elements (1 to 4,194,304 numbers), a source slot reference {\"source\": \"<slot>\"}, or an out-of-band binary float32 buffer from cmd.run.",
+            "description": "Values are in model input space: what the training script gives the model after its own normalization. Accepts 1 to 4,194,304 row-major finite float32 elements, a {\"source\": \"<slot>\"} reference, or a binary float32 buffer from cmd.run.",
             "items": {
               "type": "number"
             },
@@ -14682,7 +14682,7 @@
             "minItems": 1,
             "properties": {
               "source": {
-                "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the evaluation tensor.",
+                "description": "Values are in model input space: what the training script gives the model after its own normalization. Names the blueprint source ID, bound UI slot, or catalog tensor ID that supplies the evaluation tensor.",
                 "maxLength": 255,
                 "minLength": 1,
                 "type": "string"
@@ -14700,7 +14700,7 @@
         "required": [],
         "type": "object"
       },
-      "brief": "Evaluates an input tensor or occlusion and affine batch on the attached model.",
+      "brief": "Evaluates a tensor in model input space or an occlusion or affine batch on the model.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -14751,7 +14751,7 @@
         ],
         "type": "object"
       },
-      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device. A scores request with a key replies in eval.reply.<key>, and a newer request replaces only the waiting request of its own key."
+      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. Values are in model input space: what the training script gives the model after its own normalization. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device. A scores request with a key replies in eval.reply.<key>, and a newer request replaces only the waiting request of its own key."
     },
     {
       "agents": true,

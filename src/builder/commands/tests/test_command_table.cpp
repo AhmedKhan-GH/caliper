@@ -390,3 +390,34 @@ TEST_CASE("panel.create and panel.patch accept custom ui bind slots and reject i
                     "args")
                     .ok());
 }
+
+TEST_CASE("run.eval schema states that input values and fill use the model input space") {
+    constexpr std::string_view kInputSpaceSentence =
+        "Values are in model input space: what the training script gives the model after its own normalization.";
+    const auto* eval = cb::find_command_descriptor("run.eval");
+    REQUIRE(eval != nullptr);
+    CHECK(cb::command_code_points(eval->brief) <= cb::kMaxCommandBriefChars);
+    CHECK(eval->brief.find("model input space") != std::string::npos);
+    CHECK(eval->brief.find("MNIST") == std::string::npos);
+    CHECK(eval->brief.find("mnist") == std::string::npos);
+    CHECK(eval->summary.find(kInputSpaceSentence) != std::string::npos);
+    CHECK(eval->summary.find("MNIST") == std::string::npos);
+
+    const json& props = eval->args.at("properties");
+    const std::string values_desc = props.at("values").at("description").get<std::string>();
+    const std::string values_source_desc =
+        props.at("values").at("properties").at("source").at("description").get<std::string>();
+    const std::string source_desc = props.at("source").at("description").get<std::string>();
+    const std::string occlude_fill_desc =
+        props.at("expand").at("properties").at("occlude").at("properties").at("fill").at("description").get<std::string>();
+    const std::string affine_fill_desc =
+        props.at("expand").at("properties").at("affine").at("properties").at("fill").at("description").get<std::string>();
+
+    for (const std::string* desc :
+         {&values_desc, &values_source_desc, &source_desc, &occlude_fill_desc, &affine_fill_desc}) {
+        CHECK(desc->rfind(kInputSpaceSentence, 0) == 0);
+        CHECK(desc->find("MNIST") == std::string::npos);
+        CHECK(desc->find("mnist") == std::string::npos);
+    }
+    CHECK(cb::command_table_json_text().find(kInputSpaceSentence) != std::string::npos);
+}

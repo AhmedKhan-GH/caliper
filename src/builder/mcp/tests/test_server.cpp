@@ -577,6 +577,46 @@ TEST_CASE("command.invalid_args errors include allowed keys, property descriptio
               "Full schema: tool_schema {\"name\": \"tool_schema\", \"path\": \"depth\"}.") != std::string::npos);
 }
 
+TEST_CASE("run_eval brief, tool_schema at values and fill paths, and invalid_args report model input space") {
+    constexpr std::string_view kInputSpaceSentence =
+        "Values are in model input space: what the training script gives the model after its own normalization.";
+    Harness h;
+
+    const json list = h.request("re-list", "tools/list", modern());
+    REQUIRE(list.contains("result"));
+    const json* run_eval_tool = nullptr;
+    for (const auto& t : list["result"]["tools"]) {
+        if (t["name"] == "run_eval") run_eval_tool = &t;
+    }
+    REQUIRE(run_eval_tool != nullptr);
+    const std::string brief = (*run_eval_tool)["description"].get<std::string>();
+    CHECK(command_code_points(brief) <= kMaxCommandBriefChars);
+    CHECK(brief.find("model input space") != std::string::npos);
+
+    for (const std::string schema_path : {"values", "values.source", "source", "expand.occlude.fill", "expand.affine.fill"}) {
+        CAPTURE(schema_path);
+        const json r = h.request(
+            "re-schema-" + schema_path, "tools/call",
+            modern({{"name", "tool_schema"}, {"arguments", {{"name", "run_eval"}, {"path", schema_path}}}}));
+        REQUIRE(r["result"]["isError"] == false);
+        const json& sc = r["result"]["structuredContent"];
+        CHECK(sc["path"] == schema_path);
+        const std::string desc = sc["schema"]["description"].get<std::string>();
+        CHECK(desc.rfind(kInputSpaceSentence, 0) == 0);
+        CHECK(desc.find("MNIST") == std::string::npos);
+        CHECK(desc.find("mnist") == std::string::npos);
+    }
+
+    const json bad_vals = h.request(
+        "re-bad-vals", "tools/call", modern({{"name", "run_eval"}, {"arguments", {{"values", json::array()}}}}));
+    const json err = tool_error(bad_vals);
+    CHECK(err["code"] == "command.invalid_args");
+    CHECK(err["where"] == "args.values");
+    CHECK(err["message"].get<std::string>().find(kInputSpaceSentence) != std::string::npos);
+    CHECK(err["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"run_eval\", \"path\": \"values\"}.") != std::string::npos);
+}
+
 TEST_CASE("subscriptions are acknowledged with what the server honours and closed at shutdown") {
     Harness h;
     h.take();
