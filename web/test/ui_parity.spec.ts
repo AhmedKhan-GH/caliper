@@ -707,7 +707,9 @@ end }`;
     // Scrub using the piece while the server still has the latest payload in flight.
     panel.data.bound_sources[0].step = 30;
     panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 30, on_demand: true };
+    // The server gives an evaluation source without a stated history no step, live or held: the reply
+    // has no time axis (its data holds the model step).
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: null, on_demand: true };
     panel.data.tensors.left.values = [30];
     panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
     panel.version = 'live-30';
@@ -718,15 +720,17 @@ end }`;
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
     const scrubbed = await waitGate('loading', 2, 30);
     expect(scrubbed.keptLastGoodFrame).toBe(true);
+    // While the scrub is in flight, the kept frame still holds the reply.
+    expect(scrubbed.stateValues.evaluation_value).toBe(1);
     // The kept step 30 frame is marked from the first held frame because the cursor asks for step 10.
     expect(scrubbed.heldMark).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
-    // The evaluation reply carries step 30, the step of the model that answered it. At the held cursor
-    // the host reads the source at step 10, where no reply is kept, so the piece reads nil (-1). The pull
-    // request that makes an evaluation source without a declared history window read its newest reply
-    // at any cursor changes this one line to the reply's value, 1.
-    const evaluationAtHeldCursor = -1;
+    // An evaluation answers the present model, so at the held cursor of step 10 the piece still reads
+    // the newest reply, 1, as in the app. The server sends that reply with no step, so this case is a
+    // guard: the controller's exemption for on-demand sources matters for a source with a stated
+    // history, which the next test checks.
+    const evaluationAtHeldCursor = 1;
     panel.data.bound_sources[0].step = 10;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
@@ -760,6 +764,68 @@ end }`;
     await page.evaluate(() => (window as any).caliperBlueprint.refresh());
     await expect.poll(() => page.evaluate(() =>
       (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.runState)).toBe(null);
+  });
+
+  test('a recorded evaluation keeps its reply while a scrub is in flight', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
+    test.setTimeout(120_000);
+    const script = `--!strict
+return { draw = function(ctx: UiContext): ()
+    local recorded = sources.tensor("recorded")
+    local newest = sources.tensor("newest")
+    state.set("recorded_value", if recorded then recorded.values[1] else -1)
+    state.set("newest_value", if newest then newest.values[1] else -1)
+    state.set("drawn_step", ctx.step or 0)
+    if ui.button("Review step 10") then cursor.set(10) end
+end }`;
+    const mock = standaloneUiMock('recorded_eval', 'pair', 'Recorded Evaluation', script, {}, false);
+    const panel = mock.data.recorded_eval.pair;
+    panel.data.cursor_info = { step: 30, first: 10, latest: 30, live: true, playing: false,
+      speed: 10, has_history: true, steps: [10, 30] };
+    // As the server sends them at a live cursor: the evaluation source with a stated history carries the
+    // step of its reply, and the one without a stated history carries no step.
+    panel.data.bound_sources = [
+      { source: 'eval_recorded', slot: 'recorded', state: 'ready', step: 30, on_demand: true },
+      { source: 'eval_reply', slot: 'newest', state: 'ready', step: null, on_demand: true },
+    ];
+    panel.data.tensors = {
+      recorded: { dtype: 'f32', shape: [1], values: [30] },
+      newest: { dtype: 'f32', shape: [1], values: [1] },
+    };
+    await mockApp(page, mock, WASM);
+    await openBlueprint(page, 'recorded_eval');
+    const stats = () => page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
+    await page.waitForFunction(() => {
+      const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
+      return s?.state === 'ready' && s.stateValues?.recorded_value === 30;
+    }, null, { timeout: WAIT_MS });
+    const live = await stats();
+    expect(live.stateValues.newest_value).toBe(1);
+    const box = await page.evaluate(() => {
+      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('pair') as HTMLCanvasElement;
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top };
+    });
+    const review = live.widgets.find((w: any) => w.label === 'Review step 10');
+    await page.mouse.click(box.left + review.rect[0] + review.rect[2] / 2,
+      box.top + review.rect[1] + review.rect[3] / 2, { delay: 40 });
+    // The scrub is in flight: the piece draws at step 10 before the held payload comes. It keeps the
+    // recorded reply of step 30 and the newest reply, and it never reads nil, which would make it ask
+    // again. The held payload then brings the recorded reply of step 10.
+    await page.waitForFunction(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.drawn_step === 10,
+      null, { timeout: WAIT_MS });
+    const inFlight = await stats();
+    expect(inFlight.stateValues.recorded_value).toBe(30);
+    expect(inFlight.stateValues.newest_value).toBe(1);
+    panel.data.bound_sources[0].step = 10;
+    panel.data.tensors.recorded.values = [10];
+    panel.version = 'held-10';
+    await page.waitForFunction(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.recorded_value === 10,
+      null, { timeout: WAIT_MS });
+    expect((await stats()).stateValues.newest_value).toBe(1);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {

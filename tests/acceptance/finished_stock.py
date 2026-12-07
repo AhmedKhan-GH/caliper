@@ -315,8 +315,29 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 for p in s.call("blueprint_get")["json"]["panel"]), 45)
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
-            if name != "class_separation":
+            if name == "draw":
                 check_recorded_values(s, name, early_values[name])
+            elif name != "class_separation":
+                # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
+                # Each row holds the model step, the 784 input pixels and the 10 class scores.
+                shape, flat = values_snapshot(s, name)["eval_result"]
+                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
+                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
+                rows = flat.reshape(shape)
+                if np.any(rows[:, 0] != 400):
+                    raise Fail(f"{name} at the held cursor does not show the newest evaluation")
+                # catalog.sample limits each axis to 64 values. The probe batch
+                # has at most 32 rows, so each column slice covers all rows.
+                columns = []
+                for start in range(0, 795, 64):
+                    count = min(64, 795 - start)
+                    sample = s.call("catalog_sample", {"id": "live:eval.classification",
+                                                       "start": [0, start], "count": [shape[0], count]})
+                    if tuple(sample["shape"]) != shape:
+                        raise Fail(f"{name} held evaluation shape {shape} differs from live {sample['shape']}")
+                    columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32)
+                                   .reshape(shape[0], count))
+                np.testing.assert_array_equal(rows, np.concatenate(columns, axis=1))
             if name == "class_separation":
                 actual = values_snapshot(s, name)
                 final_steps = final_values["accuracy_x"][1]
