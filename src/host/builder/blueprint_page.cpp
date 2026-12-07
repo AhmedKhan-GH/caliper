@@ -1045,6 +1045,12 @@ struct BlueprintPage::Impl {
                         inv.origin = cb::CommandOrigin::agent;
                         inv.client = "piece";
                         inv.source_panel = uc.panel_id;
+                        if (const auto& bp = runtime->blueprint(); bp && !uc.command.evaluation_id.empty()) {
+                            inv.evaluation_owner = bp->evaluation_owner;
+                            inv.evaluation_id = std::move(uc.command.evaluation_id);
+                            inv.parent_evaluation = std::move(uc.command.parent_evaluation);
+                            inv.evaluation_run = std::move(uc.command.evaluation_run);
+                        }
                         piece_commands.push_back({std::move(uc.panel_id), inv.name, runtime->blueprint_generation(),
                                                   ses->queue().submit(std::move(inv), cb::SubmitOptions{false})});
                     }

@@ -94,6 +94,8 @@ struct SlotData {
     std::optional<std::int64_t> step;
     // The source snapshot stamp, also present in live mode.
     std::optional<std::int64_t> snapshot_step;
+    std::string evaluation_id;
+    std::string parent_evaluation;
     // The cursor is held but the slot shows the newest value: the source keeps
     // no step at or before the cursor, or it reads the newest evaluation
     // (reads_newest_evaluation). Set at a held cursor only; panel.data gives it
@@ -261,15 +263,19 @@ public:
     // tensor larger than max_cache_bytes is not kept; the least recently used
     // entries go first.
     bool find_cached(const std::string& key, std::uint64_t generation, TensorData* out,
-                     std::optional<std::int64_t>* step = nullptr);
+                     std::optional<std::int64_t>* step = nullptr, std::string* evaluation_id = nullptr,
+                     std::string* parent_evaluation = nullptr);
     void store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor,
-                      std::optional<std::int64_t> step = std::nullopt);
+                      std::optional<std::int64_t> step = std::nullopt, std::string evaluation_id = {},
+                      std::string parent_evaluation = {});
 
 private:
     // The innermost frame of this thread over these sources, or null.
     Frame* frame() const;
     struct Cached {
         std::optional<std::int64_t> step;
+        std::string evaluation_id;
+        std::string parent_evaluation;
         std::uint64_t generation = 0;
         TensorData tensor;
         std::list<std::string>::iterator use;

@@ -208,7 +208,7 @@ Error Session::Impl::view_blueprint(const std::string& instrument, const std::st
     if (!instrument.empty()) {
         LoadedBlueprint loaded = load_instrument(instrument, {});
         if (loaded.error) return Error(loaded.error.code, loaded.error.message, "args.instrument");
-        *out = std::move(loaded.blueprint);
+        *out = evaluation_blueprint(std::move(loaded.blueprint), instrument, 0);
         return {};
     }
     std::lock_guard<std::mutex> lock(doc_mutex);
@@ -219,6 +219,7 @@ Error Session::Impl::view_blueprint(const std::string& instrument, const std::st
         if (Error e = use_preview(preview, "preview", &p)) return e;
         *out = p->shadow;
     }
+    *out = evaluation_blueprint(std::move(*out), doc->instrument_id, doc->id);
     return {};
 }
 
@@ -337,6 +338,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             checked_doc_id = doc->id;
             checked_toml = blueprint::to_toml(s);
         }
+        s = evaluation_blueprint(std::move(s), doc->instrument_id, doc->id);
         static_diags = blueprint::validate(s, resolver()).diagnostics;
         for (const auto& d : static_diags) {
             if (d.is_error()) schema_valid = false;

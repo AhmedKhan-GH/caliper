@@ -5,6 +5,8 @@
 // runs a chain's transforms once per generation, columns of a served table,
 // a source that went away, a tensor past the limit, and the registry's rules.
 #include <caliper_builder/catalog/memory_provider.h>
+#include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/session.h>
 
@@ -559,4 +561,91 @@ TEST_CASE("served source gate keeps step stamps through transforms and cache hit
     CHECK(retained["source_gate"]["complete"] == true);
     CHECK(retained["data"]["bound_sources"][0]["step"] == 6);
     CHECK(f.s->history().cursor().live);
+}
+
+TEST_CASE("owned evaluations isolate tabs and retain one complete reply at a repeated step") {
+    Fixture f("owned-evaluations");
+    REQUIRE(f.s->data_sources().set(CatalogKind::live, f.live));
+    const auto parsed = blueprint::parse_toml(R"(
+caliper_blueprint = 4
+[instrument]
+title = "Evaluation"
+[[source]]
+id = "input"
+catalog = "live:eval.single.input"
+history = 8
+[[source]]
+id = "activation"
+catalog = "live:eval.single.conv1.act"
+history = 8
+[[panel]]
+id = "ink"
+primitive = "heatmap"
+bind = { values = "input" }
+[[panel]]
+id = "activation"
+primitive = "heatmap"
+bind = { values = "activation" }
+)");
+    REQUIRE(parsed.ok());
+    auto draw = parsed.blueprint;
+    auto morph = parsed.blueprint;
+    scope_evaluation_sources(draw, f.s->workspace(), "draw", 0);
+    scope_evaluation_sources(morph, f.s->workspace(), "morph", 0);
+    const std::string draw_catalog = draw.find_source("input")->evaluation_catalog;
+    const std::string morph_catalog = morph.find_source("input")->evaluation_catalog;
+    CHECK(draw_catalog != morph_catalog);
+    CHECK(draw.find_source("activation")->evaluation_catalog == draw_catalog);
+
+    auto& history = f.s->history();
+    history.configure(draw, "draw");
+    ChainContext ctx{&f.s->values(), &history};
+    const auto resolve = [&](const blueprint::Blueprint& bp, const char* panel) {
+        return resolve_panel(bp, panel, f.s->store(), {}, &f.s->data_sources(), &ctx);
+    };
+    const auto publish = [&](const std::string& catalog, char request, std::int64_t measured,
+                             float ink, float activation) {
+        const json views = json::array({{"input", {1, 2}}, {"conv1.act", {1, 2}}});
+        const std::string header = json{
+            {"format", "instrument_eval/1"}, {"id", std::string(32, request)}, {"step", measured},
+            {"views", views}, {"single", true}}.dump();
+        std::vector<float> packed{static_cast<float>(header.size())};
+        for (unsigned char byte : header) packed.push_back(static_cast<float>(byte));
+        packed.insert(packed.end(), {ink, ink, activation, activation});
+        f.live->put_tensor(catalog, {1, static_cast<std::int64_t>(packed.size())}, packed);
+        history.append_view(catalog, 50, f.live->read(catalog, {}).tensor);
+    };
+    f.live->put_tensor("live:eval.single.input", {1, 2}, {9, 9});
+    publish(morph_catalog, 'a', 4, 9, 10);
+    CHECK_FALSE(resolve(draw, "ink").error.ok());
+    const auto morph_result = resolve(morph, "ink");
+    REQUIRE(morph_result.error.ok());
+    CHECK(morph_result.slots.front().tensor.element(0) == 9);
+
+    publish(draw_catalog, 'b', 4, 1, 2);
+    publish(draw_catalog, 'c', 4, 3, 4);
+    publish(draw_catalog, 'd', 9, 5, 6);
+    publish(draw_catalog, 'e', 10, 7, 8);
+    CHECK(history.kept_steps() == std::vector<std::int64_t>{4, 9, 10});
+    CHECK(history.cursor().first == 4);
+    REQUIRE(history.at("input", 4).has_value());
+    CHECK(history.at("input", 4)->second.element(0) == 3);
+    const auto window = history.window("input", 9, 10);
+    REQUIRE(window.size() == 2);
+    CHECK(window[0].first == 9);
+    CHECK(window[0].second.element(0) == 5);
+    CHECK(window[1].first == 10);
+    CHECK(window[1].second.element(0) == 7);
+    ctx.cursor_live = false;
+    ctx.cursor_step = 4;
+    const auto ink = resolve(draw, "ink");
+    const auto activation = resolve(draw, "activation");
+    REQUIRE(ink.error.ok());
+    REQUIRE(activation.error.ok());
+    CHECK(ink.slots.front().snapshot_step == 4);
+    CHECK(activation.slots.front().snapshot_step == 4);
+    CHECK(ink.slots.front().evaluation_id == std::string(32, 'c'));
+    CHECK(activation.slots.front().evaluation_id == ink.slots.front().evaluation_id);
+    CHECK(ink.slots.front().tensor.element(0) == 3);
+    CHECK(activation.slots.front().tensor.element(0) == 4);
 }

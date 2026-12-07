@@ -134,19 +134,23 @@ DataSources::CacheStats DataSources::cache_stats() const {
 }
 
 bool DataSources::find_cached(const std::string& key, std::uint64_t generation, TensorData* out,
-                              std::optional<std::int64_t>* step) {
+                              std::optional<std::int64_t>* step, std::string* evaluation_id,
+                              std::string* parent_evaluation) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = cache_.find(key);
     if (it == cache_.end() || it->second.generation != generation) return false;
     uses_.splice(uses_.begin(), uses_, it->second.use);
     *out = it->second.tensor;
     if (step) *step = it->second.step;
+    if (evaluation_id) *evaluation_id = it->second.evaluation_id;
+    if (parent_evaluation) *parent_evaluation = it->second.parent_evaluation;
     ++reused_;
     return true;
 }
 
 void DataSources::store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor,
-                               std::optional<std::int64_t> step) {
+                               std::optional<std::int64_t> step, std::string evaluation_id,
+                               std::string parent_evaluation) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++computed_;
     const auto old = cache_.find(key);
@@ -164,7 +168,8 @@ void DataSources::store_cached(const std::string& key, std::uint64_t generation,
         uses_.pop_back();
     }
     uses_.push_front(key);
-    cache_[key] = Cached{step, generation, tensor, uses_.begin()};
+    cache_[key] = Cached{step, std::move(evaluation_id), std::move(parent_evaluation), generation,
+                         tensor, uses_.begin()};
     cache_bytes_ += tensor.nbytes();
 }
 

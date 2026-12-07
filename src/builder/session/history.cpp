@@ -15,6 +15,7 @@
 // doubles. The rings of resources share kHistoryResourceBytes, and the
 // sources' water filling gets the budget less what the resources hold.
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/evaluation_scope.h>
 
 #include <caliper_builder/source_gate.h>
 #include <caliper_builder/loaders/tensor_ops.h>
@@ -74,6 +75,7 @@ bool is_shipped(blueprint::TransformOp op) {
 // What one source keeps, from the blueprint.
 struct RingPlan {
     std::string catalog;          // the root's catalog id
+    std::string evaluation_role;
     std::int64_t requested = 0;   // the depth before the budget
     std::size_t point = 0;        // the chain steps applied to the kept value
     json prefix = json::array();  // their records, which name the chain for a reset
@@ -111,7 +113,9 @@ std::optional<RingPlan> plan_of(const blueprint::Blueprint& s, const blueprint::
     const std::vector<const blueprint::Source*> path = chain_path(s, source);
     if (path.empty() || !is_live_catalog(path.front()->catalog)) return std::nullopt;
     RingPlan plan;
-    plan.catalog = *path.front()->catalog;
+    const auto& root = *path.front();
+    plan.catalog = root.evaluation_catalog.empty() ? *root.catalog : root.evaluation_catalog;
+    plan.evaluation_role = root.evaluation_role;
     plan.point = history_point(s, source);
     plan.requested = history_depth(s, source);
     plan.declared = source.history.has_value();
@@ -233,19 +237,31 @@ std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHisto
                                                                   const std::string& source, std::int64_t step,
                                                                   DataSources* sources) {
     const blueprint::Source* found = blueprint ? blueprint->find_source(source) : nullptr;
-    if (!found || !reads_newest_evaluation(*blueprint, *found)) return history.at(source, step);
+    if (!found) return history.at(source, step);
     // Read the live reply even when the raw history exceeds its budget.
     const std::vector<const blueprint::Source*> path = chain_path(*blueprint, *found);
+    if (path.empty()) return history.at(source, step);
+    const auto& root = *path.front();
+    const bool scoped = !root.evaluation_catalog.empty();
+    const bool reads_newest = reads_newest_evaluation(*blueprint, *found);
+    if (!reads_newest && !scoped) return history.at(source, step);
+    const std::string& catalog = scoped ? root.evaluation_catalog : *root.catalog;
     std::optional<std::pair<std::int64_t, TensorData>> newest;
     const bool has_live_provider = sources && sources->get(CatalogKind::live);
-    if (has_live_provider) {
-        ServedData served = sources->read(*path.front()->catalog, {});
+    if (reads_newest && has_live_provider) {
+        ServedData served = sources->read(catalog, {});
         if (!served.error && served.tensor.valid())
             newest = std::make_pair(served.step.value_or(0), std::move(served.tensor));
+    } else {
+        newest = history.at(catalog, reads_newest ? std::numeric_limits<std::int64_t>::max() : step);
     }
-    if (!has_live_provider)
-        newest = history.at(*path.front()->catalog, std::numeric_limits<std::int64_t>::max());
     if (!newest) return std::nullopt;
+    if (scoped) {
+        auto value = read_evaluation_tensor(newest->second, root.evaluation_role);
+        if (!value.tensor.valid()) return std::nullopt;
+        newest->first = value.step.value_or(newest->first);
+        newest->second = std::move(value.tensor);
+    }
     const std::vector<TensorTransform> steps = prefix_steps(kept_prefix(path, history_point(*blueprint, *found)));
     if (!steps.empty()) {
         TensorResult t = apply_transforms(newest->second, steps);
@@ -324,6 +340,8 @@ struct StepHistory::Impl {
     // The largest depth that an instrument of the open project requests, by
     // catalog id (retain_depths()); every run shares it.
     std::map<std::string, std::int64_t> project_depths;
+    std::map<std::string, std::int64_t> instrument_depths;
+    std::map<std::string, RingPlan> evaluation_sources;
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
@@ -349,8 +367,16 @@ struct StepHistory::Impl {
     // keeps only its newest reply (append_to), else 64, or more when an instrument
     // of the project or a source ring of the open blueprint asks for more.
     std::int64_t raw_request(const std::string& catalog) const {
-        if (caliper::is_on_demand_catalog(catalog)) return 1;
-        std::int64_t want = kDefaultLiveDepth;
+        const bool evaluation = caliper::is_on_demand_catalog(catalog);
+        std::int64_t want = evaluation ? 1 : kDefaultLiveDepth;
+        if (catalog.rfind(kOwnedEvalPrefix, 0) == 0) {
+            if (const auto it = project_depths.find(catalog); it != project_depths.end())
+                want = std::max(want, it->second);
+            if (const auto it = instrument_depths.find(catalog); it != instrument_depths.end())
+                want = std::max(want, it->second);
+            return want;
+        }
+        if (evaluation) return want;
         if (const auto it = project_depths.find(catalog); it != project_depths.end()) want = std::max(want, it->second);
         for (const auto& [id, ring] : rings)
             if (!ring.raw_view && ring.plan.catalog == catalog) want = std::max(want, ring.plan.requested);
@@ -436,11 +462,24 @@ struct StepHistory::Impl {
         }
     }
 
+    bool shows_steps(const std::string& id, const Ring& ring) const {
+        return !ring.raw_view || (id.rfind(kOwnedEvalPrefix, 0) == 0 && instrument_depths.count(id) != 0);
+    }
+
+    static auto first_of(const Ring& ring, std::int64_t depth) {
+        if (ring.values.size() <= static_cast<std::size_t>(depth)) return ring.values.begin();
+        return std::prev(ring.values.end(), depth);
+    }
+
+    auto first_visible(const std::string& id, const Ring& ring) const {
+        return ring.raw_view ? first_of(ring, instrument_depths.at(id)) : ring.values.begin();
+    }
+
     std::vector<std::int64_t> steps_locked() const {
         std::set<std::int64_t> all;
         for (const auto& [id, r] : rings)
-            if (!r.raw_view)
-            for (const auto& [step, v] : r.values) all.insert(step);
+            if (shows_steps(id, r))
+                for (auto it = first_visible(id, r); it != r.values.end(); ++it) all.insert(it->first);
         for (const auto& [key, r] : resources)
             for (const auto& [step, v] : r.versions) all.insert(step);
         return {all.begin(), all.end()};
@@ -551,8 +590,11 @@ struct StepHistory::Impl {
     // Updates `first` and clamps a held cursor that fell out of every source.
     void bounds() {
         std::optional<std::int64_t> first;
-        for (const auto& [id, r] : rings)
-            if (!r.raw_view && !r.values.empty()) first = first ? std::min(*first, r.values.begin()->first) : r.values.begin()->first;
+        for (const auto& [id, r] : rings) {
+            if (!shows_steps(id, r) || r.values.empty()) continue;
+            const auto step = first_visible(id, r)->first;
+            first = first ? std::min(*first, step) : step;
+        }
         for (const auto& [key, r] : resources)
             if (!r.versions.empty())
                 first = first ? std::min(*first, r.versions.begin()->first) : r.versions.begin()->first;
@@ -706,6 +748,8 @@ void StepHistory::shrink_for_pressure() {
 void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->blueprint = blueprint;
+    impl_->instrument_depths = requested_depths(blueprint);
+    impl_->evaluation_sources.clear();
     const bool switching = instrument_id != impl_->instrument_id;
     if (switching) {
         if (!impl_->instrument_id.empty()) {
@@ -740,6 +784,11 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
     for (const blueprint::Source& source : blueprint.sources) {
         std::optional<RingPlan> plan = plan_of(blueprint, source);
         if (!plan) continue;
+        // Each logical source reads its role from the one complete raw record.
+        if (!plan->evaluation_role.empty()) {
+            impl_->evaluation_sources.emplace(source.id, std::move(*plan));
+            continue;
+        }
         Impl::Ring ring;
         const auto old = impl_->rings.find(source.id);
         const auto saved = restored.find(source.id);
@@ -902,6 +951,11 @@ void StepHistory::append_series(const std::string& catalog_id, std::int64_t step
 
 void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
                               const TensorData& value, bool series, std::uint32_t kind, std::vector<std::string> dims) {
+    if (catalog_id.rfind(kOwnedEvalPrefix, 0) == 0) {
+        const auto measured = evaluation_frame_step(value);
+        if (!measured || *measured < 0 || series) return;
+        step = *measured;
+    }
     if (!series) return append_to(catalog_id, step, value, false, true, kind, std::move(dims));
     if (value.numel() == 0) return;
     TensorResult one = TensorData::allocate(DType::f32, {});
@@ -1062,8 +1116,12 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
     // from an earlier step). A new epoch starts, so that the new values are
     // kept rather than trimmed as the oldest of a ring full of the old run.
     const auto seen = impl_->newest.find(catalog_id);
-    if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
-    impl_->newest[catalog_id] = step;
+    const bool owned = catalog_id.rfind(kOwnedEvalPrefix, 0) == 0;
+    if (seen != impl_->newest.end() && step < seen->second) {
+        // A cached evaluation can be republished after its measured step.
+        if (!owned) impl_->new_epoch(step);
+    }
+    if (!owned || seen == impl_->newest.end() || step >= seen->second) impl_->newest[catalog_id] = step;
     for (auto& [id, r] : impl_->rings) {
         if (r.plan.catalog != catalog_id || (declared_only && !r.plan.declared)) continue;
         TensorData kept = value;
@@ -1170,41 +1228,56 @@ std::vector<KeptResource> StepHistory::kept_resources() const {
     return out;
 }
 
+namespace {
+
+TensorData project_evaluation(const TensorData& frame, const RingPlan& plan) {
+    auto selected = read_evaluation_tensor(frame, plan.evaluation_role);
+    if (!selected.tensor.valid() || plan.prefix.empty()) return std::move(selected.tensor);
+    TensorResult result = apply_transforms(selected.tensor, prefix_steps(plan.prefix));
+    return std::move(result.tensor);
+}
+
+}  // namespace
+
 std::optional<std::pair<std::int64_t, TensorData>> StepHistory::at(const std::string& source,
                                                                     std::int64_t step) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    const auto it = impl_->rings.find(source);
+    const auto projection = impl_->evaluation_sources.find(source);
+    const bool scoped = projection != impl_->evaluation_sources.end();
+    const auto it = impl_->rings.find(scoped ? projection->second.catalog : source);
     if (it == impl_->rings.end() || it->second.values.empty()) return std::nullopt;
     const auto& values = it->second.values;
+    const auto first = scoped ? Impl::first_of(it->second, projection->second.requested) : values.begin();
     auto v = values.upper_bound(step);
-    if (v == values.begin()) return std::nullopt;
+    if (v == values.begin() || v == first) return std::nullopt;
     --v;
-    return std::make_pair(v->first, v->second);
+    if (v->first < first->first) return std::nullopt;
+    if (!scoped) return std::make_pair(v->first, v->second);
+    TensorData tensor = project_evaluation(v->second, projection->second);
+    if (!tensor.valid()) return std::nullopt;
+    return std::make_pair(v->first, std::move(tensor));
 }
 
 std::vector<std::pair<std::int64_t, TensorData>> StepHistory::window(const std::string& source, std::int64_t lo,
                                                                      std::int64_t hi) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<std::pair<std::int64_t, TensorData>> out;
-    const auto it = impl_->rings.find(source);
-    if (it == impl_->rings.end() || lo > hi) return out;
+    const auto projection = impl_->evaluation_sources.find(source);
+    const bool scoped = projection != impl_->evaluation_sources.end();
+    const auto it = impl_->rings.find(scoped ? projection->second.catalog : source);
+    if (it == impl_->rings.end() || it->second.values.empty() || lo > hi) return out;
     const auto& values = it->second.values;
-    auto newest = values.upper_bound(hi);
-    if (newest == values.begin()) return out;
-    --newest;
-    if (newest->first < lo) return out;
-    auto first = newest;
-    while (first != values.begin()) {
-        const auto previous = std::prev(first);
-        if (previous->first < lo || previous->second.shape() != newest->second.shape() ||
-            previous->second.dtype() != newest->second.dtype())
-            break;
-        first = previous;
+    const auto first = scoped ? Impl::first_of(it->second, projection->second.requested) : values.begin();
+    auto v = values.upper_bound(hi);
+    while (v != values.begin() && v != first) {
+        --v;
+        if (v->first < lo || v->first < first->first) break;
+        TensorData tensor = scoped ? project_evaluation(v->second, projection->second) : v->second;
+        if (!tensor.valid() || (!out.empty() && (tensor.shape() != out.front().second.shape() ||
+                                                tensor.dtype() != out.front().second.dtype()))) break;
+        out.emplace_back(v->first, std::move(tensor));
     }
-    for (auto v = first;; ++v) {
-        out.emplace_back(v->first, v->second);
-        if (v == newest) break;
-    }
+    std::reverse(out.begin(), out.end());
     return out;
 }
 
@@ -1223,6 +1296,23 @@ std::vector<KeptSource> StepHistory::kept() const {
         k.requested = r.plan.requested;
         k.bytes = r.bytes;
         k.note = r.note;
+        out.push_back(std::move(k));
+    }
+    for (const auto& [id, plan] : impl_->evaluation_sources) {
+        KeptSource k;
+        k.id = id;
+        k.requested = plan.requested;
+        const auto raw = impl_->rings.find(plan.catalog);
+        if (raw != impl_->rings.end() && !raw->second.values.empty()) {
+            const auto& ring = raw->second;
+            const auto first = Impl::first_of(ring, plan.requested);
+            k.first = first->first;
+            k.last = ring.values.rbegin()->first;
+            k.steps = std::min<std::int64_t>(ring.values.size(), plan.requested);
+            // The packed ring owns the allocation. Each role shares its storage.
+            if (ring.depth < plan.requested)
+                k.note = budget_note(id, ring.depth, plan.requested, ring.step_bytes, impl_->budget_bytes);
+        }
         out.push_back(std::move(k));
     }
     return out;
@@ -1311,6 +1401,8 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.pins = src.pins;
     dst.retained_pins = src.retained_pins;
     dst.project_depths = src.project_depths;
+    dst.instrument_depths = src.instrument_depths;
+    dst.evaluation_sources = src.evaluation_sources;
     dst.resource_bytes = src.resource_bytes;
     dst.resource_serial = src.resource_serial;
     dst.cursor = src.cursor;
