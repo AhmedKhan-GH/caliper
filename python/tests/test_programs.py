@@ -1135,22 +1135,40 @@ class _NoRuntime:
 
 @needs_device
 def test_a_lost_device_gives_a_new_runtime_and_the_programs_run_again(run):
-    net, opt, _, _ = run
+    net, opt, calls, _ = run
     seen = []
     P.listeners.append(seen.append)
-    decl, src = _geometry(4)
+    interval = P.EVERY_MAX
+    decl, src = _geometry(4, every=interval)
     P.install("p", decl, src, scene="s")
-    _train(net, opt, 2)
-    assert P.status()[0]["state"] == "running"
-    P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
-    _train(net, opt, 1, first=10)                    # the pass loses the device
+    _train(net, opt, 1)
+    st = P.status()[0]
+    assert st["state"] == "running" and st["last_step"] == 0 and st["runs"] == 1, st
+    assert len(calls) == 1
+
+    old_runtime = P._STATE["rt"]
+    P._STATE["rt"] = _LosesDevice(old_runtime)
+    _train(net, opt, 2, first=interval - 1)          # place the pass, then lose the device
     st = P.status()[0]
     assert st["state"] == "waiting" and st["error"]["code"] == "program.device_lost", st
-    assert P._STATE["rt"] is not None and not isinstance(P._STATE["rt"], _LosesDevice)
+    assert st["last_step"] == 0 and st["runs"] == 1 and len(calls) == 1, st
+    failure = dict(st["error"], occurrence=1)
+    assert st["failed_passes"] == 1 and st["last_failure"] == failure, st
+    new_runtime = P._STATE["rt"]
+    assert new_runtime is not None and new_runtime is not old_runtime
+    assert not isinstance(new_runtime, _LosesDevice)
     assert any((e.get("error") or {}).get("code") == "program.device_lost" for e in seen)
-    _train(net, opt, 2, first=11)                    # compiled again on the new runtime, and run
+
+    recovery_step = 2 * interval
+    _train(net, opt, 2, first=recovery_step - 1)     # place the pass, then run on the new runtime
     st = P.status()[0]
-    assert st["state"] == "running" and st["error"] is None and st["last_step"] == 12, st
+    assert P._STATE["rt"] is new_runtime
+    assert st["state"] == "running" and st["error"] is None and st["last_step"] == recovery_step, st
+    assert st["failed_passes"] == 1 and st["last_failure"] == failure and st["runs"] == 2, st
+    assert len(calls) == 2
+    kind, path, positions, _ = calls[-1]
+    assert (kind, path) == ("points", "programs/p")
+    assert positions.shape == (4, 3) and torch.all(positions[:, 2] == recovery_step)
 
 
 @needs_device
