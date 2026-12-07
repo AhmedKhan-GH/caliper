@@ -453,13 +453,13 @@ return {
 		local _, panel_h = ui.avail_size()
 		-- The layout of the sketch and the old panel: the probe line and the class bars at the top, then three groups
 		-- with a muted heading each in two columns. "This Digit" and "All 512 Digits" share the first band (six
-		-- rows and the grid's second row), "Shift Measures" fills the second band (five rows). A small panel keeps
-		-- every area inside it: the text bands take what they need, and the bars take what is left, which may be
-		-- nothing.
+		-- rows and the grid's second row), "Shift Measures" fills the second band (five rows). The text bands take
+		-- their own rows and one small space after each, and the class bars take all the height that is left, so
+		-- they are as tall as the panel allows. A small panel keeps every area inside it: the bars may get nothing.
 		local row = theme.row_height
 		local head_h = math.min(1, (row + theme.space_2) / panel_h)
-		local band1_h = math.min(1 - head_h, (row * 7 + theme.space_2) / panel_h)
-		local band2_h = math.min(1 - head_h - band1_h, (row * 5 + theme.space_2) / panel_h)
+		local band1_h = math.min(1 - head_h, (row * 7 + theme.space_1) / panel_h)
+		local band2_h = math.min(1 - head_h - band1_h, (row * 5 + theme.space_1) / panel_h)
 		local bars_h = math.max(0, 1 - head_h - band1_h - band2_h)
 		local band1_y = head_h + bars_h
 		local band2_y = band1_y + band1_h

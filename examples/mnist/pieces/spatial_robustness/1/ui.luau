@@ -31,6 +31,9 @@ local PAPER_GRID_POINTS = 5 * 5 * ANGLE_COUNT -- 775
 -- The one-pixel shifts of the old probe are the shifts -1, 0 and +1 pixels, the indices 4, 6 and 8 of the 13 shifts.
 local ONE_PIXEL: { number } = { 4, 6, 8 }
 local ANGLE_ZERO = 15 -- the index of 0 degrees
+local RING_HANDLE_R = 7 -- the radius of the ring's handle
+local COS_MAX = math.cos(math.rad(ANGLE_MAX))
+local SIN_MAX = math.sin(math.rad(ANGLE_MAX))
 local TAG_MAX = 16777215
 local MAX_DIGITS = 512
 local PAGE_DIGITS = 64
@@ -671,8 +674,8 @@ return {
 		local top = head_h + gap
 		-- No part has a minimum size: in a small panel every part shrinks, and nothing is drawn outside the panel.
 		-- The left column holds the ring and the digit, then the hint and the key, which take their rows first; the
-		-- digit takes the rest. Only a column too short for the text and a digit of one pixel for each of its
-		-- 28 pixels drops the text.
+		-- digit takes the rest, as large as the room allows. Only a column too short for the text and a digit of one
+		-- pixel for each of its 28 pixels drops the text.
 		local body_h = math.max(0, ah - top)
 		local lw = math.floor(aw * 0.36)
 		-- The key takes two columns when the column holds two entries side by side, and one column otherwise.
@@ -685,12 +688,26 @@ return {
 		local key_rows = math.ceil(#KEY / key_cols)
 		local _, ui_th = canvas.text_size("Ag", false)
 		local text_h = (key_rows + 1) * ui_th + gap
-		local show_text = body_h - text_h >= 28 + 2 * pad
+		-- The ring is the arc of the angle range over the digit, centred on the digit. Its radius puts the arc's ends,
+		-- with the handle, one gap above the digit's top edge, so the digit, the arc and the handle take a block of
+		-- RING_HANDLE_R + ring_r + s / 2 for a digit of side s, as wide as the digit or the arc's span with the handle.
+		local function ring_for(side: number): number
+			return (side / 2 + RING_HANDLE_R + gap) / COS_MAX
+		end
+		local function block_for(side: number): number
+			return RING_HANDLE_R + ring_for(side) + side / 2
+		end
+		local show_text = body_h - text_h >= block_for(28)
 		local digit_h = if show_text then body_h - text_h else body_h
-		local ring_r = math.max(0, math.min(lw, digit_h) / 2 - pad)
-		local img_s = math.max(0, math.floor((ring_r - 8) * 1.4142))
+		local col_w = math.max(0, lw - 2 * pad)
+		local side_h = (digit_h - RING_HANDLE_R - (RING_HANDLE_R + gap) / COS_MAX) / (0.5 / COS_MAX + 0.5)
+		local side_w = 2 * ((col_w / 2 - RING_HANDLE_R) * COS_MAX / SIN_MAX - RING_HANDLE_R - gap)
+		local img_s = math.max(0, math.floor(math.min(side_h, side_w, col_w)))
+		-- A column too small for the arc and its handle shows neither.
+		local ring_shown = img_s > 0
+		local ring_r = ring_for(img_s)
 		local img_cx = lw / 2
-		local img_cy = top + digit_h / 2
+		local img_cy = top + math.max(0, (digit_h - block_for(img_s)) / 2) + RING_HANDLE_R + ring_r
 		local cell_px = img_s / 28
 
 		local axis_w = canvas.text_size("-30", true) + 6
@@ -755,11 +772,13 @@ return {
 
 		-- A drag on the ring sets the angle in snaps of 2 degrees, positive counterclockwise from the top.
 		local rad = math.rad(ANGLES[next_angle + 1])
-		local gx, gy, ring_drag = canvas.drag("angle", img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), {
-			radius = 16,
-		})
-		if ring_drag.changed then
-			next_angle = angle_index(math.deg(math.atan2(img_cx - gx, img_cy - gy)))
+		if ring_shown then
+			local gx, gy, ring_drag = canvas.drag("angle", img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), {
+				radius = 16,
+			})
+			if ring_drag.changed then
+				next_angle = angle_index(math.deg(math.atan2(img_cx - gx, img_cy - gy)))
+			end
 		end
 
 		if next_dx ~= state_dx or next_dy ~= state_dy or next_angle ~= state_angle then
@@ -792,27 +811,31 @@ return {
 
 		-- The digit with its rotation ring.
 		local ring_color = theme.with_alpha(theme.secondary, 150)
-		local previous_x, previous_y = 0.0, 0.0
-		for k = -ANGLE_MAX, ANGLE_MAX do
-			local r = math.rad(k)
-			local px = img_cx - ring_r * math.sin(r)
-			local py = img_cy - ring_r * math.cos(r)
-			if k > -ANGLE_MAX then
-				canvas.line(previous_x, previous_y, px, py, ring_color, 1.5)
+		if ring_shown then
+			local previous_x, previous_y = 0.0, 0.0
+			for k = -ANGLE_MAX, ANGLE_MAX do
+				local r = math.rad(k)
+				local px = img_cx - ring_r * math.sin(r)
+				local py = img_cy - ring_r * math.cos(r)
+				if k > -ANGLE_MAX then
+					canvas.line(previous_x, previous_y, px, py, ring_color, 1.5)
+				end
+				previous_x, previous_y = px, py
 			end
-			previous_x, previous_y = px, py
-		end
-		for k = -ANGLE_MAX, ANGLE_MAX, 10 do
-			local r = math.rad(k)
-			local sn, cs = math.sin(r), math.cos(r)
-			canvas.line(img_cx - (ring_r - 4) * sn, img_cy - (ring_r - 4) * cs, img_cx - (ring_r + 4) * sn, img_cy - (ring_r + 4) * cs, ring_color, 1.5)
+			for k = -ANGLE_MAX, ANGLE_MAX, 10 do
+				local r = math.rad(k)
+				local sn, cs = math.sin(r), math.cos(r)
+				canvas.line(img_cx - (ring_r - 4) * sn, img_cy - (ring_r - 4) * cs, img_cx - (ring_r + 4) * sn, img_cy - (ring_r + 4) * cs, ring_color, 1.5)
+			end
 		end
 		canvas.rect_filled(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, theme.ground)
 		if image_known then
 			canvas.image(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, shown_tensor, { colormap = "greys", min = 0.0, max = 1.0 })
 		end
 		canvas.rect(img_cx - img_s / 2, img_cy - img_s / 2, img_s, img_s, if wrong_here then theme.text else theme.rule, 1.0)
-		canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), 7, theme.accent)
+		if ring_shown then
+			canvas.circle_filled(img_cx - ring_r * math.sin(rad), img_cy - ring_r * math.cos(rad), RING_HANDLE_R, theme.accent)
+		end
 		-- The hint and the key of the marks under the digit, each mark drawn as it is on the landscape.
 		if show_text then
 			local text_y = top + digit_h + gap
