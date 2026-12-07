@@ -350,7 +350,6 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
         for (int i = 0; i < 32; ++i) values[static_cast<std::size_t>(i)] = std::min(level, 0.3f + level * 0.03f * static_cast<float>(i + 1));
         live->set_tensor(std::string("live:robust.") + name, make_f32_tensor({32}, values));
     }
-    live->set_tensor("live:robust.grid", make_f32_tensor({1}, {0.35f}));
     {
         const std::vector<float> draws = synthetic_robust_draws();
         live->set_tensor("live:robust.draws", make_f32_tensor({512, 50}, draws));
