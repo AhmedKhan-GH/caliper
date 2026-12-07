@@ -243,20 +243,24 @@ local function draw(ctx: UiContext): ()
         end
     end
 
+    -- The speed menu shows only while a placed cursor is held or replays. While the view follows the live
+    -- run it is not drawn, and its width stays reserved so that the status readout does not move.
     local speed_w = text_button_w("1000/s") + row_h
-    local combo_y = math.round(row_y + math.max(0, (row_h - frame_h) * 0.5))
-    ui.set_cursor_pos(x, combo_y)
-    ui.set_next_width(speed_w)
-    local next_idx, speed_changed = ui.combo("###speed", cur_idx, labels)
-    if ui.item_hovered(false) then
-        ui.tooltip("Play speed in steps a second")
-    end
-    if speed_changed and next_idx >= 1 and next_idx <= #speeds then
-        local chosen = speeds[next_idx]
-        if has_props then
-            cmd.run("transport.speed", { speed = chosen })
-        else
-            standalone_speed = chosen
+    if not live then
+        local combo_y = math.round(row_y + math.max(0, (row_h - frame_h) * 0.5))
+        ui.set_cursor_pos(x, combo_y)
+        ui.set_next_width(speed_w)
+        local next_idx, speed_changed = ui.combo("###speed", cur_idx, labels)
+        if ui.item_hovered(false) then
+            ui.tooltip("Play speed in steps a second")
+        end
+        if speed_changed and next_idx >= 1 and next_idx <= #speeds then
+            local chosen = speeds[next_idx]
+            if has_props then
+                cmd.run("transport.speed", { speed = chosen })
+            else
+                standalone_speed = chosen
+            end
         end
     end
     x = x + speed_w + gap * 2

@@ -10,8 +10,6 @@ end
 local labels_loaded = false
 local cached_labels: { number } = table.create(MAX_DIGITS, 0)
 local last_logits_step = -1
-local last_logits_poll_frame = -1000
-local logits_refresh_countdown = 0
 local cached_n = 0
 local cached_logits: { number } = table.create(MAX_DIGITS * 10, 0.0)
 local cached_preds: { number } = table.create(MAX_DIGITS, 0)
@@ -29,7 +27,6 @@ local sel_probs: { number } = table.create(10, 0.1)
 
 -- Cached stitched 28x28 digit image
 local last_img_sel = -1
-local img_refresh_countdown = 0
 local cached_img_vals: { number } = table.create(784, 0.0)
 local cached_img_tensor: TensorData = {
 	shape = { 28, 28 },
@@ -39,15 +36,32 @@ local cached_img_tensor: TensorData = {
 local has_stitched_img = false
 
 -- Cached selected digit trajectory
-local last_latest_step = 0
-local last_traj_step = -1
 local last_traj_sel = -1
-local last_traj_poll_frame = -1000
-local traj_refresh_countdown = 0
 local cached_traj_vals: { number } = {}
 local cached_traj_steps = 0
 local traj_ver = 0
 local trace_cache_key = ""
+local last_latest_step = 0
+-- The image and the trail of a new digit are taken only when their tensors differ from those of the old digit.
+local img_signature = ""
+local old_img_signature = ""
+local traj_signature = ""
+local old_traj_signature = ""
+local awaiting_img = false
+local awaiting_traj = false
+-- The digit that the kept image and the kept trail belong to. A selection that returns to that digit shows them again
+-- at once, because no tensor that differs from them will arrive.
+local img_digit = -1
+local traj_digit = -1
+local kept_traj_vals: { number } = {}
+
+local function tensor_signature(values: { number }): string
+	local sum = 0.0
+	for k = 1, #values do
+		sum += values[k] * ((k % 7) + 1)
+	end
+	return string.format("%d:%.9g", #values, sum)
+end
 local cached_trace_xs: { number } = {}
 local cached_trace_ys_true: { number } = {}
 local cached_trace_ys_pred: { number } = {}
@@ -105,20 +119,21 @@ return {
 
 		local cur_info = cursor.get()
 
-		-- Reset cached per-run state if a new run started in the same session
+		-- Reset every result of the old run when the step numbers restart in the same session.
 		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
 			labels_loaded = false
 			cached_n = 0
 			last_logits_step = -1
-			logits_refresh_countdown = 2
 			last_img_sel = -1
 			has_stitched_img = false
-			img_refresh_countdown = 4
-			last_traj_step = -1
+			awaiting_img = false
+			awaiting_traj = false
+			img_digit = -1
+			traj_digit = -1
+			kept_traj_vals = {}
 			last_traj_sel = -1
 			cached_traj_vals = {}
 			cached_traj_steps = 0
-			traj_refresh_countdown = 3
 			traj_ver += 1
 			trace_cache_key = ""
 		end
@@ -138,68 +153,86 @@ return {
 			end
 		end
 
-		-- Lazy load logits when step changes (with 2-frame settle) or periodically while live
-		if cur_info.step ~= last_logits_step then
-			last_logits_step = cur_info.step
-			logits_refresh_countdown = 2
-		end
-		local need_logits = (cached_n == 0)
-			or (logits_refresh_countdown > 0)
-			or (cur_info.live and (ctx.frame - last_logits_poll_frame) >= 15)
-		if labels_loaded and need_logits then
-			if logits_refresh_countdown > 0 then
-				logits_refresh_countdown -= 1
-			end
-			last_logits_poll_frame = ctx.frame
+		-- The piece takes a frame only when the step of its bound data equals the cursor step, so a late
+		-- frame never shows under the label of another step. A frame stays until the next complete one.
+		local shown = ctx.step or cur_info.step
+		local frame_loaded = false
+		if labels_loaded and shown == cur_info.step and (cached_n == 0 or shown ~= last_logits_step) then
 			local logits_t = sources.tensor("logits")
 			if logits_t ~= nil and #logits_t.values >= 10 then
 				local n = math.min(math.floor(#logits_t.values / 10), MAX_DIGITS)
 				recompute_confusion(logits_t.values, n)
+				last_logits_step = shown
+				frame_loaded = true
 			end
 		end
 
-		-- Lazy stitch 28x28 digit image when selected digit changes
+		-- Another digit replaces the input: the image and trace of the old digit go in this frame.
 		if sel_idx ~= last_img_sel then
+			local returned_to_kept = false
 			last_img_sel = sel_idx
-			img_refresh_countdown = 4
-		end
-		if not has_stitched_img or img_refresh_countdown > 0 then
-			if img_refresh_countdown > 0 then
-				img_refresh_countdown -= 1
+			-- The kept image stays in cached_img_vals, and shows again only for the digit that it belongs to.
+			has_stitched_img = sel_idx == img_digit
+			old_img_signature = img_signature
+			awaiting_img = not has_stitched_img
+			if sel_idx == traj_digit then
+				cached_traj_vals = kept_traj_vals
+				cached_traj_steps = math.floor(#kept_traj_vals / 10)
+				awaiting_traj = false
+				returned_to_kept = true
+			else
+				old_traj_signature = traj_signature
+				awaiting_traj = true
+				cached_traj_vals = {}
+				cached_traj_steps = 0
 			end
+			traj_ver += 1
+			-- A return to the digit of the kept trail does not read the served tensor in this frame: it may be the
+			-- tensor of the digit that was selected in between.
+			last_traj_sel = if returned_to_kept then sel_idx else -1
+		end
+		if not has_stitched_img then
 			local img_top_t = sources.tensor("image_top")
 			local img_bot_t = sources.tensor("image_bot")
 			if img_top_t ~= nil and img_bot_t ~= nil and #img_top_t.values >= 392 and #img_bot_t.values >= 392 then
 				local top_v = img_top_t.values
 				local bot_v = img_bot_t.values
-				for k = 1, 392 do
-					cached_img_vals[k] = top_v[k] or 0.0
-					cached_img_vals[392 + k] = bot_v[k] or 0.0
+				local signature = tensor_signature(top_v) .. tensor_signature(bot_v)
+				-- The tensors of the old digit may still be served for a frame or two after the selection changed.
+				if not awaiting_img or signature ~= old_img_signature then
+					awaiting_img = false
+					img_signature = signature
+					for k = 1, 392 do
+						cached_img_vals[k] = top_v[k] or 0.0
+						cached_img_vals[392 + k] = bot_v[k] or 0.0
+					end
+					has_stitched_img = true
+					img_digit = sel_idx
 				end
-				has_stitched_img = true
 			end
 		end
 
-		-- Lazy load selected digit trajectory when step or selected digit changes
-		if sel_idx ~= last_traj_sel or cur_info.step ~= last_traj_step then
+		-- The trajectory of the selected digit follows each new frame and each new selection.
+		local sel_changed = sel_idx ~= last_traj_sel
+		if frame_loaded or sel_changed or awaiting_traj then
 			last_traj_sel = sel_idx
-			last_traj_step = cur_info.step
-			traj_refresh_countdown = 3
-		end
-		if traj_refresh_countdown > 0 or (cur_info.live and (cached_traj_steps == 0 or (ctx.frame - last_traj_poll_frame) >= 20)) then
-			if traj_refresh_countdown > 0 then
-				traj_refresh_countdown -= 1
-			end
-			last_traj_poll_frame = ctx.frame
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
-				cached_traj_vals = traj_t.values
-				cached_traj_steps = math.floor(#traj_t.values / 10)
-			else
+				local signature = tensor_signature(traj_t.values)
+				if not awaiting_traj or signature ~= old_traj_signature then
+					awaiting_traj = false
+					traj_signature = signature
+					cached_traj_vals = traj_t.values
+					kept_traj_vals = traj_t.values
+					traj_digit = sel_idx
+					cached_traj_steps = math.floor(#traj_t.values / 10)
+					traj_ver += 1
+				end
+			elseif sel_changed then
 				cached_traj_vals = {}
 				cached_traj_steps = 0
+				traj_ver += 1
 			end
-			traj_ver += 1
 		end
 
 		local max_digit = math.max(0, cached_n - 1)
@@ -335,7 +368,7 @@ return {
 		ui.separator()
 
 		-- Section 3: Confusion Matrix at Active Cursor Step
-		local cm_title = string.format("Confusion  step %d  [T:%d P:%d]###confusion", cur_info.step, true_lbl, pred_lbl)
+		local cm_title = string.format("Confusion  step %d  [T:%d P:%d]###confusion", last_logits_step, true_lbl, pred_lbl)
 		local _, charts_h = ui.avail_size()
 		-- Share the space below the class scores with the curve and its tabs.
 		local cm_h = math.min(math.clamp(ctx.height * 0.26, 132, 195), (charts_h - theme.row_height - theme.space_3) / 2)
@@ -437,7 +470,7 @@ return {
 						plot.line("accuracy", acc_s.x, acc_s.y, { color = theme.line, line_weight = 1.6 })
 					end
 					if cur_info.has_history then
-						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
+						plot.vline("cursor", { last_logits_step }, { color = theme.accent, line_weight = 1.8 })
 					end
 					local clicked, cx, _cy = plot.clicked(0)
 					if clicked and cur_info.has_history then
@@ -459,7 +492,7 @@ return {
 				}) then
 					plot.line("loss", loss_s.x, loss_s.y, { color = theme.line, line_weight = 1.6 })
 					if cur_info.has_history then
-						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
+						plot.vline("cursor", { last_logits_step }, { color = theme.accent, line_weight = 1.8 })
 					end
 					local clicked, cx, _cy = plot.clicked(0)
 					if clicked and cur_info.has_history then
@@ -476,7 +509,7 @@ return {
 					"%d:%d:%d:%d:%d:%d:%d",
 					sel_idx,
 					cur_info.latest,
-					cur_info.step,
+					last_logits_step,
 					#cached_traj_vals,
 					traj_ver,
 					true_lbl,
@@ -494,7 +527,7 @@ return {
 					if #kept_steps >= w_steps then
 						local cur_idx = #kept_steps
 						for k = 1, #kept_steps do
-							if kept_steps[k] <= cur_info.step then
+							if kept_steps[k] <= last_logits_step then
 								cur_idx = k
 							end
 						end
@@ -544,7 +577,7 @@ return {
 						})
 					end
 					if cur_info.has_history then
-						plot.vline("cursor", { cur_info.step }, { color = theme.accent, line_weight = 1.8 })
+						plot.vline("cursor", { last_logits_step }, { color = theme.accent, line_weight = 1.8 })
 					end
 					local clicked, cx, _cy = plot.clicked(0)
 					if clicked and cur_info.has_history then
