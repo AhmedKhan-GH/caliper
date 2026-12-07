@@ -14,6 +14,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1438,4 +1441,462 @@ end }
     const auto result = run_imgui_panel_frame(gui, vm, states, 100, 20, true);
     CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
     CHECK(result.guard_usage.at("resource_elements").used == 4);
+}
+
+namespace {
+
+// A scene that counts what the piece stages, for the robust-behavior tests of the Class Separation pieces.
+class CountingScene final : public caliper_ui::UiSceneProvider {
+public:
+    int points = 0;
+    int lines = 0;
+    double points_sum = 0.0;
+    BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2, const caliper_ui::UiSceneOpts&,
+                               const caliper_ui::UiCanvasInput& canvas_input, const caliper_ui::UiLookColors&) override {
+        BeginResult res;
+        res.ok = true;
+        res.input.canvas = canvas_input;
+        return res;
+    }
+    void stage_points(std::string_view, const caliper_ui::UiScenePoints& pts) override {
+        ++points;
+        points_sum = 0.0;
+        for (std::size_t i = 0; i < pts.count; ++i)
+            points_sum += static_cast<double>(pts.xs[i]) + 3.0 * static_cast<double>(pts.ys[i]);
+    }
+    double lines_sum = 0.0;
+    void stage_lines(std::string_view, const caliper_ui::UiSceneLines& l) override {
+        ++lines;
+        lines_sum = 0.0;
+        for (std::size_t i = 0; i < l.count; ++i) lines_sum += static_cast<double>(l.xs[i]) + 3.0 * static_cast<double>(l.ys[i]);
+    }
+    std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+        return {static_cast<float>(300.0 + 200.0 * x), static_cast<float>(200.0 - 200.0 * y)};
+    }
+    std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+        return {(static_cast<double>(px) - 300.0) / 200.0, (200.0 - static_cast<double>(py)) / 200.0, z};
+    }
+    caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+    void abort_viewport() override {}
+};
+
+// One piece of the Class Separation instrument with its inputs, drawn frame by frame.
+struct ClassSeparationPiece {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    CountingScene scene;
+    std::vector<caliper_ui::UiWidgetRect> widgets;
+    int cursor_step = 10;
+    int data_step = 10;
+    int selected = 3;
+    int shift = 0;
+    bool with_trajectory = true;
+    bool with_image = true;
+    bool tour = false;
+    float dt = 1.0f / 60.0f;
+    bool live = false;
+    int latest = 12;
+    bool has_step = true;
+    bool with_data = true;
+    int tensor_digit = 3;   // the digit that the served slices of the trajectory and the image show
+    int lag_left = 0;       // frames that the served slices still show the old digit after a selection
+    int override_digit = -1;   // the digit that the host serves whatever is selected, for a host that lags
+    float mouse_x = -50.0f;
+    float mouse_y = -50.0f;
+    bool mouse_down = false;
+    std::vector<caliper_ui::UiStateWrite> writes;
+
+    void select(int digit, int lag) {
+        selected = digit;
+        lag_left = lag;
+    }
+
+    explicit ClassSeparationPiece(const std::string& relative) {
+        namespace fs = std::filesystem;
+        std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / relative, std::ios::binary);
+        REQUIRE_MESSAGE(in.good(), relative);
+        std::ostringstream text;
+        text << in.rdbuf();
+        REQUIRE(vm.load(text.str()));
+    }
+
+    static caliper_ui::UiTensorData tensor(std::vector<std::int64_t> shape, std::vector<double> values) {
+        caliper_ui::UiTensorData t;
+        t.shape = std::move(shape);
+        t.dtype = "f32";
+        t.values = std::move(values);
+        return t;
+    }
+
+    void frame() {
+        std::vector<double> labels(512), logits(5120, -2.0);
+        for (int i = 0; i < 512; ++i) {
+            labels[static_cast<std::size_t>(i)] = i % 10;
+            logits[static_cast<std::size_t>(i * 10 + (i + shift) % 10)] = 4.0;
+        }
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "class_separation_piece";
+        input.width = 900.0f;
+        input.height = 600.0f;
+        if (has_step) input.step = data_step;
+        if (tensor_digit != selected) {
+            if (lag_left <= 0) tensor_digit = selected;
+            else --lag_left;
+        }
+        const double mark = static_cast<double>(override_digit >= 0 ? override_digit : tensor_digit);
+        input.states["selected_digit"] = selected;
+        input.states["grand_tour_rotation"] = tour;
+        input.dt = dt;
+        input.states["projection_space"] = "probs";
+        if (with_data) {
+            input.tensors["labels"] = tensor({512}, labels);
+            input.tensors["logits"] = tensor({512, 10}, logits);
+            if (with_trajectory)
+                input.tensors["trajectory"] = tensor({12, 10}, std::vector<double>(120, 0.1 + 0.05 * mark));
+            if (with_image) {
+                input.tensors["image_top"] = tensor({392}, std::vector<double>(392, 0.3 + 0.05 * mark));
+                input.tensors["image_bot"] = tensor({392}, std::vector<double>(392, 0.3 + 0.05 * mark));
+            }
+        }
+        input.cursor.step = cursor_step;
+        input.cursor.first = 10;
+        input.cursor.latest = latest;
+        input.cursor.live = live;
+        input.cursor.has_history = true;
+        input.cursor.steps = {10, 12};
+        gui.step_input(mouse_x, mouse_y, mouse_down);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
+        ImGui::Begin("##class_separation_piece", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        caliper_ui::UiLookColors look;
+        widgets.clear();
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(900.0f, 600.0f), widgets, "class_separation_piece", &scene);
+        scene.points = 0;
+        scene.lines = 0;
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        writes.insert(writes.end(), result.state_writes.begin(), result.state_writes.end());
+        ImGui::End();
+        gui.end_frame();
+    }
+
+    bool has_widget(const std::string& kind, const std::string& label_part) const {
+        for (const auto& w : widgets)
+            if (w.kind == kind && w.label.find(label_part) != std::string::npos) return true;
+        return false;
+    }
+
+    // Moves the pointer onto the widget, presses and releases it in three frames.
+    void click(const std::string& kind, const std::string& label_part) {
+        frame();
+        for (const auto& w : widgets) {
+            if (w.kind != kind || w.label.find(label_part) == std::string::npos) continue;
+            mouse_x = w.rect[0] + w.rect[2] * 0.5f;
+            mouse_y = w.rect[1] + w.rect[3] * 0.5f;
+            break;
+        }
+        frame();
+        mouse_down = true;
+        frame();
+        mouse_down = false;
+        frame();
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+    }
+
+    bool wrote(const std::string& id, const nlohmann::json& value) const {
+        for (const auto& w : writes)
+            if (w.id == id && w.value == value) return true;
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ui_gestures: the Class-Axis Projection takes a frame only when the step of its data equals the cursor step") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    const double first = piece.scene.points_sum;
+    // The cursor is at step 12 and the bound data carries step 11, another frame: the cloud stays as it was.
+    piece.cursor_step = 12;
+    piece.data_step = 11;
+    piece.shift = 3;
+    piece.frame();
+    CHECK(piece.scene.points_sum == first);
+    // The frame of step 12 replaces it.
+    piece.data_step = 12;
+    piece.frame();
+    CHECK(piece.scene.points_sum != first);
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection draws no trail by default") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+}
+
+TEST_CASE("ui_gestures: Grand Tour Rotation moves the class axes only while it is on") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    const double still = piece.scene.points_sum;
+    piece.frame();
+    CHECK(piece.scene.points_sum == still);
+    piece.tour = true;
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.points_sum != still);
+}
+
+TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new place in half a second") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.live = true;
+    piece.frame();
+    piece.frame();
+    const double first = piece.scene.points_sum;
+    piece.cursor_step = 12;
+    piece.data_step = 12;
+    piece.shift = 3;
+    piece.frame();
+    const double part = piece.scene.points_sum;
+    CHECK(part != first);
+    for (int k = 0; k < 40; ++k) piece.frame();
+    const double done = piece.scene.points_sum;
+    CHECK(done != first);
+    CHECK(done != part);
+    piece.frame();
+    CHECK(piece.scene.points_sum == done);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector drops the image of the old digit when another digit is selected") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+    piece.selected = 4;
+    piece.with_image = false;
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector keeps its confusion matrix of the shown step while a late frame waits") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 10"));
+    piece.cursor_step = 12;
+    piece.data_step = 11;
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 10"));
+    CHECK_FALSE(piece.has_widget("plot", "step 12"));
+    piece.data_step = 12;
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 12"));
+}
+
+TEST_CASE("ui_gestures: the transport shows its speed menu only for a placed cursor") {
+    namespace fs = std::filesystem;
+    std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / "src/builder/programs/library/pieces/control_transport/1/ui.luau",
+                     std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream text;
+    text << in.rdbuf();
+
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(text.str()));
+
+    auto widgets_of = [&](bool live, bool playing) {
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "transport";
+        input.width = 640.0f;
+        input.height = 28.0f;
+        input.control_chrome = true;
+        input.props = nlohmann::json{{"id", "t"}, {"title", "Time"}, {"show_title", false}, {"has_history_host", true},
+                                     {"has_kept", true}, {"live", live}, {"playing", playing}, {"step", 40},
+                                     {"latest", 80}, {"speed", 10.0}, {"run_paused", false}};
+        gui.step_input(-50.0f, -50.0f, false);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 28.0f), ImGuiCond_Always);
+        ImGui::Begin("##transport_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        caliper_ui::UiLookColors look;
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(640.0f, 28.0f), widgets, "transport", nullptr);
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        ImGui::End();
+        gui.end_frame();
+        return widgets;
+    };
+    auto has_combo = [](const std::vector<caliper_ui::UiWidgetRect>& widgets) {
+        for (const auto& w : widgets)
+            if (w.kind == "combo") return true;
+        return false;
+    };
+    CHECK_FALSE(has_combo(widgets_of(true, false)));
+    CHECK(has_combo(widgets_of(false, false)));
+    CHECK(has_combo(widgets_of(false, true)));
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection holds no cloud of the old run when the step numbers restart") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    // A new run starts in the same session: the latest step falls from 12 to 3, and its data is not there yet.
+    piece.latest = 3;
+    piece.cursor_step = 3;
+    piece.with_data = false;
+    piece.frame();
+    CHECK(piece.scene.points == 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector holds no image of the old run when the step numbers restart") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.latest = 3;
+    piece.cursor_step = 3;
+    piece.with_data = false;
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection draws with no step in its frame") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.has_step = false;
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.points > 0);
+}
+
+TEST_CASE("ui_gestures: the trail of a new digit waits for its own tensor and never shows the old trail") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);
+    // The served trajectory still shows digit 3 for two frames after digit 4 is selected.
+    piece.select(4, 2);
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector shows no image until the tensor of the new digit is served") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.select(4, 2);
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: Reset Axes turns Grand Tour Rotation off") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.tour = true;
+    piece.click("small_button", "Reset Axes");
+    CHECK(piece.wrote("grand_tour_rotation", false));
+}
+
+TEST_CASE("ui_gestures: Grand Tour Rotation slows on a hovered handle, pauses while it is held and goes on after the release") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.tour = true;
+    piece.frame();
+    piece.frame();
+    // The handle of class 0 sits at world (0, sqrt(0.2)), which this scene maps to (300, 200 - 200 sqrt(0.2)).
+    float ox = 0.0f, oy = 0.0f;
+    for (const auto& w : piece.widgets)
+        if (w.kind == "scene") {
+            ox = w.rect[0];
+            oy = w.rect[1];
+        }
+    REQUIRE(oy > 0.0f);
+    auto step_delta = [&]() {
+        const double before = piece.scene.points_sum;
+        piece.frame();
+        return std::abs(piece.scene.points_sum - before);
+    };
+    // Free rotation: the pointer is away.
+    step_delta();
+    const double free_delta = step_delta();
+    REQUIRE(free_delta > 0.0);
+    // The pointer is on the handle: the reference slows the step to 0.2 times. This proves that the pointer lands on it.
+    piece.mouse_x = ox + 300.0f;
+    piece.mouse_y = oy + 200.0f - 200.0f * 0.4472136f;
+    piece.frame();
+    step_delta();
+    const double hover_delta = step_delta();
+    // The reference scales the step size by 0.2. The 90 rotations of one frame compose, so the ratio of the measured
+    // steps deviates from 0.2 in the second order of the angles. The angle of each rotation is at most
+    // dt * 0.02 * 1.5 pi = 1.6e-3 rad. The measured ratio is 0.2008, a deviation of 0.0008. The test allows 0.005, six
+    // times that, which still tells 0.2 from 0.19 and 0.21 (a deviation of 0.01).
+    CHECK(std::abs(hover_delta / free_delta - 0.2) < 0.005);
+    // The handle is held: the rotation pauses.
+    piece.mouse_down = true;
+    piece.frame();
+    step_delta();
+    const double held_delta = step_delta();
+    CHECK(held_delta == 0.0);
+    // The release with the pointer away: the rotation goes on.
+    piece.mouse_down = false;
+    piece.mouse_x = -50.0f;
+    piece.mouse_y = -50.0f;
+    piece.frame();
+    step_delta();
+    CHECK(step_delta() > 0.0);
+}
+
+TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's trail") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);            // digit 3 shows its trail
+    piece.select(4, 100);                      // digit 4 is picked, and its tensor does not arrive
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.select(3, 0);                        // digit 3 is picked again before it arrives
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);              // at a held cursor, nothing else changes, and the trail must show
+}
+
+TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's image") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_digit_inspector/3/ui.luau");
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.select(4, 100);
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.select(3, 0);
+    piece.frame();
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: a return to the first digit does not keep the trail of the digit that was selected in between") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);
+    const double first = piece.scene.lines_sum;     // the trail of digit 3
+    piece.select(4, 100);                           // digit 4 is picked, and the host lags
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.override_digit = 4;                       // the host now serves the tensor of digit 4 ...
+    piece.select(3, 0);                             // ... while digit 3 is selected again
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+    CHECK(piece.scene.lines_sum == first);          // digit 3 shows its own kept trail, not the tensor of digit 4
 }

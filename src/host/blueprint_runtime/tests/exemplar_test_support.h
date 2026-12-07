@@ -400,7 +400,7 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     return live;
 }
 
-inline void seed_grand_tour_history(caliper_builder::StepHistory& history, const blueprint::Blueprint& bp) {
+inline void seed_class_separation_history(caliper_builder::StepHistory& history, const blueprint::Blueprint& bp) {
     history.configure(bp);
     const std::array<std::pair<std::int64_t, float>, 4> steps = {{
         {10, 0.10f},

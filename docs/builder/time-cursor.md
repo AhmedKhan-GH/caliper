@@ -95,7 +95,7 @@ Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves 
 
 ## Transport Control
 
-The control kind `transport` binds `cursor`. It shows, from left to right, a step back, Play or Hold, a step forward, Live, a speed menu and the step as text. The text reads "Live" or "Held" beside the step number. The option `speed` sets the speed at open, with a default of 10. With `keys = true`, the default, Space plays or holds, the arrow keys step, Home goes to the first kept step and End goes live.
+The control kind `transport` binds `cursor`. It shows, from left to right, a step back, Play or Hold, a step forward, Live, a speed menu and the step as text. The speed menu shows only when the cursor is placed, in a hold or in a replay. While the view follows the live run, the control reserves its place and draws no menu. The text reads "Live" or "Held" beside the step number. The option `speed` sets the speed at open, with a default of 10. With `keys = true`, the default, Space plays or holds, the arrow keys step, Home goes to the first kept step and End goes live.
 
 ## Run Pause and Cursor
 
