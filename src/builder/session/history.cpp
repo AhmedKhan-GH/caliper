@@ -550,8 +550,9 @@ struct StepHistory::Impl {
                 const auto raw = first_usable(source.raw_fallback, source);
                 if (raw && (!sample || *raw < *sample)) sample = raw;
             }
-            if (!sample) return std::nullopt;
-            first = std::max(first, *sample);
+            // A direct binding can fall back to a live value with no stamp.
+            if (sample) first = std::max(first, *sample);
+            else if (source.raw_fallback.empty()) return std::nullopt;
         }
         return first;
     }

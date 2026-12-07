@@ -72,7 +72,7 @@ The cursor is the built-in state `cursor`. A reference reads its fields. Only th
 | Field | Type | Meaning |
 |---|---|---|
 | `step` | Integer | The step that the panels show |
-| `first` | Integer | The oldest step that any source keeps |
+| `first` | Integer | The first step that the cursor can hold |
 | `latest` | Integer | The newest step that the app received |
 | `live` | Boolean | Whether the cursor follows the newest step |
 | `playing` | Boolean | Whether the cursor moves toward the newest step |
@@ -80,7 +80,7 @@ The cursor is the built-in state `cursor`. A reference reads its fields. Only th
 
 The cursor is live when a blueprint opens, and it moves to each new step. During playback it moves through the available range. It becomes live at the newest step. A held cursor stays at its step. Step back and step forward move between available steps. A request outside the range goes to the nearest available step. The result gives the applied step.
 
-The range starts when all timed bindings of panels with a required fixed window can serve a step. A source can use a sample at or before that step. The current source choices and window bounds apply to the range. Static inputs and on-demand replies use their own availability rules.
+The range starts at the first cursor step that the retained bindings in each panel with a fixed required window can serve. The window needs a retained sample at or before that step. A direct binding without a retained sample can use a live value without a step stamp. The current source choices and window bounds apply to the range. Static inputs and on-demand replies use their own availability rules.
 
 Only fixed window bounds set the start. When all windows use cursor-dependent bounds or the panels use no windows, the cursor uses the union of kept steps.
 
