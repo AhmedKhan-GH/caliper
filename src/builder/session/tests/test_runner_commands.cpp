@@ -212,7 +212,7 @@ TEST_CASE("runner commands: run.start takes only a file of the workspace and che
     CHECK(list["runs"][0]["id"] == "base");
 }
 
-TEST_CASE("runner commands: a start and a fork show a card in every mode but Allow all, and no rule removes it") {
+TEST_CASE("runner commands: start shows a card in every mode but Allow all, and no rule removes it") {
     Fixture f("runner_card");
     f.runner.runs.push_back(running("train-1"));
     const json start{{"script", "scripts/train.py"}};

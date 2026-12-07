@@ -1077,8 +1077,8 @@ TEST_CASE("api commands: run.fork refuses over HTTP and caliper-mcp without rais
     constexpr const char* kExpectedMessage =
         "Forking a run arrives with the Training Debugger. This version cannot fork a run.";
 
-    SessionApp app;
     StartRecorder runner;
+    SessionApp app;
     caliper_builder::RunEntry parent;
     parent.id = "train-1";
     parent.state = "running";
@@ -1104,6 +1104,15 @@ TEST_CASE("api commands: run.fork refuses over HTTP and caliper-mcp without rais
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     });
+
+    struct CardGuardJoin {
+        std::atomic<bool>& stop;
+        std::thread& thread;
+        ~CardGuardJoin() {
+            stop.store(true);
+            if (thread.joinable()) thread.join();
+        }
+    } join_guard{watch_stop, card_guard};
 
     // HTTP callers: api, ui (browser session), and mcp tokens.
     for (const char* origin : {"api", "ui", "mcp"}) {
