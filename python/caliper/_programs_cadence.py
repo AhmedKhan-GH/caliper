@@ -412,37 +412,37 @@ def _every_ok(p: _Program, step: int) -> bool:
     return p.last_step is None or step < p.last_step or step - p.last_step >= _program_every(p)
 
 
-def _note_pass_time(p: _Program) -> bool:
-    """A pass of ``p`` took ``p.last_pass_ms``: its own rate follows the median of its last
-    ``PACED_SAMPLES`` passes, the smallest odd median that one slow pass cannot move, against its
-    stated ``time_ms``. From its ``PACED_SAMPLES``-th pass on, a program whose passes take longer than
-    it wishes runs one cadence pass in ``ceil(median / time_ms)`` and keeps running, as a browser gives
-    a page whose frame work runs long fewer frames; its rate comes back once the median of its last
-    passes is within its wish. Without a stated ``time_ms`` it has no wish of its own. It is warned
-    only when its own rate is below the rate that its ``every`` and the cadence give it. Returns
-    whether its warning changed."""
+def _note_pass_time(p: _Program) -> None:
+    """Set the program's slow factor from the median of its measured passes and its stated time."""
     from . import _programs as _mod
 
     if p.last_pass_ms is not None and p.last_pass_ms >= 0:
         p.pass_ms.append(p.last_pass_ms)
-    every, median = 1, None
     if p.time_ms and len(p.pass_ms) >= _mod.PACED_SAMPLES:
-        median = _median(p.pass_ms)
-        every = max(1, min(_mod.EVERY_MAX, _ceil_div(median, p.time_ms)))
-    p.slow_every = every
-    slow = p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS
+        p.slow_every = max(1, min(_mod.EVERY_MAX, _ceil_div(_median(p.pass_ms), p.time_ms)))
+
+
+def _update_program_rate(p: _Program, *, capture: bool = False) -> bool:
+    """Update the item's rate and warning with the current shared cadence."""
+    from . import _programs as _mod
+
     cad = _mod._CAD
-    if every > 1 and cad.period(_program_every(p)) > cad.period(p.every_min):
-        message = (f"The program runs at a lower rate: one pass in {every}, because its median pass of "
+    every = 1 if capture else cad.period(_program_every(p))
+    changed = p.every != every
+    p.every = every
+    slow = p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS
+    if p.slow_every > 1 and every > cad.period(p.every_min):
+        median = _median(p.pass_ms)
+        message = (f"The program runs at a lower rate: one pass in {p.slow_every}, because its median pass of "
                    f"{median:.2f} ms is above its limits.time_ms of {p.time_ms:g} ms. It continues to run, and "
                    "its rate comes back when its passes are faster.")
-        changed = not slow or p.warning.get("message") != message
-        p.warning = {"code": PROGRAM_SLOW_PASS, "message": message, "line": None, "column": None}
-        return changed
-    if slow:
+        if not slow or p.warning.get("message") != message:
+            p.warning = {"code": PROGRAM_SLOW_PASS, "message": message, "line": None, "column": None}
+            return True
+    elif slow:
         p.warning = None
         return True
-    return False
+    return changed
 
 
 def _floor_due(ring, now: float) -> bool:

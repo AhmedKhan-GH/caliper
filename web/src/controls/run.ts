@@ -96,7 +96,7 @@ export class RunBar {
     const paused = run.state === 'paused' || run.state === 'pausing';
     this.toggleBtn.textContent = paused ? 'Resume' : 'Pause';
     const why = !access.allowed ? access.reason : run.state === 'none' ? 'The script has no checkpoint' :
-      run.state === 'finished' ? 'Start a new run or fork this run.' : '';
+      run.state === 'finished' ? 'Start a new run.' : '';
     for (const b of [this.toggleBtn, this.stepBtn]) {
       b.disabled = !!why;
       b.title = why || (b === this.stepBtn ? 'Run one step, then pause' : paused ? 'Resume the run' : 'Pause the run at its next checkpoint');
