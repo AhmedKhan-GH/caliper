@@ -32,9 +32,9 @@ def locked_recent(app_path, retry):
         chosen = root / "chosen"
         marker = root / "frame"
         released = root / "released"
-        steps = f"wait 60; setup dismiss; page landing; key f2; landing choose {chosen}; touch {marker}; "
+        steps = f"wait 60; page landing; key f2; landing choose {chosen}; touch {marker}; "
         if retry:
-            steps += f"wait-file {released}; landing recent chosen:OPEN; "
+            steps += f"wait-file {released}; landing recent chosen:OPEN,initial; "
         steps += "quit"
         log_path = root / "app.log"
         recent = root / "data/recent-projects.json"
@@ -75,11 +75,11 @@ def main():
             (root / name).mkdir()
         chosen = root / "chosen"
         run(sys.argv[1], root,
-            f"wait 60; setup dismiss; page landing; key f2; landing choose {chosen}; "
-            "landing recent chosen:OPEN; page landing; quit", "--workspace", str(root / "initial"))
+            f"wait 60; page landing; key f2; landing choose {chosen}; "
+            "landing recent chosen:OPEN,initial; page landing; quit", "--workspace", str(root / "initial"))
         records = json.loads((root / "data/recent-projects.json").read_text())
         assert any(Path(p["path"]) == chosen for p in records["projects"]), records
-        run(sys.argv[1], root, "wait 60; setup dismiss; landing recent chosen:OPEN; page landing; quit")
+        run(sys.argv[1], root, "wait 60; landing recent chosen:OPEN,initial; page landing; quit")
 
     if sys.platform == "darwin":
         locked_recent(sys.argv[1], retry=True)
