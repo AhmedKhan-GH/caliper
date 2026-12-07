@@ -36,8 +36,8 @@ def aggregate_programs(blueprints):
             blocks.append(block.strip())
     text = 'caliper_blueprint = 4\n\n[instrument]\ntitle = "MNIST All Programs"\n\n'
     text += "\n\n".join(blocks) + "\n"
-    if len(selected) != 15 or tomllib.loads(text)["program"] != list(selected.values()):
-        raise Fail("The aggregate blueprint must contain the 15 distinct MNIST WGSL programs")
+    if len(selected) != 14 or tomllib.loads(text)["program"] != list(selected.values()):
+        raise Fail("The aggregate blueprint must contain the 14 distinct MNIST WGSL programs")
     return text, selected, origins
 
 
