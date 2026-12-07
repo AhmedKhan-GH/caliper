@@ -370,7 +370,7 @@ public:
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable,
-                data.snapshot_step, on_demand, no_history(data.source)});
+                gate_step(c, data), on_demand, no_history(data.source)});
             if (err) {
                 if (absent) {
                     if (!optional_unavailable && !out.error) out.error = err;
@@ -484,8 +484,8 @@ private:
             Error err = fill(panel, data, &slot_served);
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
-                    ? caliper::SourceState::pending : caliper::SourceState::unavailable, data.snapshot_step,
-                false, no_history(data.source)});
+                    ? caliper::SourceState::pending : caliper::SourceState::unavailable,
+                gate_step(chain_of(data.source), data), false, no_history(data.source)});
             if (err) {
                 errors[i] = err;
                 continue;
@@ -566,6 +566,17 @@ private:
             }
             total += bytes;
         }
+    }
+
+    // The step that a slot gives the source gate: its snapshot's step, but
+    // none for the newest reply of an evaluation, at any cursor. That reply
+    // has no time axis: its content does not depend on the cursor, so a
+    // cursor move changes no panel's shown step through it, and a held panel
+    // shows the cursor's step. The reply carries its model step in its data.
+    std::optional<std::int64_t> gate_step(const Chain& c, const SlotData& data) const {
+        if (!c.error && !c.path.empty() && reads_newest_evaluation(blueprint_, *c.path.back()))
+            return std::nullopt;
+        return data.snapshot_step;
     }
 
     // Whether the bound source `source_id` keeps no history (rule G1).
@@ -750,7 +761,9 @@ private:
     // the Cursor): after the chain's last window, its stack of kept steps
     // through the steps after it; while the cursor is held, the newest kept
     // value at or before the cursor of the nearest source that keeps steps,
-    // through the steps after its history point; else the newest value.
+    // through the steps after its history point; else the newest value. An
+    // on-demand evaluation that keeps no steps reads its newest reply at any
+    // cursor.
     Error value_of(const Chain& chain, ChainValue* out, std::uint64_t* generation, bool keep_ui_frame = false) {
         const std::string bound = chain.path.back()->id;
         const auto cached = values_.find(bound);
@@ -765,6 +778,9 @@ private:
             if (steps[i].op() == blueprint::TransformOp::window) window = i;
         ChainValue v;
         std::uint64_t g = 0;
+        // An on-demand evaluation that keeps no steps answers the present
+        // model, thus every cursor reads its newest reply.
+        const bool newest_reply = reads_newest_evaluation(blueprint_, *chain.path.back());
         if (window) {
             const ChainStep& w = steps[*window];
             blueprint::Transform literal;
@@ -786,7 +802,7 @@ private:
                 v.snapshot_step = static_cast<std::int64_t>(v.steps.element(v.steps.numel() - 1));
             if (Error err = run_steps(steps, *window + 1, v)) return err;
             g = served_generation(chain);
-        } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor) {
+        } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor && !newest_reply) {
             const blueprint::Source* keeper = nullptr;
             for (auto it = chain.path.rbegin(); it != chain.path.rend() && !keeper; ++it)
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
@@ -807,7 +823,10 @@ private:
         } else {
             if (Error err = live_value(chain, steps, &v, &g)) return err;
         }
+        // A held cursor with the newest reply shows a live value (panel.data: data.cursor.live_only).
+        if (!chain_.cursor_live && newest_reply) v.live_only = true;
         // A chain that keeps no history has no older copy, thus its newest copy is in range (rule G1).
+        // The newest reply of an evaluation is such a chain (reads_newest_evaluation).
         if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step &&
             !keeps_no_history(blueprint_, *chain.path.back()))
             return Error(keep_ui_frame ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable,
