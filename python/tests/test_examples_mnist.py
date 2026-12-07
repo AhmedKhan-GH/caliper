@@ -99,13 +99,13 @@ def test_mnist_offers_the_untrained_probe_before_the_first_update(monkeypatch):
         monkeypatch.setattr(caliper, name, lambda *_args, **_kwargs: None)
 
     assert mnist.main(["--mode", "none", "--steps", "1", "--device", "cpu"]) == 0
-    assert set(snapshots) == {"probe.labels", "probe.images", "probe.logits"}
-    assert len(snapshots["probe.labels"]) == len(snapshots["probe.images"]) == 1
-    assert len(snapshots["probe.logits"]) == 2
-    torch.testing.assert_close(snapshots["probe.labels"][0], labels.int().unsqueeze(0))
+    assert set(snapshots) == {"probe.class_separation.labels", "probe.class_separation.images", "probe.class_separation.logits"}
+    assert len(snapshots["probe.class_separation.labels"]) == len(snapshots["probe.class_separation.images"]) == 1
+    assert len(snapshots["probe.class_separation.logits"]) == 2
+    torch.testing.assert_close(snapshots["probe.class_separation.labels"][0], labels.int().unsqueeze(0))
     pixels = (inputs.flatten(1) * mnist.MNIST_STD[0] + mnist.MNIST_MEAN[0]).clamp(0, 1)
-    torch.testing.assert_close(snapshots["probe.images"][0], pixels)
-    torch.testing.assert_close(snapshots["probe.logits"][0], expected_logits)
+    torch.testing.assert_close(snapshots["probe.class_separation.images"][0], pixels)
+    torch.testing.assert_close(snapshots["probe.class_separation.logits"][0], expected_logits)
     with torch.no_grad():
-        torch.testing.assert_close(snapshots["probe.logits"][1], model.eval()(inputs))
-    assert not torch.equal(snapshots["probe.logits"][0], snapshots["probe.logits"][1])
+        torch.testing.assert_close(snapshots["probe.class_separation.logits"][1], model.eval()(inputs))
+    assert not torch.equal(snapshots["probe.class_separation.logits"][0], snapshots["probe.class_separation.logits"][1])

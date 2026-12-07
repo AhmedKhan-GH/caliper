@@ -310,10 +310,10 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
         live->set_tensor("live:program.probe_images_" + std::to_string(page),
                          make_f32_tensor({224, 224}, std::vector<float>(first, first + 50176)));
     }
-    live->set_tensor("live:probe.labels", make_f32_tensor({1, 512}, labels));
+    live->set_tensor("live:probe.class_separation.labels", make_f32_tensor({1, 512}, labels));
     live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
-    live->set_tensor("live:probe.logits", make_f32_tensor({512, 10}, logits));
-    live->set_tensor("live:probe.images", make_f32_tensor({512, 784}, images));
+    live->set_tensor("live:probe.class_separation.logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.class_separation.images", make_f32_tensor({512, 784}, images));
 
     std::vector<float> loss_vals(32), acc_vals(32);
     for (int i = 0; i < 32; ++i) {
@@ -405,7 +405,7 @@ inline void seed_class_separation_history(caliper_builder::StepHistory& history,
     }};
     for (const auto& [step, alpha] : steps) {
         const std::vector<float> logits = make_probe_logits_for_alpha(alpha);
-        history.append("live:probe.logits", step, make_f32_tensor({512, 10}, logits));
+        history.append("live:probe.class_separation.logits", step, make_f32_tensor({512, 10}, logits));
         history.append_series("live:accuracy", step, alpha);
     }
     caliper_builder::CursorState cur = history.cursor();

@@ -51,6 +51,12 @@ DEFAULT_DATA_DIR = Path(
 ).expanduser()
 
 
+# The panel views carry displayed shapes. GPU programs import the original probe tensors.
+_CLASS_PROBE_LABELS_VIEW = "probe.class_separation.labels"
+_CLASS_PROBE_IMAGES_VIEW = "probe.class_separation.images"
+_CLASS_PROBE_LOGITS_VIEW = "probe.class_separation.logits"
+
+
 # --8<-- [start:model]
 # Standard PyTorch MNIST CNN from pytorch/examples/mnist/main.py:
 # https://github.com/pytorch/examples/blob/main/mnist/main.py
@@ -187,7 +193,7 @@ def train(
     capturing = False
     initial_step = caliper._CTL.n
     ring = getattr(caliper._server, "ring", None)
-    probe_views = ("probe.labels", "probe.images", "probe.logits")
+    probe_views = (_CLASS_PROBE_LABELS_VIEW, _CLASS_PROBE_IMAGES_VIEW, _CLASS_PROBE_LOGITS_VIEW)
     pending = set(probe_views) if ring is not None else set()
 
     def publish_initial(names):
@@ -226,9 +232,9 @@ def train(
         publish_tensor("probe.logits", probe_out.contiguous())
         # Keep the initial buffer intact until its first subscriber can receive it.
         # The live history interprets a lower stamp after a newer one as a new run.
-        if "probe.logits" not in pending:
+        if _CLASS_PROBE_LOGITS_VIEW not in pending:
             probe_logits.copy_(probe_out)
-            caliper.update("probe.logits")
+            caliper.update(_CLASS_PROBE_LOGITS_VIEW)
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -392,13 +398,13 @@ def main(argv: list[str] | None = None) -> int:
     publish_tensor("probe.logits", probe_logits)
     # Limit the number of offered digits without pooling across their identities.
     pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
-    caliper.offer("probe.images", pixels, dims=("digit", "pixel"),
+    caliper.offer(_CLASS_PROBE_IMAGES_VIEW, pixels, dims=("digit", "pixel"),
                   data_view={"budget": {"max_extent": max(pixels.shape)}})
     labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
-    caliper.offer("probe.labels", labels, dims=("row", "digit"),
+    caliper.offer(_CLASS_PROBE_LABELS_VIEW, labels, dims=("row", "digit"),
                   data_view={"budget": {"max_extent": max(labels.shape)}})
     logits = probe_logits[:LIMIT_MAX_EXTENT]
-    caliper.offer("probe.logits", logits, dims=("digit", "class"),
+    caliper.offer(_CLASS_PROBE_LOGITS_VIEW, logits, dims=("digit", "class"),
                   data_view={"budget": {"max_extent": max(logits.shape)}})
 
     # --8<-- [start:watch]
