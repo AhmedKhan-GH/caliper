@@ -464,13 +464,18 @@ return {
 		local _, panel_h = ui.avail_size()
 		-- The layout of the sketch and the old panel: the probe line and the class bars at the top, then three groups
 		-- with a muted heading each in two columns. "This Digit" and "All 512 Digits" share the first band (six
-		-- rows and the grid's second row), "Shift Measures" fills the second band (five rows). The text bands take
-		-- their own rows and one small space after each, and the class bars take all the height that is left, so
-		-- they are as tall as the panel allows. A small panel keeps every area inside it: the bars may get nothing.
+		-- rows and the grid's second row), "Shift Measures" fills the second band (five rows).
+		-- Leave enough room for the bars and their class labels. The text bands scroll when they have less room.
 		local row = theme.row_height
+		panel_h = math.max(1, panel_h)
 		local head_h = math.min(1, (row + theme.space_2) / panel_h)
-		local band1_h = math.min(1 - head_h, (row * 7 + theme.space_1) / panel_h)
-		local band2_h = math.min(1 - head_h - band1_h, (row * 5 + theme.space_1) / panel_h)
+		local _, label_h = canvas.text_size("0", { mono = true, size = theme.small_size })
+		local bars_min = (row + label_h + theme.space_1 + 2 * theme.space_2) / panel_h
+		local band1_wanted = row * 7 + theme.space_1
+		local band2_wanted = row * 5 + theme.space_1
+		local bands_h = math.clamp(1 - head_h - bars_min, 0, (band1_wanted + band2_wanted) / panel_h)
+		local band1_h = bands_h * band1_wanted / (band1_wanted + band2_wanted)
+		local band2_h = bands_h - band1_h
 		local bars_h = math.max(0, 1 - head_h - band1_h - band2_h)
 		local band1_y = head_h + bars_h
 		local band2_y = band1_y + band1_h

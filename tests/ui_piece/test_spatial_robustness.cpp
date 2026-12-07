@@ -352,6 +352,24 @@ TEST_CASE("landscape: another digit removes the old frame in the same frame and 
     CHECK_FALSE(h.backend.shows("Waiting for scores"));
 }
 
+TEST_CASE("landscape: the next digit button replaces the rendered frame and the pending request together") {
+    Harness h;
+    h.set_digit_image(1, one_pixel(10, 10));
+    h.complete({7, 8});
+    REQUIRE(h.backend.shows("Digit 0  label 3  wrong 55"));
+    h.input.cursor.latest = 9;
+    const auto before = h.sent.size();
+    h.backend.click = ">";
+    h.frame();
+    CHECK(h.input.states.at("probe_digit") == 1);
+    CHECK(h.input.states.at("sr_digit") == -1);
+    CHECK(h.backend.shows("Digit 1  label 3"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
+    REQUIRE(h.sent.size() == before + 1);
+    REQUIRE(h.backend.digit.size() == 784);
+    CHECK(brightest(h.backend.digit) == std::pair{10, 10});
+}
+
 TEST_CASE("landscape: while the scores of a new digit are pending the grid area shows the progress bar and its counts") {
     Harness h;
     h.complete({7, 8});
@@ -451,10 +469,16 @@ TEST_CASE("landscape: a panel that cannot evaluate sends nothing, shows no loadi
     Harness h;
     h.input.can_evaluate = false;
     h.frame();
+    // A native landscape publishes seven shifts followed by six. The last reply cannot fill the whole map.
+    caliper_ui::UiCommandCall last_chunk;
+    last_chunk.args = nlohmann::json{{"tag", 9}, {"expand", {{"affine", {{"dy", std::vector<double>(6, 0.0)}}}}}};
+    h.input.tensors["eval_reply"] = h.reply(last_chunk, 7);
     h.frame();
     CHECK(h.sent.empty());
     CHECK_FALSE(h.backend.shows("View Loading"));
     CHECK_FALSE(h.backend.shows("Waiting for scores"));
+    CHECK_FALSE(h.backend.shows("of 775 grid points"));
+    CHECK(h.input.states.at("sr_land_done") == 0);
     CHECK(h.backend.shows("Read-only view: model evaluation is unavailable."));
     CHECK(h.backend.digit_images == 1);
     CHECK(h.backend.shows("Digit 0  label 3"));

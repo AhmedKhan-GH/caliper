@@ -25,6 +25,8 @@ struct Backend final : caliper_ui::UiBackend {
     int progress_bars = 0;
     std::vector<float> bars;  // the fractions of the progress bars of this frame
     bool click_rescan = false;
+    float panel_height = 240.0f;
+    float probabilities_height = 0.0f;
 
     void text(std::string_view content, bool, bool) override { texts.emplace_back(content); }
     bool button(std::string_view label, float, float) override { return click_rescan && label.find("Rescan") != std::string_view::npos; }
@@ -33,6 +35,11 @@ struct Backend final : caliper_ui::UiBackend {
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
     void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
     void plot_finish() override {}
+    std::pair<float, float> avail_size() override { return {320.0f, panel_height}; }
+    bool area_begin(std::string_view id, float, float, float, float height, const caliper_ui::UiAreaOptions&) override {
+        if (id == "probabilities") probabilities_height = height * panel_height;
+        return true;
+    }
     void progress_bar(float fraction, std::optional<std::string_view>) override {
         ++progress_bars;
         bars.push_back(fraction);
@@ -151,6 +158,13 @@ struct Probe {
 };
 
 }  // namespace
+
+TEST_CASE("probe scan: a compact Scores panel keeps space for the class bars and labels") {
+    Probe p;
+    p.backend.panel_height = 250.0f;
+    p.frame();
+    CHECK(p.backend.probabilities_height > p.backend.text_line_height());
+}
 
 TEST_CASE("probe scan: the shift scan sends requests of whole digits that cover every digit and shift once") {
     Probe p;
@@ -388,11 +402,18 @@ TEST_CASE("probe scan: a panel that cannot evaluate sends nothing and shows no l
     Probe p;
     p.input.can_evaluate = false;
     p.frame();
+    // The newest native scan reply contains only the second half of the digits.
+    caliper_ui::UiCommandCall last_chunk;
+    last_chunk.buffers["values"] = std::make_shared<const std::vector<std::uint8_t>>(kDigits / 2 * 9 * 784 * sizeof(float));
+    last_chunk.args = nlohmann::json{{"tag", 4}};
+    p.input.tensors["eval_reply"] = p.reply(last_chunk, 12);
     p.frame();
     CHECK(p.sent.empty());
     CHECK(p.backend.progress_bars == 0);
     CHECK_FALSE(p.backend.shows("Loading"));
     CHECK_FALSE(p.backend.shows("Awaiting"));
+    CHECK_FALSE(p.backend.shows("Top-1 Change"));
+    CHECK(p.input.states.at("sr_scan_digits") == 0);
     CHECK(p.backend.shows("Read-only view: model evaluation is unavailable."));
 }
 

@@ -587,37 +587,13 @@ return {
 		running = job
 		if running ~= nil then
 			receive_chunk(running)
-			if not running.waiting then
-				if running.chunk >= #CHUNKS then
-					frame_shown = finish_job(running)
-					job = nil
-				elseif can_send then
-					running.chunk += 1
-					send_chunk(running)
-				else
-					job = nil
-				end
+			if not running.waiting and running.chunk >= #CHUNKS then
+				frame_shown = finish_job(running)
+				job = nil
 			end
 		end
 
-		-- One job is in flight, and the latest input wins. A job starts when none is in flight and the digit has
-		-- no frame, or the model has a newer step than the shown frame while the cursor follows the run. At a held
-		-- step the shown frame stays with its own step label, because no past model can be evaluated before
-		-- checkpoints exist; a new digit is evaluated on the present model and labelled with its step. The step is
-		-- a trigger only.
 		local label = label_of(sel)
-		local current_frame: Frame? = frame_shown
-		-- A panel that cannot evaluate (a read-only view, or a host that cannot answer) sends nothing and shows no
-		-- loading state, because that wait would never end.
-		if job == nil and can_send and image_digit == sel and label ~= nil then
-			if current_frame == nil or (cur.live and cur.latest ~= last_latest_sent) then
-				local fresh = new_job(sel, label)
-				job = fresh
-				last_latest_sent = cur.latest
-				send_chunk(fresh)
-			end
-		end
-
 		-- Without evaluation the panel shows the stored result of its source, when it holds one.
 		if frame_shown == nil and not ctx.can_evaluate and image_digit == sel and label ~= nil then
 			local stored = take_stored(sel, label)
@@ -628,7 +604,7 @@ return {
 
 		-- From the first frame the digit, its ring and the controls draw, because they belong to the input; until
 		-- the first complete frame of this digit the landscape area shows the progress of its job.
-		local frame = frame_shown
+		local frame_for_controls = frame_shown
 
 		local state_dx = shift_index(state_typed.number("sr_dx", 0.0, -3.0, 3.0))
 		local state_dy = shift_index(state_typed.number("sr_dy", 0.0, -3.0, 3.0))
@@ -637,13 +613,10 @@ return {
 		local color_mode = state_typed.int("sr_color", 1, 1, #COLOR_ITEMS)
 
 		-- A control whose effect needs a new evaluation is disabled when the panel cannot evaluate.
-		local next_sel, sel_changed = sel, false
+		local next_sel = sel
 		ui.disabled(not ctx.can_evaluate, function()
-			next_sel, sel_changed = ui.slider_int("Test Digit", sel, 0, MAX_DIGITS - 1)
+			next_sel = ui.slider_int("Test Digit", sel, 0, MAX_DIGITS - 1)
 		end)
-		if sel_changed then
-			state.set("probe_digit", next_sel)
-		end
 		ui.row(function()
 			local next_color, color_changed = ui.segmented("##sr_color", color_mode, COLOR_ITEMS)
 			if color_changed then
@@ -653,26 +626,56 @@ return {
 			ui.disabled(not ctx.can_evaluate, function()
 				-- The previous and the next test digit, as the sketch's "< >" beside the slider.
 				if ui.small_button("<") then
-					state.set("probe_digit", (sel - 1) % MAX_DIGITS)
+					next_sel = (sel - 1) % MAX_DIGITS
 				end
 				if ui.small_button(">") then
-					state.set("probe_digit", (sel + 1) % MAX_DIGITS)
+					next_sel = (sel + 1) % MAX_DIGITS
 				end
 				if ui.small_button("Next Fragile") then
 					local found = next_fragile(sel)
 					if found ~= nil then
-						state.set("probe_digit", found)
+						next_sel = found
 					end
 				end
 			end)
-			if frame ~= nil and ui.small_button("Worst") then
-				local wx, wy, wa = parts(frame.worst)
+			if frame_for_controls ~= nil and ui.small_button("Worst") then
+				local wx, wy, wa = parts(frame_for_controls.worst)
 				dx_index, dy_index, angle_index_now = wx, wy, wa
 			end
 			if ui.small_button("Reset") then
 				dx_index, dy_index, angle_index_now = 6, 6, ANGLE_ZERO
 			end
 		end)
+
+		-- Apply a pointer selection before drawing or sending the next request.
+		if next_sel ~= sel then
+			sel = next_sel
+			state.set("probe_digit", sel)
+			frame_shown, job = nil, nil
+			load_image(sel)
+			load_draws(sel, ctx.step or cur.step)
+			label = label_of(sel)
+		end
+		running = job
+		if running ~= nil and not running.waiting then
+			if can_send then
+				running.chunk += 1
+				send_chunk(running)
+			else
+				job = nil
+			end
+		end
+		-- One job is in flight. Refresh when the digit has no result or the live cursor reaches a newer step.
+		-- A held cursor retains the shown frame. A replacement digit uses the current model.
+		local frame = frame_shown
+		if job == nil and can_send and image_digit == sel and label ~= nil then
+			if frame == nil or (cur.live and cur.latest ~= last_latest_sent) then
+				local fresh = new_job(sel, label)
+				job = fresh
+				last_latest_sent = cur.latest
+				send_chunk(fresh)
+			end
+		end
 
 		local aw, ah = ui.avail_size()
 		local pad = theme.pad
