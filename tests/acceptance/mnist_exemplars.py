@@ -84,7 +84,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 assert held_steps.size >= 2
                 np.testing.assert_array_equal(held_steps, steps[steps <= held])
                 np.testing.assert_array_equal(held_accuracy, accuracy[steps <= held])
-            if panel == "probe_stage":
+            if name in ("digit_occlusion", "spatial_robustness"):
                 def data_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
                     tensors = data.get("tensors", {})
@@ -107,8 +107,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 def scan_complete():
                     if name == "spatial_robustness":
                         # The landscape answered, and the scan covers the whole probe set.
-                        got = {x["id"]: x["value"] for x in s.call("state_get", {"ids": ["sr_wrong", "sr_scan_digits", "sr_scan_total"]})["states"]}
-                        return got["sr_wrong"] >= 0 and got["sr_scan_total"] > 0 and got["sr_scan_digits"] == got["sr_scan_total"]
+                        got = {x["id"]: x["value"] for x in s.call("state_get", {"ids": ["sr_wrong", "sr_digit", "probe_digit", "sr_scan_digits", "sr_scan_total"]})["states"]}
+                        return got["sr_wrong"] >= 0 and got["sr_digit"] == got["probe_digit"] and got["sr_scan_digits"] == 512 and got["sr_scan_total"] == 512
                     return s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == expected
                 s.until("complete probe scan", scan_complete, 120)
                 # Exercise the last digit through the same serialized source pages.
@@ -142,7 +142,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             if name == "class_separation":
                 s.call("cursor_set", {"live": True})
                 s.pace(1)
-            elif panel == "probe_stage":
+            elif name in ("digit_occlusion", "spatial_robustness"):
                 s.until("probe scores after replay", scan_complete, 120)
             capture = s.capture(f"fix-pr9-{name}")
             blueprint = s.call("blueprint_get")["json"]

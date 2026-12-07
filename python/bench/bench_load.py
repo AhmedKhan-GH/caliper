@@ -373,11 +373,15 @@ def scan_progress(session, tab, state, start_ns):
         return {}
     deadline = time.monotonic() + (15 if state == "paused" else 0)
     while True:
-        values = {v["id"]: v["value"] for v in session.call(
-            "state_get", {"ids": ["completed", "scan_step"]})["states"]}
+        ids = (["sr_scan_digits", "sr_scan_total", "sr_scan_step_lo", "sr_scan_step_hi"]
+               if tab == "spatial_robustness" else ["completed", "scan_step"])
+        values = {v["id"]: v["value"] for v in session.call("state_get", {"ids": ids})["states"]}
         now = time.monotonic_ns()
-        if values["completed"] == total or time.monotonic() >= deadline:
-            return {"scan": {**values, "total": total, "observed_ns": now - start_ns}}
+        complete = (values["sr_scan_digits"] == values["sr_scan_total"] == 512
+                    if tab == "spatial_robustness" else values["completed"] == total)
+        if complete or time.monotonic() >= deadline:
+            return {"scan": {**values, "total": 512 if tab == "spatial_robustness" else total,
+                             "observed_ns": now - start_ns}}
         time.sleep(POLL_S)
 
 
