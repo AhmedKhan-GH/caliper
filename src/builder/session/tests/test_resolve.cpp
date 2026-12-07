@@ -754,6 +754,7 @@ bind = { value = "chosen" }
     REQUIRE(second.error.ok());
     CHECK(values_of(second.slots[0].tensor) == std::vector<double>{11});          // the slice changed
     CHECK(second.slots[0].generation == first.slots[0].generation);              // the slot generation did not
+}
 
 // A keyed scores request replies in eval.reply.<key>; every place that knows an evaluation source by its
 // name (caliper::is_on_demand_catalog) treats that view as it treats eval.reply. This is a guard, not a
