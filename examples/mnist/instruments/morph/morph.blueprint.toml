@@ -33,10 +33,13 @@ catalog = "live:eval.fc1.act"
 [[source]]
 id = "train_accuracy"
 catalog = "live:accuracy"
+# Keep as many samples as the cursor lists (kViewerCursorStepsMax).
+history = 4096
 
 [[source]]
 id = "train_loss"
 catalog = "live:loss"
+history = 4096
 
 [[state]]
 id = "digit_a"

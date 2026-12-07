@@ -8,7 +8,7 @@ This demo answers three concrete questions during a live run. First, how do firs
 
 The model, optimizer, schedule, and pixel normalization follow the PyTorch MNIST example (`pytorch/examples/mnist/main.py`). `Net` stacks two `3x3` convolutions (`conv1` with 32 filters and `conv2` with 64 filters), max pooling, and dropout. Two linear layers follow: a 128-unit `fc1` layer and a 10-class `fc2` output. Training runs for 14 epochs with Adadelta (`lr=1.0`), `StepLR` (`gamma=0.7`), and normalization constants `0.1307` and `0.3081`.
 
-To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every `--probe-every` steps (default `10`). On each probe step, `caliper._publish` exposes `live:probe.images` (`[512, 28, 28]` `f32` in `[0, 1]`) and `live:probe.labels` (`[512]` `u32` class indices `0..9`). It also exposes `live:probe.logits` (`[512, 10]` `f32` `fc2` logits) for live GPU programs. Item `0` of that batch drives the `conv1.act` feature-map mosaic, and an orthonormal `(128, 3)` matrix projects `fc1` activations into `embedding`. Pass `--watch-activations` for filter interventions, and pass `--lr 0.1 --probe-every 2` for gradual class separation.
+The script uses one fixed probe batch of 512 test digits. It evaluates the untrained model at step `0`, then updates the probe at step `1`, every `--probe-every` steps (default `10`), and at the final step if you set `--steps`. Class Separation uses the offered views below. The GPU programs in the other MNIST instruments use the script's published probe tensors. Probe digit `0` drives the `conv1.act` mosaic. An orthonormal `(128, 3)` matrix projects the `fc1` activations into `embedding`. Pass `--watch-activations` for filter interventions. Pass `--lr 0.1 --probe-every 2` for gradual class separation.
 
 ## Recorded Run
 
@@ -32,11 +32,11 @@ Open **MNIST** under **Projects** on Home, then approve its run review card.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Draw, Morph, Digit Occlusion, and Spatial Invariance.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Draw, Morph, Digit Occlusion, and Spatial Robustness.
 
 ## Class Separation
 
-Class Separation is the first part of the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument runs on the unchanged MNIST script in Caliper App and Caliper Web.
+Class Separation is the first part of the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument uses the MNIST script in Caliper App and Caliper Web.
 
 ### Projection Method
 
@@ -54,16 +54,15 @@ The Logits space divides the centered logits by the fixed number 14, kept from t
 
 ### Data Pipeline and Step History
 
-The instrument attaches to `python/caliper/examples/mnist.py` without code edits. Four WGSL programs copy the probe tensors of 512 fixed digits from the script into blueprint sources:
+The instrument binds to three views that `python/caliper/examples/mnist.py` offers:
 
-- `probe_logits`: Copies `live:probe.logits` (`[512, 10]` `f32`) on every pass into a `history = 1024` buffer in `StepHistory`.
-- `probe_labels`: Copies `live:probe.labels` (`[512]` `u32`) to `f32` (`history = 0`).
-- `probe_img_top`: Copies pixels `0..391` of `live:probe.images` (`[512, 392]` `f32`, `history = 0`).
-- `probe_img_bot`: Copies pixels `392..783` of `live:probe.images` (`[512, 392]` `f32`, `history = 0`).
+- `probe_logits` binds to `live:probe.class_separation.logits` (`[512, 10]` `f32` log probabilities). It keeps up to 1024 probe steps in `StepHistory`.
+- `probe_labels` binds to `live:probe.class_separation.labels` (`[1, 512]` class indices `0..9`). It takes the first row and uses `history = 0`.
+- `probe_images` binds to `live:probe.class_separation.images` (`[512, 784]` `f32` pixels in `[0, 1]`). It uses `history = 0`.
 
-Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. That transform yields at most `5,120` floats for the selected digit across all probe steps. The `selected_img_top` and `selected_img_bot` sources slice axis `0` by `selected_digit`. As a result, the inspector stitches one `28x28` digit image on demand.
+Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. The result has at most `5,120` floats. The `selected_img_top` and `selected_img_bot` sources select one row of `probe_images` and take 392 pixels each. The inspector joins both halves into a `28x28` digit image.
 
-The `StepHistory` buffer holds all probe steps for `cursor.*` step controls without a second GPU history. The `class_axes_ui` piece tracks per-step metrics in a Luau table and indexes each entry by the cursor step.
+The `cursor.*` controls read `StepHistory`. When you move the cursor between two probe steps, both panels show the newest retained probe at or before the cursor. The `class_axes_ui` piece indexes the metrics by the probe step.
 
 ### Interactive Views
 
@@ -71,18 +70,18 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 | Panel or Control | Implementation | Role |
 |---|---|---|
-| `class_projection` | `mnist_class_axes@3` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@3` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
+| `class_projection` | `mnist_class_axes@4` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
 
 In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` (`points@1`) and the selected digit trail with `scene.lines` (`lines@1`). The scene sets `lock_view = true`, so the pan-zoom camera does not move the view, and a drag on a class-axis handle (`0..9`) rotates the axes. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
 
-In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts display 10-class outputs and a `10x10` confusion matrix at the cursor step. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples through the selected step.
+In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts show 10-class outputs and a `10x10` confusion matrix for the same retained probe as the projection. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples through the selected step.
 
 ### Separation Milestones
 
-With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` emits 201 probe frames across 400 optimizer steps. That slower learning rate spreads class separation across many scrub steps. As a result, you can inspect each transition cleanly.
+With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` evaluates the probe at steps `0`, `1`, and each even step through `400`. The snapshot cadence determines which probe steps enter `StepHistory`. The lower learning rate spreads changes across more optimizer steps.
 
 | Step Range | Simplex State | Observed Milestones (`lr=0.1`, `probe_every=2`, `seed=1`) |
 |---|---|---|
@@ -115,7 +114,7 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
     python -m caliper.examples.mnist --mode app --lr 0.1 --probe-every 2 --steps 400 --seed 1
     ```
 
-3. Attach Caliper App to the script (`F4`) and wait while 201 probe frames populate `StepHistory`.
+3. Attach Caliper App to the script (`F4`) and wait for the probe frames to populate `StepHistory`.
 
 4. Pause the run and move the step cursor across steps `10`, `90`, and `400`.
 
@@ -135,21 +134,21 @@ The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.
 
 Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
 
-## Spatial Invariance
+## Spatial Robustness
 
-Spatial Invariance measures prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
+Spatial Robustness shows a test digit, its loss landscape, scores and measures, and accuracy over training. Select a probe digit and drag the digit to change its shift. Drag the ring handle to change its rotation. The landscape shows loss across 13 horizontal shifts and 31 rotations for the selected vertical shift. The strip selects one of 13 vertical shifts. Shifts span minus 3 to plus 3 pixels in half-pixel steps. Rotations span minus 30 to plus 30 degrees in 2-degree steps.
 
-The progress bar counts positions across the probe set. The map appears after all nine shifts of every digit have scores for one model step.
+The landscape follows [Engstrom, Tran, Tsipras, Schmidt and Madry, ICML 2019](https://arxiv.org/abs/1712.02779). The paper's MNIST grid has five shifts on each axis and 31 rotations. Thus it contains 775 transformed digits. The natural digit is separate. The transform uses black fill. The implementation follows `MadryLab/adversarial_spatial`, commit `a1c9e36`, `resnet.py` lines 40 to 49. It pads the digit by half its size, then rotates, translates, and crops it. Rotation and translation each use bilinear resampling. The loss is the true-label cross-entropy. The paper reports 99.31 percent natural accuracy and 26.02 percent grid accuracy for its standard MNIST model.
 
-The summary uses top-1 change from [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares each digit at its original position with the same digit one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It counts equal predictions across all 81 ordered pairs of the nine offsets, then averages across complete digits. The panel reports how many probe digits have complete results.
+The landscape uses two keyed scores requests to cover its larger grid. It holds the last complete result while a new result arrives. Its label shows the range of model steps in that result. The selected digit changes the request. A new digit clears the old result until its scores arrive. The count of wrong grid points uses the 775 points from the paper. The extra shifts support the cursor and the one-pixel measures.
 
-Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and pause training for a complete scan at one step. These MNIST views use the published measures with a one-pixel neighborhood. They do not reproduce the papers' ImageNet benchmark results. Rotation and scale controls require a separate published schedule and are absent.
+The circles show the random draws across all vertical shifts. If the step numbers differ, the landscape gives the draw step separately. During training, the evaluation can use weights before a model update. The draws use weights after the update, even when the step numbers agree.
 
-Both probe instruments require the watched Python model for `run.eval`. Read-only Caliper Web sessions show the input and controls, but cannot request model evaluations.
+Scores And Measures scans the nine shifts at minus one, zero, and plus one pixel on each axis. Top-1 change follows [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares the original digit with the digit shifted one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It averages equal predictions across all 81 ordered pairs of the nine shifts. The scan label shows the model steps that supplied its scores. These measures do not reproduce the papers' ImageNet benchmarks.
 
-Compute bridges expose the 512 probe images and labels through the live catalog. Eight pages contain 64 digits each. Each page contains 50,176 values and has a 224 × 224 shape. This shape fits the 512-value display extent and the 65,536-value serialization limit. Evaluation snapshots set an exact display budget to preserve their input and class values.
+When the run pauses or finishes, the Grid line measures all 512 probe digits against the paper's 775-point grid. A digit counts as correct only if every grid point is correct. The panel keeps the last complete result while a pass runs. The accuracy chart shows natural, random, and worst-of-10 accuracy over training and marks the completed grid result at its model step.
 
-A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
+Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A held cursor reads the kept training and draw data. The evaluation sources still serve their newest replies. A read-only Caliper Web session requires a complete stored result to show a landscape or a scan. The newest reply from a two-part request contains only part of that result.
 
 ## Draw and Morph
 
@@ -257,8 +256,8 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
-| `class_projection` | `mnist_class_axes@3` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@3` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
+| `class_projection` | `mnist_class_axes@4` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@3`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
 | Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@2`, `morph_boundary_stage@3` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks the exact `alpha` value where the predicted class flips. |
 

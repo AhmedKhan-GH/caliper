@@ -1,0 +1,7 @@
+name = "mnist_transform_probe"
+version = 4
+description = "Direct occlusion probe with true-label scores"
+hash = "sha256:18525f73a8d83b55038f9ac787c29402bebada33d4b997ed5becd699705b9144"
+
+[ui]
+frame_ms = 16

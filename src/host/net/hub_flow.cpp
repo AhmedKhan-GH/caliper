@@ -55,7 +55,7 @@ void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
 
 void Hub::Impl::offer_views(Peer& p, const Session* s) {
     std::vector<uint8_t> b;
-    if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes), &b)) return;
+    if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines), &b)) return;
     offer_views(p, std::make_shared<const Bytes>(std::move(b)));
 }
 
@@ -130,7 +130,7 @@ void Hub::Impl::flush_meta(Peer& p) {
     if (p.pending_views) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         std::vector<uint8_t> b;
-        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes), &b)) {
+        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes, p.cap_timelines), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
                 ++c.backpressured;
                 return;
@@ -491,24 +491,36 @@ bool Hub::Impl::send_series(Peer& p, Session& s, VSub& v) {
         start = std::max(start, h.end() > v.backfill ? h.end() - v.backfill : 0);
     if (h.end() <= start) return false;
     constexpr size_t kSeriesMetaSlack = 1024;
+    const bool send_stamps = p.cap_timelines && h.stamp_width > 0;
+    const size_t elem_bytes = sizeof(float) + (send_stamps ? h.stamp_width * sizeof(int64_t) : 0);
     const size_t max_payload = opt.max_queued_bytes > kSeriesMetaSlack + kWsFrameOverhead
                                    ? opt.max_queued_bytes - kSeriesMetaSlack - kWsFrameOverhead
-                                   : sizeof(float);
+                                   : elem_bytes;
     uint64_t max_vals = std::min<uint64_t>(CALIPER_NET_SERIES_MAX_VALUES,
-                                           std::max<size_t>(1, max_payload / sizeof(float)));
+                                           std::max<size_t>(1, max_payload / elem_bytes));
     for (;;) {
         const uint64_t stop = std::min<uint64_t>(h.end(), start + max_vals);
         if (stop <= start) return false;
-        std::vector<float> vals((size_t)(stop - start));
-        for (uint64_t i = start; i < stop; ++i) vals[(size_t)(i - start)] = h.v[(size_t)(i - h.first)];
+        const size_t count = (size_t)(stop - start);
+        std::vector<float> vals(count);
+        for (size_t i = 0; i < count; ++i) vals[i] = h.v[(size_t)(start - h.first) + i];
+        std::vector<int64_t> stamps;
         wire::Series m;
         m.sub = v.sub;
         m.view = v.view;
         m.start = start;
         m.total = std::max(h.total, stop);
         m.stamp_ns = h.stamp_ns;
-        m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()}, vals.data(),
-                                       vals.size() * sizeof(float));
+        m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)count}, vals.data(),
+                                       count * sizeof(float));
+        if (send_stamps) {
+            stamps.resize(count * h.stamp_width);
+            const size_t base = (size_t)(start - h.first) * h.stamp_width;
+            for (size_t i = 0; i < stamps.size(); ++i) stamps[i] = h.stamps[base + i];
+            m.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64,
+                                           {(int64_t)count, (int64_t)h.stamp_width}, stamps.data(),
+                                           stamps.size() * sizeof(int64_t));
+        }
         std::vector<uint8_t> b;
         if (!wire::encode(m, &b)) return false;
         if (b.size() + kWsFrameOverhead > opt.max_queued_bytes && stop - start > 1) {
@@ -531,15 +543,43 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
     const SnapPtr& snap = v.pending;
     Json meta = snap->meta;
     meta.set("sub", v.sub);
+    if (!p.cap_timelines) meta.erase("static");
     std::vector<uint8_t> head;
-    if (!wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, snap->tail_len(), &head, nullptr,
-                           CALIPER_NET_PROTOCOL_MINOR, snap->flags)) {
+    size_t tail_len = snap->tail_len();
+    bool encoded = false;
+    if (!p.cap_timelines && !snap->sections.empty()) {
+        const auto& sections = snap->sections;
+        if (sections.back().name == "stamp") {
+            // Normal senders put the stamp last. Forward the shared data without copying it.
+            const auto& last = sections[sections.size() - 2];
+            tail_len = last.offset + last.size - snap->tail;
+            std::vector<uint32_t> lens(snap->lens.begin(), snap->lens.end() - 1);
+            Json descs = Json::array();
+            const Json& original = *meta.find("sections");
+            for (size_t i = 0; i < lens.size(); ++i) descs.push(original.at(i));
+            meta.set("sections", std::move(descs));
+            encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, lens, tail_len, &head, nullptr,
+                                        CALIPER_NET_PROTOCOL_MINOR, snap->flags);
+        } else {
+            std::vector<wire::Section> plain;
+            for (const auto& section : sections)
+                if (section.name != "stamp") plain.push_back(section);
+            meta.erase("sections");
+            tail_len = 0;
+            encoded = wire::encode_frame(CALIPER_NET_MSG_SNAPSHOT, meta, plain, &head, nullptr,
+                                         CALIPER_NET_PROTOCOL_MINOR, snap->flags);
+        }
+    } else {
+        encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, tail_len, &head, nullptr,
+                                    CALIPER_NET_PROTOCOL_MINOR, snap->flags);
+    }
+    if (!encoded) {
         v.pending.reset();
         return false;
     }
-    const size_t frame_bytes = head.size() + snap->tail_len();
+    const size_t frame_bytes = head.size() + tail_len;
     if (!can_queue(p.conn, frame_bytes) ||
-        !server.send(p.conn, std::move(head), snap->frame, snap->tail, snap->tail_len())) {
+        !server.send(p.conn, std::move(head), snap->frame, snap->tail, tail_len)) {
         ++c.backpressured;
         return false;
     }

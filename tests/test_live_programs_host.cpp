@@ -9,9 +9,11 @@
 
 #include "live/live_programs.h"
 
+#include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/program_commands.h>
 #include <caliper_builder/session/program_host.h>
 
 #include "gfx/example_pieces.h"
@@ -99,6 +101,60 @@ caliper_live::ProgramAnswer answer(std::vector<caliper_net::Json> items) {
 }
 
 }  // namespace
+
+TEST_CASE("live/programs: UI-only pins skip script dispatch and retain pin validation") {
+    namespace bp = cb::blueprint;
+    bp::Blueprint blueprint;
+    auto add = [&](bp::Piece piece) {
+        piece.hash = cb::programs::piece_hash(piece);
+        bp::Program instance;
+        instance.id = piece.name;
+        instance.panel = "display";
+        instance.piece = bp::PieceRef{piece.name, piece.version, piece.hash, bp::PieceFrom::inline_piece};
+        blueprint.pieces.push_back(std::move(piece));
+        blueprint.programs.push_back(std::move(instance));
+    };
+    bp::Piece ui;
+    ui.name = "ui_only";
+    ui.ui = bp::Ui{};
+    ui.files["ui.luau"] = "return { frame = function() end }";
+    add(ui);
+    bp::Piece missing = ui;
+    missing.name = "missing_gpu_half";
+    missing.draw = bp::Draw{};
+    add(missing);
+    bp::Piece mixed = caliper_test_pieces::attention_field();
+    mixed.name = "mixed_gpu_ui";
+    mixed.ui = ui.ui;
+    mixed.files["ui.luau"] = ui.files["ui.luau"];
+    add(mixed);
+
+    caliper_live::AppProgramHost host;
+    host.reconcile(blueprint);
+    cb::CommandInvocation invocation;
+    invocation.name = "program.status";
+    const auto* descriptor = cb::find_command_descriptor(invocation.name);
+    REQUIRE(descriptor);
+    const cb::CommandContext context{invocation, *descriptor};
+    auto inspect = [&] { return cb::program_command(context, blueprint, &host, nullptr).result["programs"]; };
+    auto programs = inspect();
+    REQUIRE(programs.size() == 3);
+    CHECK(programs[0]["id"] == "ui_only");
+    CHECK(programs[0]["host"] == "none");
+    CHECK(programs[0]["error"].is_null());
+    CHECK(programs[1]["error"]["code"] == "piece.bad_manifest");
+    CHECK(programs[2]["state"] == "waiting");
+    CHECK(programs[2]["error"].is_null());
+    REQUIRE(host.status().size() == 2);
+    CHECK(host.status()[1].id == "mixed_gpu_ui");
+
+    blueprint.provenance.foreign = true;
+    host.reconcile(blueprint);
+    CHECK(inspect()[0]["state"] == "review");
+    blueprint.programs[0].piece->hash.clear();
+    host.reconcile(blueprint);
+    CHECK(inspect()[0]["error"]["code"] == "blueprint.missing_key");
+}
 
 TEST_CASE("live/programs: a detached run cannot leave a derive error on restored capture") {
     cb::blueprint::Blueprint blueprint;

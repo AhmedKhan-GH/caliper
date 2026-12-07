@@ -3,6 +3,39 @@
 using namespace exemplar_test;
 
 namespace {
+// The affine expansion of a scores request, in the order of the reference code of Engstrom and others (padded by
+// half the size, rotated about the center, translated with a second bilinear resample, cropped to the center).
+constexpr int kPad = 14;
+constexpr int kCanvas = 28 + 2 * kPad;
+
+double canvas_pixel(const std::vector<double>& a, int col, int row) {
+    return (col < 0 || col >= kCanvas || row < 0 || row >= kCanvas) ? 0.0 : a[static_cast<std::size_t>(row * kCanvas + col)];
+}
+
+double bilinear(const std::vector<double>& a, double ix, double iy) {
+    const int x0 = static_cast<int>(std::floor(ix)), y0 = static_cast<int>(std::floor(iy));
+    const double fx = ix - x0, fy = iy - y0;
+    return canvas_pixel(a, x0, y0) * (1 - fx) * (1 - fy) + canvas_pixel(a, x0 + 1, y0) * fx * (1 - fy) +
+           canvas_pixel(a, x0, y0 + 1) * (1 - fx) * fy + canvas_pixel(a, x0 + 1, y0 + 1) * fx * fy;
+}
+
+std::vector<float> affine_row(const float* x, double dx, double dy, double degrees, double fill) {
+    const double rad = degrees * 3.14159265358979323846 / 180.0;
+    const double c = std::cos(rad), s = std::sin(rad), mid = (kCanvas - 1) / 2.0;
+    std::vector<double> canvas(kCanvas * kCanvas, 0.0), turned(kCanvas * kCanvas, 0.0);
+    for (int row = 0; row < 28; ++row)
+        for (int col = 0; col < 28; ++col) canvas[static_cast<std::size_t>((row + kPad) * kCanvas + col + kPad)] = x[row * 28 + col] - fill;
+    for (int row = 0; row < kCanvas; ++row)
+        for (int col = 0; col < kCanvas; ++col)
+            turned[static_cast<std::size_t>(row * kCanvas + col)] =
+                bilinear(canvas, c * (col - mid) - s * (row - mid) + mid, s * (col - mid) + c * (row - mid) + mid);
+    std::vector<float> out(784);
+    for (int oy = 0; oy < 28; ++oy)
+        for (int ox = 0; ox < 28; ++ox)
+            out[static_cast<std::size_t>(oy * 28 + ox)] = static_cast<float>(bilinear(turned, ox + kPad - dx, oy + kPad - dy) + fill);
+    return out;
+}
+
 // The gallery uses a deterministic distance classifier, not saved or invented MNIST model scores.
 // Every reply comes from the piece's actual normalized input buffer.
 void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::UiCommandCall& call) {
@@ -18,7 +51,20 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
     } else {
         return;
     }
-    const std::size_t rows = input.size() / 784;
+    std::size_t rows = input.size() / 784;
+    if (call.args.contains("expand") && call.args["expand"].contains("affine")) {
+        const auto& a = call.args["expand"]["affine"];
+        const double fill = a.at("fill").get<double>();
+        std::vector<float> expanded(input.begin(), input.begin() + 784);
+        for (const double dx : a.at("dx"))
+            for (const double dy : a.at("dy"))
+                for (const double deg : a.at("angles")) {
+                    const auto row = affine_row(input.data(), dx, dy, deg, fill);
+                    expanded.insert(expanded.end(), row.begin(), row.end());
+                }
+        input = std::move(expanded);
+        rows = input.size() / 784;
+    }
     std::vector<float> probs(rows * 10);
     for (std::size_t row = 0; row < rows; ++row) {
         double sum = 0;
@@ -34,6 +80,19 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
             sum += score;
         }
         for (int label = 0; label < 10; ++label) probs[row * 10 + label] /= static_cast<float>(sum);
+    }
+    if (call.args.value("reply", std::string("full")) == "scores") {
+        // A scores reply: the tag, the step, then the log-probabilities of each row.
+        std::vector<float> reply(rows * 12);
+        for (std::size_t row = 0; row < rows; ++row) {
+            reply[row * 12] = static_cast<float>(call.args.at("tag").get<int>());
+            reply[row * 12 + 1] = 40;
+            for (int label = 0; label < 10; ++label)
+                reply[row * 12 + 2 + static_cast<std::size_t>(label)] = std::log(std::max(probs[row * 10 + static_cast<std::size_t>(label)], 1.17549435e-38f));
+        }
+        const std::string key = call.args.value("key", std::string());
+        live.set_tensor(key.empty() ? "live:eval.reply" : "live:eval.reply." + key, make_f32_tensor({static_cast<int64_t>(rows), 12}, reply));
+        return;
     }
     std::vector<float> paired(rows * 795);
     for (std::size_t row = 0; row < rows; ++row) {
@@ -83,7 +142,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         {"draw", "conv_layers", .12, .32, .40, .48},
         {"morph", "morph_stage", .35, .49, .65, .49},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
-        {"spatial_invariance", "probe_stage", .24, .52, .28, .56},
+        {"spatial_robustness", "landscape", .55, .30, .60, .36},
     };
     for (const auto& spec : specs) {
         CAPTURE(spec.name);
@@ -98,6 +157,9 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         REQUIRE(bp.has_value());
         if (std::string(spec.name) == "class_separation") {
             seed_class_separation_history(s.history(), bp->blueprint);
+            s.values().set_cursor(s.history().cursor());
+        } else if (std::string(spec.name) == "spatial_robustness") {
+            seed_spatial_robustness_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
         } else if (std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph") {
             // The gallery classifier evaluates the model at checkpoint 40.
@@ -116,7 +178,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fx"] = size.first == 960 ? .707 : .784;
                 gestures[0]["fy"] = size.first == 960 ? .539 : .472;
                 gestures.push_back({{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}});
-            } else {
+            } else if (std::string(spec.name) != "spatial_robustness") {
                 gestures[0]["expect_linked_change"] = true;
             }
             if (std::string(spec.name) == "morph") {
@@ -129,12 +191,22 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .48 : .42;
                 gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
             }
+            if (std::string(spec.name) == "spatial_robustness") {
+                // A drag of the digit, which needs no evaluation: the check runs with no model to answer the
+                // landscape's requests, so the map is empty and a drag on it changes nothing.
+                gestures[0]["fx"] = .18;
+                gestures[0]["fx2"] = .22;
+                gestures[0]["fy"] = size.first == 960 ? .46 : .48;
+                gestures[0]["fy2"] = size.first == 960 ? .46 : .48;
+            }
             if (std::string(spec.name) == "draw")
                 gestures.push_back({{"op", "drag"}, {"panel", "draw_pad"}, {"fx", .40}, {"fy", .30},
                                     {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
             const json result = invoke_ok(s, "blueprint.check", {{"width", size.first}, {"height", size.second}, {"gestures", gestures}});
             INFO("runtime=" << result["runtime_errors"].dump() << " lint=" << result["lint"].dump()
-                 << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump());
+                 << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump()
+                 << " missing=" << result["missing_sources"].dump() << " empty=" << result["empty_sources"].dump()
+                 << " nan=" << result["nan_values"].dump());
             CHECK(result["ok"] == true);
             CHECK(result["runtime_errors"].empty());
             CHECK(result["lint"].empty());
@@ -155,13 +227,12 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                     CHECK(contains_str(frame["changed_panels"], "digit_selector"));
             }
         }
-        const bool probe = std::string(spec.panel) == "probe_stage";
-        // Morph shows the instrument with data, so its reference renders with the gallery classifier too.
-        const bool evaluates = probe || std::string(spec.name) == "morph";
+        const bool evaluates = std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph" ||
+                               std::string(spec.name) == "spatial_robustness";
         const std::string png = render_blueprint_png(c, s, ws, bp->blueprint, 960, 600, evaluates ? 160 : 4,
             evaluates ? std::function<void(const caliper_ui::UiCommandCall&)>([&](const auto& call) { evaluate_gallery_batch(*live, call); })
                   : std::function<void(const caliper_ui::UiCommandCall&)>{});
-        if (probe) CHECK(state_num(s.values(), "completed") > 0);
+        if (std::string(spec.panel) == "probe_stage") CHECK(state_num(s.values(), "completed") > 0);
         verify_or_update_gallery_png(fs::path(CALIPER_GALLERY_DIR) / "exemplars" / (std::string(spec.name) + ".png"), png, 960, 600, update_mode);
         s.set_host(nullptr);
         s.close();

@@ -144,10 +144,14 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "3" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "3" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "4" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "4" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "4" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "4" / "ui.luau",
         ]
         for path in required_files:
             self.assertTrue(path.is_file(), f"missing bundle file: {path}")

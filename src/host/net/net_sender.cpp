@@ -45,7 +45,7 @@ SharedBytes NetSender::encode_message(const wire::Message& m) {
     return out;
 }
 
-void NetSender::History::append(const float* v, size_t n, uint64_t stamp) {
+void NetSender::History::append(const float* v, size_t n, uint64_t stamp, const int64_t* s) {
     if (!n) return;
     size_t cap = buf.size();
     if (total + n > cap && cap < retain) {
@@ -53,10 +53,20 @@ void NetSender::History::append(const float* v, size_t n, uint64_t stamp) {
         while (nc < total + n && nc < retain) nc *= 2;
         nc = std::min(nc, retain);
         buf.resize(nc);
+        stamps.resize(nc * 2);
         cap = nc;
+    }
+    if (s && !has_stamps) {
+        const size_t prior = (size_t)std::min<uint64_t>(total, cap);
+        for (size_t j = 0; j < prior; ++j) {
+            stamps[j * 2] = CALIPER_NET_STAMP_ABSENT;
+            stamps[j * 2 + 1] = 0;
+        }
+        has_stamps = true;
     }
     if (n > cap) {
         v += n - cap;
+        if (s) s += (n - cap) * 2;
         total += n - cap;
         n = cap;
     }
@@ -64,6 +74,19 @@ void NetSender::History::append(const float* v, size_t n, uint64_t stamp) {
     const size_t k = std::min(n, cap - i);
     std::memcpy(buf.data() + i, v, k * 4);
     if (k < n) std::memcpy(buf.data(), v + k, (n - k) * 4);
+    if (s) {
+        std::memcpy(stamps.data() + i * 2, s, k * 16);
+        if (k < n) std::memcpy(stamps.data(), s + k * 2, (n - k) * 16);
+    } else if (has_stamps) {
+        for (size_t j = 0; j < k; ++j) {
+            stamps[(i + j) * 2] = CALIPER_NET_STAMP_ABSENT;
+            stamps[(i + j) * 2 + 1] = 0;
+        }
+        for (size_t j = 0; j < n - k; ++j) {
+            stamps[j * 2] = CALIPER_NET_STAMP_ABSENT;
+            stamps[j * 2 + 1] = 0;
+        }
+    }
     total += n;
     stamp_ns = stamp;
 }
@@ -75,6 +98,18 @@ void NetSender::History::values(uint64_t start, uint64_t stop, std::vector<float
         const size_t i = (size_t)(a % cap);
         const size_t k = std::min<size_t>((size_t)(stop - a), cap - i);
         std::memcpy(out->data() + j, buf.data() + i, k * 4);
+        a += k;
+        j += k;
+    }
+}
+
+void NetSender::History::stamps_slice(uint64_t start, uint64_t stop, std::vector<int64_t>* out) const {
+    const size_t cap = buf.size();
+    out->resize((size_t)(stop - start) * 2);
+    for (uint64_t a = start, j = 0; a < stop;) {
+        const size_t i = (size_t)(a % cap);
+        const size_t k = std::min<size_t>((size_t)(stop - a), cap - i);
+        std::memcpy(out->data() + j * 2, stamps.data() + i * 2, k * 16);
         a += k;
         j += k;
     }
@@ -603,15 +638,18 @@ void NetSender::host_stats(Snap& s) {
     }
 }
 
-void NetSender::series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns) {
-    series_append_values(view, reinterpret_cast<const float*>(ptr), n, stamp_ns);
+void NetSender::series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns,
+                              uint64_t stamps_ptr) {
+    series_append_values(view, reinterpret_cast<const float*>(ptr), n, stamp_ns,
+                         reinterpret_cast<const int64_t*>(stamps_ptr));
 }
 
-void NetSender::series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns) {
+void NetSender::series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns,
+                                     const int64_t* stamps) {
     std::lock_guard<std::mutex> g(mu_);
     History& h = histories_[view];
     h.retain = retain_;
-    h.append(values, n, stamp_ns);
+    h.append(values, n, stamp_ns, stamps);
     series_values_ += n;
     wake_all();
 }
@@ -1276,6 +1314,11 @@ SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final) {
         m.stamp_ns = h->second.stamp_ns;
         m.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)(stop - start)},
                                        scratch_.data(), (stop - start) * 4);
+        if (l.cap_timelines && h->second.has_stamps) {
+            h->second.stamps_slice(start, stop, &stamps_scratch_);
+            m.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)(stop - start), 2},
+                                           stamps_scratch_.data(), (stop - start) * 16);
+        }
         s.next = stop;
         s.last_sent_ns = now;
         ++l.series_sent;

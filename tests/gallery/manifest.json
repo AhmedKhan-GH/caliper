@@ -25,11 +25,11 @@
       "reference": "exemplars/morph.png"
     },
     {
-      "id": "exemplars/spatial_invariance",
+      "id": "exemplars/spatial_robustness",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/spatial_invariance/spatial_invariance.blueprint.toml",
-      "reference": "exemplars/spatial_invariance.png"
+      "blueprint": "examples/mnist/instruments/spatial_robustness/spatial_robustness.blueprint.toml",
+      "reference": "exemplars/spatial_robustness.png"
     },
     {
       "id": "exemplars/digit_occlusion",
