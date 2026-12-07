@@ -1,8 +1,8 @@
 --!strict
 
 -- Zeiler and Fergus, ECCV 2014, Section 4.2: correct-class probability and top class.
--- Azulay and Weiss, JMLR 2019, Section 2: top-1 change under a one-pixel shift.
--- Zhang, ICML 2019, Section 4.2: classification consistency over pairs of shifts.
+-- The one-pixel shift probe moved into the Scores And Measures piece of Spatial Robustness; this piece keeps the
+-- occlusion probe that Digit Occlusion still uses.
 local MEAN, STD = 0.1307, 0.3081
 -- Receptive fields of conv1, conv2, pool1, and the dense layer in this MNIST model.
 local COVERS = { 3, 5, 6, 28 }
@@ -18,7 +18,6 @@ local pending_ids: { number } = {}
 -- Retry transport loss after one second, with backoff to limit slow-run traffic.
 local pending_age, retry_delay = 0.0, 1.0
 local result_version = 0
-local model_step: number? = nil
 local next_case, completed = 1, 0
 local last_scores: { number } = {}
 local last_case = -1
@@ -31,43 +30,35 @@ local function top_class(p: { number }): number
     return best - 1
 end
 
-local function image_values(digit: number, x: number, y: number, cover: number, shift: boolean): { number }
+local function image_values(digit: number, x: number, y: number, cover: number): { number }
     local values = table.create(784, 0.0)
     local src = bank[math.floor(digit / PAGE_DIGITS) + 1]
     if not src then return values end
     for row = 0, 27 do
         for col = 0, 27 do
-            local sx, sy = col, row
-            if shift then sx, sy = col - x, row - y end
-            local v = 0.0
-            if sx >= 0 and sx < 28 and sy >= 0 and sy < 28 then
-                v = src.values[(digit % PAGE_DIGITS) * 784 + sy * 28 + sx + 1]
-            end
-            if not shift and col >= x and col < x + cover and row >= y and row < y + cover then v = MEAN end
+            local v = src.values[(digit % PAGE_DIGITS) * 784 + row * 28 + col + 1]
+            if col >= x and col < x + cover and row >= y and row < y + cover then v = MEAN end
             values[row * 28 + col + 1] = v
         end
     end
     return values
 end
 
-local function coordinates(id: number, digit: number, side: number, shift: boolean): (number, number, number)
+local function coordinates(id: number, side: number): (number, number)
     local cell = (id - 1) % (side * side)
-    local d = if shift then math.floor((id - 1) / 9) else digit
-    local offset = if shift then -1 else 0
-    return d, cell % side + offset, math.floor(cell / side) + offset
+    return cell % side, math.floor(cell / side)
 end
 
-local function receive(): ()
+local function receive(model_step: number): ()
     local request = pending
     if not request then return end
     local result = sources.tensor("eval_result")
     if not result or (result.generation or 0) <= result_version or result.truncated then return end
     if #result.shape ~= 2 or result.shape[1] ~= #pending_ids or result.shape[2] ~= 795 then return end
     if #result.values ~= #pending_ids * 795 then return end
-    local step = result.values[1]
     for row = 1, #pending_ids do
         local base = (row - 1) * 795
-        if result.values[base + 1] ~= step then return end
+        if result.values[base + 1] ~= model_step then return end
         for i = 1, 784 do
             if result.values[base + i + 1] ~= buffer.readf32(request, ((row - 1) * 784 + i - 1) * 4) then return end
         end
@@ -76,7 +67,6 @@ local function receive(): ()
             if v ~= v or v < 0 or v > 1 then return end
         end
     end
-    if model_step ~= step then scores, next_case, completed, model_step = {}, 1, 0, step end
     for row, id in pending_ids do
         local p = table.create(10, 0.0)
         for c = 1, 10 do p[c] = result.values[(row - 1) * 795 + 785 + c] end
@@ -86,7 +76,7 @@ local function receive(): ()
     pending = nil
 end
 
-local function send(dt: number, digit: number, cover: number, side: number, shift: boolean, total: number, selected: number): ()
+local function send(dt: number, digit: number, cover: number, side: number, total: number, selected: number): ()
     if pending then
         pending_age += dt
         if pending_age >= retry_delay then
@@ -104,8 +94,8 @@ local function send(dt: number, digit: number, cover: number, side: number, shif
     if #ids == 0 then return end
     local request = buffer.create(#ids * 784 * 4)
     for row, id in ids do
-        local d, x, y = coordinates(id, digit, side, shift)
-        local values = image_values(d, x, y, cover, shift)
+        local x, y = coordinates(id, side)
+        local values = image_values(digit, x, y, cover)
         for i, v in values do buffer.writef32(request, ((row - 1) * 784 + i - 1) * 4, (v - MEAN) / STD) end
     end
     local result = sources.tensor("eval_result")
@@ -114,7 +104,7 @@ local function send(dt: number, digit: number, cover: number, side: number, shif
     cmd.run("run.eval", { shape = { #ids, 1, 28, 28 }, values = request })
 end
 
-local function publish(selected: number, count: number, shift: boolean, label: number, digit: number): ()
+local function publish(selected: number, label: number, digit: number): ()
     local p = scores[selected]
     if p then
         last_scores, last_case, last_step = p, selected, state_typed.int("scan_step", 0)
@@ -126,31 +116,17 @@ local function publish(selected: number, count: number, shift: boolean, label: n
     state.set("score_step", last_step)
     state.set("completed", completed)
     for c = 0, 9 do state.set("score_" .. c, last_scores[c + 1] or -1) end
-    if not shift then return end
-    local n, changed, consistency = 0, 0, 0.0
-    for d = 0, count - 1 do
-        local votes = table.create(10, 0)
-        local ready = true
-        for cell = 1, 9 do
-            local row = scores[d * 9 + cell]
-            if row then votes[top_class(row) + 1] += 1 else ready = false end
-        end
-        if ready then
-            n += 1
-            for _, v in votes do consistency += v * v / 81 end
-            if top_class(scores[d * 9 + 5]) ~= top_class(scores[d * 9 + 8]) then changed += 1 end
-        end
-    end
-    state.set("complete_digits", n)
-    state.set("top1_change", if n > 0 then changed / n else -1)
-    state.set("consistency", if n > 0 then consistency / n else -1)
 end
 
 return {
     draw = function(ctx: UiContext): ()
-        local shift = state_typed.str("probe_method", "occlusion") == "shift"
-        local loss = sources.tensor("loss")
-        local update = if loss then loss.generation or 0 else ctx.step or 0
+        -- MNIST publishes loss before it enters the next optimizer checkpoint.
+        local loss = sources.series_bounds("loss")
+        local cursor_info = cursor.get()
+        -- A held cursor's latest step is authoritative. The final loss has no next checkpoint.
+        local model_step = if cursor_info.live
+            then math.max(ctx.step or -1, cursor_info.latest, if loss and loss.x_max then loss.x_max + 1 else -1)
+            else cursor_info.latest
         if not labels then labels = sources.tensor("labels") end
         local truth = labels
         local ready = truth ~= nil and not truth.truncated
@@ -176,27 +152,24 @@ return {
         ui.area("controls", 0, 0, 1, controls_h, function()
             local d, changed = ui.slider_int("Probe Digit", digit, 0, count - 1)
             if changed then digit = d state.set("probe_digit", d) end
-            if not shift then
-                local c, changed_cover = ui.combo("Cover", choice, COVER_NAMES)
-                if changed_cover then choice = c state.set("cover_index", c) end
-            else
-                ui.text_muted("Integer shifts: dx, dy in {-1, 0, +1} px")
-            end
+            local c, changed_cover = ui.combo("Cover", choice, COVER_NAMES)
+            if changed_cover then choice = c state.set("cover_index", c) end
             map_mode = ui.segmented("Map", map_mode, { "True-Class P", "Top Class" })
             ui.same_line()
             if ui.small_button("Rescan") then epoch = "" end
         end)
         local cover = COVERS[choice]
-        local side = if shift then 3 else 29 - cover
-        local lo, hi = if shift then -1 else 0, if shift then 1 else 28 - cover
-        local x = state_typed.int("probe_x", if shift then 0 else 11, lo, hi)
-        local y = state_typed.int("probe_y", if shift then 0 else 11, lo, hi)
-        local key = string.format("%s:%d:%d:%d", if shift then "shift" else "occlusion", update, if shift then count else digit, cover)
+        local side = 29 - cover
+        local total = side * side
+        local lo, hi = 0, 28 - cover
+        local x = state_typed.int("probe_x", 11, lo, hi)
+        local y = state_typed.int("probe_y", 11, lo, hi)
+        local key = string.format("occlusion:%d:%d:%d", model_step, digit, cover)
         if key ~= epoch then
             epoch, scores, pending, next_case, completed = key, {}, nil, 1, 0
         end
-        receive()
-        state.set("scan_step", model_step or -1)
+        receive(model_step)
+        state.set("scan_step", model_step)
         local label = truth.values[digit + 1]
         if label ~= label or label < 0 or label > 9 or label % 1 ~= 0 then ui.text("Invalid probe label.") return end
         state.set("true_class", label)
@@ -206,30 +179,35 @@ return {
             local gap = theme.space_3
             local size = math.min((w - gap) / 2, h - theme.row_height * 3 - theme.space_2)
             local second = size + gap
-            canvas.begin("probe_surface", w, h)
-            canvas.text(0, 0, if shift then "Translated Digit" else "Covered Digit", theme.text)
-            canvas.text(second, 0, if map_mode == 1 then "Correct-Class Probability" else "Predicted Class", theme.text)
+            canvas.begin("probe_surface", if completed == total then w else size, h)
+            canvas.text(0, 0, "Covered Digit", theme.text)
             local top = theme.row_height
             local cell = size / 28
-            local base = if shift then 14 else cover / 2
+            local base = cover / 2
             canvas.push_transform()
             canvas.translate(base * cell, top + base * cell)
             canvas.scale(cell)
             local hx, hy, drag = canvas.drag("object", x, y, {
-                radius = if shift then size / 3 else cover * cell / 2,
+                radius = cover * cell / 2,
                 min_x = lo, max_x = hi, min_y = lo, max_y = hi, snap_x = 1, snap_y = 1,
             })
             canvas.pop_transform()
             if drag.changed then x, y = hx, hy end
-            local data: TensorData = { shape = {28, 28}, dtype = "f32", values = image_values(digit, x, y, cover, shift) }
+            local data: TensorData = { shape = {28, 28}, dtype = "f32", values = image_values(digit, x, y, cover) }
             canvas.image(0, top, size, size, data, { colormap = "greys", min = 0, max = 1 })
-            local rx, ry = (if shift then 14 + x else x) * cell, top + (if shift then 14 + y else y) * cell
-            if shift then canvas.circle(rx, ry, theme.space_3, theme.accent, theme.rule_width)
-            else canvas.rect(rx, ry, cover * cell, cover * cell, theme.accent, theme.rule_width) end
-            local map = table.create(side * side, 0 / 0)
+            canvas.rect(x * cell, top + y * cell, cover * cell, cover * cell, theme.accent, theme.rule_width)
+            if completed < total then
+                canvas.finish()
+                ui.same_line(0, gap)
+                ui.progress_bar(completed / total, string.format("%d / %d positions", completed, total))
+                return
+            end
+
+            canvas.text(second, 0, if map_mode == 1 then "Correct-Class Probability" else "Predicted Class", theme.text)
+            local map = table.create(side * side, 0)
             for i = 1, side * side do
-                local row = scores[(if shift then digit * 9 else 0) + i]
-                if row then map[i] = if map_mode == 1 then row[label + 1] else top_class(row) end
+                local row = scores[i]
+                map[i] = if map_mode == 1 then row[label + 1] else top_class(row)
             end
             local hit = tensor_view.draw("response_map", second, top, size, size, map, {
                 width = side, height = side, colormap = if map_mode == 1 then "viridis" else "turbo",
@@ -237,22 +215,21 @@ return {
             })
             if hit.clicked and hit.col and hit.row then x, y = hit.col + lo, hit.row + lo end
             if hit.hovered and hit.col and hit.row then
-                local row = scores[(if shift then digit * 9 else 0) + hit.row * side + hit.col + 1]
-                ui.tooltip(if row then string.format("(%+d, %+d)  P(%d)=%.3f  top=%d", hit.col + lo, hit.row + lo, label, row[label + 1], top_class(row)) else "No evaluation at this position yet.")
+                local row = scores[hit.row * side + hit.col + 1]
+                ui.tooltip(string.format("(%+d, %+d)  P(%d)=%.3f  top=%d", hit.col + lo, hit.row + lo, label, row[label + 1], top_class(row)))
             end
             colorbar.draw(second, top + size + theme.space_2, size, theme.row_height * 2, if map_mode == 1 then "viridis" else "turbo", 0, if map_mode == 1 then 1 else 9)
             canvas.finish()
         end)
         state.set("probe_x", x)
         state.set("probe_y", y)
-        local selected = (if shift then digit * 9 else 0) + (y - lo) * side + x - lo + 1
-        local total = if shift then count * 9 else side * side
-        publish(selected, count, shift, label, digit)
+        local selected = (y - lo) * side + x - lo + 1
+        publish(selected, label, digit)
         ui.area("method", 0, 1 - method_h, 1, method_h, function()
-            ui.text_muted(if shift then "Azulay & Weiss (JMLR 2019); Zhang (ICML 2019)" else "Zeiler & Fergus (ECCV 2014), Section 4.2")
+            ui.text_muted("Zeiler & Fergus (ECCV 2014), Section 4.2")
             ui.text_muted(string.format("%d / %d positions. Pause training for a full scan.", completed, total))
             ui.text_muted(if ctx.viewer_only then "Read-only view: model evaluation is unavailable." else "Drag the object, or select a map cell.")
         end)
-        if not ctx.viewer_only then send(ctx.dt, digit, cover, side, shift, total, selected) end
+        if not ctx.viewer_only then send(ctx.dt, digit, cover, side, total, selected) end
     end,
 }

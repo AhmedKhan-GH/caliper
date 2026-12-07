@@ -32,7 +32,7 @@ Open **MNIST** under **Projects** on Home, then approve its run review card.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Draw, Digit Occlusion, and Spatial Invariance.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Draw, Digit Occlusion, and Spatial Robustness.
 
 ## Class Separation
 
@@ -134,21 +134,21 @@ The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.
 
 Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
 
-## Spatial Invariance
+## Spatial Robustness
 
-Spatial Invariance measures prediction changes across the probe set. Drag the translation handle through integer offsets of minus one, zero, and plus one pixel on each axis. The transform fills exposed pixels with zero before normalization. The map shows correct-class probability or predicted class for all nine shifts of the selected digit.
+Spatial Robustness shows a test digit, its loss landscape, scores and measures, and accuracy over training. Select a probe digit and drag the digit to change its shift. Drag the ring handle to change its rotation. The landscape shows loss across 13 horizontal shifts and 31 rotations for the selected vertical shift. The strip selects one of 13 vertical shifts. Shifts span minus 3 to plus 3 pixels in half-pixel steps. Rotations span minus 30 to plus 30 degrees in 2-degree steps.
 
-The progress bar counts positions across the probe set. The map appears after all nine shifts of every digit have scores for one model step.
+The landscape follows [Engstrom, Tran, Tsipras, Schmidt and Madry, ICML 2019](https://arxiv.org/abs/1712.02779). The paper's MNIST grid has five shifts on each axis and 31 rotations. Thus it contains 775 transformed digits. The natural digit is separate. The transform uses black fill. The implementation follows `MadryLab/adversarial_spatial`, commit `a1c9e36`, `resnet.py` lines 40 to 49. It pads the digit by half its size, then rotates, translates, and crops it. Rotation and translation each use bilinear resampling. The loss is the true-label cross-entropy. The paper reports 99.31 percent natural accuracy and 26.02 percent grid accuracy for its standard MNIST model.
 
-The summary uses top-1 change from [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares each digit at its original position with the same digit one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It counts equal predictions across all 81 ordered pairs of the nine offsets, then averages across complete digits. The panel reports how many probe digits have complete results.
+The landscape uses two keyed scores requests to cover its larger grid. It holds the last complete result while a new result arrives. Its label shows the range of model steps in that result. The selected digit changes the request. A new digit clears the old result until its scores arrive. The count of wrong grid points uses the 775 points from the paper. The extra shifts support the cursor and the one-pixel measures.
 
-Open `instruments/spatial_invariance/spatial_invariance.blueprint.toml` and pause training for a complete scan at one step. These MNIST views use the published measures with a one-pixel neighborhood. They do not reproduce the papers' ImageNet benchmark results. Rotation and scale controls require a separate published schedule and are absent.
+The circles show the random draws across all vertical shifts. If the step numbers differ, the landscape gives the draw step separately. During training, the evaluation can use weights before a model update. The draws use weights after the update, even when the step numbers agree.
 
-Both probe instruments require the watched Python model for `run.eval`. Read-only Caliper Web sessions show the input and controls, but cannot request model evaluations.
+Scores And Measures scans the nine shifts at minus one, zero, and plus one pixel on each axis. Top-1 change follows [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares the original digit with the digit shifted one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It averages equal predictions across all 81 ordered pairs of the nine shifts. The scan label shows the model steps that supplied its scores. These measures do not reproduce the papers' ImageNet benchmarks.
 
-Compute bridges expose the 512 probe images and labels through the live catalog. Eight pages contain 64 digits each. Each page contains 50,176 values and has a 224 × 224 shape. This shape fits the 512-value display extent and the 65,536-value serialization limit. Evaluation snapshots set an exact display budget to preserve their input and class values.
+When the run pauses or finishes, the Grid line measures all 512 probe digits against the paper's 775-point grid. A digit counts as correct only if every grid point is correct. The panel keeps the last complete result while a pass runs. The accuracy chart shows natural, random, and worst-of-10 accuracy over training and marks the completed grid result at its model step.
 
-A probe retains its pending batch and retries it if an evaluation fails or another control replaces its reply. Retry delays increase from one second to 30 seconds. These delays control transport traffic and do not change the measurement grid.
+Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A held cursor reads the kept training and draw data. The evaluation sources still serve their newest replies. A read-only Caliper Web session requires a complete stored result to show a landscape or a scan. The newest reply from a two-part request contains only part of that result.
 
 ## Draw
 
