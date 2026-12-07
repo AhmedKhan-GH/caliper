@@ -4118,7 +4118,7 @@ std::size_t saturating_add(std::size_t a, std::size_t b) {
 
 }  // namespace
 
-void UiVm::Impl::require_frame(lua_State* state) {
+void UiVm::Impl::require_frame(lua_State* state, bool reserve_text) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
     if (host_memory_exceeded)
@@ -4130,8 +4130,8 @@ void UiVm::Impl::require_frame(lua_State* state) {
         check_host_memory(state);
     }
     // Dear ImGui reserves one quad for each byte of a text before it draws, so a text argument
-    // reserves its bytes before the call allocates them.
-    if (const std::size_t quad = active_backend->quad_bytes(); quad > 0) {
+    // reserves its bytes before the call allocates them. ui.text reserves what it draws itself.
+    if (const std::size_t quad = active_backend->quad_bytes(); reserve_text && quad > 0) {
         std::size_t text_bytes = 0;
         for (int i = 1, top = lua_gettop(state); i <= top; ++i)
             if (lua_type(state, i) == LUA_TSTRING)
@@ -4157,11 +4157,6 @@ void UiVm::Impl::check_host_memory(lua_State* state) {
     luaL_error(state, "UI piece frame exceeded its native memory limit (%zu bytes)", limits.max_frame_host_bytes);
 }
 
-bool UiVm::Impl::host_bytes_fit(std::size_t bytes) const {
-    const std::size_t used = frame_native_bytes(false);
-    return used <= limits.max_frame_host_bytes && bytes <= limits.max_frame_host_bytes - used;
-}
-
 void UiVm::Impl::reserve_plot_markers(lua_State* state, UiPlotSpec& style, std::size_t count, bool scatter) {
     if (!active_backend || count == 0)
         return;
@@ -4169,15 +4164,18 @@ void UiVm::Impl::reserve_plot_markers(lua_State* state, UiPlotSpec& style, std::
     std::size_t base = saturating_mul(count, 2 * sizeof(double));
     if (!scatter)
         base = saturating_add(base, saturating_mul(count, active_backend->quad_bytes()));
-    const std::size_t markers = saturating_mul(count, active_backend->marker_bytes(style, scatter));
-    if (markers == 0 || host_bytes_fit(saturating_add(base, markers))) {
-        reserve_host_bytes(state, saturating_add(base, markers));
+    const std::size_t full = saturating_add(base, saturating_mul(count, active_backend->marker_bytes(style, scatter)));
+    // Plotting tools switch to a cheaper point for large scatters (Plotly's WebGL scatter, Matplotlib's
+    // pixel marker): when the plot alone would pass the frame budget with its markers, each point draws
+    // as one filled quad. The choice depends only on the plot's own point count and style, never on what
+    // the frame drew before it, thus the same data always draws the same marks. With the default circle
+    // (1,184 bytes for each scatter point) and the 128 MiB budget, the switch comes above 113,359 points.
+    if (full > limits.max_frame_host_bytes) {
+        style.compact_markers = true;
+        reserve_host_bytes(state, saturating_add(base, saturating_mul(count, active_backend->marker_bytes(style, scatter))));
         return;
     }
-    // Plotting tools switch to a cheaper point for large scatters (Plotly's WebGL scatter, Matplotlib's
-    // pixel marker): when the markers would pass the budget, each point draws as one filled quad.
-    style.compact_markers = true;
-    reserve_host_bytes(state, saturating_add(base, saturating_mul(count, active_backend->marker_bytes(style, scatter))));
+    reserve_host_bytes(state, full);
 }
 
 void UiVm::Impl::reserve_heatmap_labels(lua_State* state, UiHeatmapOptions& opts, std::size_t cells) {
@@ -4187,13 +4185,15 @@ void UiVm::Impl::reserve_heatmap_labels(lua_State* state, UiHeatmapOptions& opts
     // (RenderHeatmap in third_party/implot/implot_items.cpp), thus at most 31 quads for each cell.
     const std::size_t labels = saturating_mul(cells, saturating_mul(31, active_backend->quad_bytes()));
     const std::size_t total = saturating_add(saturating_mul(cells, active_backend->quad_bytes() + 2 * sizeof(double)), labels);
-    if (host_bytes_fit(total)) {
-        reserve_host_bytes(state, total);
+    // When the heatmap alone would pass the frame budget with its labels, it draws without them; cells
+    // this small could not show a readable label. As for plot markers, the choice depends only on the
+    // heatmap's own cell count, never on what the frame drew before it. consume_plot_points checked
+    // the bytes of the cells before this call.
+    if (total > limits.max_frame_host_bytes) {
+        opts.label_format.clear();
         return;
     }
-    // When the labels would pass the budget, the heatmap draws without them; cells this small
-    // could not show a readable label.
-    opts.label_format.clear();
+    reserve_host_bytes(state, total);
 }
 
 void UiVm::Impl::reserve_host_bytes(lua_State* state, std::size_t bytes) {

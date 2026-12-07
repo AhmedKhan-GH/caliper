@@ -555,6 +555,49 @@ std::size_t ImGuiUiBackend::quad_bytes() const {
     return 4 * sizeof(ImDrawVert) + 6 * sizeof(ImDrawIdx);
 }
 
+std::size_t ImGuiUiBackend::text_bytes(std::string_view content, bool mono) {
+    const std::size_t quad = quad_bytes();
+    const auto quads = [quad](std::size_t bytes) {
+        return bytes > static_cast<std::size_t>(-1) / quad ? static_cast<std::size_t>(-1) : bytes * quad;
+    };
+    // The same choice as text() below. Dear ImGui's TextEx draws a wrapped text, or one of at most
+    // 2,000 bytes, with one RenderText call, which reserves one quad for each byte from the first
+    // visible line to the end of the text (third_party/imgui/imgui_widgets.cpp, imgui_draw.cpp).
+    // When the top line is visible, that is every byte. A wrap position that a container pushed
+    // wraps the text too.
+    const bool wrap = !mono && !manual_same_line_pending_ && (flow_stack_.empty() || !flow_stack_.back().is_row);
+    ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    if (wrap || content.size() <= 2000 || window == nullptr || window->DC.TextWrapPos >= 0.0f)
+        return quads(content.size());
+    // A longer text without wrapping draws only the lines that meet the clip rectangle, one RenderText
+    // call for each line. The count takes those lines and two more on each side, because before_item()
+    // can move the cursor by up to one row before the text draws.
+    ImFont* font = mono ? look_.mono_font : look_.ui_font;
+    const float size = mono ? (look_.mono_size > 0.0f ? look_.mono_size : 13.0f)
+                            : (look_.ui_size > 0.0f ? look_.ui_size : 15.0f);
+    if (font)
+        ImGui::PushFont(font, size);
+    const float line_height = ImGui::GetTextLineHeight();
+    if (font)
+        ImGui::PopFont();
+    if (!(line_height > 0.0f))
+        return quads(content.size());
+    const double top = window->DC.CursorPos.y;
+    const double first = std::floor((window->ClipRect.Min.y - top) / line_height) - 2.0;
+    const double last = std::ceil((window->ClipRect.Max.y - top) / line_height) + 2.0;
+    std::size_t bytes = 0;
+    double line = 0.0;
+    for (std::size_t pos = 0; pos <= content.size() && line <= last; line += 1.0) {
+        std::size_t end = content.find('\n', pos);
+        if (end == std::string_view::npos)
+            end = content.size();
+        if (line >= first)
+            bytes += end - pos;
+        pos = end + 1;
+    }
+    return quads(bytes);
+}
+
 ImGuiUiBackend::~ImGuiUiBackend() {
     if (key_mask_frame_active_) finish_key_mask_frame(false);
     scene_abort();

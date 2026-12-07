@@ -98,6 +98,7 @@ public:
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
     std::size_t frame_host_bytes(bool exact) const override;
     std::size_t quad_bytes() const override;
+    std::size_t text_bytes(std::string_view content, bool mono) override;
     std::size_t marker_bytes(const UiPlotSpec& style, bool scatter) const override;
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }

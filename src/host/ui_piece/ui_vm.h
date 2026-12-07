@@ -818,6 +818,13 @@ public:
     virtual std::size_t frame_host_bytes(bool /*exact*/) const { return 0; }
     // Native bytes that drawing one glyph or one plot segment adds: one quad of vertices and indices.
     virtual std::size_t quad_bytes() const { return 0; }
+    // Native bytes that the draw calls of one ui.text reserve at most: one quad for each byte that
+    // they draw. Without a better count, every byte of the text.
+    virtual std::size_t text_bytes(std::string_view content, bool /*mono*/) {
+        const std::size_t quad = quad_bytes();
+        return quad != 0 && content.size() > static_cast<std::size_t>(-1) / quad ? static_cast<std::size_t>(-1)
+                                                                                  : content.size() * quad;
+    }
     // Native bytes of the marker that one point of a plot with this style draws, at most (0 without
     // markers). `scatter` is true for plot.scatter, whose default marker is a circle.
     virtual std::size_t marker_bytes(const UiPlotSpec& /*style*/, bool /*scatter*/) const { return 0; }
