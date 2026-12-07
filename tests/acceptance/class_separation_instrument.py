@@ -66,6 +66,7 @@ from caliper._env_gen import (  # noqa: E402
 )
 
 EXAMPLE_DIR = ROOT / "examples" / "mnist"
+DIRECT_PROBE_PREFIX = "live:probe.class_separation."
 DEFAULT_DATA_DIR = Path(
     os.environ.get(CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
@@ -391,7 +392,7 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
         for start in range(0, width, 64):
             count = [1, min(64, width - start)]
             sample = s.call("catalog_sample", {
-                "id": f"live:probe.{name}", "start": [row, start], "count": count,
+                "id": f"{DIRECT_PROBE_PREFIX}{name}", "start": [row, start], "count": count,
             })["slice"]
             if sample["shape"] != count:
                 raise Fail(f"the direct probe {name} gave an incomplete sample: {sample['shape']}")
@@ -663,9 +664,9 @@ def drive(args) -> dict:
             entry["id"]: entry for entry in s.call("catalog_list", {"kind": "live"})["entries"]
         }
         for source, shape in {
-            "live:probe.class_separation.logits": [512, 10],
-            "live:probe.class_separation.labels": [1, 512],
-            "live:probe.class_separation.images": [512, 784],
+            f"{DIRECT_PROBE_PREFIX}logits": [512, 10],
+            f"{DIRECT_PROBE_PREFIX}labels": [1, 512],
+            f"{DIRECT_PROBE_PREFIX}images": [512, 784],
         }.items():
             if live_catalog.get(source, {}).get("shape") != shape:
                 raise Fail(f"expected {source} with shape {shape}, got {live_catalog.get(source)}")
