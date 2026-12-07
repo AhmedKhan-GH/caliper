@@ -14,10 +14,6 @@ id = "eval_result"
 catalog = "live:eval.classification"
 
 [[source]]
-id = "eval_reply_scan"
-catalog = "live:eval.reply.scan"
-
-[[source]]
 id = "loss"
 catalog = "live:loss"
 # Keep as many loss points as panel.data lists cursor steps (kViewerCursorStepsMax).
@@ -202,7 +198,7 @@ default = -1
 id = "probe_stage"
 primitive = "ui"
 title = "Digit Probe"
-bind = { eval_reply = "eval_reply_scan", loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_result = "eval_result" }
+bind = { loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_result = "eval_result" }
 
 [[program]]
 id = "probe_stage_ui"
