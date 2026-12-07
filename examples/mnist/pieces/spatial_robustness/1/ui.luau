@@ -101,6 +101,7 @@ local frame_shown: Frame? = nil
 local next_tag = math.random(1, TAG_MAX)
 local last_latest_sent = -1
 local last_run_state: string? = nil
+local detached = false -- a run was attached and is gone (run state nil after it was not)
 
 local pages: { TensorData } = {}
 local image_digit = -1
@@ -548,20 +549,29 @@ return {
 		-- its first step). Those facts end the job, as a front end of the Jupyter kernel protocol drops its pending
 		-- requests when the kernel restarts; a new run is also a new input, so the frame of the old run goes too.
 		-- No request is sent again because of time alone.
-		-- Without an attached run (run state nil) nothing can answer, so nothing is sent; when a run attaches again,
-		-- the shown frame is refreshed on its model.
+		-- After a run detaches (run state nil after it was not), nothing can answer, so nothing is sent until a run
+		-- attaches again, and then the shown frame is refreshed on its model. A host that evaluates with no run at
+		-- all (the offscreen check with an evaluation of its own) never had a run state and sends as usual.
 		local run_state = ctx.run_state
 		if run_state ~= last_run_state then
 			if run_state == nil or run_state == "none" then
 				job = nil
-				last_latest_sent = -1
+			end
+			if run_state == nil and last_run_state ~= nil then
+				detached = true
+			elseif run_state ~= nil then
+				if detached then
+					last_latest_sent = -1
+				end
+				detached = false
 			end
 			if run_state == "none" then
 				frame_shown = nil
+				last_latest_sent = -1
 			end
 			last_run_state = run_state
 		end
-		local can_send = ctx.can_evaluate and run_state ~= nil
+		local can_send = ctx.can_evaluate and not detached
 
 		running = job
 		if running ~= nil then

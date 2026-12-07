@@ -138,6 +138,9 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
         if (std::string(spec.name) == "grand_tour") {
             seed_grand_tour_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
+        } else if (std::string(spec.name) == "spatial_robustness") {
+            seed_spatial_robustness_history(s.history(), bp->blueprint);
+            s.values().set_cursor(s.history().cursor());
         } else if (std::string(spec.panel) == "probe_stage") {
             // The gallery classifier evaluates the model at checkpoint 40.
             s.history().append_view("live:loss", 40, live->read("live:loss", {}).tensor, true);
@@ -173,7 +176,9 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                                     {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
             const json result = invoke_ok(s, "blueprint.check", {{"width", size.first}, {"height", size.second}, {"gestures", gestures}});
             INFO("runtime=" << result["runtime_errors"].dump() << " lint=" << result["lint"].dump()
-                 << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump());
+                 << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump()
+                 << " missing=" << result["missing_sources"].dump() << " empty=" << result["empty_sources"].dump()
+                 << " nan=" << result["nan_values"].dump());
             CHECK(result["ok"] == true);
             CHECK(result["runtime_errors"].empty());
             CHECK(result["lint"].empty());

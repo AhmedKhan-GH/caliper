@@ -35,6 +35,7 @@ local scan: Scan? = nil
 local shown: Shown? = nil
 local pending: Pending? = nil
 local last_run_state: string? = nil
+local detached = false -- a run was attached and is gone (run state nil after it was not)
 local next_tag = math.random(1, TAG_MAX)
 local rescan_wanted = false
 local normalized_digits: { [number]: buffer } = {}
@@ -410,14 +411,20 @@ return {
 			if run_state == nil or run_state == "none" then
 				scan, pending = nil, nil
 			end
+			if run_state == nil and last_run_state ~= nil then
+				detached = true
+			elseif run_state ~= nil then
+				detached = false
+			end
 			if run_state == "none" then
 				shown = nil
 				grid_step, grid_value, grid_done_step = -1, -1.0, -1
 			end
 			last_run_state = run_state
 		end
-		-- Without an attached run (run state nil) nothing can answer, so nothing is sent.
-		scan_update(count, model_step, not ctx.can_evaluate or run_state == nil)
+		-- After a run detaches nothing can answer, so nothing is sent until a run attaches again. A host that
+		-- evaluates with no run at all never had a run state and sends as usual.
+		scan_update(count, model_step, not ctx.can_evaluate or detached)
 		grid_update(ctx.run_state, ctx.can_evaluate, count, cur.latest, labels)
 		-- From the first complete pass on, every frame writes the newest result (or -1 after a new run), so that a
 		-- frame whose writes the host drops while it holds the panel loses nothing. Before it, nothing is written.
