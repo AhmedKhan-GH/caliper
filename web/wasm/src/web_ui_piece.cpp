@@ -705,13 +705,15 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     if (!cursor_.live) {
         input.step = cursor_.step;
         for (auto& source : input.bound_sources) {
-            if (!source.step || *source.step <= cursor_.step) continue;
+            // An on-demand evaluation answers the present model, thus its reply is in range at any
+            // cursor (source_gate.h), as in the app.
+            if (source.on_demand || !source.step || *source.step <= cursor_.step) continue;
             input.series.erase(source.slot);
             input.tensors.erase(source.slot);
             input.raw_sources.erase(source.slot);
             input.tables.erase(source.slot);
             input.resources.erase(source.slot);
-            source.state = source.on_demand ? caliper::SourceState::unavailable : caliper::SourceState::pending;
+            source.state = caliper::SourceState::pending;
             source.step.reset();
         }
         for (auto it = input.resources.begin(); it != input.resources.end();) {

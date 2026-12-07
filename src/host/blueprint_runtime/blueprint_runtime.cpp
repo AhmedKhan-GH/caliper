@@ -2808,6 +2808,7 @@ BlueprintLiveHost BlueprintRuntime::instrument_host(const blueprint::Blueprint* 
     h.values = values_;
     h.history = history_;
     h.blueprint = shown;
+    h.sources = source_ ? source_->frame_sources() : nullptr;
     return h;
 }
 
@@ -3639,10 +3640,11 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     dl->AddRectFilled(area.Min, area.Max, L.rule);
     layout_ = {};
     if (!blueprint_) return;
+    const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
+    BlueprintLiveHost instruments = instrument_host(&shown);
     // Every read of a served source in this frame comes from one state of it (DataSources::Frame).
     std::optional<caliper_builder::DataSources::Frame> frame;
-    if (caliper_builder::DataSources* sources = source_ ? source_->frame_sources() : nullptr) frame.emplace(*sources);
-    // The blueprint shown: the open one, or a preview of the whole blueprint.
+    if (instruments.sources) frame.emplace(*instruments.sources);
     {
         std::optional<bool> attached;
         ui_states_->run_state.reset();
@@ -3653,10 +3655,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
         ui_states_->active_program_host().host.set_attachment(attached);
     }
-    const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
     // The instruments' keys and the transport's play, once a frame
     // (blueprint_shortcuts.h, blueprint_transport.h).
-    BlueprintLiveHost instruments = instrument_host(&shown);
     const bool shortcuts_changed = handle_instrument_keys(shown, instruments);
     const bool transport_keys_changed = handle_transport_keys(shown, instruments);
     ui_states_->last_draw_links.shortcuts_changed = shortcuts_changed;

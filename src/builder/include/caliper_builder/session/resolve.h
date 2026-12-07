@@ -94,8 +94,10 @@ struct SlotData {
     std::optional<std::int64_t> step;
     // The source snapshot stamp, also present in live mode.
     std::optional<std::int64_t> snapshot_step;
-    // The cursor is held but the source keeps no step at or before it, so the
-    // slot shows the newest value; the panel's info line says "Live only".
+    // The cursor is held but the slot shows the newest value: the source keeps
+    // no step at or before the cursor, or it reads the newest evaluation
+    // (reads_newest_evaluation). Set at a held cursor only; panel.data gives it
+    // as data.cursor.live_only.
     bool live_only = false;
     // After an operator (`surface`, `path`): its named geometry arrays;
     // empty otherwise (design/instrument-interface.md, Operators).
@@ -333,8 +335,28 @@ blueprint::Panel panel_with_values(const blueprint::Panel& panel, const ChainCon
 // (design/instrument-interface.md, Step History): its `history`, else 64
 // (kDefaultLiveDepth) for a source whose root is a live tensor and that has
 // no `from`, else 0. A chain that holds a window keeps none, and nor does a
-// live root whose first step is an operator. Defined in history.cpp.
+// live root whose first step is an operator or an on-demand evaluation
+// (live:eval.*) that states no `history`. Defined in history.cpp.
 std::int64_t history_depth(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// Whether `source` reads the newest reply of an on-demand evaluation at any
+// cursor: its root is a live:eval.* view, and no source of its chain keeps
+// steps or holds a window, so the reply has no time axis for a reader
+// (docs/builder/time-cursor.md). Defined in history.cpp.
+bool reads_newest_evaluation(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// The kept value that a reader of the step history without the resolver,
+// such as a bound text, shows for `source` at `step`, by the rule of the
+// resolver: for a source that reads the newest evaluation
+// (reads_newest_evaluation), the newest reply from the live provider, or
+// the raw history when no live provider exists, through the kept steps;
+// else the newest kept value of the source at
+// or before `step`. Empty when the history keeps none. Without a blueprint,
+// the source's kept value. Defined in history.cpp.
+std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistorySource& history,
+                                                                  const blueprint::Blueprint* blueprint,
+                                                                  const std::string& source, std::int64_t step,
+                                                                  DataSources* sources = nullptr);
 
 // The history point of `source`: how many steps of its chain, counted from
 // the root's first step down to the source's last, the kept value has
