@@ -2806,6 +2806,7 @@ BlueprintLiveHost BlueprintRuntime::instrument_host(const blueprint::Blueprint* 
     h.values = values_;
     h.history = history_;
     h.blueprint = shown;
+    h.sources = source_ ? source_->frame_sources() : nullptr;
     return h;
 }
 

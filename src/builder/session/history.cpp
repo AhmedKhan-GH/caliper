@@ -230,13 +230,21 @@ bool reads_newest_evaluation(const blueprint::Blueprint& s, const blueprint::Sou
 
 std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistorySource& history,
                                                                   const blueprint::Blueprint* blueprint,
-                                                                  const std::string& source, std::int64_t step) {
+                                                                  const std::string& source, std::int64_t step,
+                                                                  DataSources* sources) {
     const blueprint::Source* found = blueprint ? blueprint->find_source(source) : nullptr;
     if (!found || !reads_newest_evaluation(*blueprint, *found)) return history.at(source, step);
-    // The newest reply that the history keeps of the evaluation's view, as
-    // a ring of the source would keep it.
+    // Read the live reply even when the raw history exceeds its budget.
     const std::vector<const blueprint::Source*> path = chain_path(*blueprint, *found);
-    auto newest = history.at(*path.front()->catalog, std::numeric_limits<std::int64_t>::max());
+    std::optional<std::pair<std::int64_t, TensorData>> newest;
+    const bool has_live_provider = sources && sources->get(CatalogKind::live);
+    if (has_live_provider) {
+        ServedData served = sources->read(*path.front()->catalog, {});
+        if (!served.error && served.tensor.valid())
+            newest = std::make_pair(served.step.value_or(0), std::move(served.tensor));
+    }
+    if (!has_live_provider)
+        newest = history.at(*path.front()->catalog, std::numeric_limits<std::int64_t>::max());
     if (!newest) return std::nullopt;
     const std::vector<TensorTransform> steps = prefix_steps(kept_prefix(path, history_point(*blueprint, *found)));
     if (!steps.empty()) {

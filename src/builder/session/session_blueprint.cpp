@@ -57,7 +57,7 @@ json pair_field_or_value(const json& v, const std::optional<std::string>& field)
 }
 
 json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::BoundText& bt, const ViewerInputs& in,
-                               RunControl* run) {
+                               RunControl* run, DataSources* sources) {
     json fields = json::object();
     std::optional<RunState> run_state;
     for (const auto& [field_name, field_spec] : bt.fields) {
@@ -108,7 +108,7 @@ json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::B
             json v = nullptr;
             if (in.history) {
                 const CursorState cursor = in.cursor();
-                if (auto kept = kept_value_at(*in.history, &s, source, cursor.step)) {
+                if (auto kept = kept_value_at(*in.history, &s, source, cursor.step, sources)) {
                     const TensorData& t = kept->second;
                     if (t.valid()) {
                         if (t.numel() == 1) {
@@ -1037,7 +1037,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
         generation ^= std::hash<std::string>{}(ui_hash_input);
     } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
         is_bound_text = true;
-        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load());
+        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load(), &sources);
         generation ^= std::hash<std::string>{}(text_fields.dump());
     }
     const std::string version = panel_data_version(s, id, revision, generation);

@@ -113,7 +113,7 @@ std::map<std::string, json> blueprint_bound_text_values(const blueprint::BoundTe
         json v = nullptr;
         if (host.history) {
             const caliper_builder::CursorState cursor = host.history->cursor();
-            if (auto kept = caliper_builder::kept_value_at(*host.history, host.blueprint, source, cursor.step))
+            if (auto kept = caliper_builder::kept_value_at(*host.history, host.blueprint, source, cursor.step, host.sources))
                 v = tensor_json(kept->second);
         }
         out[name] = std::move(v);

@@ -116,6 +116,44 @@ TEST_CASE("a bound text reads the newest evaluation reply at a held cursor, and 
     CHECK(blueprint_bound_text_string(t, host, {}) == "Now 2  Then 1");
 }
 
+TEST_CASE("a bound evaluation text reads the live reply when its raw history exceeds the budget") {
+    namespace cb = caliper_builder;
+    const auto bp = parse("caliper_blueprint = 4\n[[source]]\nid = \"score\"\n"
+                          "catalog = \"live:eval.score\"\n"
+                          "transform = [{ op = \"slice\", axis = 0, index = 0 }]\n");
+    auto value = cb::TensorData::allocate(cb::DType::f32, {32});
+    REQUIRE(value.error.ok());
+    auto* elements = reinterpret_cast<float*>(value.tensor.mutable_data());
+    for (int i = 0; i < 32; ++i) elements[i] = float(i + 7);
+    cb::StepHistory history(64);
+    history.configure(bp);
+    history.append_view("live:eval.score", 10, value.tensor);
+    CHECK_FALSE(history.at("live:eval.score", 10).has_value());
+
+    class LiveReply final : public cb::CatalogDataSource {
+    public:
+        cb::TensorData tensor;
+        std::uint64_t generation(const std::string&) override { return 1; }
+        cb::ServedData read(const std::string&, const cb::ServedRequest&) override {
+            cb::ServedData data;
+            data.tensor = tensor;
+            data.step = 10;
+            return data;
+        }
+    };
+    auto live = std::make_shared<LiveReply>();
+    live->tensor = value.tensor;
+    cb::DataSources sources;
+    REQUIRE(sources.set(cb::CatalogKind::live, live));
+    BlueprintLiveHost host;
+    host.history = &history;
+    host.blueprint = &bp;
+    host.sources = &sources;
+    cb::blueprint::BoundText text;
+    text.fields["score"] = std::string("score");
+    CHECK(blueprint_bound_text_values(text, host).at("score") == json(7.0));
+}
+
 TEST_SUITE("gpu") {
 
 TEST_CASE("annotations: a series panel draws a band, a threshold, a marker and labels that do not overlap") {

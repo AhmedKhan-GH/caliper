@@ -348,13 +348,15 @@ bool reads_newest_evaluation(const blueprint::Blueprint& blueprint, const bluepr
 // The kept value that a reader of the step history without the resolver,
 // such as a bound text, shows for `source` at `step`, by the rule of the
 // resolver: for a source that reads the newest evaluation
-// (reads_newest_evaluation), the newest reply of its view through the steps
-// that a kept value has applied; else the newest kept value of the source at
+// (reads_newest_evaluation), the newest reply from the live provider, or
+// the raw history when no live provider exists, through the kept steps;
+// else the newest kept value of the source at
 // or before `step`. Empty when the history keeps none. Without a blueprint,
 // the source's kept value. Defined in history.cpp.
 std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistorySource& history,
                                                                   const blueprint::Blueprint* blueprint,
-                                                                  const std::string& source, std::int64_t step);
+                                                                  const std::string& source, std::int64_t step,
+                                                                  DataSources* sources = nullptr);
 
 // The history point of `source`: how many steps of its chain, counted from
 // the root's first step down to the source's last, the kept value has

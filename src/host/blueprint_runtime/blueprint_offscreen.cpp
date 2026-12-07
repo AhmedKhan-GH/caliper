@@ -302,6 +302,7 @@ PanelPng OffscreenPanelRenderer::render_panel(const blueprint::Blueprint& s, con
     host.values = values_;
     host.history = history_;
     host.blueprint = &s;
+    host.sources = sources_;
     view.blueprint_panel = panel;
     view.instruments = &host;
     std::unique_ptr<OffscreenUiSession> ui_session;
@@ -1239,6 +1240,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
     live_host.values = values_;
     live_host.history = history_;
     live_host.blueprint = &s;
+    live_host.sources = sources_;
 
     for (const blueprint::Panel& panel : s.panels) {
         PanelCheckResult pr;
