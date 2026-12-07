@@ -917,9 +917,7 @@ def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
 @needs_device
 def test_a_program_without_a_stated_time_is_not_slowed_or_stopped_by_its_pass_times(run):
     """A program with no stated time_ms has no wish of its own: pass times of 500 ms neither lower its
-    rate nor stop it by the time limit; it follows the cadence share alone. The pass times come from a
-    proxy: a real pass of 500 ms would still meet the runtime's wait of max(100 ms, 10 x the limits),
-    which the stacked change of fix/gpu-command-buffer-errors removes."""
+    rate nor stop it by the time limit; it follows the cadence share alone."""
     net, opt, _, _ = run
     decl, src = _geometry(4)
     assert "time_ms" not in decl["limits"]

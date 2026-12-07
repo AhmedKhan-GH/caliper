@@ -14786,7 +14786,7 @@
                   "type": "string"
                 },
                 "change": {
-                  "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, refused by a check, or stopped by a limit.",
+                  "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, failed on a pass, refused by a check, or stopped by a limit.",
                   "enum": [
                     "state",
                     "param",
@@ -14796,6 +14796,7 @@
                     "intervene",
                     "compiled",
                     "warned",
+                    "failed",
                     "refused",
                     "stopped",
                     "live",
