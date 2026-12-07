@@ -1023,6 +1023,55 @@ def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl)
         _dataview.REGISTRY.clear()
 
 
+def test_mnist_retains_step_zero_until_the_first_probe_subscription(server, ctl, monkeypatch):
+    from caliper import _dataview
+    from caliper.examples import mnist
+
+    pixels = torch.linspace(-0.4, 1.2, 2 * 28 * 28).reshape(2, 1, 28, 28)
+    labels = torch.tensor([3, 7])
+    batch = [(pixels, labels)]
+    monkeypatch.setattr(mnist, "load_mnist", lambda *_: (batch, batch, None))
+    monkeypatch.setattr(mnist, "make_probe", lambda *_: (pixels, labels, torch.zeros(128, 3)))
+    with torch.random.fork_rng(devices=[]), torch.inference_mode():
+        torch.manual_seed(1)
+        untrained = mnist.Net().eval()(pixels)
+
+    views = ["probe.class_separation.logits", "probe.class_separation.labels", "probe.class_separation.images"]
+
+    async def go():
+        async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES]) as v:
+            training = asyncio.create_task(asyncio.to_thread(mnist.main, [
+                "--mode", "app", "--device", "cpu", "--seed", "1", "--steps", "40",
+                "--probe-every", "2", "--pace", "0.025",
+            ]))
+            try:
+                await v.expect(w.Views, lambda m: set(views) <= {e["name"] for e in m.views})
+                await until(lambda: ctl.n >= 4)
+                for sub, name in enumerate(views, 1):
+                    await v.send(w.Subscribe(sub, name, sub))
+                for name in views:
+                    snap = await v.expect(w.Snapshot, lambda m: m.view == name)
+                    assert snap.stamp.array().tolist()[0] == 0, name
+                    values = torch.from_numpy(snap.data.array().copy())
+                    if name == "probe.class_separation.labels":
+                        torch.testing.assert_close(values, labels.int().unsqueeze(0), check_dtype=False)
+                    elif name == "probe.class_separation.images":
+                        images = (pixels.flatten(1) * mnist.MNIST_STD[0] + mnist.MNIST_MEAN[0]).clamp(0, 1)
+                        torch.testing.assert_close(values, images)
+                    else:
+                        torch.testing.assert_close(values, untrained)
+                trained = await v.expect(w.Snapshot, lambda m: m.view == "probe.class_separation.logits")
+                assert trained.stamp.array().tolist()[0] >= 4
+                assert not torch.equal(torch.from_numpy(trained.data.array().copy()), untrained)
+            finally:
+                assert await training == 0
+
+    try:
+        run(go())
+    finally:
+        _dataview.REGISTRY.clear()
+
+
 def test_finished_state_is_paused_for_a_peer_without_finished_runs():
     import types
     from caliper import _net_controls

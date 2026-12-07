@@ -5,6 +5,8 @@
 // blueprint.too_many.
 #include "validate_additions.h"
 
+#include <caliper_builder/source_gate.h>
+
 #include <set>
 #include "../../caliper_codes.gen.h"
 
@@ -58,6 +60,8 @@ bool keeps_steps(const Blueprint& s, const Source& source) {
     if (!live_root(path) || has_window(path)) return false;
     if (source.history) return *source.history > 0;
     if (source.from) return false;
+    // An on-demand evaluation keeps steps only when it states `history`.
+    if (caliper::is_on_demand_catalog(*path.front()->catalog)) return false;
     return source.transforms.empty() || is_shipped(source.transforms.front().op);
 }
 

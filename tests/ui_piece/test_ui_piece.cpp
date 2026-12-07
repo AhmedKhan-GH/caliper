@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occlusion, and Spatial Robustness instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5831,8 +5831,8 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occ
         },
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
          mnist_dir / "instruments/digit_occlusion/digit_occlusion.blueprint.toml", "digit_occlusion.blueprint.toml", 2u},
-        {"spatial_invariance", mnist_dir / "instruments/spatial_invariance/spatial_invariance.caliper.toml",
-         mnist_dir / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "spatial_invariance.blueprint.toml", 2u},
+        {"spatial_robustness", mnist_dir / "instruments/spatial_robustness/spatial_robustness.caliper.toml",
+         mnist_dir / "instruments/spatial_robustness/spatial_robustness.blueprint.toml", "spatial_robustness.blueprint.toml", 3u},
     };
 
     std::set<std::string> verified_pieces;
@@ -5900,7 +5900,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occ
             continue;
         disk_pieces.insert(entry.path().filename().string());
     }
-    CHECK(disk_pieces.size() == 9u);
+    CHECK(disk_pieces.size() == 11u);
     CHECK(disk_pieces == verified_pieces);
 
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
@@ -6045,6 +6045,31 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occ
                 };
             }
         }
+        if (piece_name == "mnist_probe_scores") {
+            for (int page = 0; page < 8; ++page)
+                in.tensors["images_" + std::to_string(page)] =
+                    make_tensor({64, 784}, std::vector<double>(64 * 784, 0.3));
+            in.tensors["labels"] = make_tensor({512}, std::vector<double>(512, 3.0));
+            in.tensors["eval_reply"] = make_tensor({1, 12}, std::vector<double>(12, 0.0));
+            in.tensors["eval_reply"].generation = 1;
+            // The landscape has published the scores of digit 0, so the class bars draw.
+            in.states["sr_digit"] = 0;
+            for (int c = 0; c < 10; ++c) in.states["sr_score_" + std::to_string(c)] = c == 3 ? 0.91 : 0.01;
+        }
+        if (piece_name == "robustness_chart") {
+            for (const char* name : {"natural", "random", "worst"})
+                in.series[name] = caliper_ui::UiSeriesData{{2.0, 4.0, 6.0}, {0.98, 0.97, 0.99}};
+        }
+        if (piece_name == "spatial_robustness") {
+            in.tensors["draws"] = make_tensor({512, 50}, std::vector<double>(512u * 50u, 0.0));
+            for (int page = 0; page < 8; ++page)
+                in.tensors["images_" + std::to_string(page)] =
+                    make_tensor({64, 784}, std::vector<double>(64 * 784, 0.3));
+            in.tensors["labels"] = make_tensor({512}, std::vector<double>(512, 3.0));
+            // An earlier reply of another request, which the piece ignores.
+            in.tensors["eval_reply"] = make_tensor({776, 12}, std::vector<double>(776u * 12u, 0.0));
+            in.tensors["eval_reply"].generation = 1;
+        }
         if (piece_name == "mnist_transform_probe") {
             for (int page = 0; page < 8; ++page)
                 in.tensors["images_" + std::to_string(page)] =
@@ -6121,7 +6146,46 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occ
         const caliper_ui::UiPanelDrawOutput pop_out = draw_host_frame(pop_input);
         CHECK_FALSE(pop_out.error_card);
         CHECK_MESSAGE(pop_out.error.ok(), pop_out.error.code << ": " << pop_out.error.message);
-        CHECK(pop_out.canvas_primitives_drawn > 0u);
+        // A piece that draws only from a scores reply sends its request in the populated frame. The next frame
+        // answers it with the tag of the request, as the run does, and the primitive check reads that frame.
+        caliper_ui::UiFrameInput answered_input = pop_input;
+        // The landscape comes in chunks of up-down shifts, one request each. Every request is answered in the frame
+        // after it was sent, until none is left, and the last frame is the one with the whole volume.
+        std::vector<caliper_ui::UiCommandCall> waiting = pop_out.commands;
+        bool awaits_reply = false;
+        caliper_ui::UiPanelDrawOutput answered_out;
+        for (int round = 0; round < 8; ++round) {
+            const caliper_ui::UiCommandCall* request = nullptr;
+            for (const auto& call : waiting) {
+                if (call.name == "run.eval" && call.args.value("reply", std::string("full")) == "scores" &&
+                    call.args.value("key", std::string()) == "landscape")
+                    request = &call;
+            }
+            if (request == nullptr) break;
+            awaits_reply = true;
+            const auto& affine = request->args.at("expand").at("affine");
+            const std::size_t rows = 1u + affine.at("dx").size() * affine.at("dy").size() * affine.at("angles").size();
+            std::vector<double> reply(rows * 12u, -3.0);
+            for (std::size_t r = 0; r < rows; ++r) {
+                reply[r * 12u] = request->args.at("tag").get<double>();
+                reply[r * 12u + 1u] = 80.0;
+                reply[r * 12u + 2u + 3u] = -0.1;
+            }
+            answered_input.frame += 1;
+            answered_input.tensors["eval_reply"] = make_tensor({static_cast<std::int64_t>(rows), 12}, std::move(reply));
+            answered_input.tensors["eval_reply"].generation = 2u + static_cast<std::uint64_t>(round);
+            answered_out = draw_host_frame(answered_input);
+            CHECK_FALSE(answered_out.error_card);
+            waiting = answered_out.commands;
+        }
+        if (awaits_reply) {
+            CHECK(answered_out.canvas_primitives_drawn > 0u);
+        } else if (piece_name == "robustness_chart") {
+            // The chart draws only a plot.
+            CHECK(pop_out.plot_points_drawn > 0u);
+        } else {
+            CHECK(pop_out.canvas_primitives_drawn > 0u);
+        }
 
         CHECK_MESSAGE(errors.count == 0, errors.first_message);
     }
@@ -6167,8 +6231,9 @@ TEST_CASE("ui_lint: Class Separation and Stroke Evidence pieces pass with zero f
 
     const fs::path repo_root = find_repo_root();
 
-    // All eight pieces of the MNIST workspace must compile without lint warnings.
+    // All shipped pieces of the MNIST workspace must compile without lint warnings.
     auto piece_version = [](std::string_view name) -> const char* {
+        if (name == "mnist_transform_probe") return "4";
         if (name == "digit_draw_pad") return "4";
         if (name == "conv_layer_maps" || name == "pool_and_channel_detail" || name == "dense_layer_response") return "2";
         return "1";
@@ -6182,6 +6247,8 @@ TEST_CASE("ui_lint: Class Separation and Stroke Evidence pieces pass with zero f
         "dense_layer_response",
         "mnist_transform_probe",
         "mnist_probe_scores",
+        "spatial_robustness",
+        "robustness_chart",
         "stroke_evidence",
     };
     for (const char* name : kGoodPieces) {
@@ -7684,7 +7751,7 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/3/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     HeadlessVectorBackend backend;
@@ -7748,14 +7815,15 @@ TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover sca
     CHECK(input.states.at("score_step") == 400);
 }
 
-TEST_CASE("ui_piece: probe methods retain labels, reject stale replies, and measure all shift pairs") {
+TEST_CASE("ui_piece: the occlusion probe retains labels and rejects stale replies") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/1/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
     const std::string source = read_text_file(path);
     REQUIRE_FALSE(source.empty());
     const auto checked = caliper_ui::check_and_compile_ui_piece(source);
     REQUIRE_MESSAGE(checked.ok(), checked.diagnostic.message);
-    for (const bool shift : {false, true}) {
+    // The shift scan has its own cases in test_probe_scan.cpp.
+    for (const bool shift : {false}) {
         CAPTURE(shift);
         caliper_ui::UiVm vm;
         REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);

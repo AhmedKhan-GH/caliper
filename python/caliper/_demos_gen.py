@@ -81,7 +81,7 @@ DEMOS: tuple[dict[str, object], ...] = (
         "example_id": "ai.caliperapp.stable-diffusion",
         "title": "Stable Diffusion",
         "kind": "external",
-        "summary": "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and forked LoRA fine-tuning.",
+        "summary": "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and a LoRA fine-tune.",
         "bundled_path": "",
         "repository": "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
         "commit": "424f29915e6b0a110e955c1e0fafe5385097c63b",
@@ -92,7 +92,7 @@ DEMOS: tuple[dict[str, object], ...] = (
         "python_features": ["torch"],
         "default_instrument": "unet",
         "launch_unavailable": "",
-        "runs": [{'id': 'sd-capture', 'instruments': ['unet', 'word_attribution'], 'script': 'scripts/capture.py', 'args': ['--with-daam', '--no-export'], 'params': {}}, {'id': 'finetune-1', 'instruments': ['finetune'], 'script': 'src/caliper_diffusion/finetune.py', 'args': ['--steps', '200', '--sample-every', '50'], 'params': {}, 'fork_id': 'finetune-2', 'fork_step': 100, 'fork_params': {'lr': 0.001}}],
+        "runs": [{'id': 'sd-capture', 'instruments': ['unet', 'word_attribution'], 'script': 'scripts/capture.py', 'args': ['--with-daam', '--no-export'], 'params': {}}, {'id': 'finetune-1', 'instruments': ['finetune'], 'script': 'src/caliper_diffusion/finetune.py', 'args': ['--steps', '200', '--sample-every', '50'], 'params': {}}],
         "downloads": [
             {
                 "id": "sd-v1-5-fp16",
