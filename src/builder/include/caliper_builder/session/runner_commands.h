@@ -109,6 +109,9 @@ struct RunStartRequest {
     std::vector<std::string> args;
     nlohmann::json params = nlohmann::json::object();
     std::string id;              // empty: the runner chooses one from the script's name
+    // The app's own start of a script that it shipped, unchanged: the runner then picks the interpreter without
+    // the workspace and keeps the workspace off the import path. Commands never set it.
+    bool shipped = false;
 };
 
 // The most interventions of a fork, and the byte limit of all their points

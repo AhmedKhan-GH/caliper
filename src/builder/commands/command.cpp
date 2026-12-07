@@ -95,6 +95,14 @@ Error check_command_descriptor(const CommandDescriptor& d) {
         return Error(caliper_codes::kCommandBadDescriptor, std::move(message), d.name + (where.empty() ? "" : "." + where));
     };
     if (Error err = check_command_name(d.name)) return Error(caliper_codes::kCommandBadDescriptor, err.message, d.name);
+    if (d.brief.empty()) return bad("A descriptor has a brief.", "brief");
+    if (d.brief.find_first_of("\r\n") != std::string::npos || d.brief.front() == ' ' || d.brief.back() != '.')
+        return bad("A brief is one sentence ending with a period.", "brief");
+    for (std::size_t i = 0; i + 1 < d.brief.size(); ++i)
+        if ((d.brief[i] == '.' || d.brief[i] == '!' || d.brief[i] == '?') && d.brief[i + 1] == ' ')
+            return bad("A brief is one sentence.", "brief");
+    if (command_code_points(d.brief) > kMaxCommandBriefChars)
+        return bad("A brief has at most " + std::to_string(kMaxCommandBriefChars) + " characters.", "brief");
     if (d.summary.empty()) return bad("A descriptor has a summary.", "summary");
     if (Error err = check_command_schema(d.args)) return bad(err.message, "args" + err.where.substr(6));
     if (!d.args.contains("type") || d.args["type"] != json("object"))
@@ -109,6 +117,7 @@ Error check_command_descriptor(const CommandDescriptor& d) {
 
 json command_descriptor_to_json(const CommandDescriptor& d) {
     return json{{"name", d.name},
+                {"brief", d.brief},
                 {"summary", d.summary},
                 {"args", d.args},
                 {"result", d.result},
