@@ -40,18 +40,19 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
         live.set_tensor("live:eval.single.classification", make_f32_tensor({1, 795}, paired));
         live.set_tensor("live:eval.single.input", make_f32_tensor({1, 28, 28}, input));
         live.set_tensor("live:eval.single.probs", make_f32_tensor({1, 10}, probs));
-        {
-            // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
-            std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
-            for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
-                reply[r * 12] = 1;
-                reply[r * 12 + 1] = 40;
-                for (int c = 0; c < 10; ++c)
-                    reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
-            }
-            live.set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
-        }
     }
+}
+
+void set_synthetic_evidence_reply(SyntheticMnistLiveSource& live) {
+    // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+    std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
+    for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
+        reply[r * 12] = 1;
+        reply[r * 12 + 1] = 40;
+        for (int c = 0; c < 10; ++c)
+            reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+    }
+    live.set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
 }
 } // namespace
 
@@ -81,6 +82,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
         auto session = open_test_session(ws);
         auto& s = *session;
         auto live = make_synthetic_mnist_source();
+        if (std::string(spec.name) == "draw") set_synthetic_evidence_reply(*live);
         s.data_sources().set(caliper_builder::CatalogKind::live, live);
         const std::string text = read_text_file(mnist / "instruments" / spec.name / (std::string(spec.name) + ".blueprint.toml"));
         invoke_ok(s, "blueprint.new", {{"title", "Exemplar Check"}});
@@ -114,9 +116,15 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .48 : .42;
                 gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
             }
-            if (std::string(spec.name) == "draw")
+            if (std::string(spec.name) == "draw") {
+                if (size.first == 1440) {
+                    // The 58/42 top split narrows conv_layers at 1440 so the conv1 mosaic spans y=96..166 of 485 px; aim inside row 1.
+                    gestures[0]["fy"] = .25;
+                    gestures[0]["fy2"] = .25;
+                }
                 gestures.push_back({{"op", "drag"}, {"panel", "draw_pad"}, {"fx", .40}, {"fy", .30},
                                     {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
+            }
             const json result = invoke_ok(s, "blueprint.check", {{"width", size.first}, {"height", size.second}, {"gestures", gestures}});
             INFO("runtime=" << result["runtime_errors"].dump() << " lint=" << result["lint"].dump()
                  << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump());
