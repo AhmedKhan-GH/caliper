@@ -166,6 +166,97 @@ def wait_for_app(timeout: float) -> bool:
     return False
 
 
+# Attack space of Engstrom, Tran, Tsipras, Schmidt and Madry, "Exploring the Landscape of Spatial Robustness"
+# (ICML 2019), Section 5, for MNIST: rotations of at most 30 degrees and translations of 3 pixels in each
+# direction, with zero (black) fill. Worst-of-k takes k = 10 uniform draws for each digit (spatial_attack.py of
+# the authors) and keeps one of them by the rule of ``kept_transform``. The reference code draws unseeded; here the
+# generator is seeded by the run seed and the step, so that a replay shows the same values.
+ROBUST_ANGLE_MAX = 30.0
+ROBUST_SHIFT_MAX = 3.0
+ROBUST_DRAWS = 10
+
+
+def kept_transform(loss: torch.Tensor, correct: torch.Tensor) -> torch.Tensor:
+    """The transform that the attack keeps for each digit, by the update rule of ``perturb_grid`` in
+    ``spatial_attack.py`` of the authors.
+
+    Both tensors are ``[digits, k]`` in the order of the transforms. In that order, a transform replaces the kept
+    one when it is wrong and every transform before it was right, or when its loss is above every loss so far and it
+    is as right as all transforms so far. A wrong transform thus wins over a right one. The result is the index of
+    the kept transform for each digit, or -1 when none replaced the start, which is the natural image (the reference
+    starts from a zero transform and a zero loss).
+    """
+    digits, k = loss.shape
+    kept = torch.full((digits,), -1, dtype=torch.long)
+    max_loss = torch.zeros(digits, dtype=loss.dtype)
+    all_correct = torch.ones(digits, dtype=torch.bool)
+    for i in range(k):
+        cur_loss, cur_correct = loss[:, i], correct[:, i]
+        take = ((cur_loss > max_loss) & (cur_correct == all_correct)) | (~cur_correct & all_correct)
+        kept = torch.where(take, torch.full_like(kept, i), kept)
+        max_loss = torch.maximum(cur_loss, max_loss)
+        all_correct = cur_correct & all_correct
+    return kept
+
+
+def robustness(
+    model: nn.Module,
+    probe_x: torch.Tensor,
+    probe_y: torch.Tensor,
+    seed: int,
+    step: int,
+) -> tuple[float, float, float, torch.Tensor]:
+    """Natural, random and worst-of-10 accuracy over the probe digits, and the draws for each digit.
+
+    The transform is the code of the scores reply (``caliper._eval_expand.affine_rows``), not a second
+    implementation. The draws are ``[digits, 5 * ROBUST_DRAWS]``: for draw k, the columns 5k to 5k + 4 hold the
+    shift dx, the shift dy, the angle in degrees, the cross-entropy loss and 1 when the prediction is wrong (0
+    when it is right). Draw 0 is the random transform. Worst-of-10 accuracy counts a digit as right when the
+    transform that ``kept_transform`` keeps is right, as the reference evaluates the kept image.
+    """
+    from caliper._eval_expand import affine_rows
+    digits = probe_x.size(0)
+    generator = torch.Generator().manual_seed(seed * 1_000_003 + step)
+    unit = torch.rand(digits, ROBUST_DRAWS, 3, generator=generator)
+    draws = torch.stack((
+        (unit[..., 0] * 2 - 1) * ROBUST_SHIFT_MAX,
+        (unit[..., 1] * 2 - 1) * ROBUST_SHIFT_MAX,
+        (unit[..., 2] * 2 - 1) * ROBUST_ANGLE_MAX,
+    ), dim=-1)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            natural = model(probe_x).argmax(dim=1) == probe_y
+            images = probe_x.repeat_interleave(ROBUST_DRAWS, dim=0)
+            triples = [(float(a), float(b), float(c)) for a, b, c in draws.reshape(-1, 3).tolist()]
+            moved = affine_rows(images, triples, fill)
+            output = model(moved)
+            labels = probe_y.repeat_interleave(ROBUST_DRAWS)
+            loss = F.nll_loss(output, labels, reduction="none").reshape(digits, ROBUST_DRAWS)
+            correct = (output.argmax(dim=1) == labels).reshape(digits, ROBUST_DRAWS)
+    finally:
+        if was_training:
+            model.train()
+    loss, correct, natural = loss.cpu(), correct.cpu(), natural.cpu()
+    kept = kept_transform(loss, correct)
+    rows = torch.arange(digits)
+    worst_correct = torch.where(kept >= 0, correct[rows, kept.clamp(min=0)], natural)
+    random_accuracy = correct[:, 0].float().mean().item()
+    worst_accuracy = worst_correct.float().mean().item()
+    wrong = (~correct).float().unsqueeze(-1)
+    table = torch.cat((draws, loss.unsqueeze(-1), wrong), dim=-1).reshape(digits, 5 * ROBUST_DRAWS)
+    return natural.float().mean().item(), random_accuracy, worst_accuracy, table.contiguous()
+
+
+
+def stamp_robust_draws(draws: torch.Tensor, step: int) -> torch.Tensor:
+    """Attach the model step to each digit's ten draws."""
+    steps = torch.full((draws.size(0), 1), float(step), dtype=draws.dtype, device=draws.device)
+    return torch.cat((draws, steps), dim=1)
+
+
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -185,6 +276,7 @@ def train(
     print_lr: bool = False,
     probe_series: bool = False,
     lr_factor=None,
+    seed: int = 1,
 ) -> dict[str, float | int]:
     """Run the MNIST training loop and publish live Caliper views."""
     from caliper._publish import publish as publish_tensor
@@ -215,6 +307,14 @@ def train(
     h_conv1 = model.conv1.register_forward_hook(save_conv1)
     h_fc1 = model.fc1.register_forward_hook(save_hidden)
 
+    def publish_robustness() -> None:
+        model_step = initial_step + step
+        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, model_step)
+        caliper.series(natural, "robust.natural")
+        caliper.series(random_accuracy, "robust.random")
+        caliper.series(worst_accuracy, "robust.worst10")
+        publish_tensor("robust.draws", stamp_robust_draws(draws, model_step).to(probe_x.device))
+
     def publish_probe() -> None:
         nonlocal capturing
         was_training = model.training
@@ -235,6 +335,7 @@ def train(
         if _CLASS_PROBE_LOGITS_VIEW not in pending:
             probe_logits.copy_(probe_out)
             caliper.update(_CLASS_PROBE_LOGITS_VIEW)
+        publish_robustness()
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -243,6 +344,9 @@ def train(
                     caliper.series((preds[mask] == d).float().mean(), f"probe.digit_{d}")
 
     step = 0
+    # The untrained model at step 0, before the first checkpoint: the three accuracy series and the draws exist from
+    # the start of the run, while the app still waits for the run's first views.
+    publish_robustness()
     last_loss = float("nan")
     last_lr: float | None = None
     t0 = time.perf_counter()
@@ -376,6 +480,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
     from caliper._publish import publish as publish_tensor
+    # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
+    # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
+    # the instrument draws none for it.
+    publish_tensor(
+        "robust.draws",
+        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
+    )
 
     # --8<-- [start:setup]
     model = Net().to(device)
@@ -422,6 +533,7 @@ def main(argv: list[str] | None = None) -> int:
         print_lr=args.print_lr,
         probe_series=args.probe_series,
         lr_factor=lambda: watch._run.factor if watch._run is not None else 1.0,
+        seed=args.seed,
     )
 
     try:
