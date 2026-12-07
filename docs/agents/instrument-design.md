@@ -74,7 +74,7 @@ Include each dependent area in gesture replay, and check browser behavior separa
 
 ### Complete Source Frames
 
-Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A `live:eval.*` source is timed only when it states `history`. Without it, the source supplies its newest reply at any cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
+Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A `live:eval.*` source is timed only when `history` is positive. If `history` is absent or zero, the source supplies its newest reply at any cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
 
 The loading gate waits for all required sources and GPU uploads before it shows the first complete frame. On later requests, the last complete frame and its controls stay visible until the next frame is ready. If a required source is unavailable, the empty state shows its name.
 
