@@ -14,6 +14,7 @@ import time
 import numpy as np
 
 from agent_instrument import Fail, Mcp, ROOT, Session, Skip, build_parser
+from class_separation_instrument import Fail as ClassHistoryFail, check_probe_history
 from mnist_exemplars import decode_values
 
 SPATIAL_DIGITS = 512
@@ -584,6 +585,9 @@ def main(args) -> dict:
                CALIPER_TEST_APPROVALS=str(approvals), CALIPER_TEST_BLUEPRINT_UI=ui)
     env.pop("CALIPER_RUN_PYTHON", None)
     env.pop("PYTHONPATH", None)
+    frame_log = work / "frames.tsv"
+    if not args.early_finish:
+        env["CALIPER_FRAME_LOG"] = str(frame_log)
     app_log = work / "app.log"
     app_fh = app_log.open("w")
     transcript = (work / "transcript.jsonl").open("w")
@@ -664,6 +668,18 @@ def main(args) -> dict:
         s.call("run_pause", {"op": "resume", "run": rid})
         run = s.until("stock finished state", lambda: (lambda r: r if r["state"] in ("finished", "exited", "failed") else None)
                       (s.runs()[rid]), 180)
+        if run["state"] == "finished" and run["step"] == 400:
+            s.log_step("scrub finished Class Separation forward and back")
+            def final_class_history():
+                sources = {source["id"]: source["last"] for source in s.call("cursor_get")["sources"]}
+                return sources.get("accuracy") == 399 and sources.get("loss") == 399 and sources.get("probe_logits") == 400
+
+            s.until("Class Separation final history", final_class_history, 45)
+            kept = check_probe_history(s, Path(args.data_dir).expanduser(), frame_log, finished_step=400)
+            (captures / "finished-class-history.json").write_text(json.dumps({
+                "first": kept[0], "last": kept[-1], "steps": len(kept), "visits": 2 * len(kept) - 1,
+            }, indent=2))
+            s.call("cursor_set", {"live": True})
         results = drive(s, run, run_dir, captures, history_step, early_values)
         (work / "finished").touch()
         (captures / "results.json").write_text(json.dumps(results, indent=2))
@@ -691,7 +707,7 @@ def run_acceptance(arguments) -> int:
     except Skip as exc:
         print(f"caliper_finished_stock_acceptance skipped: {exc}", flush=True)
         return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if arguments.ctest else 2)
-    except Fail as exc:
+    except (Fail, ClassHistoryFail) as exc:
         print(f"caliper_finished_stock_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
     print(json.dumps(report, indent=2))
