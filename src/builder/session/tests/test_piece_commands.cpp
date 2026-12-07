@@ -968,11 +968,16 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         {"dense_layer_response", 1},
         {"morph_boundary_stage", 3},
         {"morph_digit_selector", 2},
+        {"digit_draw_pad", 4},
+        {"conv_layer_maps", 2},
+        {"pool_and_channel_detail", 2},
+        {"dense_layer_response", 2},
         {"mnist_transform_probe", 4},
         {"mnist_probe_scores", 1},
         {"mnist_probe_scores", 2},
         {"spatial_robustness", 1},
         {"robustness_chart", 1},
+        {"stroke_evidence", 1},
     };
     for (const GoodPiece& piece : kGoodPieces) {
         CAPTURE(piece.name);
@@ -1026,7 +1031,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
 
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
-        mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
+        mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
         mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_robustness" / "spatial_robustness.blueprint.toml",

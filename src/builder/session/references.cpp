@@ -53,6 +53,17 @@ std::string describe(const blueprint::Reference& ref) {
 
 }  // namespace
 
+Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx, std::string* out) {
+    json v = ctx && ctx->values ? ctx->values->value(ref) : ref.fallback;
+    if (v.is_null()) v = ref.fallback;
+    if (v.is_string() && !v.get<std::string>().empty()) {
+        *out = v.get<std::string>();
+        return {};
+    }
+    return Error(caliper_codes::kResolveWaiting,
+                 "The slot reads " + ref.target + ", which has no source id yet.", ref.target);
+}
+
 // The whole number that `v` gives, when it is one exactly: an integer that
 // fits a signed 64-bit value, or a finite double of a magnitude of at most
 // 2^53 - 1, rounded to the nearest whole number as an integer place takes a

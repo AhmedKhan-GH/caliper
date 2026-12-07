@@ -15,6 +15,12 @@ id = "digit_meta"
 catalog = "live:program.probe_digit_meta"
 
 [[source]]
+id = "retained_digit_meta"
+from = "digit_meta"
+# Each pane reads one retained metadata row in the original tensor shape.
+transform = [{ op = "window", steps = 1 }, { op = "slice", axis = 0, index = 0 }]
+
+[[source]]
 id = "eval_result"
 catalog = "live:eval.classification"
 
@@ -146,13 +152,13 @@ default = false
 id = "morph_stage"
 primitive = "ui"
 title = "Morph & Decision Boundary"
-bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
+bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "retained_digit_meta" }
 
 [[panel]]
 id = "digit_selector"
 primitive = "ui"
 title = "Test Digits A -> B"
-bind = { acc = "train_accuracy", bank = "digit_bank", loss = "train_loss", meta = "digit_meta" }
+bind = { acc = "train_accuracy", bank = "digit_bank", loss = "train_loss", meta = "retained_digit_meta" }
 
 [[program]]
 id = "probe_digit_bank"

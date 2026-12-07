@@ -1436,7 +1436,9 @@ local function draw(
         then math.clamp(math.floor(opts.max_bars), 1, 24)
         else DEFAULTS.max_bars
     local tentative_body_h = ih - (badge_h + 4)
-    local max_fit = if vertical then math.max(1, math.floor(iw / (line_h + theme.space_1)))
+    local column_width = if opts and opts.min_bar_width and is_finite(opts.min_bar_width)
+        then math.max(1, opts.min_bar_width) else line_h + theme.space_1
+    local max_fit = if vertical then math.max(1, math.floor(iw / column_width))
         else math.max(1, math.floor((math.max(row_h, tentative_body_h) + 3) / row_step))
     local k_bars = math.min(total_n, max_bars_opt, max_fit)
     local oversized = total_n > k_bars or is_trunc

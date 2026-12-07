@@ -521,6 +521,67 @@ TEST_CASE("a UI panel can keep its complete frame across a gap before the first 
     }
 }
 
+TEST_CASE("a fixed window cursor can use a direct live input without a stamp") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-ui-unstamped-direct"));
+    REQUIRE(opened.error.ok());
+    const auto parsed = blueprint::parse_toml(R"(caliper_blueprint = 4
+
+[[source]]
+id = "probe"
+catalog = "live:probe"
+
+[[source]]
+id = "trajectory"
+from = "probe"
+transform = [{ op = "window", steps = 2 }]
+
+[[source]]
+id = "detail"
+catalog = "live:act"
+history = 8
+
+[[panel]]
+id = "view"
+primitive = "ui"
+bind = { trajectory = "trajectory", detail = "detail" }
+)");
+    REQUIRE(parsed.ok());
+    auto live = std::make_shared<LiveFake>();
+    live->put(row(3));
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(parsed.blueprint);
+    history.append_view("live:probe", 10, row(10));
+    history.append_view("live:probe", 20, row(20));
+    CursorState requested = history.cursor();
+    requested.step = 10;
+    requested.live = false;
+    const ChainContext held{nullptr, &history, 10, false};
+    const auto legacy = resolve_panel(parsed.blueprint, "view", *opened.store, {}, &sources, &held);
+    CHECK(caliper::source_gate(legacy.sources, 10).complete());
+    REQUIRE(legacy.slots.size() == 2);
+    CHECK(legacy.slots.front().slot == "detail");
+    CHECK_FALSE(legacy.slots.front().snapshot_step);
+    CHECK(values_of(legacy.slots.front().tensor) == std::vector<double>{3, 4});
+    CHECK(history.kept_steps() == std::vector<std::int64_t>{10, 20});
+    CHECK(history.set_cursor(requested).step == 10);
+
+    live->stamp = 20;
+    live->put(row(20));
+    const auto future = resolve_panel(parsed.blueprint, "view", *opened.store, {}, &sources, &held);
+    CHECK(caliper::source_gate(future.sources, 10).missing == "detail");
+    history.append_view("live:act", 20, row(20));
+    CHECK(history.kept_steps() == std::vector<std::int64_t>{20});
+    CHECK(history.set_cursor(requested).step == 20);
+
+    StepHistory empty_window;
+    empty_window.configure(parsed.blueprint);
+    empty_window.append_view("live:act", 20, row(20));
+    CHECK(empty_window.kept_steps().empty());
+    CHECK(empty_window.set_cursor(requested).live);
+}
+
 TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and skips on-demand eval sources") {
     class LivePair final : public CatalogDataSource {
     public:

@@ -217,10 +217,13 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
     if (name == "pool_and_channel_detail") {
         in.tensors["conv1_filters"] = make_synthetic_tensor({32, 3, 3}, 0.5, 0.0);
     }
-    if (name == "digit_draw_pad") {
+    if (name == "digit_draw_pad" || name == "stroke_evidence") {
         in.tensors["eval_input"] = make_synthetic_tensor({1, 1, 28, 28}, 0.8, 0.1);
         in.tensors["eval_probs"] = make_probs_tensor(1, 7);
+        in.tensors["eval_result"] =
+            make_classification_tensor(in.tensors.at("eval_input"), in.tensors.at("eval_probs"), 100);
         in.states["stamp_digit"] = -1;
+        in.can_evaluate = false;
     }
     if (name == "mnist_class_axes" || name == "mnist_digit_inspector") {
         caliper_ui::UiTensorData labels;
@@ -307,6 +310,30 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
     }
     if (name == "spatial_robustness") {
         in.tensors["draws"] = {{512, 51}, "f32", std::vector<double>(512 * 51, std::nan(""))};
+    }
+    if (name == "stroke_evidence") {
+        constexpr std::int64_t rows = 1 + 23 * 23;
+        caliper_ui::UiTensorData scores{{rows, 12}, "f32", std::vector<double>(rows * 12)};
+        for (std::int64_t row = 0; row < rows; ++row) {
+            scores.values[row * 12] = 1;
+            scores.values[row * 12 + 1] = 100;
+            const double p = 0.9 - 0.4 * row / rows;
+            for (int digit = 0; digit < 10; ++digit)
+                scores.values[row * 12 + 2 + digit] = std::log(digit == 7 ? p : (1.0 - p) / 9.0);
+        }
+        in.tensors["eval_reply"] = std::move(scores);
+    }
+    if (name == "digit_draw_pad" || name == "stroke_evidence" || name == "conv_layer_maps" ||
+        name == "dense_layer_response" || name == "pool_and_channel_detail") {
+        const std::string full_id(32, 'a');
+        const std::string scores_id(32, 'b');
+        in.states["draw_evaluation"] = full_id;
+        for (const auto& [slot, value] : in.tensors) {
+            if (slot.rfind("eval_", 0) != 0) continue;
+            const bool scores = slot == "eval_reply";
+            in.bound_sources.push_back({slot, slot, caliper::SourceState::ready, 100, true, false,
+                                        scores ? scores_id : full_id, scores ? full_id : std::string()});
+        }
     }
     return in;
 }
@@ -1349,6 +1376,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         "digit_occlusion",
         "mnist_probe_scores",
         "spatial_robustness",
+        "stroke_evidence",
     };
 
     HeadlessImGui ui;
@@ -1366,9 +1394,10 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         const bool probe = name == "digit_occlusion";
         const std::string piece = probe ? "mnist_transform_probe" : name;
         std::string version = "1";
-        if (probe) version = "4";
+        if (probe || piece == "digit_draw_pad") version = "4";
         else if (name == "morph_boundary_stage") version = "3";
-        else if (name == "morph_digit_selector" || name == "mnist_probe_scores") version = "2";
+        else if (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response"
+                 || name == "morph_digit_selector" || name == "mnist_probe_scores") version = "2";
         const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 

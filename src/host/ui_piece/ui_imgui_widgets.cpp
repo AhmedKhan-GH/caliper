@@ -462,6 +462,12 @@ void ImGuiUiBackend::set_cursor_pos(float x, float y) {
     ImGui::SetCursorScreenPos(ImVec2(panel_min_.x + x, panel_min_.y + y));
 }
 
+std::pair<float, float> ImGuiUiBackend::cursor_pos() {
+    finish_open_canvas_for_imgui();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    return {pos.x - panel_min_.x, pos.y - panel_min_.y};
+}
+
 void ImGuiUiBackend::set_next_width(float w) {
     finish_open_canvas_for_imgui();
     ImGui::SetNextItemWidth(w);

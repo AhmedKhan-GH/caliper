@@ -1,4 +1,5 @@
 #include "caliper_codes.gen.h"
+#include <caliper_builder/session/evaluation_scope.h>
 
 #include <caliper_builder/session/resolve.h>
 
@@ -45,6 +46,7 @@ struct Chain {
     // live view of the operator's tensor output (design/instrument-interface.md,
     // Operator Programs).
     std::string catalog;
+    std::string_view evaluation_role;
     Error error;
 };
 
@@ -100,7 +102,10 @@ Chain chain_of(const blueprint::Blueprint& blueprint, const std::string& id, con
     }
     c.catalog_kind = parsed.kind;
     c.catalog = *root.catalog;
-    if (parsed.kind == CatalogKind::live && operator_runs_in_script(blueprint, root, 0))
+    if (!root.evaluation_catalog.empty()) {
+        c.catalog = root.evaluation_catalog;
+        c.evaluation_role = root.evaluation_role;
+    } else if (parsed.kind == CatalogKind::live && operator_runs_in_script(blueprint, root, 0))
         c.catalog = "live:program.operator." + root.id + ".0";
     switch (parsed.kind) {
         case CatalogKind::tensor: c.kind = RootKind::tensor; return c;
@@ -132,7 +137,8 @@ std::string chain_key(const Chain& chain, const ChainContext& ctx) {
     }
     // The values that the chain's references read (chain_hooks.h), so that a
     // chain that no change touched hits the cache.
-    return chain.catalog + "\n" + parts.dump() + references_key(chain.path, ctx);
+    return chain.catalog + "\n" + std::string(chain.evaluation_role) + "\n" + parts.dump() +
+           references_key(chain.path, ctx);
 }
 
 // One step of the mix of generations (splitmix64), so that the panel's
@@ -172,19 +178,6 @@ bool reads_kept_steps(const blueprint::Blueprint& s, const Chain& chain) {
             if (t.op == blueprint::TransformOp::window) return true;
     }
     return false;
-}
-
-// The binding that a slot reference reads now: a text state whose value is
-// a source id (design/instrument-interface.md, State Readers, Retarget).
-Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx, std::string* out) {
-    json v = ctx && ctx->values ? ctx->values->value(ref) : ref.fallback;
-    if (v.is_null()) v = ref.fallback;
-    if (v.is_string() && !v.get<std::string>().empty()) {
-        *out = v.get<std::string>();
-        return {};
-    }
-    return Error(caliper_codes::kResolveWaiting,
-                 "The slot reads " + ref.target + ", which has no source id yet.", ref.target);
 }
 
 // Each binding of a panel's slots in slot order, list slots in their order,
@@ -301,8 +294,23 @@ struct ChainValue {
     GeometryArrays geometry;
     std::optional<std::int64_t> step;
     std::optional<std::int64_t> snapshot_step;
+    std::string evaluation_id;
+    std::string parent_evaluation;
     bool live_only = false;
 };
+
+Error select_evaluation(const Chain& chain, ChainValue& value) {
+    if (chain.evaluation_role.empty()) return {};
+    EvaluationTensor selected = read_evaluation_tensor(value.tensor, chain.evaluation_role);
+    if (!selected.tensor.valid())
+        return Error(caliper_codes::kResolveWaiting, "The evaluation has no tensor for " +
+                     std::string(chain.evaluation_role) + ".", chain.path.front()->id);
+    value.tensor = std::move(selected.tensor);
+    value.evaluation_id = std::move(selected.id);
+    value.parent_evaluation = std::move(selected.parent_id);
+    value.snapshot_step = selected.step;
+    return {};
+}
 
 class PanelResolver {
 public:
@@ -370,7 +378,7 @@ public:
             out.sources.push_back({data.source, data.slot,
                 !err ? caliper::SourceState::ready : err.code == caliper_codes::kResolveWaiting
                     ? caliper::SourceState::pending : caliper::SourceState::unavailable,
-                gate_step(c, data), on_demand, no_history(data.source)});
+                gate_step(c, data), on_demand, no_history(data.source), data.evaluation_id, data.parent_evaluation});
             if (err) {
                 if (absent) {
                     if (!optional_unavailable && !out.error) out.error = err;
@@ -596,6 +604,8 @@ private:
             data.kind = SlotData::Kind::tensor;
             data.step = v.step;
             data.snapshot_step = v.snapshot_step ? v.snapshot_step : v.step;
+            data.evaluation_id = std::move(v.evaluation_id);
+            data.parent_evaluation = std::move(v.parent_evaluation);
             data.live_only = v.live_only;
             data.steps = v.steps;
             data.geometry = v.geometry;
@@ -717,7 +727,9 @@ private:
         std::optional<ServedData> read;
         if (sources_->frame_keeps_reads(chain.catalog)) read = sources_->read(chain.catalog, request);
         const std::uint64_t now = read ? (read->error ? 0 : read->generation) : sources_->generation(chain.catalog);
-        if (cached_form && now != 0 && sources_->find_cached(key, now, &out->tensor, &out->snapshot_step)) {
+        if (cached_form && now != 0 &&
+            sources_->find_cached(key, now, &out->tensor, &out->snapshot_step, &out->evaluation_id,
+                                  &out->parent_evaluation)) {
             *generation = now;
             return {};
         }
@@ -739,8 +751,11 @@ private:
                          root.id);
         out->tensor = std::move(data.tensor);
         out->snapshot_step = data.step;
+        if (Error err = select_evaluation(chain, *out)) return err;
         if (Error err = run_steps(steps, 0, *out)) return err;
-        if (cached_form) sources_->store_cached(key, data.generation, out->tensor, out->snapshot_step);
+        if (cached_form)
+            sources_->store_cached(key, data.generation, out->tensor, out->snapshot_step,
+                                   out->evaluation_id, out->parent_evaluation);
         *generation = data.generation;
         return {};
     }
@@ -807,13 +822,24 @@ private:
             for (auto it = chain.path.rbegin(); it != chain.path.rend() && !keeper; ++it)
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
             std::optional<std::pair<std::int64_t, TensorData>> kept;
-            if (keeper) kept = chain_.history->at(keeper->id, chain_.cursor_step);
             std::size_t first_transform = 0;
-            if (kept) first_transform = history_point(blueprint_, *keeper);
-            else kept = chain_.history->at(chain.catalog, chain_.cursor_step);
+            if (!chain.evaluation_role.empty()) {
+                auto retained = sources_->read_evaluation(*chain_.history, chain.catalog, chain_.cursor_step);
+                if (retained) {
+                    if (keeper && retained->rank > static_cast<std::size_t>(history_depth(blueprint_, *keeper)))
+                        return Error(keep_ui_frame ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable,
+                                     "No kept evaluation at or before this cursor.", bound);
+                    kept.emplace(retained->step, std::move(retained->frame));
+                }
+            } else {
+                if (keeper) kept = chain_.history->at(keeper->id, chain_.cursor_step);
+                if (kept) first_transform = history_point(blueprint_, *keeper);
+                else kept = chain_.history->at(chain.catalog, chain_.cursor_step);
+            }
             if (kept) {
                 v.tensor = std::move(kept->second);
                 v.step = kept->first;
+                if (Error err = select_evaluation(chain, v)) return err;
                 if (Error err = run_steps(steps, first_transform, v)) return err;
                 g = served_generation(chain);
             } else {
