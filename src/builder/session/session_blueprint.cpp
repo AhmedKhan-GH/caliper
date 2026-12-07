@@ -984,7 +984,8 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     const blueprint::Panel* panel = s.find_panel(id);
     const bool is_bound_text = panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value();
     std::optional<DataSources::Frame> frame;
-    if (is_bound_text) frame.emplace(sources);
+    // A UI response can read several roles of one held evaluation.
+    if (is_bound_text || panel->primitive == blueprint::Primitive::ui) frame.emplace(sources);
     std::uint64_t generation = panel_generation(s, id, sources, &chain);
     json programs;
     json ui_piece;
