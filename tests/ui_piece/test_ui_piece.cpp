@@ -7420,6 +7420,15 @@ TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuo
     CHECK(displays("Awaiting eval"));
     CHECK_FALSE(displays("Updating"));
     CHECK(input.states.at("draw_inputs") == "");
+
+    // A held cursor can still inspect the stored result after live ink is cleared.
+    input.cursor.live = false;
+    frame();
+    CHECK(displays("92.0%"));
+    input.cursor.live = true;
+    frame();
+    CHECK_FALSE(displays("92.0%"));
+    CHECK(input.states.at("draw_inputs") == "");
 }
 
 TEST_CASE("ui_piece: dense_layer_response resets fc2 flow card to p 0% after Clear") {
@@ -7483,6 +7492,18 @@ TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canva
         float scale_h = 0.0f;
         struct TextDraw { float y; float half_h; std::string text; };
         std::vector<TextDraw> scale_texts;
+        std::vector<float> scale_rect_y;
+
+        caliper_ui::UiCanvasLocalPointer canvas_local_pointer() const override {
+            caliper_ui::UiCanvasLocalPointer pointer{};
+            pointer.hovered = active_canvas == "evidence";
+            pointer.x = 1.0f;
+            pointer.y = 1.0f;
+            return pointer;
+        }
+        void canvas_rect(float, float y, float, float, std::uint32_t, float) override {
+            if (active_canvas == "scale") scale_rect_y.push_back(y);
+        }
 
         caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float, float h) override {
             active_canvas = std::string(id);
@@ -7519,6 +7540,7 @@ TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canva
 
     auto frame = [&]() {
         backend.scale_texts.clear();
+        backend.scale_rect_y.clear();
         ++input.frame;
         auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
@@ -7534,6 +7556,8 @@ TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canva
     frame();
     REQUIRE(backend.scale_h > 0.0f);
     REQUIRE(backend.scale_texts.size() == 2);
+    REQUIRE(backend.scale_rect_y.size() >= 2);
+    CHECK(backend.scale_rect_y[0] >= backend.scale_rect_y[1]);
     for (const auto& td : backend.scale_texts) {
         CHECK(td.y - td.half_h >= -0.01f);
         CHECK(td.y + td.half_h <= backend.scale_h + 0.01f);
@@ -7587,6 +7611,7 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         backend.click_clear = false;
         CHECK(out.commands.empty());
         CHECK(has_text(backend, kReadOnly));
+        CHECK_FALSE(shows("Awaiting eval"));
         CHECK_FALSE(shows("Waiting for probabilities"));
         CHECK(input.states.count("draw_inputs") == 0);
         // A stored result: its prediction shows with the note, and still nothing is sent.
@@ -7600,6 +7625,20 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         CHECK(shows("75.0%"));
         CHECK(has_text(backend, kReadOnly));
         CHECK(input.states.count("draw_inputs") == 0);
+    }
+    // Frozen layer panels show the read-only notice without waiting text.
+    for (const auto* piece : {"conv_layer_maps/2/ui.luau", "pool_and_channel_detail/2/ui.luau", "dense_layer_response/2/ui.luau"}) {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(read_text_file(root / piece)), vm.diagnostic().message);
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 900;
+        input.height = 620;
+        input.can_evaluate = false;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        CHECK(has_text(backend, kReadOnly));
+        CHECK_FALSE(has_text(backend, "waiting"));
     }
     // Stroke Evidence.
     {

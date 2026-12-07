@@ -248,7 +248,7 @@ return {
         if has_fc1 then
             ui.text_muted(string.format("128 units  active %d/128 (%.0f%%)  max %.2f", fc1_active_cnt, (fc1_active_cnt / 128.0) * 100.0, fc1_max_val))
         else
-            ui.text_muted("128 units  waiting")
+            ui.text_muted(if ctx.can_evaluate then "128 units  waiting" else "Read-only view: model evaluation is unavailable.")
         end
 
         canvas.begin("fc1_grid", w, fc1_h)
@@ -303,7 +303,7 @@ return {
         if has_fc2 and top_d >= 0 then
             ui.text_muted(string.format("pred %d  margin %+.2f  H %.2f", top_d, max_l - second_l, entropy))
         else
-            ui.text_muted("10 classes  waiting")
+            ui.text_muted(if ctx.can_evaluate then "10 classes  waiting" else "Read-only view: model evaluation is unavailable.")
         end
 
         local _, rem_h = ui.avail_size()

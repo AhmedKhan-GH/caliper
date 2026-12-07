@@ -237,7 +237,7 @@ end
 
 -- The classification row contains the model step, the normalized input, and ten scores.
 local function scores_for_pad(result: TensorData?, can_evaluate: boolean): ({ number }?, number)
-    if empty_canvas then return nil, -1 end
+    if empty_canvas and cursor.get().live then return nil, -1 end
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil, -1 end
     local row = result.values
@@ -352,7 +352,7 @@ return {
             local digit_right = pct_right - canvas.text_size(pct_text, { mono = true, size = pct_size }) - 8
             canvas.text(digit_right, 23, digit_text, theme.accent, { mono = true, size = digit_size, align_x = 1.0, align_y = 0.5 })
             canvas.text(pct_right, 23, pct_text, theme.text, { mono = true, size = pct_size, align_x = 1.0, align_y = 0.5 })
-        else
+        elseif can_eval then
             canvas.circle_filled(12, 23, 4.0, theme.status_wait)
             canvas.text(24, 23, "Awaiting eval", theme.secondary, { align_y = 0.5 })
         end

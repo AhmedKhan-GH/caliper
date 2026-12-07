@@ -187,7 +187,8 @@ local function draw_mosaic_band(
     signed_mode: boolean,
     cmap: string,
     sel_layer: string,
-    sel_ch: number
+    sel_ch: number,
+    can_evaluate: boolean
 ): ()
     ui.text(layer_id)
     ui.same_line()
@@ -195,7 +196,7 @@ local function draw_mosaic_band(
         local sel_note = if sel_layer == layer_id then string.format("  selected #%02d", sel_ch) else ""
         ui.text_muted(string.format("%s  max %.2f  active %.0f%%%s", title_shape, gmax, active_pct, sel_note))
     else
-        ui.text_muted(string.format("%s  waiting", title_shape))
+        ui.text_muted(if can_evaluate then string.format("%s  waiting", title_shape) else "Read-only view: model evaluation is unavailable.")
     end
 
     local cw = math.max(64, cols * tile_s)
@@ -368,7 +369,8 @@ return {
             signed_mode,
             cmap,
             sel_layer,
-            sel_ch
+            sel_ch,
+            ctx.can_evaluate
         )
 
         ui.spacing()
@@ -388,7 +390,8 @@ return {
             signed_mode,
             cmap,
             sel_layer,
-            sel_ch
+            sel_ch,
+            ctx.can_evaluate
         )
     end,
 }

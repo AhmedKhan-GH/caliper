@@ -235,7 +235,7 @@ local function draw_scale(width: number, size: number, record: Shown?): ()
         canvas.image(0, thumb_y, thumb, thumb, thumb_data, { colormap = "greys", min = 0.0, max = 1.0 })
         if hover_col >= 0 then
             local unit = thumb / 28
-            canvas.rect((hover_col + 0.0) * unit, (hover_row + 0.0) * unit, record.size * unit, record.size * unit,
+            canvas.rect((hover_col + 0.0) * unit, thumb_y + (hover_row + 0.0) * unit, record.size * unit, record.size * unit,
                 theme.accent, 1.2)
         end
         canvas.rect(0, thumb_y, thumb, thumb, theme.rule, 1.0)

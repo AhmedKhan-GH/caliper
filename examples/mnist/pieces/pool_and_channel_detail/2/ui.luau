@@ -139,7 +139,7 @@ return {
             if has_p1 then
                 ui.text_muted(string.format("max %.2f  active %.0f%%", p1_gmax, p1_active_pct))
             else
-                ui.text_muted("64x12x12  waiting")
+                ui.text_muted(if ctx.can_evaluate then "64x12x12  waiting" else "Read-only view: model evaluation is unavailable.")
             end
 
             local aw1, ah1 = ui.avail_size()
