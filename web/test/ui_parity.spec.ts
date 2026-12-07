@@ -738,10 +738,12 @@ end }`;
 
     panel.data.bound_sources[0] = { source: 'left', slot: 'left', state: 'ready', step: 30, no_history: true };
     panel.data.bound_sources[1].step = 10;
+    panel.data.bound_sources[2].no_history = true;
     panel.data.tensors.left.values = [30];
     panel.version = 'newest-only-at-held-10';
     const newestOnly = await waitGate('ready', 3, 10);
     expect(newestOnly.stateValues.left_value).toBe(30);
+    expect(newestOnly.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
     expect(newestOnly.heldMark).toBe(false);
 
     panel.data.programs = [{ run_attached: true }];

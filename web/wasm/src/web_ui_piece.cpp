@@ -706,7 +706,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     if (!cursor_.live) {
         input.step = cursor_.step;
         for (auto& source : input.bound_sources) {
-            if (source.no_history || !source.step || *source.step <= cursor_.step) continue;
+            if ((!source.on_demand && source.no_history) || !source.step || *source.step <= cursor_.step) continue;
             input.series.erase(source.slot);
             input.tensors.erase(source.slot);
             input.raw_sources.erase(source.slot);
