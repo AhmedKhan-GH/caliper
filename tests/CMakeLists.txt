@@ -1218,3 +1218,12 @@ if(APPLE)
     caliper_nightly_cases(caliper_gfx_tests)
     caliper_nightly_cases(caliper_gfx_views_tests)
 endif()
+
+if(NOT CALIPER_WITH_BUILDER AND (APPLE OR WIN32))
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME caliper_no_builder_project
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_no_builder_project.py $<TARGET_FILE:caliper>)
+        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360)
+    endif()
+endif()

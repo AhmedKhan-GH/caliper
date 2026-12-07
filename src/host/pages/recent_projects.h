@@ -35,9 +35,9 @@ public:
     bool load(std::string* why = nullptr);
     // Puts `folder` first with `opened_unix_ms` (an entry for the same folder
     // moves up), then writes the file.
-    bool add(const std::string& folder, int64_t opened_unix_ms, std::string* why = nullptr);
+    bool add(const std::string& folder, int64_t opened_unix_ms, std::string* why = nullptr, bool* busy = nullptr);
     // Takes `folder` off the list and writes the file. Nothing on disk is touched.
-    bool remove(const std::string& folder, std::string* why = nullptr);
+    bool remove(const std::string& folder, std::string* why = nullptr, bool* busy = nullptr);
 
     const std::vector<RecentProject>& projects() const { return list_; }
     // Grows by one at every change of the list, so a reader can tell it changed.

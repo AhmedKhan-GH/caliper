@@ -79,6 +79,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <deque>
 #include <optional>
 #include <set>
 #include <system_error>
@@ -570,7 +571,7 @@ public:
             exit_after = std::atof(ea);
         const double t0 = glfwGetTime();
 
-        while (!glfwWindowShouldClose(window_) || loader_->close_processes_for_quit()) {
+        while (!glfwWindowShouldClose(window_) || loader_->close_processes_for_quit() || recent_updates_pending()) {
             if (exit_after > 0.0 && glfwGetTime() - t0 >= exit_after)
                 glfwSetWindowShouldClose(window_, GLFW_TRUE);
             if (g_app_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -649,12 +650,15 @@ public:
             // The app opens the default workspace only when something first
             // needs it; it goes on the recent list then.
             if (recorded_project_ != workspace_dir_ && session_->session()) remember_project(workspace_dir_);
+            poll_recent_updates();
             save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
+#if CALIPER_WITH_BUILDER
             // The same note in the instrument's status bar while the demo is open and no run is attached.
             blueprint_page_->set_status_note(
                 active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
                 active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
+#endif
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
             note_drops();
@@ -743,8 +747,7 @@ public:
                     return true;
                 };
                 ctx.remove_recent = [this](const std::string& folder) {
-                    if (std::string why; !recent_projects_.remove(folder, &why))
-                        landing_.log("recent projects not saved", "recent-projects.json", why);
+                    queue_recent_update(folder, 0, true);
                 };
                 // Open Project and New Project's Browse: the platform's folder
                 // chooser (NSOpenPanel on macOS; a hidden app's request waits
@@ -1551,8 +1554,82 @@ private:
         if (dir.empty() || demo_workspace(dir)) return;
         const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::system_clock::now().time_since_epoch()).count();
-        if (std::string why; !recent_projects_.add(dir, (int64_t)now, &why))
-            landing_.log("recent projects not saved", "recent-projects.json", why);
+        queue_recent_update(dir, static_cast<int64_t>(now), false);
+    }
+
+    struct RecentUpdate {
+        std::string folder;
+        int64_t opened = 0;
+        bool remove = false;
+    };
+    struct RecentUpdates {
+        explicit RecentUpdates(caliper_host::RecentProjects value) : projects(std::move(value)) {}
+        std::mutex mutex;
+        caliper_host::RecentProjects projects;
+        std::deque<RecentUpdate> pending;
+        std::deque<std::pair<caliper_host::RecentProjects, std::string>> completed;
+        bool running = false;
+    };
+
+    void queue_recent_update(const std::string& folder, int64_t opened, bool remove) {
+        if (!recent_updates_) recent_updates_ = std::make_shared<RecentUpdates>(recent_projects_);
+        const auto state = recent_updates_;
+        {
+            std::lock_guard<std::mutex> guard(state->mutex);
+            state->pending.push_back({folder, opened, remove});
+        }
+        start_recent_updates();
+    }
+
+    void start_recent_updates() {
+        if (!recent_updates_) return;
+        const auto state = recent_updates_;
+        std::lock_guard<std::mutex> guard(state->mutex);
+        if (state->pending.empty()) return;
+        if (state->running) return;
+        state->running = true;
+        std::thread([state] {
+            for (;;) {
+                RecentUpdate update;
+                {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    if (state->pending.empty()) { state->running = false; return; }
+                    update = std::move(state->pending.front());
+                    state->pending.pop_front();
+                }
+                std::string why;
+                bool busy = false;
+                const bool ok = update.remove ? state->projects.remove(update.folder, &why, &busy)
+                                              : state->projects.add(update.folder, update.opened, &why, &busy);
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (busy) {
+                    state->pending.push_front(std::move(update));
+                    state->running = false;
+                    return;
+                }
+                state->completed.emplace_back(state->projects, ok ? std::string() : why);
+            }
+        }).detach();
+    }
+
+    void poll_recent_updates() {
+        if (!recent_updates_) return;
+        std::deque<std::pair<caliper_host::RecentProjects, std::string>> done;
+        {
+            std::lock_guard<std::mutex> lock(recent_updates_->mutex);
+            done.swap(recent_updates_->completed);
+        }
+        for (auto& result : done) {
+            recent_projects_ = std::move(result.first);
+            if (!result.second.empty()) landing_.log("recent projects not saved", "recent-projects.json", result.second);
+        }
+        if (!glfwWindowShouldClose(window_)) start_recent_updates();
+    }
+
+    bool recent_updates_pending() const {
+        if (!recent_updates_) return false;
+        std::lock_guard<std::mutex> lock(recent_updates_->mutex);
+        return recent_updates_->running;
     }
 
     // Open Project, New Project and a recent row's Open: the folder becomes
@@ -1601,9 +1678,13 @@ private:
     // with New Instrument. Once the session is open: the save prompt waits for
     // it, and nothing is unsaved in a workspace that has just opened.
     void show_project_workspace() {
+#if CALIPER_WITH_BUILDER
         session_->ensure_open();
         save_prompt_.ask("open " + project_name(), [this] { open_first_instrument(); }, {},
                          [this] { resume_project_instrument(); }, /*resume_workspace=*/true);
+#else
+        page_ = AppPage::Landing;
+#endif
     }
 
     // The open project's workspace again, from the start screen: the open
@@ -3215,6 +3296,7 @@ private:
     // Project or New Project opens as the workspace once the save prompt has
     // answered, with what opened it ("Open Project", "New Project").
     caliper_host::RecentProjects recent_projects_;
+    std::shared_ptr<RecentUpdates> recent_updates_;
     caliper_host::FolderChooser folder_chooser_;   // the start screen's folder chooser (folder_picker.h)
     caliper_host::LaunchChoice launch_;            // the workspace at launch (choose_launch_workspace)
     bool demo_without_run_ = false;                // a demo reopened at launch: its run does not start

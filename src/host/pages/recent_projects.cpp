@@ -26,7 +26,8 @@ namespace {
 // therefore covers both the read and the write without another file on disk.
 class RecentLock {
 public:
-    explicit RecentLock(const std::string& file, std::string* why) {
+    explicit RecentLock(const std::string& file, std::string* why, bool* busy) {
+        if (busy) *busy = false;
         if (file.empty()) { locked_ = true; return; }
         std::error_code ec;
         const auto dir = fs::absolute(fs::path(file).parent_path(), ec);
@@ -40,16 +41,18 @@ public:
         const auto mutex_name = L"Local\\CaliperRecentProjects-" + std::to_wstring(hash);
         handle_ = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
         if (handle_) {
-            const DWORD result = WaitForSingleObject(handle_, INFINITE);
+            const DWORD result = WaitForSingleObject(handle_, busy ? 0 : INFINITE);
             locked_ = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
+            if (busy && result == WAIT_TIMEOUT) *busy = true;
         }
         if (!locked_ && why) *why = std::system_category().message(static_cast<int>(GetLastError()));
 #else
         fd_ = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd_ >= 0) {
             int result;
-            do { result = ::flock(fd_, LOCK_EX); } while (result < 0 && errno == EINTR);
+            do { result = ::flock(fd_, LOCK_EX | (busy ? LOCK_NB : 0)); } while (result < 0 && errno == EINTR);
             locked_ = result == 0;
+            if (busy && result < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) *busy = true;
         }
         if (!locked_ && why) *why = std::generic_category().message(errno);
 #endif
@@ -330,9 +333,9 @@ bool RecentProjects::load(std::string* why) {
     return true;
 }
 
-bool RecentProjects::add(const std::string& folder, int64_t opened_unix_ms, std::string* why) {
+bool RecentProjects::add(const std::string& folder, int64_t opened_unix_ms, std::string* why, bool* busy) {
     if (folder.empty()) return false;
-    RecentLock lock(file_, why);
+    RecentLock lock(file_, why, busy);
     if (!lock.locked()) return false;
     if (!file_.empty()) load();
     const std::string path = project_folder(folder);
@@ -344,8 +347,8 @@ bool RecentProjects::add(const std::string& folder, int64_t opened_unix_ms, std:
     return save(why);
 }
 
-bool RecentProjects::remove(const std::string& folder, std::string* why) {
-    RecentLock lock(file_, why);
+bool RecentProjects::remove(const std::string& folder, std::string* why, bool* busy) {
+    RecentLock lock(file_, why, busy);
     if (!lock.locked()) return false;
     if (!file_.empty()) load();
     const size_t before = list_.size();
