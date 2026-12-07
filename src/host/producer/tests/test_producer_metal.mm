@@ -629,6 +629,13 @@ TEST_CASE("a pass whose command buffer ends with an error is not a run, and the 
     CHECK(failure.find("an injected page fault") != std::string::npos);       // the driver's text
     CHECK(failure.find("runs again at its next pass") != std::string::npos);
 
+    caliper_producer_output rejected{};
+    CHECK(caliper_producer_read_output(rt, prog, "positions", &rejected, &e) == CALIPER_PRODUCER_REFUSED);
+    REQUIRE(e.code);
+    CHECK(std::string(e.code) == "program.pass_failed");
+    CHECK(rejected.buffer == nullptr);
+    caliper_producer_error_free(&e);
+
     frame.step = 3;   // the next pass runs
     REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);

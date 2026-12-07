@@ -4,12 +4,12 @@ from __future__ import annotations
 from contextlib import ExitStack
 from time import perf_counter
 
-from . import _controls
+from . import _controls, _wire
 from ._codes_gen import PROGRAM_DEVICE_LOST, PROGRAM_PASS_FAILED, PROGRAM_UNAVAILABLE, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
-def _clamp_text(text: str, most: int = 1024) -> str:
+def _clamp_text(text: str, most: int = _wire.TEXT_MAX) -> str:
     """``text`` cut to at most ``most`` UTF-8 bytes (the wire's TEXT_MAX), on a character boundary."""
     raw = text.encode("utf-8")
     return text if len(raw) <= most else raw[:most].decode("utf-8", "ignore")
@@ -150,9 +150,9 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
         cad.target = _mod.VIEWS_SHARE if ring is not None else _mod.SHARE
         budget = capture or state.get("pass_budget", True)
         live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
-        due = ([p for p in live if p.last_step != step] if capture else
+        due = ([p for p in live if p.last_attempt != step] if capture else
                [p for p in live if (is_pass and budget and _mod._every_ok(p, step)) or
-                (p.last_step is None and (p.state == "compiled" or _inference_work(p, ())))])
+                (p.last_attempt is None and (p.state == "compiled" or _inference_work(p, ())))])
         links = [(ctl, ln) for ctl in _mod._controls_ports() for ln in _mod._resource_links(ctl)] if inference else []
         if inference:
             due = [p for p in due if p.kind != "piece" or _inference_work(p, links, ready=True)]
@@ -278,8 +278,11 @@ def _run_programs(due, step, now, immediate, changed):
             if p.last_step is None and _mod._load_log.enabled:
                 _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
             every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
+            p.last_attempt = int(step)
+            p.output_valid = False
             res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
             if res.get("ran"):
+                p.output_valid = True
                 p.runs += 1                  # a compile again starts a new native count
                 p.pass_times.append(now)
                 ran.append(p)
@@ -288,13 +291,16 @@ def _run_programs(due, step, now, immediate, changed):
                 # run. The program keeps running and runs again at its next pass.
                 text = _mod._STATE["rt"].status(p.handle).get("last_failure") or (
                     f"The GPU ended a pass of {p.id} with an error. The program runs again at its next pass.")
-                p.error = {"code": PROGRAM_PASS_FAILED, "message": _clamp_text(text), "line": None,
-                           "column": None}
+                p.failed_passes += 1
+                p.error = p.last_failure = {"code": PROGRAM_PASS_FAILED, "message": _clamp_text(text),
+                                            "line": None, "column": None}
+                p.state = "running"
                 changed.append(p)
     except RuntimeError as e:                # a lost device
         r = _mod._refusal(e)
-        if r.error["code"] == PROGRAM_DEVICE_LOST:   # a new runtime runs them again
-            changed.extend(_mod._recover_lost(r.error["message"]))
+        if r.error["code"] == PROGRAM_DEVICE_LOST:
+            p.failed_passes += 1
+            changed.extend(_mod._recover_lost(_clamp_text(r.error["message"])))
         else:
             changed.extend(_mod._stop_all(r.error["code"], r.error["message"]))
         ran = []
@@ -351,8 +357,8 @@ class PausedPrograms:
 
     def _due(self, p) -> bool:
         """Whether program ``p`` still has to run at the held step (under the programs lock)."""
-        return (p not in self.ran and (not self.preserve_published or p.last_step != self.step) and
-                (p.state != "waiting" or _inference_work(p, ())))
+        return (p not in self.ran and (not self.preserve_published or not p.output_valid or p.last_step != self.step)
+                and (p.state != "waiting" or _inference_work(p, ())))
 
     def complete(self) -> bool:
         """Whether every live program due at the held step ran or was tried. A program tried with
@@ -385,13 +391,13 @@ class PausedPrograms:
             if _mod._OUTPUT_DRAINING or _mod._OUTPUT_EVENTS:
                 return
             live = [p for p in _mod._PROGS.values() if p.state in ("waiting", "compiled", "running")]
+            self.ran.intersection_update(p for p in live if p.output_valid)
             if self.preserve_published:
                 for p in live:
-                    if p.last_step == self.step:
+                    if p.output_valid and p.last_step == self.step:
                         self.ran.add(p)
                         self.delivered.setdefault(p, set())
             due = {p for p in live if self._due(p)}
-        self.ran.intersection_update(live)
         self.delivered = {p: links for p, links in self.delivered.items() if p in self.ran}
         if due and not controls.wait_paused_fence(_mod._torch_adapter().framework_fence()):
             return
@@ -420,7 +426,7 @@ class PausedPrograms:
                     for q in ran:
                         if _mod._update_program_rate(q):
                             changed.append(q)
-                elif p in self.ran and (p in replay or self._piece_needs_output(p)):
+                elif p in self.ran and p.output_valid and (p in replay or self._piece_needs_output(p)):
                     outputs = [(p, _mod._outputs(_mod._STATE["rt"], p))]
                 else:
                     continue

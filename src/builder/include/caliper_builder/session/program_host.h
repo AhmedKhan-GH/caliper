@@ -71,7 +71,9 @@ struct ProgramStatus {
     std::optional<double> overhead_share;         // D / (N b): the share of the training time
     std::optional<double> passes_per_s;           // passes a second over the program's last passes
     std::optional<std::int64_t> last_step;        // the script's step of the last pass
-    std::uint64_t runs = 0;                       // passes
+    std::uint64_t runs = 0;                       // successful passes
+    std::uint64_t failed_passes = 0;              // passes that the driver ended with an error
+    std::optional<ProgramError> last_failure;      // the last GPU failure, including after recovery
     std::uint64_t memory_bytes = 0;               // output buffers and bound tensors
     std::uint64_t memory_limit_bytes = 0;         // from limits.memory_mb
     std::optional<ProgramError> error;            // the last error

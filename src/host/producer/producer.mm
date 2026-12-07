@@ -284,6 +284,7 @@ struct Prog {
     double last_pass_ms = -1.0;
     uint32_t valid = 0;                // min(count, max_count) after the last pass
     const char* stop_code = nullptr;
+    bool output_failed = false;       // the last command buffer may have written partial output
     uint64_t failed_passes = 0;        // passes whose command buffer the driver ended with an error
     std::string last_failure;          // the text of the last one; empty when none
 };
@@ -1609,24 +1610,27 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                 if (++spins < 2000) std::this_thread::yield();
                 else std::this_thread::sleep_for(std::chrono::microseconds(20));
             }
-            // The driver ended the pass's command buffer with an error (a GPU fault, say): a failed
-            // pass, not a run. Its outputs keep the last run's, and the program runs again at its
-            // next pass.
+            // A command-buffer error counts as a failed pass. The caller can keep the last
+            // published version and retry at the next pass.
             std::string why;
             bool device_lost = false;
             if (be.submit_failure(s, &why, &device_lost)) {
                 (void)be.take_stats();
+                p->last_pass_ms = -1.0;
+                p->output_failed = true;
+                ++p->failed_passes;
                 if (device_lost) {
                     // The process lost the device: every later command buffer fails too. Every
                     // program stops; a new runtime can run them again.
+                    p->last_failure = "The GPU device was lost during a pass of " + p->id + ": " + why +
+                                      ". Every program of this runtime stopped; a new runtime can run them again.";
                     stop_all(rt, kDeviceLost);
-                    if (pass) pass->wall_ms = now_ms() - start;
-                    return fail(error, CALIPER_PRODUCER_DEVICE_LOST, kDeviceLost,
-                                "The GPU device was lost during a pass of " + p->id + ": " + why +
-                                    ". Every program of this runtime stopped; a new runtime can run them again.");
+                    if (pass) {
+                        pass->wall_ms = now_ms() - start;
+                        ++pass->failed;
+                    }
+                    return fail(error, CALIPER_PRODUCER_DEVICE_LOST, kDeviceLost, p->last_failure);
                 }
-                p->last_pass_ms = -1.0;
-                p->failed_passes++;
                 p->last_failure = "The GPU ended a pass of " + p->id + " with an error: " + why +
                                   ". The program runs again at its next pass.";
                 if (pass) pass->failed++;
@@ -1635,6 +1639,7 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
             const Stats st = be.take_stats();
             p->last_pass_ms = st.gpu_submits > 0 ? st.gpu_ms : -1.0;
             if (p->last_pass_ms >= 0) gpu_sum = (gpu_sum < 0 ? 0 : gpu_sum) + p->last_pass_ms;
+            p->output_failed = false;
             p->runs++;
             p->last_step = frame->step;
             p->state = CALIPER_PRODUCER_RUNNING;
@@ -1682,6 +1687,8 @@ caliper_producer_status caliper_producer_read_output(caliper_producer* rt, uint3
     *out = caliper_producer_output{};
     Prog* p = prog_of(rt, program);
     if (!p) return fail(error, CALIPER_PRODUCER_ARGUMENT, kOutputMismatch, "The program handle is unknown.");
+    if (rt->dead) return refuse_dead(rt, error);
+    if (p->output_failed) return fail(error, CALIPER_PRODUCER_REFUSED, caliper_codes::kProgramPassFailed, p->last_failure);
     for (const OutputArray& a : p->arrays) {
         if (a.name != name) continue;
         out->buffer = metal_buffer(*rt->be, a.buffer);
@@ -1751,8 +1758,7 @@ void caliper_producer_destroy(caliper_producer* rt) {
                 if (p.live) free_prog(rt, p);
             for (Import& im : rt->imports)
                 if (im.live) rt->be->release(im.buffer);
-            // The last submit may still run, as after a timeout. The backend does not wait for
-            // it: its objects, with the imports' buffers, wait in the layer's reaper.
+            // Retire the backend without a wait. The reaper retains any pending GPU resources.
             destroy_metal_backend_without_wait(std::move(rt->be));
         }
         rt->queue = nil;
@@ -2117,6 +2123,8 @@ caliper_producer_status caliper_producer_read_resource(caliper_producer* rt, uin
     Prog* p = prog_of(rt, program);
     if (!p || !p->derive)
         return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnknownResource, "The handle is no derive program.");
+    if (rt->dead) return refuse_dead(rt, error);
+    if (p->output_failed) return fail(error, CALIPER_PRODUCER_REFUSED, caliper_codes::kProgramPassFailed, p->last_failure);
     for (const ResourceSlot& r : p->resources) {
         if (r.id != resource) continue;
         if (!r.publish) break;   // a private resource never leaves the script

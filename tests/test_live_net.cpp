@@ -3193,6 +3193,10 @@ TEST_CASE("live/programs: a failed pass and a lost device each give the change f
     sync.poll(link);
     CHECK(sync.take_changes().empty());          // a good pass clears it without an event
 
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.params_mismatch")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());
+
     // A lost device: the program waits to compile again on a new runtime, then compiles.
     link.answers.push_back(state(std::nullopt, {item("img", "waiting", kShaA, "program.device_lost")}));
     sync.poll(link);
@@ -3205,6 +3209,35 @@ TEST_CASE("live/programs: a failed pass and a lost device each give the change f
     ch = sync.take_changes();
     REQUIRE(ch.size() == 1);
     CHECK(ch[0].change == "compiled");
+}
+
+TEST_CASE("live/programs: a recovered GPU pass still reports its failure and repeat failures stay distinct") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t count : {1, 2}) {
+        auto failed = item("img", "running", kShaA, "program.pass_failed");
+        const auto diagnostic = *failed.find("error");
+        failed.set("failed_passes", count);
+        failed.set("last_failure", diagnostic);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("failed_passes", count);
+        recovered.set("last_failure", diagnostic);
+        if (count == 1) link.answers.push_back(state(std::nullopt, {failed}));
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("message"));
+        CHECK(changes[0].failure.find("message")->as_string() == "why");
+        CHECK(sync.records().at(0).error_code.empty());
+    }
 }
 
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {

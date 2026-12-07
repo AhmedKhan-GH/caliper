@@ -309,7 +309,7 @@ _STATUS_KEYS = (("every", _int_in(1, PROGRAM_EVERY_MAX)), ("every_min", _int_in(
                 ("overhead_share", _nonneg), ("passes_per_s", _nonneg),
                 ("last_step", _safe_uint), ("runs", _safe_uint), ("memory_bytes", _safe_uint),
                 ("memory_limit_bytes", _safe_uint), ("error", _program_error),
-                ("warning", _program_error))
+                ("warning", _program_error), ("failed_passes", _safe_uint), ("last_failure", _program_error))
 
 
 def _status_item(v) -> bool:

@@ -296,11 +296,19 @@ struct ProgramRecord {
     std::map<std::string, StorageKey> bound_keys;
     uint64_t runs = 0;
     int64_t last_step = -1;
+    int64_t last_attempt = -1;
+    uint64_t failed_passes = 0;
+    Json last_failure;
     double last_pass_ms = -1.0;
     uint64_t memory_bytes = 0;
     std::chrono::steady_clock::time_point installed_at = std::chrono::steady_clock::now();
 
     double median_pass_ms() const { return median_of(pass_ms); }
+
+    bool has_error(std::string_view code) const {
+        const auto* current = error.find("code");
+        return current && current->is_string() && current->as_string() == code;
+    }
 
     Json to_status_json() const {
         Json o = Json::object();
@@ -321,6 +329,10 @@ struct ProgramRecord {
         if (last_step >= 0) o.set("last_step", static_cast<uint64_t>(last_step));
         else o.set("last_step", Json());
         o.set("runs", runs);
+        if (last_failure.is_object()) {
+            o.set("failed_passes", failed_passes);
+            o.set("last_failure", last_failure);
+        }
         o.set("memory_bytes", memory_bytes);
         o.set("memory_limit_bytes", memory_mb << 20);
         o.set("error", error.is_object() ? error : Json());
@@ -355,7 +367,11 @@ Json make_prog_error(const std::string& code, const std::string& message, uint32
                      uint32_t column = 0) {
     Json e = Json::object();
     e.set("code", code);
-    e.set("message", message.size() > CALIPER_NET_TEXT_MAX ? message.substr(0, CALIPER_NET_TEXT_MAX) : message);
+    size_t length = std::min(message.size(), size_t(CALIPER_NET_TEXT_MAX));
+    if (length < message.size()) {
+        while (length > 0 && (static_cast<unsigned char>(message[length]) & 0xc0) == 0x80) --length;
+    }
+    e.set("message", message.substr(0, length));
     e.set("line", static_cast<uint64_t>(line));
     e.set("column", static_cast<uint64_t>(column));
     return e;
@@ -811,24 +827,27 @@ struct ProgramManager::Impl {
     uint64_t split_version = 0;
     bool shutting_down = false;
 
-    // A lost device: the runtime and its imports go, and every live program waits to compile
-    // again on a new runtime at its next step, with the error program.device_lost until then.
+    // A lost device invalidates the runtime and its imports. Live compute programs wait for
+    // compilation if the replacement exists, or stop if its creation fails.
     void lose_runtime_locked(const std::string& msg) {
+        if (rt) g_api.destroy(rt);
+        rt = nullptr;
+        imports.clear();
+        newest_import.clear();
+        pending_remove_handles.clear();
+        const bool recovered = ensure_runtime_locked(nullptr);
         for (auto& [pid, p] : programs) {
-            if (p.state == "compiled" || p.state == "running") {
-                p.state = "waiting";
-                p.error = make_prog_error(caliper_codes::kProgramDeviceLost, msg);
+            if (p.is_piece && !p.has_derive) continue;
+            if (p.state == "waiting" || p.state == "compiled" || p.state == "running") {
+                p.state = recovered ? "waiting" : "stopped";
+                p.error = p.last_failure = make_prog_error(caliper_codes::kProgramDeviceLost, msg);
+                p.warning = Json();
             }
             p.compiled = false;
             p.handle = 0;
             p.bound_handles.clear();
             p.bound_keys.clear();
         }
-        imports.clear();
-        newest_import.clear();
-        pending_remove_handles.clear();
-        if (rt && g_loaded.load(std::memory_order_acquire)) g_api.destroy(rt);
-        rt = nullptr;
     }
 
     bool ensure_runtime_locked(Json* err_out) {
@@ -1142,7 +1161,7 @@ struct ProgramManager::Impl {
             p.memory_bytes = pst.memory_bytes;
         }
         if (p.state != "running") p.state = "compiled";
-        p.error = Json();
+        if (!p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
         release_unused_imports_locked();
     }
 
@@ -1354,7 +1373,7 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                             for (const auto& [k, v] : updates) p.params[k] = v;
                             p.pending_params.clear();
                             p.params_dirty = false;
-                            p.error = Json();
+                            if (!p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
                         } else {
                             const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
                             const std::string text = pe.message ? pe.message : "set_params refused";
@@ -1521,7 +1540,7 @@ void ProgramManager::run_at_step(int64_t step) {
                     g_api.set_params(impl_->rt, p.handle, c_params.data(), c_params.size(), &pe);
                 if (pst == CALIPER_PRODUCER_OK) {
                     for (const auto& [k, v] : p.pending_params) p.params[k] = v;
-                    p.error = Json();
+                    if (!p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
                 } else {
                     const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
                     const std::string text = pe.message ? pe.message : "set_params refused";
@@ -1532,7 +1551,7 @@ void ProgramManager::run_at_step(int64_t step) {
                 p.pending_params.clear();
                 p.params_dirty = false;
             }
-            if (p.last_step >= 0 && step - p.last_step < static_cast<int64_t>(std::max(p.every_min, p.slow_every)))
+            if (p.last_attempt >= 0 && step - p.last_attempt < static_cast<int64_t>(std::max(p.every_min, p.slow_every)))
                 continue;
 
             due_ids.push_back(p.id);
@@ -1557,6 +1576,7 @@ void ProgramManager::run_at_step(int64_t step) {
                 caliper_producer_pass pass{};
                 caliper_producer_error pe{};
                 const uint32_t handle = p.handle;
+                p.last_attempt = step;
                 const caliper_producer_status run_st = g_api.run(impl_->rt, &handle, 1, &frame, &pass, &pe);
                 state_changed = true;
                 if (run_st != CALIPER_PRODUCER_OK) {
@@ -1564,6 +1584,7 @@ void ProgramManager::run_at_step(int64_t step) {
                     const std::string msg = pe.message ? pe.message : "GPU program run failed.";
                     g_api.error_free(&pe);
                     if (run_st == CALIPER_PRODUCER_DEVICE_LOST) {
+                        ++p.failed_passes;
                         impl_->lose_runtime_locked(msg);
                         break;
                     }
@@ -1579,7 +1600,9 @@ void ProgramManager::run_at_step(int64_t step) {
                                        " with an error. The program runs again at its next pass.";
                     if (g_api.read_status(impl_->rt, p.handle, &fst) == CALIPER_PRODUCER_OK && fst.last_failure)
                         text = fst.last_failure;
-                    p.error = make_prog_error(caliper_codes::kProgramPassFailed, text);
+                    ++p.failed_passes;
+                    p.state = "running";
+                    p.error = p.last_failure = make_prog_error(caliper_codes::kProgramPassFailed, text);
                     continue;
                 }
 
@@ -1598,9 +1621,7 @@ void ProgramManager::run_at_step(int64_t step) {
                     }
                 }
                 if (p.state != "running") continue;
-                if (const Json* c = p.error.is_object() ? p.error.find("code") : nullptr;
-                    c && c->is_string() && c->as_string() == caliper_codes::kProgramPassFailed)
-                    p.error = Json();   // a good pass after a failed one
+                if (p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
 
                 // Copy outputs out of shared Metal storage while lock is held.
                 if (p.is_piece) {

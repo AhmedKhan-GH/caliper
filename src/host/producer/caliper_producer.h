@@ -268,8 +268,9 @@ caliper_producer_status caliper_producer_run(caliper_producer* runtime, const ui
                                              const caliper_producer_frame* frame, caliper_producer_pass* pass,
                                              caliper_producer_error* error);
 
-/* One output of a program after its last pass: an array by name for geometry,
- * "pixels", or "out" for a tensor. */
+/* One output from a successful pass: an array by name for geometry, "pixels",
+ * or "out" for a tensor. A failed pass invalidates native output until the next
+ * successful pass. */
 caliper_producer_status caliper_producer_read_output(caliper_producer* runtime, uint32_t program, const char* name,
                                                 caliper_producer_output* out, caliper_producer_error* error);
 
@@ -287,9 +288,8 @@ caliper_producer_status caliper_producer_read_status(caliper_producer* runtime, 
 void caliper_producer_remove(caliper_producer* runtime, uint32_t program);
 
 /* Stops every program, releases every import and frees the runtime. NULL is a
- * no-op. It never waits for the GPU: while a pass still runs (a destroy from
- * another thread), the runtime's GPU objects, with the buffers of its imports,
- * wait in a reaper until the driver ends that work. */
+ * no-op. Call after the last use of the runtime on its owning thread. The backend
+ * keeps resources for pending GPU work in a reaper until that work ends. */
 void caliper_producer_destroy(caliper_producer* runtime);
 
 /* The number of destroyed runtimes whose last pass still runs on the GPU. The

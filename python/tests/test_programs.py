@@ -810,6 +810,7 @@ def test_a_program_rate_and_warning_follow_cadence_changes_between_passes(sim):
     p = P._PROGS["sim"]
     p.state = "running"
     p.last_step = 0
+    p.last_attempt = 0
     p.every_min = 50
     p.time_ms = 4.0
     p.pass_ms.extend([9.0] * P.PACED_SAMPLES)
@@ -1067,12 +1068,14 @@ def test_a_failed_pass_is_an_error_of_that_pass_and_the_program_runs_again(run):
     st = P.status()[0]
     assert st["state"] == "running" and st["runs"] == runs and st["last_step"] == 1, st
     assert st["error"]["code"] == "program.pass_failed"
+    assert st["failed_passes"] == 1 and st["last_failure"] == st["error"]
     assert "MTLCommandBufferErrorDomain 3" in st["error"]["message"]
     assert any((e.get("error") or {}).get("code") == "program.pass_failed" for e in seen)
     _train(net, opt, 1, first=11)                    # the next pass runs and clears the error
     st = P.status()[0]
     assert st["state"] == "running" and st["error"] is None and st["runs"] == runs + 1, st
     assert st["last_step"] == 11
+    assert st["failed_passes"] == 1 and st["last_failure"]["code"] == "program.pass_failed"
 
 
 class _LosesDevice:
@@ -1090,6 +1093,24 @@ class _LosesDevice:
 
     def __getattr__(self, name):
         return getattr(self._rt, name)
+
+
+def test_a_first_pass_failure_retries_at_the_next_scheduled_pass(sim):
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    p = P._PROGS["sim"]
+    p.every_min = 50
+    P._STATE["rt"] = _FailsAPass(P._STATE["rt"])
+
+    loop.train(1)
+    assert p.state == "running" and p.failed_passes == 1
+    assert p.last_step is None and p.error["code"] == "program.pass_failed"
+    loop.train(49, first=1)
+    assert loop.ran == 0
+    assert p.error["code"] == "program.pass_failed"
+
+    loop.train(100, first=50)
+    assert p.runs >= 1 and p.last_step >= 50
+    assert p.error is None
 
 
 class _NoRuntime:

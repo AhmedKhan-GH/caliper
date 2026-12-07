@@ -127,7 +127,8 @@ caliper_producer_status caliper_producer_compile_derive(caliper_producer* runtim
  * above the texels, gives a version without texels (count 0, sides 0). A
  * buffer of narrow elements (u8, u16) gives its words as `count` (words 1)
  * and its valid elements as `elements`, with `narrow` 1. The buffer stays valid until the next
- * caliper_producer_run(), caliper_producer_remove() or caliper_producer_destroy(). */
+ * caliper_producer_run(), caliper_producer_remove() or caliper_producer_destroy().
+ * A failed pass invalidates the native resource until the next successful pass. */
 caliper_producer_status caliper_producer_read_resource(caliper_producer* runtime, uint32_t program, const char* resource,
                                                        caliper_producer_output* out, caliper_producer_error* error);
 

@@ -79,6 +79,7 @@ def _median_or_none(xs):
 class _Program:
     __slots__ = ("id", "decl", "wgsl", "sha256", "scene", "kind", "inputs", "output", "every_min",
                  "time_ms", "memory_mb", "handle", "state", "error", "warning", "runs", "last_step",
+                 "last_attempt", "failed_passes", "last_failure", "output_valid",
                  "last_pass_ms", "pass_ms", "slow_every", "memory_bytes", "every", "t0", "bound", "pass_times",
                  "params", "builtin", "shape", "piece", "manifest", "bind", "panel", "segments",
                  "common", "draw", "types", "resources", "passes", "param_types", "written",
@@ -115,6 +116,10 @@ class _Program:
         self.warning = None
         self.runs = 0
         self.last_step = None
+        self.last_attempt = None
+        self.failed_passes = 0
+        self.last_failure = None
+        self.output_valid = False
         self.input_version = -1
         self.params_dirty = True
         self.act_dirty = False
@@ -167,6 +172,7 @@ class _Program:
             "overhead_share": None if share is None else share,
             "passes_per_s": self.passes_per_s(),
             "last_step": self.last_step, "runs": self.runs, "memory_bytes": self.memory_bytes,
+            **({"failed_passes": self.failed_passes, "last_failure": self.last_failure} if self.last_failure else {}),
             "memory_limit_bytes": self.memory_mb << 20, "error": self.error,
             "warning": self.warning,
             "sha256": self.sha256,

@@ -83,6 +83,7 @@ from ._codes_gen import (
     PROGRAM_IMPORT_REFUSED,
     PROGRAM_OUTPUT_MISMATCH,
     PROGRAM_OVER_LIMITS,
+    PROGRAM_PASS_FAILED,
     PROGRAM_UNAVAILABLE,
     PROGRAM_UNKNOWN_INPUT,
 )
@@ -524,12 +525,14 @@ def _compile(p: _Program) -> None:
     if old is not None:
         rt.remove(old)
     p.handle = h
+    p.output_valid = False
     p.bound = bound
     st = rt.status(h)
     p.memory_bytes = int(st.get("memory_bytes") or 0)
     if p.state != "running":
         p.state = "compiled"
-    p.error = None
+    if p.error is None or p.error.get("code") != PROGRAM_PASS_FAILED:
+        p.error = None
 
 
 def _set_active() -> None:
@@ -762,17 +765,19 @@ def _recover_lost(message: str) -> list:
     _LIVE.clear()
     if rt is not None:
         rt.close()
+    for p in live:
+        p.output_valid = False
+        p.params_dirty = True
+        p.last_failure = {"code": PROGRAM_DEVICE_LOST, "message": message, "line": None, "column": None}
     try:
         _runtime()
     except _Refused:
         return _stop_all(PROGRAM_DEVICE_LOST, message)
-    changed = []
     for p in live:
         p.state = "waiting"
-        p.error = {"code": PROGRAM_DEVICE_LOST, "message": message, "line": None, "column": None}
+        p.error = p.last_failure
         p.warning = None
-        changed.append(p)
-    return changed
+    return live
 
 
 _PACES: dict = {}       # each paced watch (its hooks) -> its pace in seconds, the newest last

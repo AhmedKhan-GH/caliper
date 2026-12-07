@@ -409,7 +409,7 @@ def _program_every(p: _Program) -> int:
 
 def _every_ok(p: _Program, step: int) -> bool:
     """Whether ``every`` and the program's own rate let program ``p`` run at ``step``."""
-    return p.last_step is None or step < p.last_step or step - p.last_step >= _program_every(p)
+    return p.last_attempt is None or step < p.last_attempt or step - p.last_attempt >= _program_every(p)
 
 
 def _note_pass_time(p: _Program) -> None:
