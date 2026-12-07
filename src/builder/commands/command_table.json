@@ -17606,17 +17606,21 @@
                   "description": "The latest GPU failure, when present.",
                   "properties": {
                     "code": {
+                      "description": "A stable code, such as program.pass_failed.",
                       "type": "string"
                     },
                     "column": {
+                      "description": "The column in the source, or 0.",
                       "minimum": 0,
                       "type": "integer"
                     },
                     "line": {
+                      "description": "The line in the source, or 0.",
                       "minimum": 0,
                       "type": "integer"
                     },
                     "message": {
+                      "description": "The diagnostic text for the failed pass.",
                       "type": "string"
                     },
                     "occurrence": {
