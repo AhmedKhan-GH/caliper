@@ -2542,7 +2542,7 @@ void LandingScreen::open_folder_dialog(FolderFor what, const std::string& start)
     config.flags = ImGuiFileDialogFlags_Modal | ImGuiFileDialogFlags_DontShowHiddenFiles;
     const bool open = what == FolderFor::open_project;
     // A null filter makes it a folder chooser.
-    ImGuiFileDialog::Instance()->OpenDialog(open ? "open_project" : "location", open ? "Open Project" : "Location",
+    ImGuiFileDialog::Instance()->openDialog(open ? "open_project" : "location", open ? "Open Project" : "Location",
                                             nullptr, config);
     folder_for_ = what;
     chosen_folder_.clear();
@@ -2562,15 +2562,15 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
     ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
-    const bool answered = dialog->Display(key, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+    const bool answered = dialog->display(key, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                                  ImGuiWindowFlags_NoSavedSettings,
                         size, size);
     ImGui::PopStyleColor(3);
     if (answered) {
-        if (dialog->IsOk()) chosen = dialog->GetCurrentPath();
+        if (dialog->isOk()) chosen = dialog->getCurrentPath();
         closed = true;
     }
-    if (!closed && dialog->IsOpened(key)) {
+    if (!closed && dialog->isOpened(key)) {
         item_rects_["folder-dialog"] = Rect4{{at.x, at.y, size.x, size.y}};
         // The driver's `landing choose`, as OK; Esc, as Cancel, while no field
         // of the dialog has the keys.
@@ -2582,7 +2582,7 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
         }
     }
     if (!closed) return;
-    dialog->Close();
+    dialog->close();
     folder_for_ = FolderFor::none;
     chosen_folder_.clear();
     if (chosen.empty()) return;
