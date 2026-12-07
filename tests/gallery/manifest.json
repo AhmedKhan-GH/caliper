@@ -4,11 +4,11 @@
   "tolerance_ratio": 0.005,
   "entries": [
     {
-      "id": "exemplars/grand_tour",
+      "id": "exemplars/class_separation",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml",
-      "reference": "exemplars/grand_tour.png"
+      "blueprint": "examples/mnist/instruments/class_separation/class_separation.blueprint.toml",
+      "reference": "exemplars/class_separation.png"
     },
     {
       "id": "exemplars/draw",

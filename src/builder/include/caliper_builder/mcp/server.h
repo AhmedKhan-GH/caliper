@@ -46,6 +46,10 @@ constexpr const char* kModernProtocolVersion = "2026-07-28";
 // an initialize that asks for a revision not in this list.
 const std::vector<std::string>& supported_protocol_versions();
 
+struct ServerLimits {
+    static constexpr std::size_t max_instructions_chars = 4096;
+};
+
 struct ServerOptions {
     std::string api_file;           // the API file; empty means default_api_file_path()
     std::string docs_dir;           // --docs; empty: no docs resources

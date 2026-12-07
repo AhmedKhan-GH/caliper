@@ -33,6 +33,7 @@ class McpGeneratorTest(unittest.TestCase):
                     "frame_thread": False,
                     "args": {"type": "object", "properties": {}, "required": []},
                     "result": {"type": "object", "properties": {"host": {"type": "string"}}},
+                    "brief": "Return Caliper App version and runtime details.",
                     "summary": "Return host info.",
                 },
                 {
@@ -60,6 +61,10 @@ class McpGeneratorTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertIn("`app_info`", rendered)
         self.assertIn("`history.undo`", rendered)
+        self.assertIn("`tool_schema`", rendered)
+        self.assertIn("| MCP Tool | Command | Effect | Flags | Arguments | Brief | Summary |", rendered)
+        self.assertIn("| Command | Effect | Flags | Arguments | Brief | Summary |", rendered)
+        self.assertIn("Return Caliper App version and runtime details.", rendered)
         self.assertIn("caliper-builder-command-table --write", rendered)
         self.assertIn("[Caliper MCP](../agents/mcp-server.md)", rendered)
         self.assertIn("[Caliper API](../agents/http-api.md)", rendered)
@@ -600,8 +605,8 @@ class ExamplesDocsGeneratorTest(unittest.TestCase):
         self.assertIn("## Example Catalog", index_md)
         self.assertIn("[Installation](../introduction/installation.md)", index_md)
         self.assertIn("[MNIST Example](../instruments/mnist-example.md)", index_md)
-        self.assertNotIn("### Grand Tour of MNIST", index_md)
-        self.assertIn("Grand Tour of MNIST", index_md)
+        self.assertNotIn("### Class Separation", index_md)
+        self.assertIn("Class Separation, which projects", index_md)
         self.assertLess(
             index_md.index("[MNIST](mnist.md)"),
             index_md.index("[Circuit Trace](circuit-trace.md)"),

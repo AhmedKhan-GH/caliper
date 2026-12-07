@@ -1063,12 +1063,12 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_mnist_ui_piece_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 360
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    add_test(NAME caliper_grand_tour_acceptance COMMAND "${_acceptance_python}"
-        "${CMAKE_SOURCE_DIR}/tests/acceptance/grand_tour_instrument.py"
-        "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-captures"
+    add_test(NAME caliper_class_separation_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/class_separation_instrument.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/class-separation-captures"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
-        --work "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-work" --ctest)
-    set_tests_properties(caliper_grand_tour_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
+        --work "${CMAKE_CURRENT_BINARY_DIR}/class-separation-work" --ctest)
+    set_tests_properties(caliper_class_separation_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
     add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"
