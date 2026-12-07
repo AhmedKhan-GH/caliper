@@ -26,7 +26,7 @@ Open a demo from Projects to use its instruments. Built-in and installed demos u
 
 **Original** marks a bundled instrument. **unsaved** marks an open instrument with edits. Select a row and choose **Open** in the Inspector. To give a saved instrument a new ID, choose **Actions**, then **Rename**. **Remove** asks for confirmation. Undo can restore a removed instrument or its previous ID.
 
-**Open as Copy** asks for a name and opens the copy in the same workspace. **Duplicate** keeps the current instrument open. Both actions suggest the original name followed by Copy. For example, Grand Tour Copy gets the workspace ID `grand_tour_copy`. You can edit the name and ID before you confirm. The ID must be valid and available.
+**Open as Copy** asks for a name and opens the copy in the same workspace. **Duplicate** keeps the current instrument open. Both actions suggest the original name followed by Copy. For example, Class Separation Copy gets the workspace ID `class_separation_copy`. You can edit the name and ID before you confirm. The ID must be valid and available.
 
 An original permits both copy actions. Its Inspector explains why Rename and Remove require a copy.
 
