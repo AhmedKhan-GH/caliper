@@ -358,7 +358,8 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
         ):
             raise Fail(f"{panel_id} has no complete input at cursor {target}: {sources}")
         probe_step = sources["logits"]["step"]
-        if data["step"] != target or probe_step != sources["trajectory"]["step"] or not 0 <= probe_step <= target:
+        if (data["step"] != target or probe_step is None or probe_step != sources["trajectory"]["step"]
+                or not 0 <= probe_step <= target):
             raise Fail(f"{panel_id} has wrong probe at cursor {target}: {sources}")
         logits = tensor_values(data, "logits", [512, 10])
         np.testing.assert_array_equal(tensor_values(data, "labels", [512]), labels)
@@ -377,7 +378,8 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
                     values = decode_values(curve["y"])
                     if values.size != 1 or not np.isfinite(values).all():
                         raise Fail(f"missing measured {name} at the first training batch: {values}")
-        return probe_step, logits, trajectory
+        frame_step = max(src["step"] for src in sources.values() if src["step"] is not None and src["step"] <= target)
+        return probe_step, logits, trajectory, frame_step
 
     initial = s.call("panel_data", {"panel": "class_projection"})["data"]["cursor_info"]
     kept = initial["steps"]
@@ -404,7 +406,7 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
     with frame_log.open() as frames:
         frames.seek(0, os.SEEK_END)
 
-        def complete_native_frame(target, probe_step):
+        def complete_native_frame(target, expected_steps):
             while True:
                 offset = frames.tell()
                 line = frames.readline()
@@ -415,17 +417,18 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
                 if all(panel in panels and panels[panel]["cursor_step"] == target and
                        not panels[panel]["cursor_live"] and
                        not any(panels[panel][flag] for flag in ("loading", "empty", "partial", "held"))
-                       for panel in ("class_projection", "digit_inspector")):
-                    if panels["class_projection"]["shown_step"] != probe_step:
-                        raise Fail(f"projection displayed the wrong probe at cursor {target}: {panels}")
+                       for panel in expected_steps):
+                    for panel, expected in expected_steps.items():
+                        if panels[panel]["error_card"] or panels[panel]["shown_step"] != expected:
+                            raise Fail(f"wrong {panel} frame at cursor {target}: {panels[panel]}")
                     return True
 
         for target in (*kept, *reversed(kept[:-1])):
             cursor = s.call("cursor_set", {"step": target})["cursor"]
             if cursor["step"] != target or cursor["live"] or cursor["playing"]:
                 raise Fail(f"cursor did not stay at step {target}: {cursor}")
-            probe_step, logits, trajectory = probe_frame("class_projection", target)
-            detail_step, detail_logits, detail_trajectory = probe_frame("digit_inspector", target)
+            probe_step, logits, trajectory, frame_step = probe_frame("class_projection", target)
+            detail_step, detail_logits, detail_trajectory, detail_frame_step = probe_frame("digit_inspector", target)
             if detail_step != probe_step:
                 raise Fail(f"panels disagree on the probe at cursor {target}: {probe_step}, {detail_step}")
             np.testing.assert_array_equal(detail_logits, logits)
@@ -444,8 +447,9 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
                 np.testing.assert_array_equal(trajectory, old_trajectory)
             else:
                 snapshots[target] = probe_step, logits, trajectory
+            expected_frames = {"class_projection": frame_step, "digit_inspector": detail_frame_step}
             s.until(f"both native panels draw the probe at cursor {target}",
-                    lambda: complete_native_frame(target, probe_step), 3.0)
+                    lambda: complete_native_frame(target, expected_frames), 3.0)
     return kept
 
 
