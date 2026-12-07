@@ -7,6 +7,8 @@
 #include "piece_usage.h"
 #include "../workspace_files.h"
 
+#include <caliper_builder/session/evaluation_scope.h>
+
 #include <cctype>
 #include <exception>
 
@@ -241,6 +243,7 @@ CommandOutput Session::Impl::panel_render(const CommandContext& ctx) {
             if (Error e = use_preview(ctx.invocation.preview, "preview", &p)) return CommandOutput::fail(e);
             s = p->shadow;
         }
+        s = evaluation_blueprint(std::move(s), doc->instrument_id, doc->id);
     }
     const std::string id = str_arg(ctx.invocation.args, "id");
     if (!s.find_panel(id))
@@ -352,6 +355,14 @@ ChainContext Session::Impl::chain_context() const {
 
 // Resets the instruments' session state when the open blueprint differs from
 // the one it was last reset for.
+blueprint::Blueprint Session::Impl::evaluation_blueprint(blueprint::Blueprint bp,
+                                                         const std::optional<std::string>& instrument,
+                                                         std::uint64_t document_id) const {
+    if (options.scope_instrument_evaluations)
+        scope_evaluation_sources(bp, workspace, instrument.value_or(""), document_id);
+    return bp;
+}
+
 void Session::Impl::reset_instruments() {
     blueprint::Blueprint now;
     std::uint64_t doc_id = 0;
@@ -359,42 +370,56 @@ void Session::Impl::reset_instruments() {
     {
         std::lock_guard<std::mutex> doc_lock(doc_mutex);
         if (doc) {
-            now = doc->blueprint;
+            now = evaluation_blueprint(doc->blueprint, doc->instrument_id, doc->id);
             doc_id = doc->id;
             instrument_id = doc->instrument_id.value_or("");
         }
     }
     std::lock_guard<std::mutex> lock(instrument_mutex);
-    if (instrumented && *instrumented == now && instrumented_doc_id == doc_id) return;
+    if (instrumented && *instrumented == now && instrumented_doc_id == doc_id &&
+        instrumented->evaluation_owner == now.evaluation_owner) return;
     instrumented = now;
     instrumented_doc_id = doc_id;
     values.reset(now, doc_id);
     deps.rebuild(now);
-    history.configure(now, instrument_id);
+    history.configure(now, instrument_id, &values);
 }
 
 void Session::Impl::retain_saved_depths() {
     std::map<std::string, std::int64_t> depths;
     // An instrument that cannot be read keeps the depth of the others; its own
     // commands report the problem.
-    (void)saved_history_depths(workspace, depths);
+    (void)saved_history_depths(workspace, depths, options.scope_instrument_evaluations);
     history.retain_depths(std::move(depths));
 }
 
 // The intervention commands (design/gpu-programs.md).
 CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
+    RunControl* const control = run_control.load();
+    if (!ctx.invocation.evaluation_owner.empty() &&
+        (history.run() != ctx.invocation.evaluation_run ||
+         (control && control->control_session() != ctx.invocation.evaluation_attachment)))
+        return fail(caliper_codes::kInterpretRefused, "The evaluation run is no longer open.");
+    if (!ctx.invocation.evaluation_owner.empty() && ctx.invocation.args.contains("request_id"))
+        return interpretation_command(ctx, control, nullptr);
     blueprint::Blueprint open;
     bool is_open = false;
     {
         std::lock_guard<std::mutex> lock(doc_mutex);
         if (doc) {
-            open = doc->blueprint;
+            open = evaluation_blueprint(doc->blueprint, doc->instrument_id, doc->id);
             is_open = true;
         }
     }
+    const auto arg_values = ctx.invocation.args.find("values");
+    const bool has_source = ctx.invocation.args.contains("source") ||
+                            (arg_values != ctx.invocation.args.end() && arg_values->contains("source"));
+    if (!ctx.invocation.evaluation_owner.empty() && has_source &&
+        open.evaluation_owner != ctx.invocation.evaluation_owner)
+        return fail(caliper_codes::kInterpretRefused, "The source instrument is no longer open.");
     const ChainContext chain = chain_context();
     CommandSourceContext src{is_open ? &open : nullptr, store.get(), &sources, &chain, options.resolve};
-    return interpretation_command(ctx, run_control.load(), &src);
+    return interpretation_command(ctx, control, &src);
 }
 
 CommandOutput Session::Impl::intervene_cmd(const CommandContext& ctx) {
@@ -784,7 +809,8 @@ std::optional<OpenBlueprint> Session::open_blueprint() const {
     std::lock_guard<std::mutex> lock(impl_->doc_mutex);
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
-    return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
+    return OpenBlueprint{impl_->evaluation_blueprint(d.blueprint, d.instrument_id, d.id),
+                         d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
 }
 
 bool Session::open_blueprint_staged() const {
@@ -797,12 +823,14 @@ std::optional<OpenBlueprint> Session::displayed_open_blueprint() const {
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
     if (!d.staged) {
-        return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
+        return OpenBlueprint{impl_->evaluation_blueprint(d.blueprint, d.instrument_id, d.id),
+                             d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
     }
     if (!d.displayed_blueprint) return std::nullopt;
     const std::string text = blueprint::to_toml(*d.displayed_blueprint);
     const bool dirty = !d.displayed_path || text != d.displayed_saved_text;
-    return OpenBlueprint{*d.displayed_blueprint, d.displayed_instrument_id, d.displayed_path, dirty, text, d.id};
+    return OpenBlueprint{impl_->evaluation_blueprint(*d.displayed_blueprint, d.displayed_instrument_id, d.id),
+                         d.displayed_instrument_id, d.displayed_path, dirty, text, d.id};
 }
 
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
@@ -823,7 +851,8 @@ PanelData Session::resolve(std::string_view panel_id, std::string_view preview) 
             return out;
         }
     }
-    const auto& s = view ? view->shadow : document->blueprint;
+    const auto s = impl_->evaluation_blueprint(view ? view->shadow : document->blueprint,
+                                                document->instrument_id, document->id);
     const ChainContext chain = impl_->chain_context();
     return resolve_panel(s, panel_id, *impl_->store, impl_->options.resolve, &impl_->sources, &chain);
 }
@@ -844,9 +873,9 @@ PanelData Session::resolve_displayed(std::string_view panel_id) const {
                 out.error = Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.");
                 return out;
             }
-            s = *d.displayed_blueprint;
+            s = impl_->evaluation_blueprint(*d.displayed_blueprint, d.displayed_instrument_id, d.id);
         } else {
-            s = d.blueprint;
+            s = impl_->evaluation_blueprint(d.blueprint, d.instrument_id, d.id);
         }
     }
     const ChainContext chain = impl_->chain_context();

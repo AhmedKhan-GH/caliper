@@ -277,6 +277,7 @@ struct SessionOptions {
     ResolveLimits resolve;
     PreviewLimits preview;
     ReviewSettings review;
+    bool scope_instrument_evaluations = false;
     // The saved agent permissions (permissions.h): agent-permissions.json in
     // the app-data folder. Empty: modes and rules live in memory only.
     std::string permissions_file;

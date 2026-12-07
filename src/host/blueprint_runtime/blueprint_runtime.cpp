@@ -3054,12 +3054,13 @@ BlueprintRuntime::~BlueprintRuntime() {
 }
 
 void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
-    if (blueprint_ && *blueprint_ == s) return;
+    const bool owner_changed = blueprint_ && blueprint_->evaluation_owner != s.evaluation_owner;
+    if (blueprint_ && *blueprint_ == s && !owner_changed) return;
     bound_evaluations_.values.clear();
     ui_states_->active_program_host().host.reconcile(s);   // the programs of its scene panels
     // A panel whose fragment or sources changed is resolved again; sources
     // are shared, so any change of a source marks every panel.
-    const bool sources_changed = !blueprint_ || blueprint_->sources != s.sources;
+    const bool sources_changed = !blueprint_ || owner_changed || blueprint_->sources != s.sources;
     blueprint_ = s;
     key_.reset(s);
     std::map<std::string, Entry> kept;
@@ -3626,6 +3627,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const BlueprintLiveHost* previous;
         ~RestoreFrameInstruments() { frame = previous; }
     } restore{frame_instruments_, std::exchange(frame_instruments_, &instruments)};
+    const std::string displayed_run = history_ ? history_->run() : std::string();
     // Every read of a served source in this frame comes from one state of it (DataSources::Frame).
     std::optional<caliper_builder::DataSources::Frame> frame;
     if (instruments.sources) frame.emplace(*instruments.sources);
@@ -3856,7 +3858,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
+                e.view.ui = [this, &shown, displayed_run, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              title_strip = e.view.show_title, out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
@@ -3922,6 +3924,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
                     input.run_state = ui_states_->run_state;
+                    input.run = displayed_run;
                     input.held_mark_in_chrome = title_strip;
 
                     // Scene uniforms use private values until the complete frame is visible.

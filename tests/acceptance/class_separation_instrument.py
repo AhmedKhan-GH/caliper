@@ -320,12 +320,14 @@ def check_ui_panel_ready(s: AgentSession, panel_id: str, expected_digit: int | N
     return ui_piece
 
 
-def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> list[int]:
+def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
+                        finished_step: int | None = None, first_step: int = 0) -> list[int]:
     import torch
     from torchvision import datasets, transforms
 
     from caliper.examples.mnist import MNIST_MEAN, MNIST_STD, Net
 
+    frame_start = frame_log.stat().st_size
     # Reproduce the seeded initial model on CPU and apply the demo's input normalization.
     test_set = datasets.MNIST(data_dir, train=False, download=False)
     digit = 259
@@ -372,20 +374,25 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
         if panel_id == "digit_inspector":
             image = np.concatenate([tensor_values(data, slot, [392]) for slot in slots[-2:]])
             np.testing.assert_allclose(image, pixels, rtol=0, atol=1e-7)
-            if target == 0:
+            if target == 0 or finished_step is not None:
+                last_batch = 0 if finished_step is None else min(target, finished_step - 1)
                 for name in ("accuracy", "loss"):
                     curve = data["series"][name]
-                    np.testing.assert_array_equal(decode_values(curve["x"]), [0])
+                    expected = np.arange(last_batch + 1) if name == "accuracy" else [last_batch]
+                    np.testing.assert_array_equal(decode_values(curve["x"]), expected)
                     values = decode_values(curve["y"])
-                    if values.size != 1 or not np.isfinite(values).all():
-                        raise Fail(f"missing measured {name} at the first training batch: {values}")
+                    if values.size != len(expected) or not np.isfinite(values).all():
+                        raise Fail(f"missing measured {name} at cursor {target}: {values}")
         frame_step = max(src["step"] for src in sources.values() if src["step"] is not None and src["step"] <= target)
         return probe_step, logits, trajectory, frame_step
 
     initial = s.call("panel_data", {"panel": "class_projection"})["data"]["cursor_info"]
     kept = initial["steps"]
-    if not kept or kept[0] != 0 or len(kept) < 3:
-        raise Fail(f"expected kept cursor steps starting at zero: {initial}")
+    if finished_step is None:
+        if len(kept) < 3 or kept[0] != first_step:
+            raise Fail(f"expected kept cursor steps starting at {first_step}: {initial}")
+    elif not kept or kept != list(range(first_step, finished_step + 1)):
+        raise Fail(f"finished Class Separation must offer cursors {first_step} through {finished_step}: {initial}")
 
     def catalog_row(name, row, width):
         values = []
@@ -420,6 +427,8 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
                     return False
                 if line.startswith("# the log stops after"):
                     raise Fail(f"the native frame log ended before it recorded cursor {target}")
+                if offset < frame_start:
+                    continue
                 fields = line.rstrip("\n").split("\t")
                 if len(fields) != len(header) or not fields[0].isdecimal():
                     raise Fail(f"invalid complete native frame record while checking cursor {target}")
@@ -465,8 +474,12 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
             else:
                 snapshots[target] = probe_step, logits, trajectory
             expected_frames = {"class_projection": frame_step, "digit_inspector": detail_frame_step}
-            s.until(f"both native panels draw the probe at cursor {target}",
-                    lambda: complete_native_frame(target, expected_frames), 3.0)
+            # Read the bounded frame log without waiting for another agent event at each cursor.
+            deadline = time.monotonic() + 3.0
+            while not complete_native_frame(target, expected_frames):
+                if time.monotonic() >= deadline:
+                    raise Fail(f"both native panels failed to draw the probe at cursor {target}")
+                time.sleep(0.02)
     return kept
 
 
@@ -751,6 +764,22 @@ def drive(args) -> dict:
         shot_path = capture_dir / "class_separation_acceptance.png"
         shot_path.write_bytes(png_bytes)
 
+        # Keep fewer probe snapshots than either metric to force an older
+        # metric stamp outside the complete Class Separation range.
+        s.call("source_patch", {"id": "probe_logits", "patch": {"history": 3}})
+        retained = {source["id"]: source for source in s.call("cursor_get")["sources"]}
+        probe = retained["probe_logits"]
+        metrics = [retained[name] for name in ("accuracy", "loss")]
+        if probe["steps"] != 3 or any(metric["first"] >= probe["first"] for metric in metrics):
+            raise Fail(f"expected a probe history shorter than either metric: {retained}")
+        held = s.call("cursor_set", {"step": 0})["cursor"]
+        if held["step"] != probe["first"] or held["first"] != probe["first"] or held["live"] or held["playing"]:
+            raise Fail(f"expected a held cursor at the first retained probe {probe['first']}, got {held}")
+        reduced = check_probe_history(s, data_dir, frame_log, first_step=probe["first"])
+        last = max(source["last"] for source in (probe, *metrics))
+        if reduced != list(range(probe["first"], last + 1)):
+            raise Fail(f"reduced Class Separation range differs from its retained sources: {reduced}, {retained}")
+
         # A cold tab must display both probe panels and evaluate its scan at the paused step.
         s.call("cursor_set", {"live": True})
         paused_step = s.run_step(run_id)
@@ -818,6 +847,7 @@ def drive(args) -> dict:
             "first_step": first_step,
             "latest_step": latest_step,
             "scrubbed_steps": scrubbed,
+            "reduced_scrubbed_steps": reduced,
             "selected_digit": st_map["selected_digit"],
             "projection_space": st_map["projection_space"],
             "review_status": rev,

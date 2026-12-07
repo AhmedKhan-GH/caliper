@@ -1,5 +1,7 @@
 #include "exemplar_test_support.h"
 
+#include <caliper_builder/session/evaluation_scope.h>
+
 using namespace exemplar_test;
 
 namespace {
@@ -120,6 +122,42 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
         live.set_tensor("live:eval.single.probs", make_f32_tensor({1, 10}, probs));
     }
 }
+
+void set_synthetic_stroke_replies(SyntheticMnistLiveSource& live, const blueprint::Blueprint& bp) {
+    const std::string full_id(32, 'a');
+    const auto publish = [&](const std::string& key, const std::string& id, bool scores,
+                             const std::vector<std::pair<std::string, caliper_builder::TensorData>>& tensors) {
+        json header{{"format", "instrument_eval/1"}, {"id", id}, {"step", 40},
+                    {"views", json::array()}, {"single", !scores}};
+        if (scores) header["parent"] = full_id;
+        for (const auto& [role, tensor] : tensors) header["views"].push_back({role, tensor.shape()});
+        const std::string bytes = header.dump();
+        std::vector<float> packed{static_cast<float>(bytes.size())};
+        for (unsigned char byte : bytes) packed.push_back(float(byte));
+        for (const auto& [role, tensor] : tensors) {
+            for (std::uint64_t i = 0; i < tensor.numel(); ++i) packed.push_back(tensor.element(i));
+        }
+        const std::string catalog = std::string(scores ? caliper_builder::kOwnedEvalPrefix
+                                                      : caliper_builder::kOwnedSingleEvalPrefix) +
+                                    caliper_builder::evaluation_lane(bp.evaluation_owner, key, scores);
+        live.set_tensor(catalog, make_f32_tensor({1, static_cast<std::int64_t>(packed.size())}, packed));
+    };
+    std::vector<std::pair<std::string, caliper_builder::TensorData>> full;
+    for (const char* role : {"input", "classification", "conv1.act", "conv2.act", "dropout1.act",
+                             "fc1.act", "dropout2.act", "fc2.act", "probs"})
+        full.emplace_back(role, live.read(std::string("live:eval.single.") + role, {}).tensor);
+    publish("", full_id, false, full);
+
+    // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+    std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
+    for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
+        reply[r * 12] = 1;
+        reply[r * 12 + 1] = 40;
+        for (int c = 0; c < 10; ++c)
+            reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+    }
+    publish("evidence", std::string(32, 'b'), true, {{"reply", make_f32_tensor({1 + 23 * 23, 12}, reply)}});
+}
 } // namespace
 
 TEST_SUITE("gpu") {
@@ -139,14 +177,15 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
     };
     const Spec specs[] = {
         {"class_separation", "class_projection", .50, .41, .66, .56},
-        {"draw", "conv_layers", .12, .32, .40, .48},
+        {"stroke_evidence", "conv_layers", .12, .32, .40, .48},
         {"morph", "morph_stage", .35, .49, .65, .49},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
         {"spatial_robustness", "landscape", .55, .30, .60, .36},
     };
     for (const auto& spec : specs) {
         CAPTURE(spec.name);
-        auto session = open_test_session(ws);
+        const bool stroke = std::string(spec.name) == "stroke_evidence";
+        auto session = open_test_session(ws, stroke);
         auto& s = *session;
         auto live = make_synthetic_mnist_source();
         s.data_sources().set(caliper_builder::CatalogKind::live, live);
@@ -155,6 +194,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         invoke_ok(s, "blueprint.set_text", {{"text", text}});
         const auto bp = s.open_blueprint();
         REQUIRE(bp.has_value());
+        if (stroke) set_synthetic_stroke_replies(*live, bp->blueprint);
         if (std::string(spec.name) == "class_separation") {
             seed_class_separation_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
@@ -164,6 +204,10 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         } else if (std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph") {
             // The gallery classifier evaluates the model at checkpoint 40.
             s.history().append_view("live:loss", 40, live->read("live:loss", {}).tensor, true);
+            if (std::string(spec.name) == "morph") {
+                const auto meta = live->read("live:program.probe_digit_meta", {});
+                s.history().append_view("live:program.probe_digit_meta", 40, meta.tensor);
+            }
         }
         auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
         s.set_host(host);
@@ -191,6 +235,13 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .48 : .42;
                 gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
             }
+            if (std::string(spec.name) == "stroke_evidence") {
+                if (size.first == 1440) {
+                    // The 58/42 top split narrows conv_layers at 1440 so the conv1 mosaic spans y=96..166 of 485 px; aim inside row 1.
+                    gestures[0]["fy"] = .25;
+                    gestures[0]["fy2"] = .25;
+                }
+            }
             if (std::string(spec.name) == "spatial_robustness") {
                 // A drag of the digit, which needs no evaluation: the check runs with no model to answer the
                 // landscape's requests, so the map is empty and a drag on it changes nothing.
@@ -199,9 +250,10 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .46 : .48;
                 gestures[0]["fy2"] = size.first == 960 ? .46 : .48;
             }
-            if (std::string(spec.name) == "draw")
+            if (std::string(spec.name) == "stroke_evidence") {
                 gestures.push_back({{"op", "drag"}, {"panel", "draw_pad"}, {"fx", .40}, {"fy", .30},
                                     {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
+            }
             const json result = invoke_ok(s, "blueprint.check", {{"width", size.first}, {"height", size.second}, {"gestures", gestures}});
             INFO("runtime=" << result["runtime_errors"].dump() << " lint=" << result["lint"].dump()
                  << " clipped=" << result["clipped_text"].dump() << " overlap=" << result["overlapping_text"].dump()

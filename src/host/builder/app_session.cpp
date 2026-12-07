@@ -788,6 +788,7 @@ struct AppSession::Impl {
                 previous.reset();
             }
             cb::SessionOptions so;
+            so.scope_instrument_evaluations = true;
             so.on_instruments_changed = [this] {
                 instruments_saved.fetch_add(1, std::memory_order_acq_rel);
                 piece_files_revision.fetch_add(1, std::memory_order_acq_rel);

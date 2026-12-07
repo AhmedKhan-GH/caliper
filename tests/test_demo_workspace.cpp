@@ -168,8 +168,8 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->default_instrument == "class_separation");
     REQUIRE(it->part_names.size() == 5u);
     CHECK(it->part_names.front() == "Class Separation");
-    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "digit_occlusion", "draw", "morph", "spatial_robustness"});
-    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Digit Occlusion", "Draw", "Morph", "Spatial Robustness"});
+    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "digit_occlusion", "morph", "spatial_robustness", "stroke_evidence"});
+    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Digit Occlusion", "Morph", "Spatial Robustness", "Stroke Evidence"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -213,17 +213,18 @@ TEST_CASE("demo workspace: a default instrument that has no folder leaves the ta
                     "caliper_demo = 1\nid = \"alpha\"\ntitle = \"Alpha\"\ndefault_instrument = \"grand_tour\"\n");
     write_text_file(tmp.path / "alpha" / "instruments" / "class_separation" / "class_separation.caliper.toml",
                     "[instrument]\nname = \"Class Separation\"\n");
-    write_text_file(tmp.path / "alpha" / "instruments" / "draw" / "draw.caliper.toml", "[instrument]\nname = \"Draw\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "stroke_evidence" / "stroke_evidence.caliper.toml",
+                    "[instrument]\nname = \"Stroke Evidence\"\n");
     const std::vector<BuiltInDemo> demos = discover_builtin_demos(tmp.path.string());
     REQUIRE(demos.size() == 1);
     CHECK(demos[0].default_instrument == "grand_tour");
-    CHECK(demos[0].part_ids == std::vector<std::string>{"class_separation", "draw"});
+    CHECK(demos[0].part_ids == std::vector<std::string>{"class_separation", "stroke_evidence"});
     // The launch opens the first tab, not the missing name.
     CHECK(demo_start_instrument(demos[0]) == "class_separation");
     BuiltInDemo named = demos[0];
-    named.default_instrument = "draw";
-    named.part_ids = {"draw", "class_separation"};
-    CHECK(demo_start_instrument(named) == "draw");
+    named.default_instrument = "stroke_evidence";
+    named.part_ids = {"stroke_evidence", "class_separation"};
+    CHECK(demo_start_instrument(named) == "stroke_evidence");
 }
 
 TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and preserves user files") {
@@ -247,8 +248,11 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     require_regular_non_symlink(ws / "mnist.py");
     require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.blueprint.toml");
-    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
-    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "stroke_evidence" / "stroke_evidence.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml");
+    // Instrument id stroke_evidence and workspace piece stroke_evidence coexist without collision.
+    require_regular_non_symlink(ws / "pieces" / "stroke_evidence" / "1" / "piece.toml");
+    require_regular_non_symlink(ws / "pieces" / "stroke_evidence" / "1" / "ui.luau");
     require_regular_non_symlink(ws / "instruments" / "morph" / "morph.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "morph" / "morph.blueprint.toml");
 
@@ -257,14 +261,14 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
         require_regular_non_symlink(ws / "instruments" / name / (name + ".blueprint.toml"));
     }
 
-    // Verify all 12 workspace pieces were copied as regular non-symlink files.
+    // Verify all 13 workspace pieces were copied as regular non-symlink files.
     const fs::path pieces_dir = ws / "pieces";
     REQUIRE(fs::is_directory(pieces_dir));
     int piece_dirs = 0;
     for (const auto& entry : fs::directory_iterator(pieces_dir)) {
         if (entry.is_directory()) ++piece_dirs;
     }
-    CHECK(piece_dirs == 12);
+    CHECK(piece_dirs == 13);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;
@@ -448,6 +452,48 @@ TEST_CASE("demo update: an edited grand_tour stays as the person's own and class
     CHECK(removed_ids(f.ws).count("grand_tour") == 0);
     CHECK(fs::exists(f.ws / "instruments/class_separation/class_separation.blueprint.toml"));
     CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
+}
+
+namespace {
+
+// The rename of Draw: the first bundle has `draw`, the second one has `stroke_evidence` instead.
+struct StrokeEvidenceRenameFixture : RetireFixture {
+    explicit StrokeEvidenceRenameFixture(const std::string& name) : RetireFixture(name) {
+        write_text_file(first / "instruments/draw/draw.caliper.toml", "[instrument]\nname = \"Draw\"\n");
+        write_text_file(first / "instruments/draw/draw.blueprint.toml", "caliper_blueprint = 4\n# draw\n");
+        write_text_file(second / "instruments/stroke_evidence/stroke_evidence.caliper.toml",
+                        "[instrument]\nname = \"Stroke Evidence\"\n");
+        write_text_file(second / "instruments/stroke_evidence/stroke_evidence.blueprint.toml",
+                        "caliper_blueprint = 4\n# stroke evidence\n");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo update: an unchanged draw is deleted and stroke_evidence is published") {
+    StrokeEvidenceRenameFixture f("rename_draw_unchanged");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/draw/draw.blueprint.toml"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/draw"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
+    CHECK(read_text_file(f.ws / "instruments/stroke_evidence/stroke_evidence.blueprint.toml") ==
+          "caliper_blueprint = 4\n# stroke evidence\n");
+    CHECK(removed_ids(f.ws).count("draw") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/stroke_evidence"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/draw"));
+}
+
+TEST_CASE("demo update: an edited draw stays as the person's own and stroke_evidence is published") {
+    StrokeEvidenceRenameFixture f("rename_draw_edited");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/draw/draw.blueprint.toml", "caliper_blueprint = 4\n# my draw\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(read_text_file(f.ws / "instruments/draw/draw.blueprint.toml") == "caliper_blueprint = 4\n# my draw\n");
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/draw"));
+    CHECK(removed_ids(f.ws).count("draw") == 0);
+    CHECK(fs::exists(f.ws / "instruments/stroke_evidence/stroke_evidence.blueprint.toml"));
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/stroke_evidence"));
 }
 
 // Spatial Invariance became Spatial Robustness: the instrument ID and its folder follow the display name.
