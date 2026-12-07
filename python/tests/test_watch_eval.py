@@ -1739,6 +1739,61 @@ def test_newer_request_replaces_the_waiting_request_of_its_own_key_only(eval_env
         handle.remove()
 
 
+def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        ink = torch.tensor([[0.0, -1.0, 0.5, 2.0]])
+        old_id, new_id, morph_id = ("0" * 31 + digit for digit in ("1", "2", "3"))
+        replies = {}
+        for label, key, identity in (("old", "stroke", old_id), ("morph", "morph", morph_id),
+                                     ("new", "stroke", new_id)):
+            request = _scores_request(ink, reply="full", key=key, eval_id=identity)
+            svc.submit(request, lambda *value, label=label: replies.setdefault(label, []).append(value))
+
+        assert len(replies["old"]) == 1
+        assert replies["old"][0][0] == "error"
+        assert replies["old"][0][1] is None
+        assert svc.step(20) == 2
+        # Equal input and step leave the two ownership lanes and IDs distinct.
+        assert all(torch.equal(batch, ink) for batch in model.batches)
+        for label, key, identity in (("new", "stroke", new_id), ("morph", "morph", morph_id)):
+            (status, result, error), = replies[label]
+            view = f"eval.owned.{key}"
+            assert (status, error, result["eval_id"], result["sources"]) == ("ok", None, identity, [view])
+            frame = _publish._TENSORS[view].flatten()
+            length = int(frame[0])
+            header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+            assert header["id"] == identity and header["step"] == 20
+            offset = 1 + length
+            views = {}
+            for name, shape in header["views"]:
+                end = offset + math.prod(shape)
+                views[name] = frame[offset:end].reshape(shape)
+                offset = end
+            assert torch.equal(views["input"], ink)
+            assert torch.equal(views["classification"][0, 1:5], ink[0])
+            assert torch.equal(views["head.act"], views["output"])
+        assert not any(name.startswith("eval.single.") or name == "eval.classification"
+                       for name in _publish._TENSORS)
+
+        evidence_id = "0" * 31 + "4"
+        evidence = _serve(svc, _scores_request(ink, reply="scores", key="evidence", tag=15,
+                                              eval_id=evidence_id, parent_eval_id=new_id), 20)
+        assert evidence["sources"] == ["eval.owned.evidence"]
+        frame = _publish._TENSORS["eval.owned.evidence"].flatten()
+        length = int(frame[0])
+        header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+        assert (header["id"], header["parent"], header["single"]) == (evidence_id, new_id, False)
+        assert header["views"] == [["reply", [1, 5]]]
+        assert frame[1 + length:3 + length].tolist() == [15.0, 20.0]
+    finally:
+        handle.remove()
+
+
 def test_unkeyed_and_keyed_requests_do_not_replace_each_other(eval_env):
     model = _RecordingClassifier(4, 3)
     handle = caliper.watch(model, activations=False, groups=False)
