@@ -11,11 +11,11 @@
       "reference": "exemplars/class_separation.png"
     },
     {
-      "id": "exemplars/draw",
+      "id": "exemplars/stroke_evidence",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/draw/draw.blueprint.toml",
-      "reference": "exemplars/draw.png"
+      "blueprint": "examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml",
+      "reference": "exemplars/stroke_evidence.png"
     },
     {
       "id": "exemplars/spatial_invariance",

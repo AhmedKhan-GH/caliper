@@ -329,12 +329,12 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     live->set_tensor("live:loss", make_f32_tensor({32}, loss_vals));
     live->set_tensor("live:accuracy", make_f32_tensor({32}, acc_vals));
 
-    // Draw conv1 filters [32, 1, 3, 3].
+    // Stroke Evidence conv1 filters [32, 1, 3, 3].
     std::vector<float> filters(32 * 9, 0.0f);
     for (std::size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.43f) * 0.6f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
 
-    // Eval tensors (digit 3 normalized for Draw).
+    // Eval tensors (digit 3 normalized for Stroke Evidence).
     const std::vector<float> digit3 = synthetic_digit_image(3, 0);
     std::vector<float> eval_in(784, 0.0f);
     for (std::size_t i = 0; i < 784; ++i) eval_in[i] = (digit3[i] - 0.1307f) / 0.3081f;

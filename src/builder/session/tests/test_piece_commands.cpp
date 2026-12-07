@@ -954,7 +954,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         return j;
     };
 
-    // 1. All Class Separation and Draw pieces pass piece.check with ok == true and zero warnings.
+    // 1. All Class Separation and Stroke Evidence pieces pass piece.check with ok == true and zero warnings.
     auto piece_version = [](std::string_view name) -> const char* {
         if (name == "digit_draw_pad") return "4";
         if (name == "conv_layer_maps" || name == "pool_and_channel_detail" || name == "dense_layer_response") return "2";
@@ -1014,14 +1014,14 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
 #endif
     }
 
-    // 3. The Class Separation, Draw, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. The Class Separation, Stroke Evidence, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
 
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
-        mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
+        mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
     };

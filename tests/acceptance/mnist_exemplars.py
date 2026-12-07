@@ -40,7 +40,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     results = {}
     specs = [
         ("class_separation", "class_projection", .784, .472, .66, .56),   # the handle of class 2 at 1440x900
-        ("draw", "conv_layers", .12, .32, .40, .48),
+        ("stroke_evidence", "conv_layers", .12, .32, .40, .48),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
         ("spatial_invariance", "probe_stage", .24, .42, .28, .46),
     ]
@@ -49,14 +49,14 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             s.log_step(name)
             if name != "class_separation":
                 s.call("instrument_open", {"id": name})
-            if name == "draw":
+            if name == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
             before = s.run_step(run)
             s.call("run_pause", {"op": "resume", "run": run})
             s.until("probe publications", lambda: s.run_step(run) >= before + 24)
             required = {
                 "class_separation": ["labels", "logits", "trajectory"],
-                "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+                "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
             }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
             def sources_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -116,7 +116,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             if name == "class_separation":
                 gestures[0].pop("expect_linked_change")
                 gestures.append({"op": "key", "key": "End", "expect_linked_change": True})
-            elif name == "draw":
+            elif name == "stroke_evidence":
                 gestures.append({"op": "drag", "panel": "draw_pad", "fx": .40, "fy": .30,
                                  "fx2": .65, "fy2": .40, "frames": 4})
             checks = []

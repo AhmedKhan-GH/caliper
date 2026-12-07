@@ -55,7 +55,7 @@ def check_direct_evaluation(s: Session, name: str, values: list[float], probabil
                    f"direct={direct}") from error
 
 
-def draw_complete(s: Session) -> bool:
+def stroke_evidence_complete(s: Session) -> bool:
     required = {
         "draw_pad": ["eval_input", "eval_result", "eval_probs"],
         "conv_layers": ["eval_conv1", "eval_conv2", "eval_probs"],
@@ -88,7 +88,7 @@ def values_snapshot(s: Session, name: str) -> dict:
             "accuracy_y": ((y.size,), y),
             "logits": tensor_value(projection, "logits"),
         }
-    if name == "draw":
+    if name == "stroke_evidence":
         pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
         dense = s.call("panel_data", {"panel": "dense_layers"})["data"]
         return {
@@ -218,7 +218,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
 
     specs = [
         ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
-        ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
     ]
@@ -227,21 +227,21 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
     for name, panel, gesture in specs:
         s.log_step(f"finished stock {name}")
         s.call("instrument_open", {"id": name})
-        if name == "draw":
+        if name == "stroke_evidence":
             s.call("state_set", {"id": "stamp_digit", "value": 7})
         if name == "digit_occlusion":
             s.call("state_set", {"id": "probe_digit", "value": 7})
             s.call("state_set", {"id": "cover_index", "value": 3})
         required = {
             "class_separation": ["labels", "logits", "trajectory"],
-            "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+            "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
         def ready():
             data = s.call("panel_data", {"panel": panel}).get("data") or {}
             return data if all(k in data.get("tensors", {}) for k in required) else None
         s.until(f"{name} complete model data", ready, 90)
-        if name == "draw":
-            s.until("complete Draw evaluations", lambda: draw_complete(s), 60)
+        if name == "stroke_evidence":
+            s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
         if panel == "probe_stage":
             expected = 23 * 23 if name == "digit_occlusion" else 512 * 9
             s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
@@ -293,7 +293,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 raise Fail(f"{name} final probabilities are invalid")
             direct_input = rows[0, 1:785].tolist()
             direct_prediction = int(probabilities[0].argmax())
-            if name == "draw":
+            if name == "stroke_evidence":
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
                 image = final_values["eval_input"][1]
@@ -467,7 +467,7 @@ def main(args) -> dict:
             (captures / "results.json").write_text(json.dumps(results, indent=2))
             return results
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
-        s.call("instrument_open", {"id": "draw"})
+        s.call("instrument_open", {"id": "stroke_evidence"})
         s.call("state_set", {"id": "stamp_digit", "value": 7})
         s.call("instrument_open", {"id": "class_separation"})
         left_step = s.run_step(rid)
@@ -478,11 +478,11 @@ def main(args) -> dict:
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("class_separation", "draw", "digit_occlusion", "spatial_invariance"):
+        for instrument in ("class_separation", "stroke_evidence", "digit_occlusion", "spatial_invariance"):
             s.call("instrument_open", {"id": instrument})
-            if instrument == "draw":
+            if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
-                s.until("early Draw evaluation", lambda: draw_complete(s), 45)
+                s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
             if instrument in ("digit_occlusion", "spatial_invariance"):
                 expected = 23 * 23 if instrument == "digit_occlusion" else 512 * 9
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})

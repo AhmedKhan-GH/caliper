@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5791,9 +5791,9 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and
         fs::path cur = fs::current_path();
         for (int depth = 0; depth < 6; ++depth) {
             const fs::path via_file = (cur / file_path).parent_path().parent_path().parent_path().lexically_normal();
-            if (fs::is_regular_file(via_file / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+            if (fs::is_regular_file(via_file / "examples" / "mnist" / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml"))
                 return via_file;
-            if (fs::is_regular_file(cur / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+            if (fs::is_regular_file(cur / "examples" / "mnist" / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml"))
                 return cur;
             if (!cur.has_parent_path() || cur.parent_path() == cur)
                 break;
@@ -5805,7 +5805,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and
     const fs::path mnist_dir = repo_root / "examples" / "mnist";
     const fs::path pieces_root = mnist_dir / "pieces";
     const fs::path class_separation_dir = mnist_dir / "instruments" / "class_separation";
-    const fs::path draw_dir = mnist_dir / "instruments" / "draw";
+    const fs::path stroke_evidence_dir = mnist_dir / "instruments" / "stroke_evidence";
 
     struct InstrumentCheck {
         const char* id;
@@ -5823,10 +5823,10 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and
             2u,
         },
         {
-            "draw",
-            draw_dir / "draw.caliper.toml",
-            draw_dir / "draw.blueprint.toml",
-            "draw.blueprint.toml",
+            "stroke_evidence",
+            stroke_evidence_dir / "stroke_evidence.caliper.toml",
+            stroke_evidence_dir / "stroke_evidence.blueprint.toml",
+            "stroke_evidence.blueprint.toml",
             5u,
         },
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
@@ -6127,7 +6127,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and
     }
 }
 
-TEST_CASE("ui_lint: Class Separation and Draw pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+TEST_CASE("ui_lint: Class Separation and Stroke Evidence pieces pass with zero findings while mnist_dashboard pieces are flagged") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -6136,9 +6136,9 @@ TEST_CASE("ui_lint: Class Separation and Draw pieces pass with zero findings whi
         fs::path cur = fs::current_path();
         for (int depth = 0; depth < 6; ++depth) {
             const fs::path via_file = (cur / file_path).parent_path().parent_path().parent_path().lexically_normal();
-            if (fs::is_regular_file(via_file / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+            if (fs::is_regular_file(via_file / "examples" / "mnist" / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml"))
                 return via_file;
-            if (fs::is_regular_file(cur / "examples" / "mnist" / "instruments" / "draw" / "draw.blueprint.toml"))
+            if (fs::is_regular_file(cur / "examples" / "mnist" / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml"))
                 return cur;
             if (!cur.has_parent_path() || cur.parent_path() == cur)
                 break;

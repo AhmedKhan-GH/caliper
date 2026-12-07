@@ -73,7 +73,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
     };
     const Spec specs[] = {
         {"class_separation", "class_projection", .50, .41, .66, .56},
-        {"draw", "conv_layers", .12, .32, .40, .48},
+        {"stroke_evidence", "conv_layers", .12, .32, .40, .48},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
         {"spatial_invariance", "probe_stage", .24, .52, .28, .56},
     };
@@ -82,7 +82,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
         auto session = open_test_session(ws);
         auto& s = *session;
         auto live = make_synthetic_mnist_source();
-        if (std::string(spec.name) == "draw") set_synthetic_evidence_reply(*live);
+        if (std::string(spec.name) == "stroke_evidence") set_synthetic_evidence_reply(*live);
         s.data_sources().set(caliper_builder::CatalogKind::live, live);
         const std::string text = read_text_file(mnist / "instruments" / spec.name / (std::string(spec.name) + ".blueprint.toml"));
         invoke_ok(s, "blueprint.new", {{"title", "Exemplar Check"}});
@@ -116,7 +116,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .48 : .42;
                 gestures[0]["fy2"] = size.first == 960 ? .54 : .48;
             }
-            if (std::string(spec.name) == "draw") {
+            if (std::string(spec.name) == "stroke_evidence") {
                 if (size.first == 1440) {
                     // The 58/42 top split narrows conv_layers at 1440 so the conv1 mosaic spans y=96..166 of 485 px; aim inside row 1.
                     gestures[0]["fy"] = .25;

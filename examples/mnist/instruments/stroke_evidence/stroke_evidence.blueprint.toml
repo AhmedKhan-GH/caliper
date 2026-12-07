@@ -1,7 +1,7 @@
 caliper_blueprint = 4
 
 [instrument]
-title = "Draw"
+title = "Stroke Evidence"
 description = "Draw a digit and inspect how each layer of the MNIST network responds live."
 
 [[source]]

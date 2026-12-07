@@ -127,7 +127,7 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     live->set_series("live:loss", "loss", loss_pts);
     live->set_series("live:accuracy", "accuracy", acc_pts);
 
-    // Draw conv1 filters [32, 1, 3, 3].
+    // Stroke Evidence conv1 filters [32, 1, 3, 3].
     std::vector<float> filters(32 * 9, 0.0f);
     for (size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.37f) * 0.5f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
@@ -442,7 +442,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation and Stroke Evidence pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -469,8 +469,8 @@ TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check 
     };
     const Case cases[] = {
         {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
-        {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 5},
-        {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 5},
+        {"stroke_evidence_primed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", true, 5},
+        {"stroke_evidence_unprimed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", false, 5},
     };
 
     for (const Case& c : cases) {
