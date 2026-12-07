@@ -161,7 +161,7 @@ TEST_CASE("saved instruments keep their own source shapes at the same step") {
     StepHistory h;
     h.configure(s, "digit_occlusion");
     h.append_view("live:eval.classification", 3, filled({2, 2}, 1));
-    h.configure(s, "spatial_invariance");
+    h.configure(s, "spatial_robustness");
     h.append_view("live:eval.classification", 3, filled({3, 2}, 2));
     h.append_view("live:eval.classification", 400, filled({3, 2}, 3));
 
@@ -173,7 +173,7 @@ TEST_CASE("saved instruments keep their own source shapes at the same step") {
     h.append_view("live:eval.classification", 400, filled({2, 2}, 4));
     CHECK(h.at("eval_result", 400)->second.element(0) == 4);
 
-    h.configure(s, "spatial_invariance");
+    h.configure(s, "spatial_robustness");
     kept = h.at("eval_result", 3);
     REQUIRE(kept);
     CHECK(kept->second.shape() == std::vector<std::int64_t>{3, 2});

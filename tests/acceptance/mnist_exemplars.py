@@ -42,7 +42,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
         ("class_separation", "class_projection", .784, .472, .66, .56),   # the handle of class 2 at 1440x900
         ("draw", "conv_layers", .12, .32, .40, .48),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
-        ("spatial_invariance", "probe_stage", .24, .42, .28, .46),
+        ("spatial_robustness", "landscape", .18, .48, .22, .48),
     ]
     try:
         for name, panel, x, y, x2, y2 in specs:
@@ -84,7 +84,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 assert held_steps.size >= 2
                 np.testing.assert_array_equal(held_steps, steps[steps <= held])
                 np.testing.assert_array_equal(held_accuracy, accuracy[steps <= held])
-            if panel == "probe_stage":
+            if name in ("digit_occlusion", "spatial_robustness"):
                 def data_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
                     tensors = data.get("tensors", {})
@@ -103,14 +103,20 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 # Other controls share the latest-wins evaluation queue on this paused run.
                 for _ in range(5):
                     s.call("run_eval", {"shape": [1, 1, 28, 28], "values": [0.0] * 784})
-                expected = 512 * 9 if name == "spatial_invariance" else 23 * 23
-                def scan_complete():
+                expected = 23 * 23
+                def scan_complete(digit=None):
+                    if name == "spatial_robustness":
+                        ids = ["sr_wrong", "sr_digit", "probe_digit", "sr_scan_digits", "sr_scan_total"]
+                        got = {x["id"]: x["value"] for x in s.call("state_get", {"ids": ids})["states"]}
+                        requested = got["probe_digit"] if digit is None else digit
+                        return (got["sr_wrong"] >= 0 and got["sr_digit"] == got["probe_digit"] == requested
+                                and got["sr_scan_digits"] == got["sr_scan_total"] == 512)
                     return s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == expected
                 s.until("complete probe scan", scan_complete, 120)
                 # Exercise the last digit through the same serialized source pages.
                 s.call("state_set", {"id": "probe_digit", "value": 511})
                 s.pace(1)
-                s.until("last probe digit", scan_complete, 120)
+                s.until("last probe digit", lambda: scan_complete(511), 120)
             gestures = [{"op": "drag", "panel": panel, "fx": x, "fy": y,
                          "fx2": x2, "fy2": y2, "frames": 4, "expect_linked_change": True}]
             if name == "class_separation":
@@ -124,6 +130,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 replay = [dict(gesture) for gesture in gestures]
                 if name == "class_separation":
                     replay[0]["fx"], replay[0]["fy"] = (.707, .539) if width == 960 else (.784, .472)
+                elif name == "spatial_robustness" and width == 960:
+                    replay[0].update(fy=.46, fy2=.46)
                 elif panel == "probe_stage" and width == 960:
                     replay[0].update(fy=.48, fy2=.54)
                 check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})
@@ -138,8 +146,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             if name == "class_separation":
                 s.call("cursor_set", {"live": True})
                 s.pace(1)
-            elif panel == "probe_stage":
-                s.until("probe scores after replay", scan_complete, 120)
+            elif name in ("digit_occlusion", "spatial_robustness"):
+                s.until("probe scores after replay", lambda: scan_complete(511), 120)
             capture = s.capture(f"fix-pr9-{name}")
             blueprint = s.call("blueprint_get")["json"]
             panels = {p["id"]: s.call("panel_data", {"panel": p["id"]}) for p in blueprint["panel"]}

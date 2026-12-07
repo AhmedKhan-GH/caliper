@@ -91,7 +91,7 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 | Class Separation | When do the ten classes separate? | Handles on a class projection |
 | Draw | Which features respond to a stroke? | Input image as a freehand control |
 | Digit Occlusion | Which region changes the predicted class? | Movable occlusion square with linked scores |
-| Spatial Invariance | Which translations preserve the prediction? | Image translation handle with a consistency map |
+| Spatial Robustness | Which rotations and shifts keep the prediction? | Image translation handle with a consistency map and a loss landscape |
 
 The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Class Separation uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
 
