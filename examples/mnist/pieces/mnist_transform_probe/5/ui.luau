@@ -131,7 +131,7 @@ local function probability_map(map: { number }): (number, number)
     return low, high
 end
 
-local function draw_scale(x: number, y: number, width: number, cmap: string, low: number, high: number): ()
+local function draw_probability_scale(x: number, y: number, width: number, cmap: string, low: number, high: number): ()
     colorbar.draw(x, y, width, theme.row_height, cmap, 0, if low == high then 0 else 1,
         { orientation = "horizontal", show_labels = false })
     local label_y = y + theme.row_height
@@ -245,7 +245,12 @@ return {
                 local row = scores[hit.row * side + hit.col + 1]
                 ui.tooltip(string.format("(%+d, %+d)  P(%d)=%.3f  top=%d", hit.col + lo, hit.row + lo, label, row[label + 1], top_class(row)))
             end
-            draw_scale(second, top + size + theme.space_2, size, cmap, low, high)
+            local scale_y = top + size + theme.space_2
+            if probability then
+                draw_probability_scale(second, scale_y, size, cmap, low, high)
+            else
+                colorbar.draw(second, scale_y, size, theme.row_height * 2, cmap, 0, 9)
+            end
             canvas.finish()
         end)
         state.set("probe_x", x)

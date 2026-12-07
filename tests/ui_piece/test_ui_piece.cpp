@@ -6247,7 +6247,7 @@ TEST_CASE("ui_lint: Class Separation and Draw pieces pass with zero findings whi
     for (const char* name : kGoodPieces) {
         CAPTURE(std::string(name));
         const std::string src = read_all(repo_root / "examples" / "mnist" / "pieces" / name /
-                                        (std::string_view(name) == "mnist_transform_probe" ? "4" : "1") / "ui.luau");
+                                        (std::string_view(name) == "mnist_transform_probe" ? "5" : "1") / "ui.luau");
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(src);
         REQUIRE_MESSAGE(res.ok(), res.diagnostic.code << ": " << res.diagnostic.message);
         CHECK_FALSE(res.bytecode.empty());
@@ -7088,9 +7088,15 @@ TEST_CASE("ui_piece: MNIST occlusion map labels its range and recolors the same 
         std::vector<std::string> labels;
         std::vector<std::uint32_t> colors;
         int palette = 1;
+        int map_mode = 1;
 
         std::pair<int, bool> combo(std::string_view label, int current, const std::vector<std::string>&) override {
             if (label == "Colormap") return {palette, palette != current};
+            return {current, false};
+        }
+
+        std::pair<int, bool> segmented(std::string_view label, int current, const std::vector<std::string>&) override {
+            if (label == "Map") return {map_mode, map_mode != current};
             return {current, false};
         }
 
@@ -7125,6 +7131,11 @@ TEST_CASE("ui_piece: MNIST occlusion map labels its range and recolors the same 
     auto displays = [&](std::string_view label) {
         return std::any_of(backend.labels.begin(), backend.labels.end(), [&](const auto& entry) { return entry == label; });
     };
+    auto color_at = [](std::string_view name, double position) {
+        std::uint32_t color = 0;
+        REQUIRE(caliper_ui::evaluate_ui_colormap(name, position, &color));
+        return color;
+    };
     auto request = frame();
     std::uint64_t generation = 0;
     constexpr int positions = 23 * 23;
@@ -7157,7 +7168,8 @@ TEST_CASE("ui_piece: MNIST occlusion map labels its range and recolors the same 
     CHECK(displays("0.98828125"));
     REQUIRE(backend.colors.size() == positions);
     const auto viridis = backend.colors;
-    CHECK(std::set<std::uint32_t>(viridis.begin(), viridis.end()).size() == 2);
+    const std::set<std::uint32_t> viridis_ends{color_at("viridis", 0.0), color_at("viridis", 1.0)};
+    CHECK(std::set<std::uint32_t>(viridis.begin(), viridis.end()) == viridis_ends);
 
     backend.palette = 3;
     CHECK(frame().commands.empty());
@@ -7173,13 +7185,27 @@ TEST_CASE("ui_piece: MNIST occlusion map labels its range and recolors the same 
     input.tensors["eval_result"] = std::move(uniform);
     frame();
     REQUIRE(backend.colors.size() == 1);
+    CHECK(backend.colors.front() == color_at("magma", 0.5));
     CHECK(std::count(backend.labels.begin(), backend.labels.end(), "0.875") == 2);
     CHECK(input.states.at("score_step") == 13);
+
+    backend.map_mode = 2;
+    CHECK(frame().commands.empty());
+    CHECK(displays("0"));
+    CHECK(displays("2.5"));
+    CHECK(displays("5"));
+    CHECK(displays("7.5"));
+    const auto top_class = backend.colors;
+    REQUIRE(top_class.size() == 1);
+    CHECK(top_class.front() == color_at("turbo", 7.0 / 9.0));
+    backend.palette = 1;
+    CHECK(frame().commands.empty());
+    CHECK(backend.colors == top_class);
 }
 
 TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover scan restarts") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/5/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     HeadlessVectorBackend backend;
@@ -7245,7 +7271,7 @@ TEST_CASE("ui_piece: MNIST probe rejects an older model step after the cover sca
 
 TEST_CASE("ui_piece: the occlusion probe retains labels and rejects stale replies") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/mnist_transform_probe/4/ui.luau";
+        / "examples/mnist/pieces/mnist_transform_probe/5/ui.luau";
     const std::string source = read_text_file(path);
     REQUIRE_FALSE(source.empty());
     const auto checked = caliper_ui::check_and_compile_ui_piece(source);
