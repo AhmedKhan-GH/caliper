@@ -4137,6 +4137,37 @@ copies = [
     { file = "src/builder/include/caliper_builder/mcp/resources.h", pattern = 'int max_depth = (?P<value>\d+);' },
 ]
 
+[limit.command_brief_chars]
+summary = "Maximum character length of a one-sentence command brief in CommandDescriptor."
+source = "Decision: one-sentence cap chosen by the tool-budget design so all tool briefs fit inside mcp_tool_declarations_bytes beside top-level schemas."
+status = "active"
+class = "tuning"
+value = 90
+copies = [
+    { file = "src/builder/include/caliper_builder/commands/command.h", pattern = 'inline constexpr std::size_t kMaxCommandBriefChars = (?P<value>\d+);' },
+]
+
+[limit.mcp_tool_declarations_bytes]
+summary = "Maximum byte size of all Caliper MCP tool descriptions and input schemas in tools/list."
+source = "Decision: half of the 55,432-byte measured Antigravity CLI eager tool cut, rounded down to leave room for user rules and other servers."
+status = "active"
+class = "tuning"
+value = 27000
+copies = [
+    { file = "src/builder/include/caliper_builder/mcp/tools.h", pattern = 'static constexpr std::size_t max_declarations_bytes = (?P<value>\d+);' },
+]
+
+[limit.mcp_server_instructions_chars]
+summary = "Maximum character length of Caliper MCP server instructions and up-front tool descriptions."
+source = "Published Claude Code 4,096-character cut for MCP server instructions and up-front tool descriptions."
+status = "active"
+class = "tuning"
+value = 4096
+copies = [
+    { file = "src/builder/include/caliper_builder/mcp/server.h", pattern = 'static constexpr std::size_t max_instructions_chars = (?P<value>\d+);' },
+    { file = "src/builder/include/caliper_builder/mcp/tools.h", pattern = 'static constexpr std::size_t max_description_chars = (?P<value>\d+);' },
+]
+
 [limit.acp_max_message_bytes]
 summary = "Maximum byte length of one newline-delimited ACP JSON-RPC message."
 source = "8 MiB line cap shared by acp/acp_client.h and acp/jsonrpc.h."

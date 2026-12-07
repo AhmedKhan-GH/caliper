@@ -27,6 +27,7 @@ namespace {
 CommandDescriptor descriptor(const std::string& name, bool destructive = false) {
     CommandDescriptor d;
     d.name = name;
+    d.brief = "Runs a test command.";
     d.summary = "A test command.";
     d.args = json::parse(R"({"type": "object", "properties": {"n": {"type": "integer"}}})");
     d.result = json::parse(R"({"type": "object"})");

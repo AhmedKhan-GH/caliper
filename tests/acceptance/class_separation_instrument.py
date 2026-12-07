@@ -395,7 +395,7 @@ def drive(args) -> dict:
             f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
             f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
             f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
-            f"click demo:mnist; click demo-launch:mnist; page blueprint; cards 1; touch {work / 'switched'}"
+            f"click demo:mnist; click demo-launch:mnist; page blueprint; touch {work / 'switched'}"
         ),
     })
 
@@ -633,7 +633,8 @@ def drive(args) -> dict:
             )
 
         # The ended stream still serves its last data until the workspace changes.
-        if not s.call("catalog_list", {"kind": "live"})["entries"]:
+        before_switch = s.call("catalog_list", {"kind": "live"})["entries"]
+        if not before_switch:
             raise Fail("the original workspace has no live catalog entries before the switch")
         s.call("instrument_open", {"id": "class_separation"})
         (work / "switch").touch()
@@ -642,7 +643,21 @@ def drive(args) -> dict:
             if app.poll() is not None or time.monotonic() > deadline:
                 raise Fail("the app did not open the built-in MNIST workspace")
             time.sleep(0.05)
-        carried = s.call("catalog_list", {"kind": "live"})["entries"]
+        # The built-in demo starts its own run in the new workspace, so its entries are expected there. Read them once
+        # that run has published something, and fail on any entry of the old stream (the same live session). A check
+        # that read the catalog before the new run published would see nothing and pass whatever the app did.
+        def origin_of(entry):
+            return entry.get("origin") or {}
+        old_sessions = {origin_of(e).get("session") for e in before_switch} - {None}
+        if not old_sessions:
+            raise Fail("the old stream's live entries name no session, so a carried entry cannot be told")
+        # The wait ends on the first live entry of the new run, with this script's own bound for a first publication.
+        def new_stream():
+            entries = s.call("catalog_list", {"kind": "live"})["entries"]
+            sessions = {origin_of(e).get("session") for e in entries} - {None}
+            return (entries, sessions) if sessions else None
+        after, new_sessions = s.until("the new workspace's run published a live entry", new_stream, 90.0)
+        carried = [e for e in after if origin_of(e).get("session") in old_sessions]
         if carried:
             raise Fail(f"the new workspace published the previous stream: {carried}")
 

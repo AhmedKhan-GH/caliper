@@ -255,6 +255,9 @@ public:
     // the browser shows the saved dashboard, once a link was given out while
     // the open blueprint has unsaved changes; "" otherwise. For the input driver.
     std::string browser_note() const;
+    // One more fact in the status bar, such as the app's note that a demo script was changed; "" for none.
+    // `title` is the title of the same note as a page notice in the panels' place.
+    void set_status_note(const std::string& note, const std::string& title);
     // For the hidden app's input driver (builder/blueprint_ui_driver.h): a shown
     // panel's rectangle in window points, and the inline surface's state
     // ("idle" before any ⌘K).

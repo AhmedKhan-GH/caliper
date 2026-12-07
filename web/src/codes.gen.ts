@@ -304,6 +304,7 @@ export const CODES = {
   "mcp.bad_option": "mcp.bad_option",
   "mcp.bad_resource_dir": "mcp.bad_resource_dir",
   "mcp.bad_response": "mcp.bad_response",
+  "mcp.bad_schema_path": "mcp.bad_schema_path",
   "mcp.cancelled": "mcp.cancelled",
   "mcp.forbidden": "mcp.forbidden",
   "mcp.http_error": "mcp.http_error",
@@ -315,6 +316,7 @@ export const CODES = {
   "mcp.response_too_large": "mcp.response_too_large",
   "mcp.timeout": "mcp.timeout",
   "mcp.unauthorized": "mcp.unauthorized",
+  "mcp.unknown_tool": "mcp.unknown_tool",
   "panel.data_failed": "panel.data_failed",
   "panel.exists": "panel.exists",
   "panel.id_immutable": "panel.id_immutable",
@@ -871,6 +873,7 @@ export const MCP_BAD_DESCRIPTOR = "mcp.bad_descriptor";
 export const MCP_BAD_OPTION = "mcp.bad_option";
 export const MCP_BAD_RESOURCE_DIR = "mcp.bad_resource_dir";
 export const MCP_BAD_RESPONSE = "mcp.bad_response";
+export const MCP_BAD_SCHEMA_PATH = "mcp.bad_schema_path";
 export const MCP_CANCELLED = "mcp.cancelled";
 export const MCP_FORBIDDEN = "mcp.forbidden";
 export const MCP_HTTP_ERROR = "mcp.http_error";
@@ -882,6 +885,7 @@ export const MCP_RESOURCE_UNREADABLE = "mcp.resource_unreadable";
 export const MCP_RESPONSE_TOO_LARGE = "mcp.response_too_large";
 export const MCP_TIMEOUT = "mcp.timeout";
 export const MCP_UNAUTHORIZED = "mcp.unauthorized";
+export const MCP_UNKNOWN_TOOL = "mcp.unknown_tool";
 export const PANEL_DATA_FAILED = "panel.data_failed";
 export const PANEL_EXISTS = "panel.exists";
 export const PANEL_ID_IMMUTABLE = "panel.id_immutable";
