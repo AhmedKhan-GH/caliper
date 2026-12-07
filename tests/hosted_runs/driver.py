@@ -3,7 +3,7 @@
 
 It starts the hidden app with no script and caliper-mcp as a child over stdio, copies python/caliper/examples/mnist.py
 and tests/hosted_runs/infer.py into a throwaway workspace, and sends tests/hosted_runs/transcript.jsonl through the MCP
-tools. The model runner of the app starts, forks and stops the scripts. The driver waits on events and on
+tools. The model runner of the app starts and stops the scripts, and the driver checks that run_fork refuses in the beta. The driver waits on events and on
 published state, never for a fixed time. Without a window and without the network. Exit code 0 passes,
 77 skips (no app, no torch, no Metal), 1 fails.
 

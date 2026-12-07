@@ -9,7 +9,7 @@ per-digit accuracy ring (digit_ring@1) in one scene panel and a 10x10 row-normal
 probe log-probabilities with a legend, a two-tab loss/accuracy strip, and a toggle bound to an intervention
 point. The driver checks foreign-blueprint piece review, piece_check and piece_update, cursor scrubbing between an
 early kept step and trained step, selection_set picking with linked state and panel update, intervention
-shifting accuracy/loss, run_fork divergence under ablation, an over-time draw warning while training continues,
+shifting accuracy/loss, run_fork refusal with run.fork_unavailable in the beta, an over-time draw warning while training continues,
 measured overhead_share reported against target, unchanged file hashes, and zero leftover child processes.
 
 The driver waits on events and on published state, never for a fixed time, and runs without a window and without the
