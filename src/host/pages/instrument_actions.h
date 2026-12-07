@@ -44,7 +44,7 @@ public:
     // second offer would take the open dialog's callback, as a macOS app's
     // Save does nothing while a sheet shows.
     bool offer_save(AppSession& app, const std::string& id, std::function<void()> save);
-    void save_original(const std::string& id, std::function<void(bool)> done = {});
+    void save_original(AppSession& app, const std::string& id, std::function<void(bool)> done = {});
     // The first save of the open instrument that was never saved (VS Code,
     // Xcode and JetBrains ask for an untitled document's name at its first
     // save): the Save dialog, with Name prefilled with the title and the ID

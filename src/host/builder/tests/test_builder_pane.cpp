@@ -527,6 +527,58 @@ TEST_CASE("builder pane: the dashboard by hand, one undo step per gesture, equal
     r.pane->update();
 }
 
+TEST_CASE("builder pane: a queued overwrite reports a failure and preserves the saved instrument") {
+    Rig r = rig("save-error");
+    REQUIRE(r.pane->save());
+    r.s->queue().drain();
+    r.pane->update();
+    const auto open = r.pane->open_blueprint();
+    REQUIRE(open);
+    REQUIRE(open->path);
+    const auto saved = read_text(r.ws + "/" + *open->path);
+
+    const auto staging = r.ws + "/instruments/.staging";
+    std::filesystem::rename(staging, staging + "-old");
+    std::ofstream(staging) << "occupied";
+    REQUIRE(r.pane->save());
+    r.s->queue().drain();
+    r.pane->update();
+    CHECK(r.pane->error().code == "instrument.write_failed");
+    CHECK(read_text(r.ws + "/" + *open->path) == saved);
+}
+
+TEST_CASE("builder pane: a deferred save does not follow a reopened instrument") {
+    Rig r = rig("save-reopened");
+    REQUIRE(r.pane->save());
+    r.s->queue().drain();
+    r.pane->update();
+    const auto open = r.pane->open_blueprint();
+    REQUIRE(open);
+    REQUIRE(open->id);
+    std::function<void()> pending;
+    r.pane->set_save_copy([&](const std::string&, std::function<void()> save) {
+        pending = std::move(save);
+        return true;
+    });
+    REQUIRE(r.pane->save());
+    REQUIRE(pending);
+
+    cb::CommandInvocation replace;
+    replace.name = "blueprint.new";
+    replace.origin = cb::CommandOrigin::ui;
+    replace.args = json::object();
+    REQUIRE(r.s->invoke(replace).ok);
+    replace.name = "instrument.open";
+    replace.args = {{"id", *open->id}};
+    REQUIRE(r.s->invoke(replace).ok);
+    r.pane->update();
+    REQUIRE(r.pane->open_blueprint()->id == open->id);
+    REQUIRE(r.pane->open_blueprint()->document_id != open->document_id);
+    const auto sent = r.pane->sent().size();
+    pending();
+    CHECK(r.pane->sent().size() == sent);
+}
+
 TEST_CASE("builder pane: what does not fit is refused before anything is sent") {
     Rig r = rig("pane-refuse");
     build_dashboard(r);

@@ -121,15 +121,17 @@ bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::
     const auto state = original(app, id);
     if (!state) {
         source_ = id;
+        save_documents_ = app.documents_opened();
         writable_save_ = std::move(save);
         return true;
     }
-    if (*state) save_original(id);
+    if (*state) save_original(app, id);
     return *state;
 }
 
-void InstrumentActions::save_original(const std::string& id, std::function<void(bool)> done) {
+void InstrumentActions::save_original(AppSession& app, const std::string& id, std::function<void(bool)> done) {
     begin(Action::save_copy, id);
+    save_documents_ = app.documents_opened();
     done_ = std::move(done);
 }
 
@@ -234,7 +236,7 @@ bool InstrumentActions::apply(AppSession& app) {
             return run("instrument.copy", {{"from", source_}, {"id", target}, {"title", title_.data()}});
         case Action::save_copy: {
             const auto open = app.session()->open_blueprint();
-            if (!open || open->id != source_) {
+            if (!open || open->id != source_ || app.documents_opened() != save_documents_) {
                 error_ = "The open instrument changed.";
                 return false;
             }
@@ -263,8 +265,10 @@ void InstrumentActions::draw(AppSession& app) {
         const auto state = original(app, source_);
         if (!state || app.worker_busy()) return;
         auto save = std::move(writable_save_);
-        if (*state) save_original(source_);
-        else save();
+        if (app.documents_opened() == save_documents_) {
+            if (*state) save_original(app, source_);
+            else save();
+        }
     }
     if (!action_) return;
     bool applied = false;
@@ -344,7 +348,8 @@ void InstrumentActions::draw(AppSession& app) {
     // Another document replaced the one that the Save dialog names (an
     // approved agent's blueprint.new, an outside open): the dialog closes as
     // Cancel does, so the person's name never goes to the other document.
-    const bool replaced = *action_ == Action::save && !published_ && app.documents_opened() != save_documents_;
+    const bool saves_open = *action_ == Action::save || *action_ == Action::save_copy;
+    const bool replaced = saves_open && !published_ && app.documents_opened() != save_documents_;
     ImGui::BeginDisabled(request_.has_value());
     const bool cancel_button = sternbild::key_button("esc", "Cancel");
     const bool cancel = !request_ && (cancel_button || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || replaced);

@@ -216,7 +216,8 @@ public:
                 finish();
 #if CALIPER_WITH_BUILDER
             } else if (!original_id_.empty()) {
-                instruments.save_original(original_id_, [this](bool saved) { state_ = saved ? State::copied : State::asking; });
+                instruments.save_original(app, original_id_,
+                                          [this](bool saved) { state_ = saved ? State::copied : State::asking; });
                 state_ = State::copying;
             } else if (untitled_) {
                 // Never saved: the Save dialog asks for its name first (VS Code,
@@ -339,7 +340,10 @@ private:
         // The open blueprint's own instrument is saved over; a new one is written new
         // (BuilderPane::save's rule).
         const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
-        if (open && open->path) inv.args["overwrite"] = true;
+        if (open) {
+            inv.args["document_id"] = open->document_id;
+            if (open->path) inv.args["overwrite"] = true;
+        }
         inv.origin = caliper_builder::CommandOrigin::ui;
         request_ = s->queue().submit(std::move(inv));
         state_ = State::saving;

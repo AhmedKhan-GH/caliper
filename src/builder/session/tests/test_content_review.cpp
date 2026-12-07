@@ -75,6 +75,19 @@ TEST_CASE("an agent's overwrite of a saved instrument shows the content it would
     CHECK(f.saved_file() == f.open_text());
 }
 
+TEST_CASE("approval of a named overwrite binds the title and the open document") {
+    Fixture f("content-review-named-save");
+    const auto id = f.s->open_blueprint()->document_id;
+    const json args = {{"id", "dash"}, {"overwrite", true}, {"title", "Renamed"}, {"document_id", id}};
+    const auto asked = invoke(*f.s, "instrument.save", args, kAgent);
+    REQUIRE(asked.error.code == "command.needs_approval");
+    CHECK(f.only_pending().review["diff"].get<std::string>().find("+title = \"Renamed\"") != std::string::npos);
+    REQUIRE(f.s->registry().approve(asked.approval).ok);
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Renamed");
+    CHECK(f.saved_file() == f.open_text());
+    CHECK(read_text(f.ws + "/instruments/dash/dash.caliper.toml").find("Renamed") != std::string::npos);
+}
+
 TEST_CASE("an overwrite approved after the open blueprint changed writes nothing the person did not see") {
     Fixture f("content-review-race");
     f.retitle("Shown");

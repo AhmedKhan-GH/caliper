@@ -1479,8 +1479,9 @@ bool BuilderPane::save() {
     // A bundled original offers Save as Copy, and an instrument that was never
     // saved asks for its name (the seam gets "" for it); else the save is direct.
     const std::string id = open_->id.value_or("");
-    if (save_copy_ && save_copy_(id, [this, id] {
-            if (!blocked() && open_->id.value_or("") == id) save_current();
+    const auto document_id = open_->document_id;
+    if (save_copy_ && save_copy_(id, [this, document_id] {
+            if (!blocked() && open_->document_id == document_id) save_current();
         })) return true;
     return save_current();
 }
