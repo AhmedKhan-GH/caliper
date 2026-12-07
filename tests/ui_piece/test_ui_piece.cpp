@@ -6957,6 +6957,24 @@ return {
 
 namespace {
 
+void set_evaluation_id(caliper_ui::UiFrameInput& input, const std::string& slot,
+                       std::string id, std::string parent = {}) {
+    auto it = std::find_if(input.bound_sources.begin(), input.bound_sources.end(),
+                           [&](const auto& source) { return source.slot == slot; });
+    caliper::BoundSource status{slot, slot, caliper::SourceState::ready, {}, true, false,
+                                std::move(id), std::move(parent)};
+    if (it == input.bound_sources.end()) input.bound_sources.push_back(std::move(status));
+    else *it = std::move(status);
+}
+
+void set_evaluation_id(caliper_ui::UiFrameInput& input, const std::string& slot,
+                       const caliper_ui::UiFrameResult& frame) {
+    REQUIRE(frame.commands.size() == 1);
+    const auto& cmd = frame.commands.front();
+    REQUIRE(cmd.evaluation_id.size() == 32);
+    set_evaluation_id(input, slot, cmd.evaluation_id, cmd.parent_evaluation);
+}
+
 caliper_ui::UiTensorData mnist_classification_reply(
     const caliper_ui::UiFrameResult& request, std::int64_t step, int predicted, double confidence,
     std::uint64_t generation) {
@@ -6989,13 +7007,23 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
 
     struct DrawBackend final : RecordingBackend {
         std::vector<std::string> labels;
+        std::vector<std::string> digits;
         std::vector<std::uint32_t> ink;
+        std::string active_canvas;
         bool loading = false;
 
         void progress_bar(float, std::optional<std::string_view>) override { loading = true; }
 
+        std::pair<float, float> avail_size() override { return {180, 580}; }
+
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float w, float h) override {
+            active_canvas = id;
+            return RecordingBackend::canvas_begin(id, w, h);
+        }
+
         void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
             labels.emplace_back(text);
+            if (active_canvas == "probs_bars" && text.size() == 1) digits.emplace_back(text);
         }
 
         void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
@@ -7010,6 +7038,7 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     auto frame = [&]() {
         backend.loading = false;
         backend.labels.clear();
+        backend.digits.clear();
         backend.ink.clear();
         ++input.frame;
         auto out = vm.frame(input, backend);
@@ -7024,62 +7053,73 @@ TEST_CASE("ui_piece: MNIST Draw rejects delayed replies and shows retained histo
     };
 
     input.states["stamp_digit"] = 3;
-    auto older = mnist_classification_reply(frame(), 12, 3, 0.75, 1);
+    const auto old_call = frame();
+    auto older = mnist_classification_reply(old_call, 12, 3, 0.75, 1);
     const auto old_ink = backend.ink;
 
     input.states["stamp_digit"] = 7;
-    auto current = mnist_classification_reply(frame(), 12, 7, 0.875, 2);
+    CHECK(frame().commands.empty());
     const auto edited_ink = backend.ink;
     REQUIRE(edited_ink.size() == 784);
     REQUIRE(edited_ink != old_ink);
 
-    input.dt = 0.5f; // Simulate a pause before the earlier reply reaches the pad.
+    input.dt = 0.5f;
     input.tensors["eval_input"] = {{1, 1, 28, 28}, "f32", {older.values.begin() + 1, older.values.begin() + 785}};
     input.tensors["eval_probs"] = {{1, 10}, "f32", {older.values.begin() + 785, older.values.end()}};
     input.tensors["eval_result"] = older;
-    frame();
+    set_evaluation_id(input, "eval_result", old_call);
+    const auto current_call = frame();  // The earlier reply drains, then only the latest input goes out.
+    auto current = mnist_classification_reply(current_call, 12, 7, 0.875, 2);
     CHECK(backend.loading);
     CHECK(backend.ink == edited_ink);
     CHECK_FALSE(displays("75.0%"));
 
     input.tensors["eval_result"] = current;
+    set_evaluation_id(input, "eval_result", current_call);
     frame();
     CHECK_FALSE(backend.loading);
     CHECK(displays("87.5%"));
+    CHECK(backend.digits == std::vector<std::string>{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"});
 
     input.cursor.live = false;
     input.cursor.step = 12;
     input.cursor.has_history = true;
     input.tensors["eval_result"] = older;
-    frame();
+    set_evaluation_id(input, "eval_result", old_call);
+    CHECK(frame().commands.empty());
     CHECK_FALSE(backend.loading);
     CHECK(displays("75.0%"));
     CHECK(backend.ink == old_ink);
 
     input.cursor.live = true;
     input.tensors["eval_result"] = current;
+    set_evaluation_id(input, "eval_result", current_call);
     frame();
     CHECK(displays("87.5%"));
     CHECK(backend.ink == edited_ink);
 
     older.generation = 3;
-    input.tensors["eval_result"] = std::move(older);
+    input.tensors["eval_result"] = older;
+    set_evaluation_id(input, "eval_result", old_call);
     frame();
     CHECK(backend.ink == edited_ink);
     CHECK_FALSE(displays("75.0%"));
 
-    // The same stamp can be submitted again after another optimizer step.
-    input.cursor.latest = 13;
+    // A repeated stamp at the same paused step needs a fresh reply with its own ID.
     input.states["stamp_digit"] = 7;
-    auto repeated = mnist_classification_reply(frame(), 13, 7, 0.625, 5);
-    auto previous_step = repeated;
-    previous_step.values[0] = 12;
-    previous_step.generation = 4;
-    input.tensors["eval_result"] = std::move(previous_step);
+    const auto repeated_call = frame();
+    auto repeated = mnist_classification_reply(repeated_call, 12, 7, 0.625, 5);
+    REQUIRE(repeated_call.commands.front().evaluation_id != current_call.commands.front().evaluation_id);
+    CHECK(std::equal(repeated.values.begin(), repeated.values.begin() + 785, current.values.begin()));
+    current.generation = 4;
+    input.tensors["eval_result"] = current;
+    set_evaluation_id(input, "eval_result", current_call);
     frame();
     CHECK(backend.loading);
+    CHECK_FALSE(displays("87.5%"));
 
     input.tensors["eval_result"] = std::move(repeated);
+    set_evaluation_id(input, "eval_result", repeated_call);
     frame();
     CHECK(displays("62.5%"));
 }
@@ -7121,26 +7161,36 @@ TEST_CASE("ui_piece: Draw Clear removes every result of the old ink in the same 
     auto request = frame();
     auto reply = mnist_classification_reply(request, 12, 3, 0.75, 1);
     input.tensors["eval_result"] = reply;
+    set_evaluation_id(input, "eval_result", request);
     frame();
     CHECK(displays("75.0%"));
-    CHECK(input.states.at("draw_inputs") != "");
+    CHECK(input.states.at("draw_evaluation") != "");
 
     // Clear: no request for the blank canvas, and the old prediction goes in the same frame.
     backend.click_clear = true;
     auto cleared = frame();
     backend.click_clear = false;
     CHECK(cleared.commands.empty());
-    frame();
     CHECK_FALSE(displays("75.0%"));
     CHECK(displays("Awaiting eval"));
-    CHECK(input.states.at("draw_inputs") == "");
+    CHECK(input.states.at("draw_evaluation") == "");
 
     // A reply of the old ink that arrives after Clear is dropped.
     reply.generation = 2;
     input.tensors["eval_result"] = reply;
     frame();
     CHECK_FALSE(displays("75.0%"));
-    CHECK(input.states.at("draw_inputs") == "");
+    CHECK(input.states.at("draw_evaluation") == "");
+
+    // Reopening the pad cannot adopt this cleared reply as new live ink.
+    caliper_ui::UiVm reopened;
+    REQUIRE_MESSAGE(reopened.load(read_text_file(path)), reopened.diagnostic().message);
+    backend.labels.clear();
+    const auto after_reopen = reopened.frame(input, backend);
+    REQUIRE_MESSAGE(after_reopen.ok(), after_reopen.error.message);
+    CHECK(after_reopen.commands.empty());
+    CHECK_FALSE(displays("75.0%"));
+    CHECK(displays("Awaiting eval"));
 }
 
 TEST_CASE("ui_piece: Draw stamp replaces the input, so the results of the old input leave at once") {
@@ -7148,12 +7198,20 @@ TEST_CASE("ui_piece: Draw stamp replaces the input, so the results of the old in
         / "examples/mnist/pieces/digit_draw_pad/4/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
-    RecordingBackend backend;
+    struct StampBackend final : RecordingBackend {
+        bool stamp = false;
+        std::vector<std::string> labels;
+        bool small_button(std::string_view label) override { return stamp && label == "3"; }
+        void canvas_text(float, float, std::string_view label, std::uint32_t, bool) override {
+            labels.emplace_back(label);
+        }
+    } backend;
     caliper_ui::UiFrameInput input;
     input.width = 480;
     input.height = 620;
     input.step = 12;
     auto frame = [&]() {
+        backend.labels.clear();
         ++input.frame;
         auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
@@ -7161,16 +7219,20 @@ TEST_CASE("ui_piece: Draw stamp replaces the input, so the results of the old in
         return out;
     };
     input.states["stamp_digit"] = 3;
+    const auto first_call = frame();
+    input.tensors["eval_result"] = mnist_classification_reply(first_call, 12, 3, 0.75, 1);
+    set_evaluation_id(input, "eval_result", first_call);
     frame();
-    const std::string first = input.states.at("draw_inputs").get<std::string>();
-    REQUIRE(first != "");
-    CHECK(first.find(',') == std::string::npos);
-    // A second stamp is a replacement: only the hash of the new input stays in the list.
-    input.states["stamp_digit"] = 7;
-    frame();
-    const std::string second = input.states.at("draw_inputs").get<std::string>();
-    CHECK(second != first);
-    CHECK(second.find(',') == std::string::npos);
+    CHECK(input.states.at("draw_evaluation") == first_call.commands.front().evaluation_id);
+    backend.stamp = true;
+    const auto replaced = frame();
+    REQUIRE(replaced.commands.size() == 1);
+    CHECK(replaced.commands.front().evaluation_id != first_call.commands.front().evaluation_id);
+    CHECK(*replaced.commands.front().buffers.at("values") == *first_call.commands.front().buffers.at("values"));
+    CHECK(input.states.at("draw_evaluation") == "");
+    CHECK(std::find(backend.labels.begin(), backend.labels.end(), "Awaiting eval") != backend.labels.end());
+    CHECK(std::none_of(backend.labels.begin(), backend.labels.end(),
+                       [](const auto& text) { return text.find("75.0%") != std::string::npos; }));
 }
 
 TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the pad sent") {
@@ -7182,12 +7244,8 @@ TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the 
         {"dense_layer_response", "2", {{"eval_conv1", 21632}, {"eval_conv2", 36864}, {"eval_pool1", 9216},
                                          {"eval_fc1", 128}, {"eval_fc1_pre", 128}, {"eval_fc2", 10}, {"eval_probs", 10}}},
     };
-    // The hash of the input in a classification row, as the pieces compute it.
-    auto hash = [](const std::vector<double>& row) {
-        double h = 7;
-        for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(row[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
-        return static_cast<long long>(h);
-    };
+    const std::string accepted(32, 'a');
+    const std::string late(32, 'b');
     for (const Panel& panel : panels) {
         CAPTURE(panel.piece);
         const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
@@ -7206,10 +7264,12 @@ TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the 
         for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
         for (int c = 0; c < 10; ++c) row[785 + c] = c == 4 ? 0.9 : 0.1 / 9;
         input.tensors["eval_result"] = {{1, 795}, "f32", row};
+        set_evaluation_id(input, "eval_result", accepted);
         for (const auto& [name, count] : panel.sources) {
             std::vector<double> values(static_cast<std::size_t>(count));
             for (std::size_t i = 0; i < values.size(); ++i) values[i] = std::sin(0.3 * static_cast<double>(i)) + 1.0;
             input.tensors[name] = {{count}, "f32", values};
+            set_evaluation_id(input, name, accepted);
         }
         auto frame = [&]() {
             backend.labels.clear();
@@ -7222,16 +7282,24 @@ TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the 
                                [](const std::string& t) { return t.find("waiting") != std::string::npos; });
         };
         // The pad sent no such input, so nothing shows.
-        input.states["draw_inputs"] = "";
+        input.states["draw_evaluation"] = "";
         frame();
         CHECK(waiting());
-        input.states["draw_inputs"] = "1,2,3";
+        input.states["draw_evaluation"] = late;
         frame();
         CHECK(waiting());
         // The pad sent this input, so its result shows.
-        input.states["draw_inputs"] = "5," + std::to_string(hash(row));
+        input.states["draw_evaluation"] = accepted;
         frame();
         CHECK_FALSE(waiting());
+        // A same-input unaccepted activation cannot replace the cached complete result.
+        for (const auto& [name, _] : panel.sources) set_evaluation_id(input, name, late);
+        set_evaluation_id(input, "eval_result", late);
+        frame();
+        CHECK_FALSE(waiting());
+        input.states["draw_evaluation"] = "";
+        frame();
+        CHECK(waiting());
     }
 }
 
@@ -7292,23 +7360,22 @@ TEST_CASE("ui_piece: Stroke Evidence sends its own keyed scores request for the 
     std::vector<double> row(795, 0.0);
     for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
     row[0] = 12;
-    auto hash_of = [](const std::vector<double>& values) {
-        double h = 7;
-        for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(values[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
-        return static_cast<long long>(h);
-    };
+    const std::string first_input(32, 'a');
+    const std::string second_input(32, 'b');
+    set_evaluation_id(input, "eval_result", first_input);
     input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 1};
 
     // The pad counts nothing yet: no request, and the empty state shows.
-    input.states["draw_inputs"] = "";
+    input.states["draw_evaluation"] = "";
     CHECK(frame().commands.empty());
     CHECK(shows("Draw a digit"));
     // The pad counts this input: one scores request goes out under the key, and the panel waits for it.
-    input.states["draw_inputs"] = std::to_string(hash_of(row));
+    input.states["draw_evaluation"] = first_input;
     auto request = frame();
     REQUIRE(request.commands.size() == 1);
     const auto& command = request.commands.front();
     CHECK(command.args.at("reply") == "scores");
+    CHECK(command.parent_evaluation == first_input);
     CHECK(command.args.at("key") == "evidence");
     CHECK(command.args.at("expand").at("occlude").at("size") == 6);
     CHECK(shows("Waiting for evidence"));
@@ -7317,26 +7384,35 @@ TEST_CASE("ui_piece: Stroke Evidence sends its own keyed scores request for the 
     auto wrong = scores_reply_for(command, 12, 3, 2);
     for (std::size_t r = 0; r < wrong.values.size(); r += 12) wrong.values[r] += 1;
     input.tensors["eval_reply"] = wrong;
+    set_evaluation_id(input, "eval_reply", second_input, first_input);
     frame();
     CHECK(shows("Waiting for evidence"));
     input.tensors["eval_reply"] = scores_reply_for(command, 12, 3, 3);
+    set_evaluation_id(input, "eval_reply", request);
     frame();
     CHECK(shows("Step 12"));
     CHECK(std::count(backend.image_sides.begin(), backend.image_sides.end(), 23) >= 1);
-    // Another input that the pad counts keeps the map until its reply is complete, and the marker shows.
-    row[10] += 0.5;
-    input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 2};
-    input.states["draw_inputs"] = input.states.at("draw_inputs").get<std::string>() + "," + std::to_string(hash_of(row));
-    auto next = frame();
-    REQUIRE(next.commands.size() == 1);
+    // The accepted map stays visible and marked while another stroke awaits its full reply.
+    input.states["draw_updating"] = true;
+    CHECK(frame().commands.empty());
     CHECK(shows("Step 12"));
     CHECK(shows("Updating"));
+    // A fresh full reply at the same stamp needs a new evidence receipt even for the same pixels.
+    input.states["draw_updating"] = false;
+    input.states["draw_evaluation"] = second_input;
+    set_evaluation_id(input, "eval_result", second_input);
+    auto next = frame();
+    REQUIRE(next.commands.size() == 1);
+    CHECK(next.commands.front().parent_evaluation == second_input);
+    CHECK(shows("Waiting for evidence"));
+    CHECK_FALSE(shows("Step 12"));
     // Clear removes the map at once, and a reply that arrives later is refused.
-    input.states["draw_inputs"] = "";
+    input.states["draw_evaluation"] = "";
     frame();
     CHECK_FALSE(shows("Step 12"));
     CHECK(shows("Draw a digit"));
     input.tensors["eval_reply"] = scores_reply_for(next.commands.front(), 13, 3, 4);
+    set_evaluation_id(input, "eval_reply", next);
     frame();
     CHECK_FALSE(shows("Step 13"));
     CHECK(shows("Draw a digit"));
@@ -7424,6 +7500,7 @@ TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuo
     // Reply 1 arrives while pointer stays down at the same position.
     backend.pad_input.pressed.left = false;
     input.tensors["eval_result"] = dab1_reply;
+    set_evaluation_id(input, "eval_result", dab1_out);
     frame();
     CHECK_FALSE(backend.loading);
     CHECK(backend.bars_drawn);
@@ -7451,6 +7528,7 @@ TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuo
 
     // Dab 2's reply arrives: banner updates and Updating clears.
     input.tensors["eval_result"] = dab2_reply;
+    set_evaluation_id(input, "eval_result", dab2_out);
     frame();
     CHECK_FALSE(backend.loading);
     CHECK(backend.bars_drawn);
@@ -7474,6 +7552,7 @@ TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuo
     CHECK_FALSE(displays("Updating"));
 
     input.tensors["eval_result"] = mnist_classification_reply(stamp_out, 12, 5, 0.92, 3);
+    set_evaluation_id(input, "eval_result", stamp_out);
     frame();
     CHECK(displays("92.0%"));
 
@@ -7482,11 +7561,10 @@ TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuo
     auto cleared = frame();
     backend.click_clear = false;
     CHECK(cleared.commands.empty());
-    frame();
     CHECK_FALSE(displays("92.0%"));
     CHECK(displays("Awaiting eval"));
     CHECK_FALSE(displays("Updating"));
-    CHECK(input.states.at("draw_inputs") == "");
+    CHECK(input.states.at("draw_evaluation") == "");
 
     // A held cursor can still inspect the stored result after live ink is cleared.
     input.cursor.live = false;
@@ -7495,7 +7573,7 @@ TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuo
     input.cursor.live = true;
     frame();
     CHECK_FALSE(displays("92.0%"));
-    CHECK(input.states.at("draw_inputs") == "");
+    CHECK(input.states.at("draw_evaluation") == "");
 }
 
 TEST_CASE("ui_piece: dense_layer_response resets fc2 flow card to p 0% after Clear") {
@@ -7515,8 +7593,6 @@ TEST_CASE("ui_piece: dense_layer_response resets fc2 flow card to p 0% after Cle
     input.height = 500;
     std::vector<double> row(795, 0.0);
     for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
-    double h = 7;
-    for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(row[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
     input.tensors["eval_result"] = {{1, 795}, "f32", row};
     input.tensors["eval_conv1"] = {{21632}, "f32", std::vector<double>(21632, 0.5)};
     input.tensors["eval_conv2"] = {{36864}, "f32", std::vector<double>(36864, 0.5)};
@@ -7537,12 +7613,14 @@ TEST_CASE("ui_piece: dense_layer_response resets fc2 flow card to p 0% after Cle
                            [&](const std::string& label) { return label == exact; });
     };
 
-    input.states["draw_inputs"] = std::to_string(static_cast<long long>(h));
+    const std::string accepted(32, 'a');
+    input.states["draw_evaluation"] = accepted;
+    for (const auto& [slot, _] : input.tensors) set_evaluation_id(input, slot, accepted);
     frame();
     CHECK(shows("p 34%"));
 
-    // Clear empties draw_inputs: fc2 flow card must immediately reset to p 0%.
-    input.states["draw_inputs"] = "";
+    // Clear empties draw_evaluation: fc2 flow card must immediately reset to p 0%.
+    input.states["draw_evaluation"] = "";
     frame();
     CHECK_FALSE(shows("p 34%"));
     CHECK(shows("p 0%"));
@@ -7600,10 +7678,10 @@ TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canva
     std::vector<double> row(795, 0.0);
     row[0] = 12;
     for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
-    double h = 7;
-    for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(row[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
     input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 1};
-    input.states["draw_inputs"] = std::to_string(static_cast<long long>(h));
+    const std::string accepted(32, 'a');
+    input.states["draw_evaluation"] = accepted;
+    for (const auto& [slot, _] : input.tensors) set_evaluation_id(input, slot, accepted);
 
     auto frame = [&]() {
         backend.scale_texts.clear();
@@ -7620,6 +7698,7 @@ TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canva
     CHECK(req.commands.front().args.at("expand").at("occlude").at("size") == 1);
 
     input.tensors["eval_reply"] = scores_reply_for(req.commands.front(), 12, 3, 2);
+    set_evaluation_id(input, "eval_reply", req);
     frame();
     REQUIRE(backend.scale_h > 0.0f);
     REQUIRE(backend.scale_texts.size() == 2);
@@ -7680,7 +7759,7 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         CHECK(has_text(backend, kReadOnly));
         CHECK_FALSE(shows("Awaiting eval"));
         CHECK_FALSE(shows("Waiting for probabilities"));
-        CHECK(input.states.count("draw_inputs") == 0);
+        CHECK(input.states.count("draw_evaluation") == 0);
         // A stored result: its prediction shows with the note, and still nothing is sent.
         std::vector<double> stored(795, 0.0);
         stored[0] = 12;
@@ -7691,7 +7770,7 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         CHECK(out.commands.empty());
         CHECK(shows("75.0%"));
         CHECK(has_text(backend, kReadOnly));
-        CHECK(input.states.count("draw_inputs") == 0);
+        CHECK(input.states.count("draw_evaluation") == 0);
     }
     // Frozen layer panels show the read-only notice without waiting text.
     for (const auto* piece : {"conv_layer_maps/2/ui.luau", "pool_and_channel_detail/2/ui.luau", "dense_layer_response/2/ui.luau"}) {
@@ -7722,7 +7801,7 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         std::vector<double> row(795, 0.0);
         row[0] = 12;
         input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 1};
-        input.states["draw_inputs"] = "";
+        input.states["draw_evaluation"] = "";
         auto frame = [&]() {
             backend.labels.clear();
             ++input.frame;
@@ -7743,6 +7822,9 @@ TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing 
         caliper_ui::UiCommandCall stored;
         stored.args = {{"tag", 5}, {"expand", {{"occlude", {{"size", 6}}}}}};
         input.tensors["eval_reply"] = scores_reply_for(stored, 12, 3, 2);
+        const std::string source_id(32, 'a');
+        set_evaluation_id(input, "eval_result", source_id);
+        set_evaluation_id(input, "eval_reply", std::string(32, 'b'), source_id);
         CHECK(frame().commands.empty());
         CHECK(shows("Step 12"));
         CHECK_FALSE(shows("Updating"));

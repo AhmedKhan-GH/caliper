@@ -6,9 +6,8 @@
 -- baseline of Ancona and others (ICLR 2018, Section 2.1). The square sizes are the receptive fields of the
 -- input, conv1, conv2 and the pool of this model. Figure 7(d) draws each map from its own lowest to its own
 -- highest value, with a colour bar for each row. The text states no scale, colour map or occluder size.
--- This panel takes the input from the full evaluation that the layer panels show, and it keeps one scores request
--- of its own in flight, under the key "evidence". The newest input wins. The Digit Canvas panel publishes the
--- inputs that count in `draw_inputs`, and this panel shows a reply only for them.
+-- The scores request uses the exact input of the full reply that the Digit Canvas accepted.
+-- Its reply carries that full request ID as well as its own ID.
 
 -- Two values count as the same when they differ by less than 4 units of float32 epsilon (2^-23), the
 -- precision of the log-probabilities in the reply.
@@ -23,16 +22,18 @@ local SIZE_NAMES = { "1 px", "3 px", "5 px", "6 px" }
 local DEFAULT_SIZE = 6
 local COLS = 12 -- tag, model step, then ten log-probabilities
 local CLASSES = 10
-local INPUTS_KEPT = 16
 local TAG_MAX = 16777215
 local KEY = "evidence"
 -- The retry for a lost transport follows mnist_transform_probe@3: one second, doubled up to thirty seconds.
 local RETRY_START, RETRY_MAX = 1.0, 30.0
 
-type Flight = { tag: number, hash: number, size: number, generation: number }
+type Flight = { id: string, input_id: string, size: number, latest: number, ink: { number } }
 
 type Shown = {
-    hash: number,
+    id: string,
+    input_id: string,
+    ink: { number },
+    latest: number,
     size: number,
     step: number,
     values: { number },
@@ -50,88 +51,52 @@ local bar_flat: TensorData = { shape = { BAR_STEPS, 1 }, dtype = "f32", values =
 for i = 1, BAR_STEPS do bar_data.values[i] = 1.0 - (i - 1) / (BAR_STEPS - 1) end
 
 local shown: Shown? = nil
-local shown_count = 0
-local seen_generation = -1
-local frozen_seen = -1
 local map_key = ""
 local hover_col, hover_row = -1, -1
--- The evaluated inputs of the full evaluations, by hash, for the thumbnail.
-local inputs: { [number]: { number } } = {}
-local input_order: { number } = {}
-local seen_result_generation = -1
-local next_tag = math.random(1, TAG_MAX)
+local next_tag = 1
 local inflight: Flight? = nil
-local sent_hash, sent_size, sent_latest = -1, 0, -1
+local sent_id, sent_size, sent_latest = "", 0, -1
 local flight_age, retry_delay = 0.0, RETRY_START
+local replay: Shown? = nil
 
-local function input_hash_of(values: { number }): number
-    local h = 7
-    for i = 2, 785 do h = (h * 31 + math.floor(values[i] * 1000 + 0.5)) % 2147483629 end
-    return h
+local function input_pixels(result: TensorData): { number }
+    local ink = table.create(784, 0.0)
+    for i = 1, 784 do ink[i] = math.clamp(result.values[i + 1] * STD + MEAN, 0.0, 1.0) end
+    return ink
 end
 
-local function remember_input(result: TensorData?): ()
-    if not result or result.truncated or #result.values < 795 then return end
-    local generation = result.generation or 0
-    if generation == seen_result_generation then return end
-    seen_result_generation = generation
-    local h = input_hash_of(result.values)
-    if inputs[h] then return end
-    local pixels = table.create(784, 0.0)
-    for i = 1, 784 do pixels[i] = math.clamp(result.values[i + 1] * STD + MEAN, 0.0, 1.0) end
-    inputs[h] = pixels
-    table.insert(input_order, h)
-    if #input_order > INPUTS_KEPT then inputs[table.remove(input_order, 1) :: number] = nil end
-end
-
-local function in_list(list: string, value: number): boolean
-    return list ~= "" and string.find("," .. list .. ",", "," .. string.format("%d", value) .. ",", 1, true) ~= nil
-end
-
-local function newest_hash(list: string): number
-    local last = string.match(list, "(%d+)$")
-    return if last then tonumber(last) :: number else -1
-end
-
-local function send(result: TensorData, hash: number, size: number, latest: number, generation: number): ()
+local function send(result: TensorData, input_id: string, size: number, latest: number): ()
     local input = buffer.create(784 * 4)
     for i = 1, 784 do buffer.writef32(input, (i - 1) * 4, result.values[i + 1]) end
     local tag = next_tag
     next_tag = if next_tag >= TAG_MAX then 1 else next_tag + 1
-    cmd.run("run.eval", {
+    local id = cmd.run("run.eval", {
         shape = { 1, 1, 28, 28 },
         values = input,
         reply = "scores",
         key = KEY,
         tag = tag,
         expand = { occlude = { size = size, stride = 1, fill = 0 } },
-    })
-    inflight = { tag = tag, hash = hash, size = size, generation = generation }
-    sent_hash, sent_size, sent_latest = hash, size, latest
+    }, input_id)
+    if not id then return end
+    inflight = { id = id, input_id = input_id, size = size, latest = latest, ink = input_pixels(result) }
+    sent_id, sent_size, sent_latest = input_id, size, latest
     flight_age = 0.0
 end
 
--- A reply counts only when it carries the tag of the request in flight, has a newer generation than at the
--- send, and has the shape and finite values of that request.
-local function receive(reply: TensorData?): ()
-    if not reply or reply.truncated then return end
-    local generation = reply.generation or 0
-    if generation == seen_generation then return end
-    seen_generation = generation
-    local flight = inflight
-    if not flight or #reply.shape ~= 2 or reply.shape[2] ~= COLS then return end
+local function decode(reply: TensorData?, flight: Flight, step: number?): Shown?
+    if not reply or reply.truncated or #reply.shape ~= 2 or reply.shape[2] ~= COLS then return nil end
     local v = reply.values
     local tag = v[1]
-    if tag ~= flight.tag or generation <= flight.generation then return end
     local side = 29 - flight.size
     local rows = 1 + side * side
-    if reply.shape[1] ~= rows or #v ~= rows * COLS then return end
+    if reply.shape[1] ~= rows or #v ~= rows * COLS then return nil end
     for r = 0, rows - 1 do
         local base = r * COLS
-        if v[base + 1] ~= tag then return end
+        if v[base + 1] ~= tag then return nil end
         for c = 2, COLS do
             local x = v[base + c]
-            if x ~= x or math.abs(x) == math.huge then return end
+            if x ~= x or math.abs(x) == math.huge then return nil end
         end
     end
     local probs: { number } = table.create(CLASSES, 0.0)
@@ -140,11 +105,8 @@ local function receive(reply: TensorData?): ()
         probs[c] = math.exp(v[2 + c])
         if probs[c] > probs[pred + 1] then pred = c - 1 end
     end
-    shown = { hash = flight.hash, size = flight.size, step = v[2], values = v, probs = probs, pred = pred }
-    shown_count += 1
-    map_key = ""
-    inflight = nil
-    flight_age, retry_delay = 0.0, RETRY_START
+    return { id = flight.id, input_id = flight.input_id, ink = flight.ink, latest = flight.latest,
+        size = flight.size, step = step or v[2], values = v, probs = probs, pred = pred }
 end
 
 local function decimals_for(range: number): number
@@ -185,10 +147,18 @@ local function draw_header(w: number, record: Shown?, target: number, pinned: bo
     canvas.finish()
 end
 
-local function draw_bars(w: number, h: number, record: Shown?, target: number, pinned: boolean): ()
+local function draw_bars(w: number, h: number, record: Shown?, target: number, pinned: boolean): (number, boolean)
     canvas.begin("bars", w, h)
     local pointer = canvas.local_pointer()
     local slot = w / CLASSES
+    if pointer.clicked and record then
+        local c = math.floor(pointer.x / slot)
+        if c >= 0 and c < CLASSES then
+            pinned = not pinned or c ~= target
+            target = if pinned then c else record.pred
+            state.set("target_class", if pinned then c else -1)
+        end
+    end
     local label_h = theme.row_height
     local top_h = theme.row_height
     local bar_max = math.max(1, h - label_h - top_h)
@@ -213,10 +183,7 @@ local function draw_bars(w: number, h: number, record: Shown?, target: number, p
             { mono = true, size = theme.small_size, align_x = 0.5, align_y = 0.5 })
     end
     canvas.finish()
-    if pointer.clicked and record then
-        local c = math.floor(pointer.x / slot)
-        if c >= 0 and c < CLASSES then state.set("target_class", if pinned and c == target then -1 else c) end
-    end
+    return target, pinned
 end
 
 -- The colour bar of the map, and under it the thumbnail of the evaluated input with the hovered square.
@@ -270,7 +237,7 @@ local function draw_map(size: number, record: Shown?, target: number, note: stri
         local side = 29 - record.size
         local offset = (record.size - 1) / 2
         local hover = canvas.local_pointer()
-        local key = string.format("%d:%d", shown_count, target)
+        local key = record.id .. ":" .. tostring(target)
         if key ~= map_key then
             map_key = key
             local raw: { number } = table.create(side * side, 0.0)
@@ -291,8 +258,7 @@ local function draw_map(size: number, record: Shown?, target: number, note: stri
             local fresh: TensorData = { shape = { side, side }, dtype = "f32", values = values }
             map_raw, map_lo, map_hi, map_flat = raw, lo, hi, flat
             map_data = fresh
-            local ink = inputs[record.hash]
-            if ink then thumb_data.values = ink end
+            thumb_data.values = record.ink
         end
         canvas.image(offset * cell, offset * cell, side * cell, side * cell, map_data, { colormap = "viridis", min = 0.0, max = 1.0 })
         local col, row = -1, -1
@@ -337,58 +303,69 @@ end
 
 return {
     draw = function(ctx: UiContext): ()
-        local list = state_typed.str("draw_inputs", "")
         local size_now = state_typed.int("square_size", DEFAULT_SIZE, 1, 6)
         if not table.find(SIZES, size_now) then size_now = DEFAULT_SIZE end
         local target_state = state_typed.int("target_class", -1, -1, 9)
-
-        -- Two modes. A live session shows the map only for an input that the pad counts and sends its own request.
-        -- A frozen view (`ctx.can_evaluate` false) sends nothing and shows the stored reply as it is.
         local frozen = not ctx.can_evaluate
+        local held = not cursor.get().live
         local result = sources.tensor("eval_result")
-        remember_input(result)
+        local result_id = sources.evaluation_id("eval_result")
         local reply = sources.tensor("eval_reply")
-        local reply_generation = if reply then reply.generation or 0 else 0
-        if frozen and reply and not reply.truncated and #reply.shape == 2 and reply.shape[2] == COLS
-            and reply_generation ~= frozen_seen then
-            frozen_seen = reply_generation
-            local side = math.floor(math.sqrt(reply.shape[1] - 1) + 0.5)
-            local stored_hash = if result and not result.truncated and #result.values >= 795 then input_hash_of(result.values) else -1
-            if side >= 23 and side <= 28 then
-                inflight = { tag = reply.values[1], hash = stored_hash, size = 29 - side, generation = -1 }
-                seen_generation = -1
-            end
-        end
-        receive(reply)
-
-        -- The input is the one in the full evaluation that the layer panels show, if the pad counts it.
-        local input_hash = -1
-        if result and not result.truncated and #result.values >= 795 then
-            local h = input_hash_of(result.values)
-            if in_list(list, h) then input_hash = h end
-        end
-        if list == "" and not frozen then inflight = nil end
+        local reply_id, parent_id = sources.evaluation_id("eval_reply")
+        local reply_step = sources.tensor_step("eval_reply")
+        local accepted = state_typed.str("draw_evaluation", "")
+        local pending = state_typed.bool("draw_updating", false)
         local latest = cursor.get().latest
-        if inflight then
-            flight_age += ctx.dt
-            if flight_age >= retry_delay then
-                retry_delay = math.min(retry_delay * 2, RETRY_MAX)
-                inflight = nil
-                sent_hash = -1
-            end
-        end
-        if not inflight and result and input_hash >= 0 and not frozen
-            and (input_hash ~= sent_hash or size_now ~= sent_size or latest ~= sent_latest) then
-            send(result, input_hash, size_now, latest, reply_generation)
-        end
 
-        -- The map shows only for an input that the pad still counts and for the square that is chosen.
-        local record = shown
-        if record and not frozen and not (in_list(list, record.hash) and record.size == size_now) then record = nil end
-        local note = if frozen then "Read-only view: model evaluation is unavailable." elseif list == "" then "Draw a digit" else "Waiting for evidence"
+        local result_ready = result and not result.truncated and #result.values == 795
+        local record: Shown? = nil
+        if frozen or held then
+            -- The held record must name the full reply at the cursor. A newer input cannot borrow its map.
+            if result_ready and result and result_id and parent_id == result_id and reply_id and reply
+                and not reply.truncated and #reply.shape == 2 and reply.shape[2] == COLS then
+                if not replay or replay.id ~= reply_id then
+                    local side = math.floor(math.sqrt(math.max(0, reply.shape[1] - 1)) + 0.5)
+                    if side >= 23 and side <= 28 then
+                        replay = decode(reply, { id = reply_id, input_id = result_id, size = 29 - side,
+                            latest = latest, ink = input_pixels(result) }, reply_step)
+                    end
+                end
+                if replay and replay.id == reply_id then record = replay end
+            end
+        else
+            if accepted == "" then
+                shown, inflight = nil, nil
+                sent_id = ""
+            end
+            local flight = inflight
+            if flight then
+                if flight.id == reply_id and flight.input_id == parent_id then
+                    if flight.input_id == accepted and flight.size == size_now then
+                        local next_record = decode(reply, flight, reply_step)
+                        if next_record then shown = next_record end
+                    end
+                    inflight = nil
+                    flight_age, retry_delay = 0.0, RETRY_START
+                else
+                    flight_age += ctx.dt
+                    if flight_age >= retry_delay then
+                        retry_delay = math.min(retry_delay * 2, RETRY_MAX)
+                        inflight = nil
+                        sent_id = ""
+                    end
+                end
+            end
+            if not inflight and result_ready and result and result_id and result_id == accepted
+                and (result_id ~= sent_id or size_now ~= sent_size or latest ~= sent_latest) then
+                send(result, result_id, size_now, latest)
+            end
+            if shown and shown.input_id == accepted and shown.size == size_now then record = shown end
+        end
+        local note = if frozen then "Read-only view: model evaluation is unavailable."
+            elseif accepted == "" and not pending then "Draw a digit" else "Waiting for evidence"
         local pinned = target_state >= 0
         local target = if pinned then target_state elseif record then record.pred else -1
-        local updating = record ~= nil and not frozen and record.hash ~= newest_hash(list)
+        local updating = record ~= nil and not frozen and not held and (pending or record.latest ~= latest)
 
         local avail_w, avail_h = ui.avail_size()
         local w = math.max(160, math.floor(avail_w))
@@ -400,15 +377,24 @@ return {
         local size = math.floor(math.clamp(math.min(w - scale_w - gap, avail_h - header_h - controls_h - bars_min - theme.row_height * 2), 100, 360))
 
         local choice, choice_changed = ui.segmented("Square", table.find(SIZES, size_now) or 4, SIZE_NAMES)
-        if choice_changed then state.set("square_size", SIZES[choice]) end
+        if choice_changed then
+            state.set("square_size", SIZES[choice])
+            if not held and not frozen then record = nil end
+        end
         ui.spacing()
+        local header_x, header_y = ui.cursor_pos()
+        ui.dummy(w, header_h)
+        ui.spacing()
+        local map_x, map_y = ui.cursor_pos()
+        ui.dummy(size, size)
+        ui.separator()
+        local _, rem_h = ui.avail_size()
+        target, pinned = draw_bars(w, math.max(theme.row_height * 3, math.floor(rem_h) - 2), record, target, pinned)
+        ui.set_cursor_pos(header_x, header_y)
         draw_header(w, record, target, pinned, updating, note)
-        ui.spacing()
+        ui.set_cursor_pos(map_x, map_y)
         draw_map(size, record, target, note)
         ui.same_line(0, gap)
         draw_scale(scale_w, size, record)
-        ui.separator()
-        local _, rem_h = ui.avail_size()
-        draw_bars(w, math.max(theme.row_height * 3, math.floor(rem_h) - 2), record, target, pinned)
     end,
 }

@@ -77,31 +77,30 @@ local function rebuild_pool1(vals: { number }, sort_energy: boolean): (number, n
     return gmax, (active / 9216.0) * 100.0
 end
 
--- Results count only for the ink that the pad sent since the last Clear. The pad publishes the hashes of
--- those inputs in `draw_inputs`, and a result carries its input, thus a result of an older input never shows.
-local function input_hash(values: { number }): number
-    local h = 7
-    for i = 2, 785 do h = (h * 31 + math.floor(values[i] * 1000 + 0.5)) % 2147483629 end
-    return h
-end
-
--- Two modes. A live session shows a result only for ink that the pad sent (`draw_inputs`), so the results of old ink
--- leave at once. A frozen view (`ctx.can_evaluate` false) has no new ink and shows the stored result.
-local function current_input(can_evaluate: boolean): boolean
-    if not can_evaluate then return true end
-    local list = state_typed.str("draw_inputs", "")
-    if list == "" then return false end
-    local result = sources.tensor("eval_result")
-    if not result or result.truncated or #result.values < 795 then return false end
-    return string.find("," .. list .. ",", "," .. string.format("%d", input_hash(result.values)) .. ",", 1, true) ~= nil
-end
+-- Keep the complete accepted result while a newer stroke awaits its own reply.
+local cached_id = ""
+local cached: { [string]: TensorData } = {}
 
 return {
     draw = function(ctx: UiContext): ()
-        local current = current_input(ctx.can_evaluate)
+        local replay = not ctx.can_evaluate or not cursor.get().live
+        local reply_id = sources.evaluation_id("eval_result")
+        local accepted = if replay then reply_id or "" else state_typed.str("draw_evaluation", "")
+        if not replay and cached_id ~= accepted then
+            cached_id = accepted
+            table.clear(cached)
+        end
         local function pick(id: string): TensorData?
-            if current then return sources.tensor(id) end
-            return nil
+            if replay then
+                if sources.evaluation_id(id) == reply_id then return sources.tensor(id) end
+                return nil
+            end
+            if accepted == "" then return nil end
+            if not cached[id] and sources.evaluation_id(id) == accepted then
+                local tensor = sources.tensor(id)
+                if tensor then cached[id] = tensor end
+            end
+            return cached[id]
         end
         local sel_layer = state_typed.str("selected_layer", "conv1")
         local sel_ch = state_typed.int("selected_channel", 0)
@@ -116,7 +115,7 @@ return {
         local probs = pick("eval_probs")
 
         local has_p1 = p1 ~= nil and p1.values ~= nil and #p1.values >= 9216
-        local p_sig = sort_mode
+        local p_sig = accepted .. "|" .. sort_mode
         if probs and probs.values and #probs.values >= 10 then
             p_sig = string.format("%s|%.6f|%.6f|%.6f", sort_mode, probs.values[1], probs.values[5], probs.values[9])
         end

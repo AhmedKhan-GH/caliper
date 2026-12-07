@@ -65,10 +65,31 @@ def stroke_evidence_complete(s: Session) -> bool:
         "pool_inspector": ["eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"],
         "dense_layers": ["eval_conv1", "eval_conv2", "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"],
     }
+    evaluation_id = None
     for panel, names in required.items():
-        tensors = (s.call("panel_data", {"panel": panel}).get("data") or {}).get("tensors", {})
+        data = s.call("panel_data", {"panel": panel}).get("data") or {}
+        tensors = data.get("tensors", {})
         if any(name not in tensors for name in names):
             return False
+        sources = {source["slot"]: source for source in data.get("bound_sources", ())}
+        if any(name not in sources for name in names):
+            return False
+        if evaluation_id is None:
+            evaluation_id = sources["eval_result"].get("evaluation_id")
+        if not evaluation_id or any(sources[name].get("evaluation_id") != evaluation_id for name in names):
+            return False
+    evidence = s.call("panel_data", {"panel": "evidence"}).get("data") or {}
+    scores = next((source for source in evidence.get("bound_sources", ()) if source["slot"] == "eval_reply"), {})
+    if scores.get("parent_evaluation") != evaluation_id or not scores.get("evaluation_id"):
+        return False
+    shape, flat = tensor_value(evidence, "eval_reply")
+    if shape != (1 + 23 * 23, 12):
+        return False
+    rows = flat.reshape(shape)
+    if not np.isfinite(rows).all() or not np.all(rows[:, :2] == rows[0, :2]):
+        return False
+    if not np.allclose(np.exp(rows[:, 2:]).sum(axis=1), 1.0, atol=1e-5):
+        return False
     return True
 
 
@@ -106,6 +127,7 @@ def values_snapshot(s: Session, name: str) -> dict:
     if name == "stroke_evidence":
         pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
         dense = s.call("panel_data", {"panel": "dense_layers"})["data"]
+        evidence = s.call("panel_data", {"panel": "evidence"})["data"]
         return {
             "eval_result": tensor_value(pad, "eval_result"),
             "eval_input": tensor_value(pad, "eval_input"),
@@ -113,6 +135,7 @@ def values_snapshot(s: Session, name: str) -> dict:
             "eval_fc1_pre": tensor_value(dense, "eval_fc1_pre"),
             "eval_fc1": tensor_value(dense, "eval_fc1"),
             "eval_fc2": tensor_value(dense, "eval_fc2"),
+            "eval_reply": tensor_value(evidence, "eval_reply"),
         }
     if name == "spatial_robustness":
         # Only the draws keep history. The probe labels and images are fixed, and the keyed reply
@@ -236,19 +259,25 @@ def check_occlusion_map(s: Session) -> None:
             images.append(((image - .1307) / .3081).astype(np.float32).ravel())
         batch = np.stack(images)
         evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
+
         def matching():
-            current = s.call("panel_data", {"panel": "probe_stage"})["data"]
-            if "eval_result" not in current["tensors"]:
+            columns = []
+            # Compare with the direct evaluator's reply separately from the
+            # result of the instrument's own scan.
+            for start in range(0, 795, 64):
+                width = min(64, 795 - start)
+                sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
+                                                   "count": [count, width]}, allow_error=True)
+                if sample.get("shape") != [count, 795]:
+                    return None
+                columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
+            rows = np.concatenate(columns, axis=1)
+            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
                 return None
-            shape, flat = tensor_value(current, "eval_result")
-            if shape != (count, 795):
-                return None
-            rows = flat.reshape(shape)
-            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch.reshape(count, 784)):
-                return None
-            return {"rows": rows}
+            return rows.tolist()
+
         reply = s.until(f"direct occlusion batch {first}", matching, 45)
-        rows = reply["rows"]
+        rows = np.asarray(reply, dtype=np.float32)
         expected[first:first + count] = rows[:, 785:]
 
     ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
@@ -411,6 +440,8 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
                 image = final_values["eval_input"][1]
                 np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
+                score_shape, scores = final_values["eval_reply"]
+                np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
         s.call("cursor_set", {"live": True})
         final_check = complete_frame(s, name, panel, gesture)
         final_capture = s.capture(f"finished-{name}")
@@ -439,18 +470,10 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 rows = flat.reshape(shape)
                 if np.any(rows[:, 0] != 400):
                     raise Fail(f"{name} at the held cursor does not show the newest evaluation")
-                # catalog.sample limits each axis to 64 values. The probe batch
-                # has at most 32 rows, so each column slice covers all rows.
-                columns = []
-                for start in range(0, 795, 64):
-                    count = min(64, 795 - start)
-                    sample = s.call("catalog_sample", {"id": "live:eval.classification",
-                                                       "start": [0, start], "count": [shape[0], count]})
-                    if tuple(sample["shape"]) != shape:
-                        raise Fail(f"{name} held evaluation shape {shape} differs from live {sample['shape']}")
-                    columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32)
-                                   .reshape(shape[0], count))
-                np.testing.assert_array_equal(rows, np.concatenate(columns, axis=1))
+                live_shape, live_values = final_values["eval_result"]
+                if live_shape != shape:
+                    raise Fail(f"{name} held evaluation shape {shape} differs from live {live_shape}")
+                np.testing.assert_array_equal(rows, live_values.reshape(shape))
             if spatial is not None:
                 landscape = s.call("panel_data", {"panel": "landscape"})["data"]
                 for key, rows in spatial_replies(s, landscape, 400).items():

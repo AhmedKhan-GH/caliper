@@ -100,7 +100,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 raw = (data_dir / "MNIST/raw/t10k-images-idx3-ubyte").read_bytes()[16:16 + 512 * 784]
                 np.testing.assert_allclose(pixels,
                                            np.frombuffer(raw, dtype=np.uint8) / 255, rtol=0, atol=1e-6)
-                # Other controls share the latest-wins evaluation queue on this paused run.
+                # Direct evaluations run alongside the instrument's scan on the paused model.
                 for _ in range(5):
                     s.call("run_eval", {"shape": [1, 1, 28, 28], "values": [0.0] * 784})
                 expected = 23 * 23

@@ -516,9 +516,11 @@ inline json invoke_ok(caliper_builder::Session& s, const std::string& cmd, const
     return r.result;
 }
 
-inline std::unique_ptr<caliper_builder::Session> open_test_session(const std::string& ws_dir) {
+inline std::unique_ptr<caliper_builder::Session> open_test_session(const std::string& ws_dir,
+                                                                 bool scope_evaluations = false) {
     caliper_builder::SessionOptions opts;
     opts.registry.check_results = true;
+    opts.scope_instrument_evaluations = scope_evaluations;
     auto opened = caliper_builder::Session::open(ws_dir, opts);
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
     return std::move(opened.session);

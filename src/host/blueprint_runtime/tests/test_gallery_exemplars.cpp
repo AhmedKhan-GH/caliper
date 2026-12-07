@@ -1,5 +1,7 @@
 #include "exemplar_test_support.h"
 
+#include <caliper_builder/session/evaluation_scope.h>
+
 using namespace exemplar_test;
 
 namespace {
@@ -102,7 +104,30 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
     }
 }
 
-void set_synthetic_evidence_reply(SyntheticMnistLiveSource& live) {
+void set_synthetic_stroke_replies(SyntheticMnistLiveSource& live, const blueprint::Blueprint& bp) {
+    const std::string full_id(32, 'a');
+    const auto publish = [&](const std::string& key, const std::string& id, bool scores,
+                             const std::vector<std::pair<std::string, caliper_builder::TensorData>>& tensors) {
+        json header{{"format", "instrument_eval/1"}, {"id", id}, {"step", 40},
+                    {"views", json::array()}, {"single", !scores}};
+        if (scores) header["parent"] = full_id;
+        for (const auto& [role, tensor] : tensors) header["views"].push_back({role, tensor.shape()});
+        const std::string bytes = header.dump();
+        std::vector<float> packed{static_cast<float>(bytes.size())};
+        for (unsigned char byte : bytes) packed.push_back(float(byte));
+        for (const auto& [role, tensor] : tensors) {
+            for (std::uint64_t i = 0; i < tensor.numel(); ++i) packed.push_back(tensor.element(i));
+        }
+        const std::string catalog = std::string(caliper_builder::kOwnedEvalPrefix) +
+                                    caliper_builder::evaluation_lane(bp.evaluation_owner, key, scores);
+        live.set_tensor(catalog, make_f32_tensor({1, static_cast<std::int64_t>(packed.size())}, packed));
+    };
+    std::vector<std::pair<std::string, caliper_builder::TensorData>> full;
+    for (const char* role : {"input", "classification", "conv1.act", "conv2.act", "dropout1.act",
+                             "fc1.act", "dropout2.act", "fc2.act", "probs"})
+        full.emplace_back(role, live.read(std::string("live:eval.single.") + role, {}).tensor);
+    publish("", full_id, false, full);
+
     // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
     std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
     for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
@@ -111,7 +136,7 @@ void set_synthetic_evidence_reply(SyntheticMnistLiveSource& live) {
         for (int c = 0; c < 10; ++c)
             reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
     }
-    live.set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
+    publish("evidence", std::string(32, 'b'), true, {{"reply", make_f32_tensor({1 + 23 * 23, 12}, reply)}});
 }
 } // namespace
 
@@ -138,16 +163,17 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
     };
     for (const auto& spec : specs) {
         CAPTURE(spec.name);
-        auto session = open_test_session(ws);
+        const bool stroke = std::string(spec.name) == "stroke_evidence";
+        auto session = open_test_session(ws, stroke);
         auto& s = *session;
         auto live = make_synthetic_mnist_source();
-        if (std::string(spec.name) == "stroke_evidence") set_synthetic_evidence_reply(*live);
         s.data_sources().set(caliper_builder::CatalogKind::live, live);
         const std::string text = read_text_file(mnist / "instruments" / spec.name / (std::string(spec.name) + ".blueprint.toml"));
         invoke_ok(s, "blueprint.new", {{"title", "Exemplar Check"}});
         invoke_ok(s, "blueprint.set_text", {{"text", text}});
         const auto bp = s.open_blueprint();
         REQUIRE(bp.has_value());
+        if (stroke) set_synthetic_stroke_replies(*live, bp->blueprint);
         if (std::string(spec.name) == "class_separation") {
             seed_class_separation_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
@@ -193,7 +219,7 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
                 gestures[0]["fy"] = size.first == 960 ? .46 : .48;
                 gestures[0]["fy2"] = size.first == 960 ? .46 : .48;
             }
-            if (std::string(spec.name) == "stroke_evidence")
+            if (std::string(spec.name) == "stroke_evidence") {
                 gestures.push_back({{"op", "drag"}, {"panel", "draw_pad"}, {"fx", .40}, {"fy", .30},
                                     {"fx2", .65}, {"fy2", .40}, {"frames", 4}});
             }

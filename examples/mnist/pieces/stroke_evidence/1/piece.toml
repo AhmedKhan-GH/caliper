@@ -1,7 +1,7 @@
 name = "stroke_evidence"
 version = 1
 description = "Occlusion map of the drawn digit from the scores reply, with its own range, colour bar, thumbnail and target class pin"
-hash = "sha256:7c451425c07a00dcae09fc20724b77a3a86723a7a482f519e77a5b2381cb471c"
+hash = "sha256:5e0e4e37f4659e3740395a560cb2b5302e964415263f1cd3785d8932324460ae"
 
 [ui]
 frame_ms = 16
