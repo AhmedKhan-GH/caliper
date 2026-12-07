@@ -236,9 +236,13 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
             if not paced:                            # a paced run times its passes, not cycles
                 for k, _lo, hi in done:
                     cad.completed(k, hi)
-            changed.extend(_mod._update_over_budget())
-        else:
+        for p in _mod._PROGS.values():
+            if p.state == "running" and _mod._update_program_rate(p, capture=capture):
+                changed.append(p)
+        if interp:
             changed.extend(_mod._clear_over_budget_warnings())
+        else:
+            changed.extend(_mod._update_over_budget())
         _mod._set_active()
         if _mod._load_log.enabled:
             _mod._load_log.checkpoint(_mod._PROGS, step)
@@ -284,9 +288,7 @@ def _run_programs(due, step, now, immediate, changed):
         st = rt.status(p.handle)
         p.last_step = int(step)
         p.last_pass_ms = st.get("last_pass_ms")
-        if _mod._note_pass_time(p):
-            changed.append(p)
-        p.every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
+        _mod._note_pass_time(p)
         if st.get("state") == "stopped":
             code = st.get("stop_code") or PROGRAM_TIMEOUT
             p.state = "stopped"
@@ -397,8 +399,9 @@ class PausedPrograms:
                     self.tried.add(p)
                     ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
                     self.ran.update(ran)
-                    for q in ran:        # a held step's run is one more pass, not a new rate of the program
-                        q.every = _mod._CAD.period(_mod._program_every(q))
+                    for q in ran:
+                        if _mod._update_program_rate(q):
+                            changed.append(q)
                 elif p in self.ran and (p in replay or self._piece_needs_output(p)):
                     outputs = [(p, _mod._outputs(_mod._STATE["rt"], p))]
                 else:

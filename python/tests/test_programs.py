@@ -480,6 +480,7 @@ def test_capture_publishes_every_step_without_warmup_or_cadence_gaps(sim, monkey
     published = []
     monkeypatch.setattr(P, "_publish", lambda p, outs: published.append(p.last_step))
     P._PROGS["sim"].every_min = 10
+    P._PROGS["sim"].time_ms = 0.01
     for step in range(1, 52):
         s.t += 0.01
         P.at_step(step, capture=True)
@@ -801,6 +802,28 @@ def test_a_slow_program_is_warned_only_when_its_rate_drops_below_its_every(run):
     item = next(x for x in P.status() if x["id"] == "p")
     assert item["state"] == "running" and item["warning"] is None, item
     assert item["every"] == P._CAD.period(50)
+
+
+def test_a_program_rate_and_warning_follow_cadence_changes_between_passes(sim):
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    p = P._PROGS["sim"]
+    p.state = "running"
+    p.last_step = 0
+    p.every_min = 50
+    p.time_ms = 4.0
+    p.pass_ms.extend([9.0] * P.PACED_SAMPLES)
+    p.slow_every = 3
+
+    P._CAD.n = 25
+    loop.train(1, first=1)
+    assert p.every == 75
+    assert p.warning["code"] == "program.slow_pass"
+
+    P._CAD.n = 10
+    loop.train(1, first=2)
+    assert p.every == 50
+    assert p.warning is None
+    assert loop.ran == 0
 
 
 def test_a_time_limit_below_the_apps_least_is_refused(monkeypatch):

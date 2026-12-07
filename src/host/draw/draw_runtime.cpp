@@ -545,6 +545,7 @@ void stop(DrawRuntime::Impl& m, const char* code, const std::string& message, in
 void warn(DrawRuntime::Impl& m, const char* code, const std::string& message, int pass, std::string where = {}) {
     m.status.warning = refusal(code, message, where.empty() ? (pass >= 0 ? pass_where(std::size_t(pass)) : "draw")
                                                             : where);
+    m.slower_than_panel = false;
     m.status.pass = pass;
     m.status.entry.clear();
     if (pass >= 0 && m.piece.draw && std::size_t(pass) < m.piece.draw->passes.size()) {
@@ -557,6 +558,7 @@ void clear_warning(DrawRuntime::Impl& m) {
     if (m.status.warning.ok()) return;
     m.status.warning = Verdict{};
     m.panel_warned = false;
+    m.slower_than_panel = false;
     if (m.status.error.ok()) {
         m.status.pass = -1;
         m.status.entry.clear();
@@ -1949,7 +1951,7 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
             m.heavy_ms = 0;
         }
         if (m.heavy_ms > kTimeoutMs) {
-            if (m.status.warning.ok())
+            if (m.status.warning.ok() || m.slower_than_panel)
                 warn(m, cp::kProgramDrawOverTime,
                      prefix + (m.heavy_frames == 1
                                    ? what + " took " + fmt_ms(gpu_ms) + " ms of GPU time, above 1 s"
@@ -2013,25 +2015,25 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
             // A draw half without a stated frame_ms has no wish of its own. It warns when it draws less
             // often than its panel asks: when the median GPU time of its last kPacedSamples frames is
             // longer than the median measured interval between the panel's frames. The heavy-frame
-            // rule above stands beside it, and a light frame that is in time clears either warning.
+            // rule above has its own condition for recovery.
             m.recent_gpu_ms.push_back(gpu_ms);
             while (m.recent_gpu_ms.size() > kPacedSamples) m.recent_gpu_ms.pop_front();
             const bool measured = m.recent_gpu_ms.size() >= kPacedSamples && m.interval_ms.size() >= kPacedSamples;
             const double draw_ms = measured ? median_of(m.recent_gpu_ms) : 0.0;
             const double interval = measured ? median_of(m.interval_ms) : 0.0;
-            if (measured && draw_ms > interval) {
-                if (m.status.warning.ok()) {
-                    warn(m, cp::kProgramDrawOverTime,
-                         prefix + "its draw passes took a median of " + fmt_ms(draw_ms) +
-                             " ms of GPU time a frame, longer than the " + fmt_ms(interval) +
-                             " ms between the frames of its panel, thus it draws less often than its panel asks",
-                         -1);
-                    m.slower_than_panel = true;
-                }
-            } else if (gpu_ms <= kHeavyMs) {
+            const bool behind = measured && draw_ms > interval;
+            const bool recovered = m.slower_than_panel ? measured && !behind : gpu_ms <= kHeavyMs;
+            if (recovered) {
                 m.over = 0;
                 if (!m.panel_warned) clear_warning(m);
-                m.slower_than_panel = false;
+            }
+            if (behind && m.status.warning.ok()) {
+                warn(m, cp::kProgramDrawOverTime,
+                     prefix + "its draw passes took a median of " + fmt_ms(draw_ms) +
+                         " ms of GPU time a frame, longer than the " + fmt_ms(interval) +
+                         " ms between the frames of its panel, thus it draws less often than its panel asks",
+                     -1);
+                m.slower_than_panel = true;
             }
             return;
         }

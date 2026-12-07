@@ -95,6 +95,7 @@ from ._programs_cadence import (
     _note_pass_time,
     _program_every,
     _update_over_budget,
+    _update_program_rate,
     _views_status,
 )
 from ._programs_outputs import (

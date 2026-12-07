@@ -824,6 +824,28 @@ TEST_CASE("a draw half without a stated frame_ms has no frame-time warning and m
     CHECK(rt.status().warning.ok());
 }
 
+TEST_CASE("a recovered panel interval clears its warning in the presence of one heavy frame") {
+    Host h;
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    REQUIRE(rt.install(ex::ring_arcs(), {}, 1).ok());
+    give_arcs(rt, ex::arc_resources(), 1);
+    cd::FrameInputs in;
+    in.dt_s = 1.0 / 60.0;
+    for (int i = 0; i < 3; ++i) {
+        REQUIRE(frame(h, rt, in).size() == 1);
+        rt.frame_done(30.0);
+    }
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+
+    in.dt_s = 0.1;
+    REQUIRE(frame(h, rt, in).size() == 1);
+    rt.frame_done(30.0);
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    REQUIRE(frame(h, rt, in).size() == 1);
+    rt.frame_done(300.0);
+    CHECK(rt.status().warning.ok());
+}
+
 TEST_CASE("a workspace piece's frame pending past the hang guard stops its program, and the other program of the panel goes on") {
     Host h;
     h.gfx.set_auto_complete(false);
