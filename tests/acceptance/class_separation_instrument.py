@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Automated acceptance test for the Grand Tour blueprint instrument in examples/mnist/.
+"""Automated acceptance test for the Class Separation blueprint instrument in examples/mnist/.
 
 Drives the hidden Caliper App through ``caliper-mcp`` on the built-in MNIST
 demo workspace (``examples/mnist/``):
 
 1. Copies ``examples/mnist/{demo.toml,mnist.py,instruments/,pieces/}`` into an
-   isolated workspace and opens the ``grand_tour`` instrument via
+   isolated workspace and opens the ``class_separation`` instrument via
    ``instrument_open``.
 2. Starts ``mnist.py --lr 0.1 --probe-every 2 --steps 120 --seed 1`` (which
    delegates to canonical ``caliper.examples.mnist.main``) and waits until
@@ -18,7 +18,7 @@ demo workspace (``examples/mnist/``):
    produces non-blank RGBA pixels.
 
 Usage:
-    python tests/acceptance/grand_tour_instrument.py [<capture_dir>]
+    python tests/acceptance/class_separation_instrument.py [<capture_dir>]
         [--app <caliper>] [--mcp <caliper-mcp>] [--python <python>]
         [--data-dir <mnist_cache>] [--work <work_dir>] [--limit-s 240] [--ctest]
 """
@@ -70,7 +70,7 @@ PLACES = {"caliper": "caliper", "caliper-mcp": "src/builder/mcp/caliper-mcp"}
 META = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientCapabilities": {},
-    "io.modelcontextprotocol/clientInfo": {"name": "grand-tour-acceptance", "version": "1"},
+    "io.modelcontextprotocol/clientInfo": {"name": "class-separation-acceptance", "version": "1"},
 }
 MCP_CARDS = {
     "blueprint_new", "blueprint_open", "instrument_open", "source_patch", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop",
@@ -324,8 +324,8 @@ def drive(args) -> dict:
     for rel in (
         "demo.toml",
         "mnist.py",
-        "instruments/grand_tour/grand_tour.caliper.toml",
-        "instruments/grand_tour/grand_tour.blueprint.toml",
+        "instruments/class_separation/class_separation.caliper.toml",
+        "instruments/class_separation/class_separation.blueprint.toml",
     ):
         if not (EXAMPLE_DIR / rel).is_file():
             raise Fail(f"missing MNIST demo workspace file: {EXAMPLE_DIR / rel}")
@@ -429,9 +429,9 @@ def drive(args) -> dict:
         mcp.request("server/discover", {})
         s = AgentSession(mcp, approvals, transcript)
 
-        # 1. Open the workspace's grand_tour instrument before starting the run so probe steps stream from step 1.
-        opened = s.call("instrument_open", {"id": "grand_tour"})
-        if opened.get("id") != "grand_tour":
+        # 1. Open the workspace's class_separation instrument before starting the run so probe steps stream from step 1.
+        opened = s.call("instrument_open", {"id": "class_separation"})
+        if opened.get("id") != "class_separation":
             raise Fail(f"unexpected opened instrument: {opened}")
 
         s.call("source_patch", {"id": "probe_logits", "patch": {"history": HISTORY_STEPS}})
@@ -599,7 +599,7 @@ def drive(args) -> dict:
         w, h, ctype, distinct = inspect_png_rgba(png_bytes)
         if w < 1280 or h < 720 or distinct < 16:
             raise Fail(f"captured frame looks blank or undersized: {w}x{h}, ctype={ctype}, distinct={distinct}")
-        shot_path = capture_dir / "grand_tour_acceptance.png"
+        shot_path = capture_dir / "class_separation_acceptance.png"
         shot_path.write_bytes(png_bytes)
 
         # A cold tab must display both probe panels and evaluate its scan at the paused step.
@@ -635,7 +635,7 @@ def drive(args) -> dict:
         # The ended stream still serves its last data until the workspace changes.
         if not s.call("catalog_list", {"kind": "live"})["entries"]:
             raise Fail("the original workspace has no live catalog entries before the switch")
-        s.call("instrument_open", {"id": "grand_tour"})
+        s.call("instrument_open", {"id": "class_separation"})
         (work / "switch").touch()
         deadline = time.monotonic() + 90.0
         while not (work / "switched").exists():
@@ -699,12 +699,12 @@ def drive(args) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("capture_dir", nargs="?", default=str(ROOT / "build" / "grand-tour-captures"))
+    ap.add_argument("capture_dir", nargs="?", default=str(ROOT / "build" / "class-separation-captures"))
     ap.add_argument("--app", default=os.environ.get("CALIPER_APP"))
     ap.add_argument("--mcp", default=os.environ.get("CALIPER_MCP"))
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
-    ap.add_argument("--work", default=str(ROOT / "build" / "grand-tour-work"))
+    ap.add_argument("--work", default=str(ROOT / "build" / "class-separation-work"))
     ap.add_argument("--limit-s", type=float, default=240.0)
     ap.add_argument("--ctest", action="store_true")
     args = ap.parse_args()
@@ -717,14 +717,14 @@ def main() -> int:
             raise Fail(f"acceptance run took {elapsed:.1f} s > {args.limit_s:.0f} s")
         summary["elapsed_s"] = round(elapsed, 2)
     except Skip as exc:
-        print(f"caliper_grand_tour_acceptance skipped: {exc}", flush=True)
+        print(f"caliper_class_separation_acceptance skipped: {exc}", flush=True)
         return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if args.ctest else 2)
     except Fail as exc:
-        print(f"caliper_grand_tour_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
+        print(f"caliper_class_separation_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
 
     print(json.dumps(summary, indent=2), flush=True)
-    print("caliper_grand_tour_acceptance passed", flush=True)
+    print("caliper_class_separation_acceptance passed", flush=True)
     return 0
 
 

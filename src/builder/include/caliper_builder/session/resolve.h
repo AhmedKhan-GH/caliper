@@ -45,7 +45,6 @@
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/query.h>
-#include <caliper_builder/loaders/store.h>
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/session/chain_hooks.h>
 #include <caliper_builder/blueprint/blueprint.h>
@@ -65,6 +64,8 @@
 #include <vector>
 
 namespace caliper_builder {
+
+class LoaderStore;   // loaders/store.h; resolve_panel() reads it, the rest of this header does not
 
 struct ResolveLimits {
     std::uint64_t max_rows = 100000;                       // rows read from one tabular source
@@ -340,6 +341,13 @@ std::int64_t history_depth(const blueprint::Blueprint& blueprint, const blueprin
 // applied. It is the longest run of shipped steps (slice, reduce, normalise)
 // from the start that read no reference. Defined in history.cpp.
 std::size_t history_point(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// Whether `source` keeps no history: its root is a live tensor and no source
+// of its chain keeps steps or holds a window, so a held cursor reads its
+// root's newest copy, or a raw copy at or before the cursor when the history
+// still holds one. That newest copy is in range at any cursor (rule G1).
+// Defined in history.cpp.
+bool keeps_no_history(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
 // The catalog ids of the live views whose values `history` keeps for the
 // blueprint it was last configured with, so that the live catalog copies each of

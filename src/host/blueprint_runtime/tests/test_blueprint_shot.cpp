@@ -281,7 +281,7 @@ TEST_CASE("caliper-blueprint-shot and caliper shot render workspace UI pieces wi
     check_ui_png(cli_ext_png);
 }
 
-TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer, mnist_dashboard fixtures and mnist grand_tour demo cleanly") {
+TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer, mnist_dashboard fixtures and mnist class_separation demo cleanly") {
     if (!canvas()) return;
     const std::string root = fresh_dir("shot-ui-piece-blueprints");
 
@@ -321,13 +321,13 @@ TEST_CASE("caliper-blueprint-shot renders signal_gain_explorer, mnist_dashboard 
     fs::copy(mnist_src / "instruments", mnist_ws / "instruments", fs::copy_options::recursive);
     fs::copy(mnist_src / "pieces", mnist_ws / "pieces", fs::copy_options::recursive);
 
-    const std::string grand_tour_png = root + "/mnist-grand-tour.png";
+    const std::string class_separation_png = root + "/mnist-class-separation.png";
     const auto gt_res =
-        run_shot({"--workspace", mnist_ws.string(), "--instrument", "grand_tour", "--size", "1280x800", "--out", grand_tour_png});
+        run_shot({"--workspace", mnist_ws.string(), "--instrument", "class_separation", "--size", "1280x800", "--out", class_separation_png});
     INFO(gt_res.err);
     REQUIRE(gt_res.status.success());
     CHECK(gt_res.out.find("1280x800") != std::string::npos);
-    const Image gt_img = load(grand_tour_png);
+    const Image gt_img = load(class_separation_png);
     CHECK(gt_img.w == 1280);
     CHECK(gt_img.h == 800);
     CHECK(gt_img.count(near(sternbild::col::status_error, 4)).n == 0);

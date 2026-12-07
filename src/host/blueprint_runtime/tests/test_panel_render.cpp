@@ -96,7 +96,7 @@ private:
 std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     auto live = std::make_shared<SyntheticLiveSource>();
 
-    // Grand Tour tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
+    // Class Separation tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
     std::vector<float> logits(512 * 10, -2.0f);
     std::vector<float> labels(512, 0.0f);
     for (int i = 0; i < 512; ++i) {
@@ -431,7 +431,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -457,7 +457,7 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
         std::size_t expected_panels;
     };
     const Case cases[] = {
-        {"grand_tour", "instruments/grand_tour/grand_tour.blueprint.toml", true, 2},
+        {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
         {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
         {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
     };
@@ -478,7 +478,7 @@ TEST_CASE("blueprint.check: Grand Tour and Draw pass offscreen self-check with z
 
         REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
         // Seed the trajectory and accuracy windows from the fixture.
-        if (std::string(c.name) == "grand_tour") {
+        if (std::string(c.name) == "class_separation") {
             const auto logits_served = live->read("live:program.probe_logits", {});
             const auto accuracy = live->read("live:accuracy", {});
             for (int step = 10; step <= 40; step += 10) {
@@ -952,6 +952,41 @@ return {
 
     s.set_host(nullptr);
     s.close();
+}
+
+TEST_CASE("blueprint.check: an empty keyed reply source keeps its true view name, a trailing dot included") {
+    if (!canvas()) return;
+    // eval.reply.<key> takes the view name grammar of caliper.show, which allows a key that ends with a dot.
+    for (const std::string catalog : {std::string("live:eval.reply.scan"), std::string("live:eval.reply.scan.")}) {
+        INFO(catalog);
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Keyed Reply";
+        caliper_builder::blueprint::Source src;
+        src.id = "reply";
+        src.catalog = catalog;
+        bp.sources.push_back(src);
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "scores";
+        panel.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        panel.title = "Scores";
+        panel.bind["values"] = caliper_builder::blueprint::SlotValue{{"reply"}};
+        bp.panels.push_back(panel);
+        OffscreenPanelRenderer direct(canvas());
+        // The resolver names the source in the place of the error or only in its message.
+        for (const std::string where : {catalog, std::string()}) {
+            INFO("where " << where);
+            caliper_builder::PanelData pd;
+            pd.panel = "scores";
+            pd.primitive = caliper_builder::blueprint::Primitive::heatmap;
+            pd.error = caliper_builder::Error("resolve.unavailable", "Live source " + catalog + " is not populated.", where);
+            const BlueprintCheckResult res = direct.check_blueprint(bp, {pd}, 960, 540);
+            REQUIRE_MESSAGE(res.ok(), res.error);
+            CHECK(res.missing_sources.empty());
+            REQUIRE(res.empty_sources.size() == 1);
+            CHECK(res.empty_sources[0] == "scores: " + catalog);
+        }
+    }
 }
 
 TEST_CASE("blueprint.check reports peak heap, heap growth, guard_usage, and slow-frame lint") {

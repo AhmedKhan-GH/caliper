@@ -332,6 +332,17 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     REQUIRE(d.slots.size() == 1);
     CHECK(values_of(d.slots[0].tensor) == std::vector<double>{4});
     CHECK(d.slots[0].snapshot_step == 4);
+    // Rule G1: a source that keeps no history has no older copy, so before its first raw copy a held
+    // cursor shows its newest publication, and the gate counts that source in range.
+    ChainContext before_raw{nullptr, &raw_history, 3, false};
+    d = resolve_panel(raw_only, "derived", store, {}, &sources, &before_raw);
+    REQUIRE(d.error.ok());
+    REQUIRE(d.slots.size() == 1);
+    CHECK(values_of(d.slots[0].tensor) == std::vector<double>{40});
+    CHECK(d.slots[0].snapshot_step == 40);
+    REQUIRE(d.sources.size() == 1);
+    CHECK(d.sources[0].no_history);
+    CHECK(caliper::source_gate(d.sources, 3).complete());
 
     // The generation follows a held cursor, and panel_generation() agrees.
     const std::uint64_t g25 = resolve_panel(s, "now", store, {}, &sources, &held).generation;
@@ -690,4 +701,129 @@ TEST_CASE("the arrays of one panel stop at 64 MiB, at the entity that passes the
     CHECK(d.entities[5].error.message.find("e6") != std::string::npos);
     CHECK(d.entities[5].error.message.find("world") != std::string::npos);
     CHECK(d.entities[5].slots.empty());
+}
+
+TEST_CASE("the generation of a tensor slot does not change when the selected slice changes at the same step") {
+    // A selection of another digit changes the slice that a source serves, and the piece cannot tell the new slice
+    // from the old one by the generation, because the generation is the one of the served root source.
+    const std::string ws = fresh_dir("resolve-slice-generation");
+    StoreOpen opened = LoaderStore::open(ws);
+    REQUIRE(opened.error.ok());
+    LoaderStore& store = *opened.store;
+    blueprint::ParseResult parsed = blueprint::parse_toml(R"(caliper_blueprint = 4
+
+[[state]]
+id = "pick"
+type = "integer"
+default = 0
+min = 0
+max = 1
+
+[[source]]
+id = "act"
+catalog = "live:act"
+
+[[source]]
+id = "chosen"
+from = "act"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  index = { state = "pick" }
+
+[[panel]]
+id = "one"
+primitive = "text"
+bind = { value = "chosen" }
+)");
+    INFO((parsed.diagnostics.empty() ? std::string() : parsed.diagnostics.front().message));
+    REQUIRE(parsed.ok());
+    const blueprint::Blueprint& s = parsed.blueprint;
+    auto live = std::make_shared<LiveFake>();
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    live->put(row(10));   // [10, 11]
+    ValueStore values;
+    values.reset(s);
+    ChainContext at_live{&values, nullptr, 0, true};
+    PanelData first = resolve_panel(s, "one", store, {}, &sources, &at_live);
+    REQUIRE(first.error.ok());
+    CHECK(values_of(first.slots[0].tensor) == std::vector<double>{10});
+    REQUIRE(values.set_state("pick", 1, "test", CommandOrigin::ui, nullptr).ok());
+    PanelData second = resolve_panel(s, "one", store, {}, &sources, &at_live);
+    REQUIRE(second.error.ok());
+    CHECK(values_of(second.slots[0].tensor) == std::vector<double>{11});          // the slice changed
+    CHECK(second.slots[0].generation == first.slots[0].generation);              // the slot generation did not
+}
+
+// A keyed scores request replies in eval.reply.<key>; every place that knows an evaluation source by its
+// name (caliper::is_on_demand_catalog) treats that view as it treats eval.reply. This is a guard, not a
+// proof of new behavior: it passes before keys too, because the predicate matches the prefix live:eval.,
+// and it fails if an exact name check of eval.reply comes in.
+TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held cursor, as eval.reply is") {
+    class LiveReplies final : public CatalogDataSource {
+    public:
+        std::map<std::string, ServedData> values;
+        std::uint64_t generation(const std::string& id) override { return values.count(id) ? 1 : 0; }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            const auto it = values.find(id);
+            if (it != values.end()) return it->second;
+            ServedData missing;
+            missing.error = Error("resolve.unavailable", "missing " + id);
+            return missing;
+        }
+    };
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-keyed-reply"));
+    REQUIRE(opened.error.ok());
+    // The panel states of each view, before and after its reply: the bound source and its state in the gate.
+    using States = std::vector<std::pair<caliper::SourceState, caliper::SourceState>>;
+    std::map<std::string, States> states;
+    for (const char* catalog : {"live:eval.reply", "live:eval.reply.scan", "live:eval.reply.a.b-c_1"}) {
+        INFO(catalog);
+        CHECK(caliper::is_on_demand_catalog(catalog));
+        blueprint::Blueprint bp;
+        blueprint::Source reply;
+        reply.id = "reply";
+        reply.catalog = catalog;
+        bp.sources.push_back(reply);
+        blueprint::Panel panel;
+        panel.id = "scores";
+        panel.primitive = blueprint::Primitive::ui;
+        panel.bind["reply"].bindings = {"reply"};
+        bp.panels.push_back(panel);
+        auto live = std::make_shared<LiveReplies>();
+        DataSources sources;
+        sources.set(CatalogKind::live, live);
+        StepHistory history;
+        history.configure(bp);
+        const ChainContext held{nullptr, &history, 20, false};
+
+        // Before the first reply the panel does not wait for it.
+        const auto empty = resolve_panel(bp, "scores", *opened.store, {}, &sources, &held);
+        REQUIRE(empty.error.ok());
+        REQUIRE(empty.sources.size() == 1);
+        CHECK(empty.sources[0].on_demand);
+        const caliper::SourceGate empty_gate = caliper::source_gate(empty.sources, 20);
+        CHECK(empty_gate.complete());
+        states[catalog].emplace_back(empty.sources[0].state, empty_gate.sources.at("reply"));
+
+        // A reply stamped after the held cursor answers the present model and is in range (host rule H1).
+        ServedData value;
+        value.tensor = row(7.0f, 12);
+        value.step = 30;
+        value.generation = 1;
+        live->values[catalog] = value;
+        const ChainContext current{nullptr, &history, 30, true};
+        const auto replied = resolve_panel(bp, "scores", *opened.store, {}, &sources, &current);
+        REQUIRE(replied.error.ok());
+        REQUIRE(replied.sources.size() == 1);
+        CHECK(replied.sources[0].on_demand);
+        CHECK(replied.sources[0].step == 30);
+        const caliper::SourceGate replied_gate = caliper::source_gate(replied.sources, 20);
+        CHECK(replied_gate.complete());
+        states[catalog].emplace_back(replied.sources[0].state, replied_gate.sources.at("reply"));
+    }
+    // A keyed reply view gets the panel states of eval.reply.
+    CHECK(states.at("live:eval.reply.scan") == states.at("live:eval.reply"));
+    CHECK(states.at("live:eval.reply.a.b-c_1") == states.at("live:eval.reply"));
 }

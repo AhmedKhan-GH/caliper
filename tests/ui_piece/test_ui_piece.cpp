@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5804,7 +5804,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
     const fs::path repo_root = find_repo_root();
     const fs::path mnist_dir = repo_root / "examples" / "mnist";
     const fs::path pieces_root = mnist_dir / "pieces";
-    const fs::path grand_tour_dir = mnist_dir / "instruments" / "grand_tour";
+    const fs::path class_separation_dir = mnist_dir / "instruments" / "class_separation";
     const fs::path draw_dir = mnist_dir / "instruments" / "draw";
 
     struct InstrumentCheck {
@@ -5816,10 +5816,10 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
     };
     const InstrumentCheck instruments[] = {
         {
-            "grand_tour",
-            grand_tour_dir / "grand_tour.caliper.toml",
-            grand_tour_dir / "grand_tour.blueprint.toml",
-            "grand_tour.blueprint.toml",
+            "class_separation",
+            class_separation_dir / "class_separation.caliper.toml",
+            class_separation_dir / "class_separation.blueprint.toml",
+            "class_separation.blueprint.toml",
             2u,
         },
         {
@@ -6127,7 +6127,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
     }
 }
 
-TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+TEST_CASE("ui_lint: Class Separation and Draw pieces pass with zero findings while mnist_dashboard pieces are flagged") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -7336,4 +7336,70 @@ TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freeh
             canvas.lasso("points")
         end}
     )") == 0);
+}
+
+TEST_CASE("ui_piece: ctx.run_state follows the run through each state and is nil without a run") {
+    const std::string source = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.text(ctx.run_state or "nil")
+    end,
+}
+)luau";
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(source));
+
+    const auto shown = [&](const std::optional<std::string>& run_state, bool viewer_only) {
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 200.0f;
+        input.height = 100.0f;
+        input.viewer_only = viewer_only;
+        input.run_state = run_state;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+        REQUIRE(backend.calls.size() == 1);
+        return backend.calls[0].label;
+    };
+
+    // A run that starts, pauses, resumes, steps, finishes and detaches.
+    CHECK(shown(std::nullopt, false) == "nil");
+    CHECK(shown("none", false) == "none");
+    CHECK(shown("running", false) == "running");
+    CHECK(shown("pausing", false) == "pausing");
+    CHECK(shown("paused", false) == "paused");
+    CHECK(shown("stepping", false) == "stepping");
+    CHECK(shown("running", false) == "running");
+    CHECK(shown("finished", false) == "finished");
+    CHECK(shown(std::nullopt, false) == "nil");
+    // The viewer mode of Caliper Web reads the same values.
+    CHECK(shown("paused", true) == "paused");
+    CHECK(shown(std::nullopt, true) == "nil");
+}
+
+// A guard: this test passes without the run state change too. It stops a later change from making the field affect a piece that ignores it.
+TEST_CASE("ui_piece: guard, a piece that does not read ctx.run_state is unaffected by it") {
+    const std::string source = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.text(string.format("step=%d", ctx.step or 0))
+    end,
+}
+)luau";
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(source));
+    for (const std::optional<std::string> run_state : {std::optional<std::string>(), std::optional<std::string>("paused")}) {
+        RecordingBackend backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 200.0f;
+        input.height = 100.0f;
+        input.step = 5;
+        input.run_state = run_state;
+        const caliper_ui::UiFrameResult res = vm.frame(input, backend);
+        REQUIRE(res.ok());
+        REQUIRE(backend.calls.size() == 1);
+        CHECK(backend.calls[0].label == "step=5");
+    }
 }

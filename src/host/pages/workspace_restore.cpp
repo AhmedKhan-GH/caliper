@@ -89,13 +89,13 @@ void request_demo_workspace(SavePrompt& prompt, const std::string& current, cons
 
 void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::string& requested,
                         DemoNavigation navigation, std::function<std::string()> resume) {
-    const auto part = requested.empty() ? demo.default_instrument : requested;
+    const auto part = requested.empty() ? demo_start_instrument(demo) : requested;
     prompt.ask("open " + demo.title, [navigation, part] {
         navigation.pending_document = part;
         navigation.source = {"ui"};
         navigation.opening = true;
         navigation.pending_run = part;
-    }, part, [navigation, resume = std::move(resume), fallback = demo.default_instrument] {
+    }, part, [navigation, resume = std::move(resume), fallback = demo_start_instrument(demo)] {
         const std::string id = resume();
         navigation.pending_run = id.empty() ? fallback : id;
     }, requested.empty());

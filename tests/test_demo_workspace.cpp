@@ -133,11 +133,11 @@ BuiltInDemo make_sample_demo() {
     d.id = "mnist";
     d.title = "MNIST";
     d.summary = "Handwritten digit training and live inspection on the published PyTorch MNIST network.";
-    d.default_instrument = "grand_tour";
+    d.default_instrument = "class_separation";
     d.python_features = {"examples"};
     d.run_script = "mnist.py";
     d.run_args = {"--mode", "app", "--steps", "400"};
-    d.part_names = {"Grand Tour"};
+    d.part_names = {"Class Separation"};
     return d;
 }
 
@@ -145,7 +145,7 @@ BuiltInDemo make_sample_demo() {
 
 TEST_CASE("demo workspace: is_valid_demo_id accepts safe ids and rejects unsafe ones") {
     CHECK(is_valid_demo_id("mnist"));
-    CHECK(is_valid_demo_id("grand_tour-2"));
+    CHECK(is_valid_demo_id("class_separation-2"));
     CHECK_FALSE(is_valid_demo_id(""));
     CHECK_FALSE(is_valid_demo_id("MNIST"));
     CHECK_FALSE(is_valid_demo_id("../escape"));
@@ -165,11 +165,11 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->title == "MNIST");
     CHECK_FALSE(it->summary.empty());
     CHECK(it->python_features == std::vector<std::string>{"examples"});
-    CHECK(it->default_instrument == "grand_tour");
+    CHECK(it->default_instrument == "class_separation");
     REQUIRE(it->part_names.size() == 4u);
-    CHECK(it->part_names.front() == "Grand Tour");
-    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_invariance"});
-    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Invariance"});
+    CHECK(it->part_names.front() == "Class Separation");
+    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "digit_occlusion", "draw", "spatial_invariance"});
+    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Digit Occlusion", "Draw", "Spatial Invariance"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -206,6 +206,26 @@ TEST_CASE("demo workspace: discover_builtin_demos orders default instrument firs
     CHECK(demos[0].part_names[1] == "Beta View");
 }
 
+TEST_CASE("demo workspace: a default instrument that has no folder leaves the tabs in the order of their names") {
+    // An edited demo.toml of an older app still names grand_tour, which no bundle has since the rename.
+    TempDir tmp("discover_missing_default");
+    write_text_file(tmp.path / "alpha" / "demo.toml",
+                    "caliper_demo = 1\nid = \"alpha\"\ntitle = \"Alpha\"\ndefault_instrument = \"grand_tour\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "class_separation" / "class_separation.caliper.toml",
+                    "[instrument]\nname = \"Class Separation\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "draw" / "draw.caliper.toml", "[instrument]\nname = \"Draw\"\n");
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(tmp.path.string());
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].default_instrument == "grand_tour");
+    CHECK(demos[0].part_ids == std::vector<std::string>{"class_separation", "draw"});
+    // The launch opens the first tab, not the missing name.
+    CHECK(demo_start_instrument(demos[0]) == "class_separation");
+    BuiltInDemo named = demos[0];
+    named.default_instrument = "draw";
+    named.part_ids = {"draw", "class_separation"};
+    CHECK(demo_start_instrument(named) == "draw");
+}
+
 TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and preserves user files") {
     const fs::path repo_examples = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples";
     const std::vector<BuiltInDemo> demos = discover_builtin_demos(repo_examples.string());
@@ -225,8 +245,8 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     CHECK(ws == (demos_root / "mnist" / "workspace").lexically_normal());
     require_regular_non_symlink(ws / "demo.toml");
     require_regular_non_symlink(ws / "mnist.py");
-    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.caliper.toml");
-    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.blueprint.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
     require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
 
@@ -263,7 +283,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     CHECK(workspace_str_2 == workspace_str);
     CHECK(skipped == std::vector<std::string>{"demo.toml"});
     CHECK(read_text_file(ws / "demo.toml") == "# local manifest\n");
-    check_bundled_digest(ws, "instruments/grand_tour/grand_tour.blueprint.toml");
+    check_bundled_digest(ws, "instruments/class_separation/class_separation.blueprint.toml");
     check_bundled_digest(ws, "mnist.py");
     CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
 }
@@ -377,12 +397,55 @@ TEST_CASE("demo update: an unchanged instrument that left the bundle is deleted,
     REQUIRE(f.publish(f.second));
     CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));   // an update never leaves its staging folder behind
     CHECK(folder_bytes(f.ws / "instruments/keep") == keep);
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
     CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
     for (const auto& entry : fs::directory_iterator(f.ws / "instruments"))
         CHECK(entry.path().filename() != "morph");
+}
+
+namespace {
+
+// The rename of Grand Tour: the first bundle has `grand_tour`, the second one has `class_separation` instead.
+struct RenameFixture : RetireFixture {
+    explicit RenameFixture(const std::string& name) : RetireFixture(name) {
+        write_text_file(first / "instruments/grand_tour/grand_tour.caliper.toml", "[instrument]\nname = \"Grand Tour\"\n");
+        write_text_file(first / "instruments/grand_tour/grand_tour.blueprint.toml", "caliper_blueprint = 4\n# tour\n");
+        write_text_file(second / "instruments/class_separation/class_separation.caliper.toml",
+                        "[instrument]\nname = \"Class Separation\"\n");
+        write_text_file(second / "instruments/class_separation/class_separation.blueprint.toml",
+                        "caliper_blueprint = 4\n# separation\n");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo update: an unchanged grand_tour is deleted and class_separation is published") {
+    RenameFixture f("rename_unchanged");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/grand_tour"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
+    CHECK(read_text_file(f.ws / "instruments/class_separation/class_separation.blueprint.toml") ==
+          "caliper_blueprint = 4\n# separation\n");
+    CHECK(removed_ids(f.ws).count("grand_tour") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/grand_tour"));
+}
+
+TEST_CASE("demo update: an edited grand_tour stays as the person's own and class_separation is published") {
+    RenameFixture f("rename_edited");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml", "caliper_blueprint = 4\n# my tour\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(read_text_file(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml") == "caliper_blueprint = 4\n# my tour\n");
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/grand_tour"));
+    CHECK(removed_ids(f.ws).count("grand_tour") == 0);
+    CHECK(fs::exists(f.ws / "instruments/class_separation/class_separation.blueprint.toml"));
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
 }
 
 TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {
@@ -394,6 +457,7 @@ TEST_CASE("demo update: an instrument with one edited file stays in place as the
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));   // an update that deletes nothing leaves none either
     CHECK(removed_ids(f.ws).empty());
     CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
 }
@@ -475,7 +539,8 @@ TEST_CASE("demo update: a move that fails leaves the instrument whole in place a
     fs::create_directories(staging);
     fs::permissions(staging, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
     REQUIRE(f.publish(f.second));
-    fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
+    // The update removes its empty staging folder when it ends, also after a move that failed.
+    CHECK_FALSE(fs::exists(staging));
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     REQUIRE(f.notes.size() == 1);
     CHECK(f.notes[0].first == "demo delete failed");

@@ -26,7 +26,7 @@ Open a demo from Demos to use its instruments. Built-in and installed demos use 
 
 The saved instruments of a project are the tabs of its workspace ([Project Tabs](#project-tabs)). Right-click a tab for the actions of its instrument. To give a saved instrument a new ID, choose **Rename**. **Remove** asks for confirmation. Undo can restore a removed instrument or its previous ID.
 
-**Open as Copy** asks for a name and opens the copy in the same workspace. **Duplicate** keeps the current instrument open. Both actions suggest the original name followed by Copy. For example, Grand Tour Copy gets the workspace ID `grand_tour_copy`. You can edit the name and ID before you confirm. The ID must be valid and available.
+**Open as Copy** asks for a name and opens the copy in the same workspace. **Duplicate** keeps the current instrument open. Both actions suggest the original name followed by Copy. For example, Class Separation Copy gets the workspace ID `class_separation_copy`. You can edit the name and ID before you confirm. The ID must be valid and available.
 
 An original is a bundled instrument, such as a demo's part. An original permits both copy actions, and its tab menu has no **Rename** or **Remove**. The tooltip of its tab says "Original. Make a copy to rename or remove it."
 
