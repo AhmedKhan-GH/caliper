@@ -125,6 +125,17 @@ public:
         return true;
     }
 
+#if CALIPER_WITH_BUILDER
+    // ⌘S of the builder (InstrumentActions::offer_save). While the question or
+    // its Save dialog is open it does nothing and returns true, so the
+    // question keeps its own Save and ends (a macOS app's Save does nothing
+    // while a sheet shows).
+    bool offer_save(AppSession& app, const std::string& id, std::function<void()> save) {
+        if (state_ != State::idle) return true;
+        return instruments.offer_save(app, id, std::move(save));
+    }
+#endif
+
     bool is_open() const { return state_ == State::asking || state_ == State::saving; }
     // Waiting for the session's worker before it can ask, shown with Cancel.
     bool waiting_for_worker() const { return state_ == State::checking && waited_ > kShowWaitFrames; }

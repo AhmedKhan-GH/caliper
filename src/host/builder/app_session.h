@@ -383,6 +383,11 @@ public:
     // Of those, the ones an agent sent (the origins agent and mcp): an
     // instrument.open, a blueprint.new or a blueprint.open.
     uint64_t agent_blueprints_opened() const;
+    // Each replacement of the open document that succeeded, from any origin:
+    // blueprint.new (not a staged one), blueprint.open and instrument.open. A
+    // dialog about the open document closes when it changes (the Save dialog
+    // of an instrument that was never saved has no ID to compare).
+    uint64_t documents_opened() const;
     // Each change to saved instrument files: the app lists the workspace's
     // instruments again for each.
     uint64_t instruments_saved() const;

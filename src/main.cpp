@@ -1331,7 +1331,7 @@ public:
         af.revoke = [this](const std::string& file) { api_.revoke_agent_file(file); };
         blueprint_page_->set_api_files(std::move(af));
 #if CALIPER_WITH_BUILDER
-        blueprint_page_->set_save_copy([this](const std::string& id, std::function<void()> save) { return save_prompt_.instruments.offer_save(*session_, id, std::move(save)); });
+        blueprint_page_->set_save_copy([this](const std::string& id, std::function<void()> save) { return save_prompt_.offer_save(*session_, id, std::move(save)); });
         blueprint_page_->set_agent_settings(&agent_settings_);
         // New Instrument, and the project's name on its page while no
         // instrument is open.

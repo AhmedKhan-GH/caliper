@@ -635,6 +635,7 @@ struct AppSession::Impl {
     std::atomic<uint64_t> piece_files_revision{0};
     std::atomic<uint64_t> blueprints_opened{0};       // every instrument.open, and an agent's blueprint.new or blueprint.open, that succeeded
     std::atomic<uint64_t> agent_blueprints_opened{0};   // of those, the ones an agent sent
+    std::atomic<uint64_t> documents_opened{0};   // every replacement of the open document, from any origin
     std::atomic<uint64_t> instruments_saved{0};  // saved file changes, including history
 
     // Caliper API's gateway (command_gateway()), and the pending approvals as
@@ -873,6 +874,8 @@ struct AppSession::Impl {
                 }
             }
         }
+        if (e.ok && (e.name == "instrument.open" || (e.name == "blueprint.new" && !staged_new) || e.name == "blueprint.open"))
+            documents_opened.fetch_add(1, std::memory_order_acq_rel);
         if (e.ok && (e.name == "instrument.open" ||
                      (agent && ((e.name == "blueprint.new" && !staged_new) || e.name == "blueprint.open")))) {
             if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
@@ -1519,6 +1522,7 @@ uint64_t AppSession::blueprints_opened() const { return impl_->blueprints_opened
 uint64_t AppSession::agent_blueprints_opened() const {
     return impl_->agent_blueprints_opened.load(std::memory_order_acquire);
 }
+uint64_t AppSession::documents_opened() const { return impl_->documents_opened.load(std::memory_order_acquire); }
 
 uint64_t AppSession::instruments_saved() const { return impl_->instruments_saved.load(std::memory_order_acquire); }
 
@@ -1653,6 +1657,7 @@ uint64_t AppSession::journaled() const { return 0; }
 uint64_t AppSession::piece_files_revision() const { return 0; }
 uint64_t AppSession::blueprints_opened() const { return 0; }
 uint64_t AppSession::agent_blueprints_opened() const { return 0; }
+uint64_t AppSession::documents_opened() const { return 0; }
 uint64_t AppSession::instruments_saved() const { return 0; }
 std::vector<AppSession::Applied> AppSession::take_applied() { return {}; }
 std::shared_ptr<caliper_api::CommandGateway> AppSession::command_gateway() { return nullptr; }

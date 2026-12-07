@@ -120,6 +120,7 @@ std::optional<bool> InstrumentActions::original(AppSession& app, const std::stri
 }
 
 bool InstrumentActions::offer_save(AppSession& app, const std::string& id, std::function<void()> save) {
+    if (active()) return true;
     // Never saved: the first save asks for the name.
     if (id.empty()) {
         save_untitled(app);
@@ -146,6 +147,7 @@ void InstrumentActions::save_untitled(AppSession& app, std::function<void(bool)>
     published_ = custom_id_ = false;
     error_.clear();
     done_ = std::move(done);
+    save_documents_ = app.documents_opened();
     std::string title = "Untitled";
     if (app.session())
         if (const auto open = app.session()->open_blueprint()) title = open->blueprint.instrument.title.value_or(title);
@@ -244,7 +246,7 @@ bool InstrumentActions::apply(AppSession& app) {
             // The open instrument, still never saved: its name, then the save
             // under the ID. The open document becomes the saved instrument.
             const auto open = app.session()->open_blueprint();
-            if (!open || open->id) {
+            if (!open || open->id || app.documents_opened() != save_documents_) {
                 error_ = "The open instrument changed.";
                 return false;
             }
@@ -333,7 +335,11 @@ void InstrumentActions::draw(AppSession& app) {
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    const bool cancel = sternbild::key_button("esc", "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    // Another document replaced the one that the Save dialog names (an
+    // approved agent's blueprint.new, an outside open): the dialog closes as
+    // Cancel does, so the person's name never goes to the other document.
+    const bool replaced = *action_ == Action::save && !published_ && app.documents_opened() != save_documents_;
+    const bool cancel = sternbild::key_button("esc", "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || replaced;
     const bool applied = !cancel && ready && submit && apply(app);
     if (cancel || applied) {
         ImGui::CloseCurrentPopup();

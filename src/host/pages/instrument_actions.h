@@ -38,6 +38,11 @@ public:
     // when it did not read.
     const LandingScreen::SavedRows* saved_rows(AppSession& app);
     std::optional<bool> original(AppSession& app, const std::string& id);
+    // ⌘S of the builder: the Save dialog for an instrument that was never
+    // saved, Save as Copy for an original, else `save`. True when the save is
+    // handled here. While a dialog is open it does nothing and returns true: a
+    // second offer would take the open dialog's callback, as a macOS app's
+    // Save does nothing while a sheet shows.
     bool offer_save(AppSession& app, const std::string& id, std::function<void()> save);
     void save_original(const std::string& id, std::function<void(bool)> done = {});
     // The first save of the open instrument that was never saved (VS Code,
@@ -72,6 +77,7 @@ private:
     // A Unicode scalar uses at most four UTF-8 bytes.
     std::array<char, 4 * caliper_builder::blueprint::limits::kTitleChars + 1> title_{};
     std::function<void(bool)> done_;
+    uint64_t save_documents_ = 0;   // AppSession::documents_opened() when the Save dialog opened
     std::function<void()> writable_save_;
 };
 
