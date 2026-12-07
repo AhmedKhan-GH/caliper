@@ -827,6 +827,240 @@ TEST_CASE("Morph source has no piece-drawn waiting text") {
     CHECK(source.find("Waiting for live probabilities") == std::string::npos);
 }
 
+TEST_CASE("Morph draws plot furniture and cursor during scan and adds all curves in one frame") {
+    std::string source = probed_morph_source();
+    auto replace_once = [&](const std::string& from, const std::string& to) {
+        const auto at = source.find(from);
+        REQUIRE_MESSAGE(at != std::string::npos, from);
+        source.replace(at, from.size(), to);
+    };
+    auto replace_all = [&](const std::string& from, const std::string& to) {
+        std::size_t count = 0;
+        std::size_t pos = 0;
+        while ((pos = source.find(from, pos)) != std::string::npos) {
+            source.replace(pos, from.size(), to);
+            pos += to.size();
+            ++count;
+        }
+        REQUIRE_MESSAGE(count > 0u, from);
+    };
+    replace_once("draw = function(ctx: UiContext): ()\n",
+                 "draw = function(ctx: UiContext): ()\n"
+                 "        frame_plot_begins = 0\n"
+                 "        frame_drag_lines = 0\n"
+                 "        frame_plot_lines = 0\n"
+                 "        state.set(\"plot_begins_frame\", 0)\n"
+                 "        state.set(\"drag_lines_frame\", 0)\n"
+                 "        state.set(\"plot_lines_frame\", 0)\n");
+    replace_once("if plot.begin(plot_title,", "if observe_plot_begin(plot_title,");
+    replace_once("plot.drag_line_x(1, cur_alpha,", "observe_drag_line_x(1, cur_alpha,");
+    replace_all("plot.line(", "observe_plot_line(");
+    source.insert(source.find("\n") + 1, R"(
+local frame_plot_begins = 0
+local frame_drag_lines = 0
+local frame_plot_lines = 0
+local function observe_plot_begin(title: string, opts: any): boolean
+    frame_plot_begins += 1
+    state.set("plot_begins_frame", frame_plot_begins)
+    return plot.begin(title, opts)
+end
+local function observe_drag_line_x(id: number, x: number, opts: any): (number, boolean)
+    frame_drag_lines += 1
+    state.set("drag_lines_frame", frame_drag_lines)
+    return plot.drag_line_x(id, x, opts)
+end
+local function observe_plot_line(label: string, xs: { number }, ys: { number }, opts: any): ()
+    frame_plot_lines += 1
+    state.set("plot_lines_frame", frame_plot_lines)
+    plot.line(label, xs, ys, opts)
+end
+)");
+
+    MorphRun run;
+    run.host.set_piece("morph_scan_curves", "morph_scan_curves", source);
+    REQUIRE_MESSAGE(run.host.diagnostic().ok(), run.host.diagnostic().message);
+
+    // Frame 1 (pair setup) and Frame 2 (16-row coarse scan dispatched): plot furniture and cursor show, zero curves.
+    const auto& out1 = run.frame();
+    CHECK(run.in.states.value("plot_begins_frame", 0) == 1);
+    CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
+    CHECK(run.in.states.value("plot_lines_frame", 0) == 0);
+    CHECK(out1.plot_points_drawn == 0u);
+
+    const auto& out2 = run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    CHECK(run.in.states.value("plot_begins_frame", 0) == 1);
+    CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
+    CHECK(run.in.states.value("plot_lines_frame", 0) == 0);
+    CHECK(out2.plot_points_drawn == 0u);
+    CHECK(run.in.states.value("progress_drawn", 0) >= 1);
+    CHECK(run.in.states.value("bars_drawn", 0) == 0);
+
+    // On the exact frame the full [0, 1] sweep reply arrives, all curves appear together in one frame.
+    run.reply(MorphRun::sent_values(run.sent[0]), 100, 8);
+    const auto& out3 = run.frame();
+    CHECK(run.in.states.value("plot_begins_frame", 0) == 1);
+    CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
+    CHECK(run.in.states.value("plot_lines_frame", 0) >= 2);
+    CHECK(out3.plot_points_drawn > 0u);
+    CHECK(run.in.states.value("test_samples", 0) == 15);
+    CHECK(run.in.states.value("bars_drawn", 0) >= 1);
+
+    // Switching digit pair clears every curve immediately while keeping the plot frame and cursor visible.
+    run.in.states["digit_b"] = 33;
+    const auto& out4 = run.frame();
+    CHECK(run.in.states.value("plot_begins_frame", 0) == 1);
+    CHECK(run.in.states.value("drag_lines_frame", 0) == 1);
+    CHECK(run.in.states.value("plot_lines_frame", 0) == 0);
+    CHECK(out4.plot_points_drawn == 0u);
+}
+
+TEST_CASE("Morph keeps identical layout rectangles before and after scan with no scrollbar at 960x600") {
+    std::string source = probed_morph_source();
+    const std::string cite = "ui.text_muted(\"Linear blend: mixup, Zhang et al. (ICLR 2018)\")";
+    const auto at = source.find(cite);
+    REQUIRE(at != std::string::npos);
+    source.replace(at, cite.size(),
+                   "local _, _cite_before = ui.avail_size()\n"
+                   "            state.set(\"cite_avail_before\", _cite_before)\n"
+                   "            " + cite + "\n"
+                   "            local _, _cite_after = ui.avail_size()\n"
+                   "            state.set(\"cite_avail_after\", _cite_after)");
+
+    auto find_widget = [](const std::vector<caliper_ui::UiWidgetRect>& widgets,
+                          std::string_view kind,
+                          std::string_view label) -> std::array<float, 4> {
+        for (const auto& w : widgets) {
+            if (w.kind == kind && w.label == label) return w.rect;
+        }
+        FAIL("Missing widget kind=" << kind << " label=" << label);
+        return {};
+    };
+    auto find_kind = [](const std::vector<caliper_ui::UiWidgetRect>& widgets,
+                        std::string_view kind) -> std::array<float, 4> {
+        for (const auto& w : widgets) {
+            if (w.kind == kind) return w.rect;
+        }
+        FAIL("Missing widget kind=" << kind);
+        return {};
+    };
+
+    struct LayoutSize {
+        const char* name;
+        float panel_w;
+        float panel_h;
+        bool expect_min_plot;
+    };
+    // Panel sizes matching morph_stage (72% width minus header/padding) inside 960x600 and 1440x900 windows.
+    // At 960x600 (panel 688x542), plot_h hits its 92.0 minimum while keeping zero vertical scrollbar.
+    const LayoutSize sizes[] = {
+        {"960x600", 688.0f, 542.0f, true},
+        {"1440x900", 1036.0f, 872.0f, false},
+    };
+
+    for (const auto& sz : sizes) {
+        CAPTURE(sz.name);
+        HeadlessImGui ui;
+        caliper_ui::UiPanelHost host;
+        host.set_piece("morph_layout", "morph_layout", source);
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        auto in = make_exemplar_input("morph_boundary_stage");
+
+        auto step_frame = [&](float& scroll_max_y) {
+            ImGuiIO& io = ImGui::GetIO();
+            io.DisplaySize = ImVec2(sz.panel_w, sz.panel_h);
+            io.DeltaTime = 1.0f / 60.0f;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(sz.panel_w, sz.panel_h));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::Begin("Morph Layout", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar);
+            in.frame++;
+            const auto out = host.draw(ImVec2(0.0f, 0.0f), ImVec2(sz.panel_w, sz.panel_h),
+                                       in, caliper_ui::sternbild_ui_look());
+            scroll_max_y = 0.0f;
+            if (ImGuiContext* g = ImGui::GetCurrentContext()) {
+                for (ImGuiWindow* win : g->Windows) {
+                    if (win && std::strstr(win->Name, "##ui_piece_body") != nullptr) {
+                        scroll_max_y = win->ScrollMax.y;
+                    }
+                }
+            }
+            ImGui::End();
+            ImGui::PopStyleVar();
+            ImGui::Render();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            for (const auto& write : out.state_writes) in.states[write.id] = write.value;
+            return out;
+        };
+
+        float scroll_scan = -1.0f;
+        step_frame(scroll_scan);
+        const auto out_scan = step_frame(scroll_scan);
+        REQUIRE(out_scan.commands.size() == 1u);
+        CHECK(in.states.value("progress_drawn", 0) >= 1);
+        CHECK(in.states.value("bars_drawn", 0) == 0);
+        CHECK(scroll_scan == doctest::Approx(0.0f));
+        CHECK(out_scan.overlapping_text.empty());
+
+        const auto hero_scan = find_widget(out_scan.widgets, "canvas", "hero_stage");
+        const auto film_scan = find_widget(out_scan.widgets, "canvas", "filmstrip");
+        const auto plot_scan = find_widget(out_scan.widgets, "plot", "Class Probabilities Across Morph");
+        const auto prog_scan = find_kind(out_scan.widgets, "progress_bar");
+        const double cite_before_scan = in.states.at("cite_avail_before").get<double>();
+        const double cite_after_scan = in.states.at("cite_avail_after").get<double>();
+        if (sz.expect_min_plot) CHECK(plot_scan[3] == doctest::Approx(92.0f));
+
+        // Answer the 16-row coarse sweep so the plot curves and Live Probabilities bars appear.
+        const auto req_vals = MorphRun::sent_values(out_scan.commands[0]);
+        const std::size_t batch = req_vals.size() / 784u;
+        REQUIRE(batch == 16u);
+        caliper_ui::UiTensorData ev_in{{static_cast<std::int64_t>(batch), 1, 28, 28}, "f32", req_vals};
+        caliper_ui::UiTensorData probs{{static_cast<std::int64_t>(batch), 10}, "f32", std::vector<double>(batch * 10u, 0.02)};
+        caliper_ui::UiTensorData logits = probs;
+        for (std::size_t b = 0; b < batch; ++b) {
+            const std::size_t cls = b >= 8u ? 9u : 4u;
+            probs.values[b * 10u + cls] = 0.82;
+            logits.values[b * 10u + cls] = 4.0;
+        }
+        auto paired = make_classification_tensor(ev_in, probs, 100);
+        paired.generation = in.tensors["eval_result"].generation + 1;
+        in.tensors["eval_result"] = std::move(paired);
+        in.tensors["eval_input"] = std::move(ev_in);
+        in.tensors["eval_probs"] = std::move(probs);
+        in.tensors["eval_output"] = std::move(logits);
+        in.tensors["eval_fc1"] = make_synthetic_tensor({static_cast<std::int64_t>(batch), 128}, 1.0, 0.3);
+
+        float scroll_done = -1.0f;
+        step_frame(scroll_done);
+        const auto out_done = step_frame(scroll_done);
+        CHECK(in.states.value("bars_drawn", 0) >= 1);
+        CHECK(scroll_done == doctest::Approx(0.0f));
+        CHECK(out_done.overlapping_text.empty());
+
+        const auto hero_done = find_widget(out_done.widgets, "canvas", "hero_stage");
+        const auto film_done = find_widget(out_done.widgets, "canvas", "filmstrip");
+        const auto plot_done = find_widget(out_done.widgets, "plot", "Class Probabilities Across Morph");
+        const auto bars_done = find_widget(out_done.widgets, "canvas", "prob_bars");
+        const double cite_before_done = in.states.at("cite_avail_before").get<double>();
+        const double cite_after_done = in.states.at("cite_avail_after").get<double>();
+
+        for (int i = 0; i < 4; ++i) {
+            CHECK(hero_done[i] == doctest::Approx(hero_scan[i]));
+            CHECK(film_done[i] == doctest::Approx(film_scan[i]));
+            CHECK(plot_done[i] == doctest::Approx(plot_scan[i]));
+        }
+        if (sz.expect_min_plot) CHECK(plot_done[3] == doctest::Approx(92.0f));
+        CHECK(bars_done[3] == doctest::Approx(84.0f));
+        CHECK(prog_scan[1] >= bars_done[1]);
+        CHECK(prog_scan[1] + prog_scan[3] <= bars_done[1] + bars_done[3]);
+        CHECK(cite_before_done == doctest::Approx(cite_before_scan));
+        CHECK(cite_after_done == doctest::Approx(cite_after_scan));
+    }
+}
+
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
     const std::vector<std::string> exemplars = {
