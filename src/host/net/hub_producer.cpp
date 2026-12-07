@@ -692,6 +692,7 @@ void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire:
     snap->meta = std::move(r.frame.meta);
     for (const auto& sec : r.frame.sections) snap->lens.push_back((uint32_t)sec.size);
     snap->tail = r.frame.sections.front().offset;
+    if (m.stamp) snap->sections = std::move(r.frame.sections);
     snap->flags = r.frame.flags;
     set_latest(*ch, snap);
     ch->used_ms = monotonic_ms();
@@ -731,6 +732,7 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
         msg_width = (size_t)m.stamps->shape[1];
     else if (m.stamp && m.stamp->is(CALIPER_NET_DTYPE_I64, 1))
         msg_width = (size_t)m.stamp->shape[0];
+    uint64_t changed_from = h.end();
     if (h.v.empty()) {
         h.first = m.start;
         h.stamp_width = msg_width;
@@ -741,6 +743,7 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
         h.first = m.start;
         h.stamp_width = msg_width;
     } else if (msg_width > 0 && msg_width != h.stamp_width) {
+        changed_from = h.first;
         h.stamp_width = msg_width;
         h.stamps.assign(h.v.size() * msg_width, CALIPER_NET_STAMP_ABSENT);
     }
@@ -756,10 +759,15 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
     const uint64_t a = std::max(m.start, h.first), b = std::min(m.start + n, h.end());
     for (uint64_t i = a; i < b; ++i) {
         const size_t pos = (size_t)(i - h.first);
-        h.v[pos] = val(i - m.start);
-        if (h.stamp_width > 0)
-            for (size_t c2 = 0; c2 < h.stamp_width; ++c2)
-                h.stamps[pos * h.stamp_width + c2] = stamp_at(i - m.start, c2);
+        const float value = val(i - m.start);
+        if (std::memcmp(&h.v[pos], &value, sizeof(value)) != 0) changed_from = std::min(changed_from, i);
+        h.v[pos] = value;
+        for (size_t col = 0; col < h.stamp_width; ++col) {
+            auto& old = h.stamps[pos * h.stamp_width + col];
+            const auto stamp = stamp_at(i - m.start, col);
+            if (old != stamp) changed_from = std::min(changed_from, i);
+            old = stamp;
+        }
     }
     for (uint64_t i = std::max(m.start, h.end()); i < m.start + n; ++i) {
         h.v.push_back(val(i - m.start));
@@ -771,8 +779,12 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
     h.stamp_ns = std::max(h.stamp_ns, m.stamp_ns);
     // Bounded: series_retain values, and no growth past the byte budget.
     size_t cap = opt.series_retain;
-    if (h.bytes() > before_bytes && retained() + (h.bytes() - before_bytes) > opt.max_retained_bytes)
-        cap = std::max(kSeriesKeep, std::min(cap, before_len));
+    const size_t other_bytes = retained() - before_bytes;
+    const size_t room = opt.max_retained_bytes > other_bytes ? opt.max_retained_bytes - other_bytes : 0;
+    if (h.bytes() > before_bytes && h.bytes() > room) {
+        const size_t row_bytes = sizeof(float) + h.stamp_width * sizeof(int64_t);
+        cap = std::max(kSeriesKeep, std::min({cap, before_len, room / row_bytes}));
+    }
     while (h.v.size() > cap) {
         h.v.pop_front();
         for (size_t c2 = 0; c2 < h.stamp_width && !h.stamps.empty(); ++c2) h.stamps.pop_front();
@@ -781,7 +793,11 @@ void Hub::Impl::producer_series(Session& s, const wire::Series& m) {
     series_bytes = series_bytes - before_bytes + h.bytes();
     for (auto& kv : s.channels) {
         if (kv.second.view != ch->view) continue;
-        for (const SubKey& k : kv.second.members) mark_dirty(k.conn);
+        for (const SubKey& k : kv.second.members) {
+            // A correction can start below the index this viewer already received.
+            if (VSub* v = vsub(k); h.stamp_width > 0 && v && v->sent_any) v->next = std::min(v->next, changed_from);
+            mark_dirty(k.conn);
+        }
     }
     if (retained() > opt.max_retained_bytes) enforce_budget();
 }

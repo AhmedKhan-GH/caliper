@@ -57,6 +57,7 @@ struct Snap {
     SharedBytes frame;
     Json meta;                       // the metadata, "sections" included
     std::vector<uint32_t> lens;      // section lengths
+    std::vector<wire::Section> sections;
     size_t tail = 0;                 // offset of the first section in `frame`
     uint16_t flags = 0;
     size_t bytes() const { return frame ? frame->size() : 0; }

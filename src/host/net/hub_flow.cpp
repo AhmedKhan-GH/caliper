@@ -543,15 +543,43 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
     const SnapPtr& snap = v.pending;
     Json meta = snap->meta;
     meta.set("sub", v.sub);
+    if (!p.cap_timelines) meta.erase("static");
     std::vector<uint8_t> head;
-    if (!wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, snap->tail_len(), &head, nullptr,
-                           CALIPER_NET_PROTOCOL_MINOR, snap->flags)) {
+    size_t tail_len = snap->tail_len();
+    bool encoded = false;
+    if (!p.cap_timelines && !snap->sections.empty()) {
+        const auto& sections = snap->sections;
+        if (sections.back().name == "stamp") {
+            // Normal senders put the stamp last. Forward the shared data without copying it.
+            const auto& last = sections[sections.size() - 2];
+            tail_len = last.offset + last.size - snap->tail;
+            std::vector<uint32_t> lens(snap->lens.begin(), snap->lens.end() - 1);
+            Json descs = Json::array();
+            const Json& original = *meta.find("sections");
+            for (size_t i = 0; i < lens.size(); ++i) descs.push(original.at(i));
+            meta.set("sections", std::move(descs));
+            encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, lens, tail_len, &head, nullptr,
+                                        CALIPER_NET_PROTOCOL_MINOR, snap->flags);
+        } else {
+            std::vector<wire::Section> plain;
+            for (const auto& section : sections)
+                if (section.name != "stamp") plain.push_back(section);
+            meta.erase("sections");
+            tail_len = 0;
+            encoded = wire::encode_frame(CALIPER_NET_MSG_SNAPSHOT, meta, plain, &head, nullptr,
+                                         CALIPER_NET_PROTOCOL_MINOR, snap->flags);
+        }
+    } else {
+        encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, tail_len, &head, nullptr,
+                                    CALIPER_NET_PROTOCOL_MINOR, snap->flags);
+    }
+    if (!encoded) {
         v.pending.reset();
         return false;
     }
-    const size_t frame_bytes = head.size() + snap->tail_len();
+    const size_t frame_bytes = head.size() + tail_len;
     if (!can_queue(p.conn, frame_bytes) ||
-        !server.send(p.conn, std::move(head), snap->frame, snap->tail, snap->tail_len())) {
+        !server.send(p.conn, std::move(head), snap->frame, snap->tail, tail_len)) {
         ++c.backpressured;
         return false;
     }

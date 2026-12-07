@@ -2731,6 +2731,30 @@ TEST_CASE("net/hub: series stamps and timelines are retained and forwarded only 
     CHECK(v_tl->views()->timelines.size() == 2);
     CHECK(v_plain->views()->timelines.is_null());
 
+    v_tl->subscribe(2, "heat", 11);
+    v_plain->subscribe(2, "heat", 21);
+    REQUIRE(w.until([&] { return v_tl->reply(11) && v_plain->reply(21); }));
+    const auto heat_subs = p->subs_of("heat");
+    REQUIRE(heat_subs.size() == 1);
+    const std::vector<float> heat(32, 1.5f);
+    const int64_t snapshot_stamp[] = {0, 100};
+    wire::Snapshot snap;
+    snap.sub = heat_subs.front();
+    snap.view = "heat";
+    snap.seq = ++p->seq;
+    snap.stamp_ns = mono_ns();
+    snap.kind = CALIPER_NET_KIND_HEATMAP;
+    snap.data_view = p->subs.at(snap.sub).resolved;
+    snap.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {4, 8}, heat.data(), heat.size() * sizeof(float));
+    snap.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, snapshot_stamp, sizeof(snapshot_stamp));
+    p->send(snap);
+    REQUIRE(w.until([&] { return v_tl->snapshots(2).size() == 1 && v_plain->snapshots(2).size() == 1; }));
+    REQUIRE(v_tl->snapshots(2).front()->stamp);
+    CHECK(std::memcmp(v_tl->snapshots(2).front()->stamp->data, snapshot_stamp, sizeof(snapshot_stamp)) == 0);
+    CHECK_FALSE(v_plain->snapshots(2).front()->stamp);
+    REQUIRE(v_plain->snapshots(2).front()->data.size == heat.size() * sizeof(float));
+    CHECK(std::memcmp(v_plain->snapshots(2).front()->data.data, heat.data(), heat.size() * sizeof(float)) == 0);
+
     v_tl->subscribe(1, "loss", 10);
     v_plain->subscribe(1, "loss", 20);
     REQUIRE(w.until([&] { return v_tl->reply(10) && v_plain->reply(20); }));
@@ -2780,9 +2804,46 @@ TEST_CASE("net/hub: series stamps and timelines are retained and forwarded only 
         CHECK_FALSE(s->stamp.has_value());
     }
 
+    send_stamped_series(2, 5, {33.0f}, {4, 400});
+    REQUIRE(w.until([&] { return v_tl->series(1).at(2) == 33.0f && v_plain->series(1).at(2) == 33.0f; }));
+    auto corrected = expected;
+    corrected[2] = {4, 400};
+    CHECK(series_stamps_of(*v_tl, 1) == corrected);
+
     auto v_late = viewer(w, h, {CALIPER_NET_CAP_TIMELINES});
     REQUIRE(w.until([&] { return v_late->views() && v_late->views()->session; }));
     v_late->subscribe(7, "loss", 70);
     REQUIRE(w.until([&] { return v_late->series(7).size() == 5; }));
-    CHECK(series_stamps_of(*v_late, 7) == expected);
+    CHECK(series_stamps_of(*v_late, 7) == corrected);
+    CHECK(v_late->series(7).at(2) == 33.0f);
+}
+
+TEST_CASE("net/hub: adding stamps to an existing series keeps its retained byte budget") {
+    const size_t minimum = CALIPER_NET_SERIES_RETAIN_MIN;
+    const size_t count = 2 * minimum;
+    const size_t row_bytes = sizeof(float) + 2 * sizeof(int64_t);
+    HubOptions o;
+    o.max_retained_bytes = minimum * (row_bytes + sizeof(float));
+    HubRunner h(o);
+    World w;
+    auto p = producer(w, h, "clp-series-budget", 78);
+    REQUIRE(w.until([&] { return p->subs_of("loss").size() == 1; }));
+
+    const std::vector<float> values(count, 1.0f);
+    wire::Series series;
+    series.sub = p->subs_of("loss").front();
+    series.view = "loss";
+    series.total = count;
+    series.stamp_ns = mono_ns();
+    series.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)count}, values.data(),
+                                       count * sizeof(float));
+    p->send(series);
+    REQUIRE(w.until([&] { return h.stats().retained_series_bytes == count * sizeof(float); }));
+
+    const std::vector<int64_t> stamps(2 * count, 0);
+    series.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)count, 2}, stamps.data(),
+                                       stamps.size() * sizeof(int64_t));
+    p->send(series);
+    REQUIRE(w.until([&] { return h.stats().retained_series_bytes >= minimum * row_bytes; }));
+    CHECK(h.stats().retained_series_bytes <= o.max_retained_bytes);
 }
