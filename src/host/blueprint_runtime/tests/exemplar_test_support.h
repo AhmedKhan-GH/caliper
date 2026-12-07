@@ -315,26 +315,21 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     const std::vector<float> logits = make_probe_logits_for_alpha(1.0f);
     std::vector<float> labels(512, 0.0f);
     std::vector<float> images(512 * 784, 0.0f);
-    std::vector<float> img_top(512 * 392, 0.0f);
-    std::vector<float> img_bot(512 * 392, 0.0f);
     for (int i = 0; i < 512; ++i) {
         const int cls = i % 10;
         labels[static_cast<std::size_t>(i)] = static_cast<float>(cls);
         const std::vector<float> d = synthetic_digit_image(cls, i / 10);
         std::memcpy(&images[static_cast<std::size_t>(i * 784)], d.data(), 784 * sizeof(float));
-        std::memcpy(&img_top[static_cast<std::size_t>(i * 392)], d.data(), 392 * sizeof(float));
-        std::memcpy(&img_bot[static_cast<std::size_t>(i * 392)], d.data() + 392, 392 * sizeof(float));
     }
     for (int page = 0; page < 8; ++page) {
         const auto first = images.begin() + page * 50176;
         live->set_tensor("live:program.probe_images_" + std::to_string(page),
                          make_f32_tensor({224, 224}, std::vector<float>(first, first + 50176)));
     }
-    live->set_tensor("live:probe.labels", make_f32_tensor({512}, labels));
-    live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.labels", make_f32_tensor({1, 512}, labels));
     live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
-    live->set_tensor("live:program.probe_img_top", make_f32_tensor({512, 392}, img_top));
-    live->set_tensor("live:program.probe_img_bot", make_f32_tensor({512, 392}, img_bot));
+    live->set_tensor("live:probe.logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.images", make_f32_tensor({512, 784}, images));
 
     std::vector<float> loss_vals(32), acc_vals(32);
     for (int i = 0; i < 32; ++i) {
@@ -438,7 +433,7 @@ inline void seed_class_separation_history(caliper_builder::StepHistory& history,
     }};
     for (const auto& [step, alpha] : steps) {
         const std::vector<float> logits = make_probe_logits_for_alpha(alpha);
-        history.append("live:program.probe_logits", step, make_f32_tensor({512, 10}, logits));
+        history.append("live:probe.logits", step, make_f32_tensor({512, 10}, logits));
         history.append_series("live:accuracy", step, alpha);
     }
     caliper_builder::CursorState cur = history.cursor();

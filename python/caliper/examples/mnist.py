@@ -22,6 +22,7 @@ documentation through pymdownx.snippets.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import sys
@@ -39,6 +40,8 @@ import caliper
 # --8<-- [end:imports]
 
 from caliper import _env_gen
+from caliper._dataview import LIMIT_MAX_EXTENT
+from caliper._intervention_protocol import internal_forward
 
 # Standard PyTorch MNIST normalization constants (pytorch/examples/mnist/main.py).
 MNIST_MEAN = (0.1307,)
@@ -262,6 +265,7 @@ def train(
     epochs: int,
     max_steps: int | None,
     probe_every: int,
+    probe_logits: torch.Tensor,
     log_every: int = 0,
     print_lr: bool = False,
     probe_series: bool = False,
@@ -273,10 +277,24 @@ def train(
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
-    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
-    probe_labels = probe_y.to(torch.int32).contiguous()
-    publish_tensor("probe.images", probe_images)
-    publish_tensor("probe.labels", probe_labels)
+    # watch() can restore a checkpoint. Evaluate the weights that the run actually starts with.
+    model.eval()
+    with torch.no_grad(), internal_forward():
+        probe_logits.copy_(model(probe_x))
+    publish_tensor("probe.logits", probe_logits)
+
+    initial_step = caliper._CTL.n
+    ring = getattr(caliper._server, "ring", None)
+    probe_views = ("probe.labels", "probe.images", "probe.logits")
+    pending = set(probe_views) if ring is not None else set()
+
+    def publish_initial(names):
+        with ring.immediate_publish(step=initial_step) if ring is not None else nullcontext():
+            for name in names:
+                if caliper.update(name):
+                    pending.discard(name)
+
+    publish_initial(probe_views)
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -290,11 +308,12 @@ def train(
     h_fc1 = model.fc1.register_forward_hook(save_hidden)
 
     def publish_robustness() -> None:
-        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, step)
+        model_step = initial_step + step
+        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, model_step)
         caliper.series(natural, "robust.natural")
         caliper.series(random_accuracy, "robust.random")
         caliper.series(worst_accuracy, "robust.worst10")
-        publish_tensor("robust.draws", stamp_robust_draws(draws, step).to(probe_x.device))
+        publish_tensor("robust.draws", stamp_robust_draws(draws, model_step).to(probe_x.device))
 
     def publish_probe() -> None:
         nonlocal capturing
@@ -310,7 +329,12 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        publish_tensor("probe.logits", probe_out.detach().contiguous())
+        publish_tensor("probe.logits", probe_out.contiguous())
+        # Keep the initial buffer intact until its first subscriber can receive it.
+        # The live history interprets a lower stamp after a newer one as a new run.
+        if "probe.logits" not in pending:
+            probe_logits.copy_(probe_out)
+            caliper.update("probe.logits")
         publish_robustness()
         if probe_series:
             preds = probe_out.argmax(dim=1)
@@ -341,6 +365,10 @@ def train(
                 optimizer.step()
 
                 step += 1
+                if pending:
+                    joined = [name for name in probe_views if name in pending and ring.selects(name, name)]
+                    if joined:
+                        publish_initial(joined)
                 # --8<-- [start:views]
                 caliper.show(
                     model.conv1.weight.squeeze(1),
@@ -452,15 +480,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
     from caliper._publish import publish as publish_tensor
-    publish_tensor(
-        "probe.images",
-        (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous(),
-    )
-    publish_tensor("probe.labels", probe_y.to(torch.int32).contiguous())
-    publish_tensor(
-        "probe.logits",
-        torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
-    )
     # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
     # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
     # the instrument draws none for it.
@@ -471,6 +490,23 @@ def main(argv: list[str] | None = None) -> int:
 
     # --8<-- [start:setup]
     model = Net().to(device)
+    probe_logits = torch.empty((probe_x.size(0), 10), device=device)
+
+    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
+    probe_labels = probe_y.to(torch.int32).contiguous()
+    publish_tensor("probe.images", probe_images)
+    publish_tensor("probe.labels", probe_labels)
+    # Limit the number of offered digits without pooling across their identities.
+    pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
+    caliper.offer("probe.images", pixels, dims=("digit", "pixel"),
+                  data_view={"budget": {"max_extent": max(pixels.shape)}})
+    labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
+    caliper.offer("probe.labels", labels, dims=("row", "digit"),
+                  data_view={"budget": {"max_extent": max(labels.shape)}})
+    logits = probe_logits[:LIMIT_MAX_EXTENT]
+    caliper.offer("probe.logits", logits, dims=("digit", "class"),
+                  data_view={"budget": {"max_extent": max(logits.shape)}})
+
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
     # --8<-- [start:watch]
@@ -483,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
         epochs=args.epochs,
         max_steps=args.steps,
         probe_every=max(1, args.probe_every),
+        probe_logits=probe_logits,
         log_every=max(0, args.log_every),
         print_lr=args.print_lr,
         probe_series=args.probe_series,

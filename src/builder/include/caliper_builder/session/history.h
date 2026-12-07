@@ -10,7 +10,8 @@
 // inactive runs when their data exceeds the remaining budget. Raw live
 // snapshots survive blueprint changes and fill newly bound source rings: the
 // raw ring of a view keeps the largest depth that any instrument of the open
-// project requests for it, at least 64, from the attachment on (rule G3).
+// project requests for it, at least 64, from the attachment on (rule G3). The
+// raw ring of an evaluation view keeps only its newest reply.
 // Saved instruments recover their evaluation rings after another opens,
 // because an evaluation answers the instrument that asked for it.
 //
@@ -156,6 +157,12 @@ public:
     virtual std::unique_ptr<StepHistorySource> copy() const = 0;
 };
 
+struct SeriesCorrections {
+    std::map<std::int64_t, std::optional<float>> values;
+    std::optional<std::int64_t> previous_last;
+    std::optional<std::int64_t> last;
+};
+
 class StepHistory : public StepHistorySource {
 public:
     explicit StepHistory(std::uint64_t budget_bytes = history_budget_bytes());
@@ -186,7 +193,9 @@ public:
     // each live catalog id (requested_depths() of each saved blueprint): the
     // raw ring of that view keeps at least that many steps, from the
     // attachment on and while the instrument is closed, so that opening it
-    // fills its rings with every step it asks for (rule G3).
+    // fills its rings with every step it asks for (rule G3). The raw ring of
+    // an evaluation view keeps only its newest reply, because no ring seeds
+    // from it.
     void retain_depths(std::map<std::string, std::int64_t> depths);
     // Select a managed run. Inactive runs share this history's memory budget.
     // The oldest inactive run is evicted when the combined data exceeds it.
@@ -223,6 +232,12 @@ public:
     void append_view(const std::string& catalog_id, std::int64_t step,
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
+    // Appends the new tail [offset, value.numel()) of a stamped live series.
+    // Corrections to earlier samples replace or erase a kept step without
+    // rewinding the run. INT64_MIN tail entries are skipped.
+    void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
+                     const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
+                     const SeriesCorrections& corrections = {});
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up

@@ -327,7 +327,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
                                              "accuracy": accuracy, "live_shape": shape})
-                return any(source.get("last") == 400 for source in accuracy)
+                return any(source.get("last") == 399 for source in accuracy)
             try:
                 s.until("Class Separation final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -342,14 +342,14 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 399 else None)
                     (values_snapshot(s, "class_separation")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
+            if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
                 raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
         elif spatial is not None:
             direct_input, natural_probabilities = spatial_final_evaluation(s, spatial["sr_digit"], 400)
@@ -393,8 +393,29 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 for p in s.call("blueprint_get")["json"]["panel"]), 45)
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
-            if name != "class_separation":
+            if name in ("draw", "spatial_robustness"):
                 check_recorded_values(s, name, early_values[name])
+            elif name == "digit_occlusion":
+                # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
+                # Each row holds the model step, the 784 input pixels and the 10 class scores.
+                shape, flat = values_snapshot(s, name)["eval_result"]
+                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
+                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
+                rows = flat.reshape(shape)
+                if np.any(rows[:, 0] != 400):
+                    raise Fail(f"{name} at the held cursor does not show the newest evaluation")
+                # catalog.sample limits each axis to 64 values. The probe batch
+                # has at most 32 rows, so each column slice covers all rows.
+                columns = []
+                for start in range(0, 795, 64):
+                    count = min(64, 795 - start)
+                    sample = s.call("catalog_sample", {"id": "live:eval.classification",
+                                                       "start": [0, start], "count": [shape[0], count]})
+                    if tuple(sample["shape"]) != shape:
+                        raise Fail(f"{name} held evaluation shape {shape} differs from live {sample['shape']}")
+                    columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32)
+                                   .reshape(shape[0], count))
+                np.testing.assert_array_equal(rows, np.concatenate(columns, axis=1))
             if spatial is not None:
                 for measure, (steps, accuracy) in spatial_curves(s).items():
                     finished_steps, finished_accuracy = curves_at_finish[measure]
@@ -590,7 +611,7 @@ def main(args) -> dict:
         def reopened_history():
             values = values_snapshot(s, "class_separation")
             steps = values["accuracy_x"][1]
-            return values if steps.size and int(steps[-1]) == history_step else None
+            return values if steps.size and int(steps[-1]) == history_step - 1 else None
         try:
             early_values["class_separation"] = s.until("reopened Class Separation reaches the pause", reopened_history, 45)
         except Fail as error:

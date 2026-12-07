@@ -580,3 +580,57 @@ TEST_CASE("the transport speed of the blueprint holds when the run changes, and 
     h.select_run("first");
     CHECK(h.cursor().speed == doctest::Approx(5));
 }
+
+TEST_CASE("batched stamped series append keeps each value at its own step and skips absent stamps") {
+    const blueprint::Blueprint s = parse(std::string(kHead) +
+                               "[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\nhistory = 65536\n"
+                               "[[source]]\nid = \"plain\"\ncatalog = \"live:loss\"\n");
+    StepHistory h;
+    h.configure(s, "grand_tour");
+
+    auto vec1d = [](const std::vector<float>& vals) {
+        TensorResult r = TensorData::allocate(DType::f32, {(std::int64_t)vals.size()});
+        REQUIRE(r.error.ok());
+        std::memcpy(r.tensor.mutable_data(), vals.data(), vals.size() * sizeof(float));
+        return r.tensor;
+    };
+
+    const std::int64_t absent = std::numeric_limits<std::int64_t>::min();
+    h.append_view("live:loss", {0, 1, absent, 4, 4, 9}, vec1d({10, 20, 30, 40, 50, 60}), 0, 4);
+
+    std::map<std::string, KeptSource> kept;
+    for (const KeptSource& k : h.kept()) kept[k.id] = k;
+    CHECK(kept["loss"].steps == 4);
+    CHECK(kept["loss"].first == 0);
+    CHECK(kept["loss"].last == 9);
+    CHECK(kept["plain"].steps == 0);
+    REQUIRE(h.at("loss", 0));
+    CHECK(h.at("loss", 0)->second.element(0) == doctest::Approx(10));
+    REQUIRE(h.at("loss", 1));
+    CHECK(h.at("loss", 1)->second.element(0) == doctest::Approx(20));
+    REQUIRE(h.at("loss", 4));
+    CHECK(h.at("loss", 4)->second.element(0) == doctest::Approx(50));
+    REQUIRE(h.at("loss", 9));
+    CHECK(h.at("loss", 9)->second.element(0) == doctest::Approx(60));
+
+    // A full 400-point batch is retained in both the source ring and the raw view ring.
+    StepHistory h400;
+    h400.retain_depths(requested_depths(s));
+    h400.configure(s, "grand_tour");
+    std::vector<float> vals400(400);
+    std::vector<std::int64_t> steps400(400);
+    for (int i = 0; i < 400; ++i) {
+        vals400[i] = float(i) * 0.25f;
+        steps400[i] = i;
+    }
+    h400.append_view("live:loss", steps400, vec1d(vals400), 0, 4);
+    CHECK(h400.window("loss", 0, 400).size() == 400);
+    // Switching away and reopening rebuilds all 400 steps from the raw view ring.
+    h400.configure(parse(kHead), "other");
+    h400.configure(s, "grand_tour");
+    const auto rebuilt = h400.window("loss", 0, 400);
+    REQUIRE(rebuilt.size() == 400);
+    CHECK(rebuilt.front().first == 0);
+    CHECK(rebuilt.back().first == 399);
+    CHECK(rebuilt.back().second.element(0) == doctest::Approx(399.0f * 0.25f));
+}

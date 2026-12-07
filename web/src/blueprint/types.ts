@@ -217,6 +217,7 @@ export interface BoundSource {
   state: 'ready' | 'pending' | 'unavailable';
   step: number | null;
   on_demand?: boolean;
+  no_history?: boolean;
 }
 
 /** A UI panel: its piece, state values, sources, draw programs, and active step. */

@@ -19,6 +19,7 @@
 
 #include <caliper_builder/session/event.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/control.h>
@@ -42,6 +43,7 @@ struct BlueprintLiveHost {
     caliper_builder::ValueStore* values = nullptr;
     caliper_builder::StepHistorySource* history = nullptr;
     const caliper_builder::blueprint::Blueprint* blueprint = nullptr;
+    caliper_builder::DataSources* sources = nullptr;
 };
 
 // Records a pick of a scene panel in the session's values (the panel's last

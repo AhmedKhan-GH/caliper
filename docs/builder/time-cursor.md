@@ -8,9 +8,11 @@ Caliper App keeps the recent values of a source in its own memory. The script ke
 
 While a run is attached, Caliper also retains snapshots of live views that no instrument uses yet.
 Each view retains up to 64 steps by default, within the same memory budget as source history.
+An evaluation view (`live:eval.*`) retains only its newest snapshot.
 An active source can request more steps through `history`.
 When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
-Each saved instrument recovers its own evaluation source rings after another instrument opens.
+An evaluation source (`live:eval.*`) with no `history` or `history = 0` keeps no steps and always shows its newest reply.
+Each saved instrument recovers the rings of its evaluation sources with positive `history` after another instrument opens.
 Other sources rebuild from raw snapshots and include the steps kept while the instrument was closed.
 This keeps evaluations with different batch shapes separate without making training history stale.
 An ended run retains this history until detachment or a workspace change.
@@ -50,7 +52,7 @@ Caliper retains at most 16 inactive runs and releases them when the system repor
 
 When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside the range is `blueprint.out_of_range`.
 
-A live series keeps its own ring of values but no steps. A source over a live series that states `history` keeps the newest value of the series at each step. A window over that source then gives the values with their steps. A series without `history` keeps nothing, and the series panel draws its ring as before.
+Over `caliper.serve()`, each value of a live series carries the step at which the script logged it. A source over a live series that states `history` keeps each value at its own step. For an unstamped series, that source keeps the newest value at the arrival step. A window over that source then gives the values with their steps. A series without `history` keeps nothing in step history, and the series panel draws its ring as before.
 
 ## Window Step
 
@@ -80,7 +82,7 @@ The cursor is live when a blueprint opens, and it moves to each new step. While 
 
 ## Latest at the Cursor
 
-Each panel shows, for each of its sources, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If the first publication comes after the cursor, the panel reports the source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
+Each panel shows, for each timed source, the newest kept value at or before the cursor. An evaluation source with no `history` or `history = 0` shows its newest reply at any cursor step. It contributes no step to the source gate. At a held cursor, its data sets `live_only`. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If a timed source has its first publication after the cursor, the panel reports that source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
 
 Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves sources and resources at that step. The app cursor stays in place.
 

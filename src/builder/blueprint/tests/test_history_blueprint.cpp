@@ -85,6 +85,18 @@ TEST_CASE("a window's refusals") {
     CHECK(has(r.diagnostics, "blueprint.reference_in_history", "source[1].transform[0]"));
 }
 
+// An on-demand evaluation answers the present model, so it keeps steps for a
+// window only when it states history (docs/builder/time-cursor.md).
+TEST_CASE("a window over an evaluation source needs its stated history") {
+    const std::string reply = "[[source]]\nid = \"reply\"\ncatalog = \"live:eval.reply\"\n";
+    const std::string window = "[[source]]\nid = \"x\"\nfrom = \"reply\"\ntransform = [{ op = \"window\" }]\n";
+    cs::ValidationReport r = check(reply + window);
+    CHECK(has(r.diagnostics, "blueprint.no_history", "source[1].transform[0]"));
+    r = check(reply + "history = 16\n" + window);
+    INFO(dump(r.diagnostics));
+    CHECK_FALSE(has(r.diagnostics, "blueprint.no_history"));
+}
+
 TEST_CASE("a blueprint has at most one transport, with a speed from 0.1 to 1,000") {
     const std::string transport = "[[control]]\nid = \"t\"\nkind = \"transport\"\nbind = \"cursor\"\n";
     cs::ValidationReport r = check(kLive + transport + "[[control]]\nid = \"u\"\nkind = \"transport\"\nbind = \"cursor\"\n");

@@ -328,6 +328,15 @@ public:
     // Without a Retention sink: the newest RESOURCE version of each resource,
     // in the order each began to wait.
     virtual std::vector<ReceivedResource> take_resources() { return {}; }
+
+    // ---- wire protocol 3.2 draft: series step stamps (frame thread) --------------
+    // The step stamp of each value in [first, first + count) of series view `name`
+    // (INT64_MIN where a value has no stamp or sits in a gap); false when the
+    // view is not a series or received no stamps.
+    virtual bool series_steps(const std::string& name, uint64_t first, size_t count, std::vector<int64_t>* out) {
+        (void)name; (void)first; (void)count; (void)out;
+        return false;
+    }
 };
 
 // Why open_shm_source returned NULL.

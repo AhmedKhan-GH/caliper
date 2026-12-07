@@ -8,7 +8,7 @@ This demo answers three concrete questions during a live run. First, how do firs
 
 The model, optimizer, schedule, and pixel normalization follow the PyTorch MNIST example (`pytorch/examples/mnist/main.py`). `Net` stacks two `3x3` convolutions (`conv1` with 32 filters and `conv2` with 64 filters), max pooling, and dropout. Two linear layers follow: a 128-unit `fc1` layer and a 10-class `fc2` output. Training runs for 14 epochs with Adadelta (`lr=1.0`), `StepLR` (`gamma=0.7`), and normalization constants `0.1307` and `0.3081`.
 
-To keep representations comparable across epochs, the script evaluates one fixed probe batch of 512 test digits every `--probe-every` steps (default `10`). On each probe step, `caliper._publish` exposes `live:probe.images` (`[512, 28, 28]` `f32` in `[0, 1]`) and `live:probe.labels` (`[512]` `u32` class indices `0..9`). It also exposes `live:probe.logits` (`[512, 10]` `f32` `fc2` logits) for live GPU programs. Item `0` of that batch drives the `conv1.act` feature-map mosaic, and an orthonormal `(128, 3)` matrix projects `fc1` activations into `embedding`. Pass `--watch-activations` for filter interventions, and pass `--lr 0.1 --probe-every 2` for gradual class separation.
+The script uses one fixed probe batch of 512 test digits. It evaluates the untrained model at step `0`, then updates the probe at step `1`, every `--probe-every` steps (default `10`), and at the final step if you set `--steps`. Class Separation uses the offered views below. The GPU programs in the other MNIST instruments use the script's published probe tensors. Probe digit `0` drives the `conv1.act` mosaic. An orthonormal `(128, 3)` matrix projects the `fc1` activations into `embedding`. Pass `--watch-activations` for filter interventions. Pass `--lr 0.1 --probe-every 2` for gradual class separation.
 
 ## Recorded Run
 
@@ -36,7 +36,7 @@ The demo stores blueprint instruments under `examples/mnist/instruments/` and sh
 
 ## Class Separation
 
-Class Separation is the first part of the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument runs on the unchanged MNIST script in Caliper App and Caliper Web.
+Class Separation is the first part of the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument uses the MNIST script in Caliper App and Caliper Web.
 
 ### Projection Method
 
@@ -54,16 +54,15 @@ The Logits space divides the centered logits by the fixed number 14, kept from t
 
 ### Data Pipeline and Step History
 
-The instrument attaches to `python/caliper/examples/mnist.py` without code edits. Four WGSL programs copy the probe tensors of 512 fixed digits from the script into blueprint sources:
+The instrument binds to three views that `python/caliper/examples/mnist.py` offers:
 
-- `probe_logits`: Copies `live:probe.logits` (`[512, 10]` `f32`) on every pass into a `history = 1024` buffer in `StepHistory`.
-- `probe_labels`: Copies `live:probe.labels` (`[512]` `u32`) to `f32` (`history = 0`).
-- `probe_img_top`: Copies pixels `0..391` of `live:probe.images` (`[512, 392]` `f32`, `history = 0`).
-- `probe_img_bot`: Copies pixels `392..783` of `live:probe.images` (`[512, 392]` `f32`, `history = 0`).
+- `probe_logits` binds to `live:probe.logits` (`[512, 10]` `f32` log probabilities). It keeps up to 1024 probe steps in `StepHistory`.
+- `probe_labels` binds to `live:probe.labels` (`[1, 512]` class indices `0..9`). It takes the first row and uses `history = 0`.
+- `probe_images` binds to `live:probe.images` (`[512, 784]` `f32` pixels in `[0, 1]`). It uses `history = 0`.
 
-Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. That transform yields at most `5,120` floats for the selected digit across all probe steps. The `selected_img_top` and `selected_img_bot` sources slice axis `0` by `selected_digit`. As a result, the inspector stitches one `28x28` digit image on demand.
+Derived sources keep every UI payload below the `65,536`-float limit. The `digit_trajectory` source applies `window` (`steps = 512`) and `slice` (`axis = 1`, `index = { state = "selected_digit" }`) to `probe_logits`. The result has at most `5,120` floats. The `selected_img_top` and `selected_img_bot` sources select one row of `probe_images` and take 392 pixels each. The inspector joins both halves into a `28x28` digit image.
 
-The `StepHistory` buffer holds all probe steps for `cursor.*` step controls without a second GPU history. The `class_axes_ui` piece tracks per-step metrics in a Luau table and indexes each entry by the cursor step.
+The `cursor.*` controls read `StepHistory`. When you move the cursor between two probe steps, both panels show the newest retained probe at or before the cursor. The `class_axes_ui` piece indexes the metrics by the probe step.
 
 ### Interactive Views
 
@@ -71,18 +70,18 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 | Panel or Control | Implementation | Role |
 |---|---|---|
-| `class_projection` | `mnist_class_axes@3` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@3` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
+| `class_projection` | `mnist_class_axes@4` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
 
 In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` (`points@1`) and the selected digit trail with `scene.lines` (`lines@1`). The scene sets `lock_view = true`, so the pan-zoom camera does not move the view, and a drag on a class-axis handle (`0..9`) rotates the axes. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
 
-In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts display 10-class outputs and a `10x10` confusion matrix at the cursor step. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples through the selected step.
+In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts show 10-class outputs and a `10x10` confusion matrix for the same retained probe as the projection. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples through the selected step.
 
 ### Separation Milestones
 
-With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` emits 201 probe frames across 400 optimizer steps. That slower learning rate spreads class separation across many scrub steps. As a result, you can inspect each transition cleanly.
+With `--lr 0.1 --probe-every 2 --steps 400 --seed 1`, `mnist.py` evaluates the probe at steps `0`, `1`, and each even step through `400`. The snapshot cadence determines which probe steps enter `StepHistory`. The lower learning rate spreads changes across more optimizer steps.
 
 | Step Range | Simplex State | Observed Milestones (`lr=0.1`, `probe_every=2`, `seed=1`) |
 |---|---|---|
@@ -115,7 +114,7 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
     python -m caliper.examples.mnist --mode app --lr 0.1 --probe-every 2 --steps 400 --seed 1
     ```
 
-3. Attach Caliper App to the script (`F4`) and wait while 201 probe frames populate `StepHistory`.
+3. Attach Caliper App to the script (`F4`) and wait for the probe frames to populate `StepHistory`.
 
 4. Pause the run and move the step cursor across steps `10`, `90`, and `400`.
 
