@@ -85,7 +85,8 @@ std::string Session::Impl::blueprint_label() const {
 }
 
 // Reads, parses and validates a blueprint file given relative to the workspace.
-LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res) const {
+LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res,
+                                                   std::string* raw_digest) const {
     LoadedBlueprint out;
     const fs::path p = fs::u8path(rel_path);
     bool dotdot = false;
@@ -123,6 +124,7 @@ LoadedBlueprint Session::Impl::load_blueprint_file(const std::string& rel_path, 
         out.error = checked.error;
         return out;
     }
+    if (raw_digest) *raw_digest = command_sha256_hex(text);
     out.blueprint = std::move(checked.blueprint);
     out.diagnostics = std::move(checked.diagnostics);
     out.path = rel(canonical);

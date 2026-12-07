@@ -10,8 +10,8 @@ demo workspace (``examples/mnist/``):
 2. Starts ``mnist.py --lr 0.1 --probe-every 2 --steps 120 --seed 1`` (which
    delegates to canonical ``caliper.examples.mnist.main``) and waits until
    probe frames populate ``StepHistory``, then pauses the run.
-3. Scrubs ``cursor.set`` across multiple historical probe steps and selects
-   digit ``259`` via ``state.set("selected_digit", 259)``.
+3. Visits every kept cursor step in both directions. Checks the probe values,
+   native panel frames, and the untrained model at step 0.
 4. Verifies both UI panels (``class_projection`` and ``digit_inspector``) report
    ``state == "ready"`` and ``error is None``, verifies ``review.status`` and
    zero UI-piece / foreign approval cards, and verifies ``capture_frame``
@@ -37,7 +37,10 @@ import time
 import zlib
 from pathlib import Path
 
+import numpy as np
+
 from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data
+from mnist_exemplars import decode_values
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -50,6 +53,7 @@ from caliper._env_gen import (  # noqa: E402
     CALIPER_AUTOLAUNCH,
     CALIPER_DATA_DIR,
     CALIPER_EXIT_AFTER,
+    CALIPER_FRAME_LOG,
     CALIPER_HIDDEN,
     CALIPER_INSTRUMENT_PATH,
     CALIPER_MNIST_DATA_DIR,
@@ -62,6 +66,7 @@ from caliper._env_gen import (  # noqa: E402
 )
 
 EXAMPLE_DIR = ROOT / "examples" / "mnist"
+DIRECT_PROBE_PREFIX = "live:probe.class_separation."
 DEFAULT_DATA_DIR = Path(
     os.environ.get(CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
@@ -297,8 +302,9 @@ class AgentSession:
         return int(self.call("run_state", {"run": run_id}).get("step") or 0)
 
 
-def check_ui_panel_ready(s: AgentSession, panel_id: str, expected_digit: int | None = None) -> dict:
-    pd = s.call("panel_data", {"panel": panel_id})
+def check_ui_panel_ready(s: AgentSession, panel_id: str, expected_digit: int | None = None,
+                         *, panel_data: dict | None = None) -> dict:
+    pd = panel_data if panel_data is not None else s.call("panel_data", {"panel": panel_id})
     data = pd.get("data") or {}
     ui_piece = data.get("ui_piece")
     if not isinstance(ui_piece, dict):
@@ -312,6 +318,156 @@ def check_ui_panel_ready(s: AgentSession, panel_id: str, expected_digit: int | N
         if states.get("selected_digit") != expected_digit:
             raise Fail(f"panel {panel_id} expected selected_digit == {expected_digit}, got {states}")
     return ui_piece
+
+
+def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> list[int]:
+    import torch
+    from torchvision import datasets, transforms
+
+    from caliper.examples.mnist import MNIST_MEAN, MNIST_STD, Net
+
+    # Reproduce the seeded initial model on CPU and apply the demo's input normalization.
+    test_set = datasets.MNIST(data_dir, train=False, download=False)
+    digit = 259
+    pixels = test_set.data[digit].numpy().astype(np.float32).ravel() / 255.0
+    labels = test_set.targets[:512].numpy()
+    raw_probe = test_set.data[:512, None].to(torch.float32) / 255.0
+    probe = transforms.Normalize(MNIST_MEAN, MNIST_STD)(raw_probe)
+    with torch.random.fork_rng(devices=[]), torch.inference_mode():
+        torch.manual_seed(1)
+        untrained = Net().eval()(probe).numpy()
+
+    def tensor_values(data, slot, shape):
+        tensor = data["tensors"].get(slot)
+        if not tensor or tensor.get("truncated") or tensor["shape"] != shape:
+            raise Fail(f"invalid {slot} tensor at cursor {data['step']}: {str(tensor)[:200]}")
+        values = decode_values(tensor["values"])
+        if values.size != np.prod(shape) or not np.isfinite(values).all():
+            raise Fail(f"incomplete {slot} tensor at cursor {data['step']}")
+        return values.reshape(shape)
+
+    def probe_frame(panel_id, target):
+        result = s.call("panel_data", {"panel": panel_id})
+        check_ui_panel_ready(s, panel_id, digit, panel_data=result)
+        data = result["data"]
+        sources = {item["slot"]: item for item in data["bound_sources"]}
+        slots = ["labels", "logits", "trajectory"]
+        if panel_id == "digit_inspector":
+            slots += ["image_top", "image_bot"]
+        if result["error"] is not None or not result["source_gate"]["complete"] or any(
+            sources[slot]["state"] != "ready" for slot in slots
+        ):
+            raise Fail(f"{panel_id} has no complete input at cursor {target}: {sources}")
+        probe_step = sources["logits"]["step"]
+        if (data["step"] != target or probe_step is None or probe_step != sources["trajectory"]["step"]
+                or not 0 <= probe_step <= target):
+            raise Fail(f"{panel_id} has wrong probe at cursor {target}: {sources}")
+        logits = tensor_values(data, "logits", [512, 10])
+        np.testing.assert_array_equal(tensor_values(data, "labels", [512]), labels)
+        steps, classes = data["tensors"]["trajectory"]["shape"]
+        if classes != 10 or not 1 <= steps <= 512:
+            raise Fail(f"invalid trajectory shape at cursor {target}: {(steps, classes)}")
+        trajectory = tensor_values(data, "trajectory", [steps, 10])
+        np.testing.assert_array_equal(trajectory[-1], logits[digit])
+        if panel_id == "digit_inspector":
+            image = np.concatenate([tensor_values(data, slot, [392]) for slot in slots[-2:]])
+            np.testing.assert_allclose(image, pixels, rtol=0, atol=1e-7)
+            if target == 0:
+                for name in ("accuracy", "loss"):
+                    curve = data["series"][name]
+                    np.testing.assert_array_equal(decode_values(curve["x"]), [0])
+                    values = decode_values(curve["y"])
+                    if values.size != 1 or not np.isfinite(values).all():
+                        raise Fail(f"missing measured {name} at the first training batch: {values}")
+        frame_step = max(src["step"] for src in sources.values() if src["step"] is not None and src["step"] <= target)
+        return probe_step, logits, trajectory, frame_step
+
+    initial = s.call("panel_data", {"panel": "class_projection"})["data"]["cursor_info"]
+    kept = initial["steps"]
+    if not kept or kept[0] != 0 or len(kept) < 3:
+        raise Fail(f"expected kept cursor steps starting at zero: {initial}")
+
+    def catalog_row(name, row, width):
+        values = []
+        for start in range(0, width, 64):
+            count = [1, min(64, width - start)]
+            sample = s.call("catalog_sample", {
+                "id": f"{DIRECT_PROBE_PREFIX}{name}", "start": [row, start], "count": count,
+            })["slice"]
+            if sample["shape"] != count:
+                raise Fail(f"the direct probe {name} gave an incomplete sample: {sample['shape']}")
+            values.extend(np.asarray(sample["values"]).ravel())
+        return values
+
+    np.testing.assert_array_equal(catalog_row("labels", 0, 512), labels)
+    np.testing.assert_allclose(catalog_row("images", digit, 784), pixels, rtol=0, atol=1e-7)
+    latest_logits = catalog_row("logits", digit, 10)
+
+    snapshots = {}
+    with frame_log.open() as frames:
+        header = frames.readline().rstrip("\n").split("\t")
+        if header[0] != "frame" or "page" not in header or "sources" not in header:
+            raise Fail(f"unexpected native frame log header: {header}")
+        page_column = header.index("page")
+        sources_column = header.index("sources")
+
+        def complete_native_frame(target, expected_steps):
+            while True:
+                offset = frames.tell()
+                line = frames.readline()
+                if not line.endswith("\n"):
+                    frames.seek(offset)
+                    return False
+                if line.startswith("# the log stops after"):
+                    raise Fail(f"the native frame log ended before it recorded cursor {target}")
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) != len(header) or not fields[0].isdecimal():
+                    raise Fail(f"invalid complete native frame record while checking cursor {target}")
+                if fields[page_column] != "blueprint":
+                    continue
+                try:
+                    panels = json.loads(fields[sources_column])
+                except json.JSONDecodeError as error:
+                    raise Fail(f"invalid source diagnostics in native frame {fields[0]}: {error}") from error
+                if not isinstance(panels, dict):
+                    raise Fail(f"native frame {fields[0]} has no panel diagnostics")
+                if all(panel in panels and panels[panel]["cursor_step"] == target and
+                       not panels[panel]["cursor_live"] and
+                       not any(panels[panel][flag] for flag in ("loading", "empty", "partial", "held"))
+                       for panel in expected_steps):
+                    for panel, expected in expected_steps.items():
+                        if panels[panel]["error_card"] or panels[panel]["shown_step"] != expected:
+                            raise Fail(f"wrong {panel} frame at cursor {target}: {panels[panel]}")
+                    return True
+
+        for target in (*kept, *reversed(kept[:-1])):
+            cursor = s.call("cursor_set", {"step": target})["cursor"]
+            if cursor["step"] != target or cursor["live"] or cursor["playing"]:
+                raise Fail(f"cursor did not stay at step {target}: {cursor}")
+            probe_step, logits, trajectory, frame_step = probe_frame("class_projection", target)
+            detail_step, detail_logits, detail_trajectory, detail_frame_step = probe_frame("digit_inspector", target)
+            if detail_step != probe_step:
+                raise Fail(f"panels disagree on the probe at cursor {target}: {probe_step}, {detail_step}")
+            np.testing.assert_array_equal(detail_logits, logits)
+            np.testing.assert_array_equal(detail_trajectory, trajectory)
+            if target == 0:
+                np.testing.assert_allclose(logits, untrained, rtol=0, atol=1e-5)
+            if target == kept[-1]:
+                np.testing.assert_array_equal(logits[digit], latest_logits)
+                if np.array_equal(logits, untrained):
+                    raise Fail("the final retained logits equal the untrained probe")
+            if target in snapshots:
+                old_step, old_logits, old_trajectory = snapshots[target]
+                if probe_step != old_step:
+                    raise Fail(f"probe changed on return to cursor {target}: {old_step} to {probe_step}")
+                np.testing.assert_array_equal(logits, old_logits)
+                np.testing.assert_array_equal(trajectory, old_trajectory)
+            else:
+                snapshots[target] = probe_step, logits, trajectory
+            expected_frames = {"class_projection": frame_step, "digit_inspector": detail_frame_step}
+            s.until(f"both native panels draw the probe at cursor {target}",
+                    lambda: complete_native_frame(target, expected_frames), 3.0)
+    return kept
 
 
 def drive(args) -> dict:
@@ -377,12 +533,14 @@ def drive(args) -> dict:
     approvals = work / "approvals.txt"
     approvals.write_text("", encoding="utf-8")
     app_log = work / "app.log"
+    frame_log = work / "frames.tsv"
 
     app_env = dict(env)
     app_env.update({
         CALIPER_AGENT_OFFLINE: "1",
         CALIPER_HIDDEN: "1",
         CALIPER_DATA_DIR: str(work / "data"),
+        CALIPER_FRAME_LOG: str(frame_log),
         CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
         CALIPER_WINDOW_SIZE: "1440x900",
         CALIPER_WORKSPACE: str(ws),
@@ -429,14 +587,12 @@ def drive(args) -> dict:
         mcp.request("server/discover", {})
         s = AgentSession(mcp, approvals, transcript)
 
-        # 1. Open the workspace's class_separation instrument before starting the run so probe steps stream from step 1.
+        # 1. Open Class Separation before the run starts so step zero enters its shipped history.
         opened = s.call("instrument_open", {"id": "class_separation"})
         if opened.get("id") != "class_separation":
             raise Fail(f"unexpected opened instrument: {opened}")
 
-        s.call("source_patch", {"id": "probe_logits", "patch": {"history": HISTORY_STEPS}})
-
-        # 2. Launch the canonical MNIST run in app mode until the fixture history fills.
+        # 2. Launch the canonical MNIST run in app mode until the shipped history has probe data.
         # Stop through run_stop below. A fixed step limit can end before eight snapshots arrive.
         started = s.call("run_start", {
             "script": "mnist.py",
@@ -504,6 +660,19 @@ def drive(args) -> dict:
 
         check_ui_data(s, {"class_projection": ("logits", "labels"),
                           "digit_inspector": ("logits", "labels", "image_top", "image_bot")}, Fail)
+        live_catalog = {
+            entry["id"]: entry for entry in s.call("catalog_list", {"kind": "live"})["entries"]
+        }
+        for source, shape in {
+            f"{DIRECT_PROBE_PREFIX}logits": [512, 10],
+            f"{DIRECT_PROBE_PREFIX}labels": [1, 512],
+            f"{DIRECT_PROBE_PREFIX}images": [512, 784],
+        }.items():
+            if live_catalog.get(source, {}).get("shape") != shape:
+                raise Fail(f"expected {source} with shape {shape}, got {live_catalog.get(source)}")
+        scrubbed = check_probe_history(s, data_dir, frame_log)
+        s.call("cursor_set", {"live": True})
+        s.call("source_patch", {"id": "probe_logits", "patch": {"history": HISTORY_STEPS}})
         history_result = check_kept_steps(s, "probe_logits", Fail)
         cg_paused = s.call("cursor_get", {})
         cur_paused, paused_kept_steps = probe_history(cg_paused)
@@ -515,28 +684,6 @@ def drive(args) -> dict:
         # 3. Verify both UI pieces report state == "ready" and error == null.
         for pid in ("class_projection", "digit_inspector"):
             check_ui_panel_ready(s, pid)
-
-        # 4. Scrub cursor.set across multiple historical steps and check panel readiness at each step.
-        mid_step = (first_step + latest_step) // 2
-        scrub_targets = [first_step, mid_step, latest_step]
-        scrubbed: list[int] = []
-        for target_step in scrub_targets:
-            res_set = s.call("cursor_set", {"step": target_step})
-            s.pace(0.25)
-            cg = s.call("cursor_get", {})
-            cur_now = cg.get("cursor") or {}
-            if cur_now.get("live") is not False:
-                raise Fail(f"cursor_set({target_step}) did not leave live mode: {cg}")
-            landed = int(cur_now["step"])
-            set_cursor = res_set["cursor"]
-            # The last paused snapshot can reach history after the initial cursor_get.
-            if landed != set_cursor["step"] or not set_cursor["first"] <= landed <= set_cursor["latest"]:
-                raise Fail(f"cursor_set({target_step}) landed on unexpected step: {cg} vs {res_set}")
-            scrubbed.append(landed)
-            for pid in ("class_projection", "digit_inspector"):
-                check_ui_panel_ready(s, pid)
-        if len(set(scrubbed)) < 3:
-            raise Fail(f"expected 3 distinct scrubbed steps, got: {scrubbed}")
 
         # 5. Select digit 259 via state.set and verify both panels observe it with zero errors.
         s.call("state_set", {"id": "selected_digit", "value": 63})
@@ -567,7 +714,9 @@ def drive(args) -> dict:
             raise Fail(f"unexpected review.status response: {rev}")
         prog_st = s.call("program_status", {})
         programs = prog_st.get("programs")
-        if not isinstance(programs, list) or len(programs) < 6:
+        expected_programs = {("class_axes_ui", "piece"), ("digit_inspector_ui", "piece")}
+        if (not isinstance(programs, list) or len(programs) != len(expected_programs)
+                or {(p.get("id"), p.get("kind")) for p in programs} != expected_programs):
             raise Fail(f"unexpected program.status response: {prog_st}")
         for prog in programs:
             pstate = prog.get("state")
@@ -575,8 +724,8 @@ def drive(args) -> dict:
             err = prog.get("error") or {}
             if pstate == "review" or dstate == "review" or err.get("code") == "program.needs_review":
                 raise Fail(f"program requires foreign review: {prog}")
-            if prog.get("kind") != "piece" and (pstate == "refused" or prog.get("error") is not None):
-                raise Fail(f"WGSL program failed: {prog}")
+            if pstate == "refused" or prog.get("error") is not None:
+                raise Fail(f"UI program failed: {prog}")
         alog_fh.flush()
         log_txt = app_log.read_text(errors="replace")
         if "program.needs_review" in log_txt:

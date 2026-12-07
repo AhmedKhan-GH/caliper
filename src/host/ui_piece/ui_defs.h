@@ -818,6 +818,7 @@ declare sources: {
     series_bounds: (slot: string, x_log: boolean?, y_log: boolean?) -> { count: number, x_min: number?, x_max: number?, y_min: number?, y_max: number? }?,
     series_nearest: (slot: string, x: number) -> (number?, number?),
     tensor: (slot: string) -> TensorData?,
+    tensor_step: (slot: string) -> number?,
     table: (slot: string) -> TableData?,
     resource: (name: string) -> ResourceData?,
 }

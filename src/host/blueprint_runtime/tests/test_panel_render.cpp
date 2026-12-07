@@ -96,7 +96,7 @@ private:
 std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     auto live = std::make_shared<SyntheticLiveSource>();
 
-    // Class Separation tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
+    // Class Separation publishes 512 probe digits with 10 scores, a label, and 784 pixels each.
     std::vector<float> logits(512 * 10, -2.0f);
     std::vector<float> labels(512, 0.0f);
     for (int i = 0; i < 512; ++i) {
@@ -106,17 +106,16 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
             logits[i * 10 + c] = (c == cls) ? 4.5f : (-1.5f + 0.1f * static_cast<float>((i + c) % 5));
         }
     }
-    live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
-    live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
+    live->set_tensor("live:probe.class_separation.logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.class_separation.labels", make_f32_tensor({1, 512}, labels));
 
-    std::vector<float> half_img(512 * 392, 0.0f);
+    std::vector<float> images(512 * 784, 0.0f);
     for (int i = 0; i < 512; ++i) {
-        for (int p = 0; p < 392; ++p) {
-            half_img[i * 392 + p] = static_cast<float>((p % 28) > 6 && (p % 28) < 22) * 0.8f;
+        for (int p = 0; p < 784; ++p) {
+            images[i * 784 + p] = static_cast<float>((p % 28) > 6 && (p % 28) < 22) * 0.8f;
         }
     }
-    live->set_tensor("live:program.probe_img_top", make_f32_tensor({512, 392}, half_img));
-    live->set_tensor("live:program.probe_img_bot", make_f32_tensor({512, 392}, half_img));
+    live->set_tensor("live:probe.class_separation.images", make_f32_tensor({512, 784}, images));
 
     // Scalar training series.
     std::vector<std::pair<int, double>> loss_pts, acc_pts;
@@ -479,10 +478,10 @@ TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check 
         REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
         // Seed the trajectory and accuracy windows from the fixture.
         if (std::string(c.name) == "class_separation") {
-            const auto logits_served = live->read("live:program.probe_logits", {});
+            const auto logits_served = live->read("live:probe.class_separation.logits", {});
             const auto accuracy = live->read("live:accuracy", {});
             for (int step = 10; step <= 40; step += 10) {
-                s.history().append("live:program.probe_logits", step, logits_served.tensor);
+                s.history().append("live:probe.class_separation.logits", step, logits_served.tensor);
                 s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
             }
             // Accuracy updates every optimizer step, including between the 1,024 kept projections.

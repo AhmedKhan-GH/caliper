@@ -591,7 +591,8 @@ private:
         *served = is_served(chain.kind);
         if (chain.kind == RootKind::tensor || chain.kind == RootKind::served_tensor) {
             ChainValue v;
-            if (Error err = value_of(chain, &v, &data.generation)) return err;
+            if (Error err = value_of(chain, &v, &data.generation, panel.primitive == blueprint::Primitive::ui))
+                return err;
             data.kind = SlotData::Kind::tensor;
             data.step = v.step;
             data.snapshot_step = v.snapshot_step ? v.snapshot_step : v.step;
@@ -763,7 +764,7 @@ private:
     // through the steps after its history point; else the newest value. An
     // on-demand evaluation that keeps no steps reads its newest reply at any
     // cursor.
-    Error value_of(const Chain& chain, ChainValue* out, std::uint64_t* generation) {
+    Error value_of(const Chain& chain, ChainValue* out, std::uint64_t* generation, bool keep_ui_frame = false) {
         const std::string bound = chain.path.back()->id;
         const auto cached = values_.find(bound);
         if (cached != values_.end()) {
@@ -790,7 +791,8 @@ private:
                     chain_.history && sources_ && waiting_is_declared_program(blueprint_, chain.catalog)) {
                     if (std::shared_ptr<CatalogDataSource> source = sources_->get(chain.catalog_kind)) {
                         const ServedData probe = sources_->read(chain.catalog, {});
-                        if (probe.error && probe.error.code == caliper_codes::kResolveWaiting)
+                        if (probe.error.code == caliper_codes::kResolveWaiting ||
+                            (keep_ui_frame && !chain_.cursor_live && !probe.error && probe.tensor.valid()))
                             return Error(caliper_codes::kResolveWaiting, err.message, err.where);
                     }
                 }
@@ -827,7 +829,7 @@ private:
         // The newest reply of an evaluation is such a chain (reads_newest_evaluation).
         if (!chain_.cursor_live && v.snapshot_step && *v.snapshot_step > chain_.cursor_step &&
             !keeps_no_history(blueprint_, *chain.path.back()))
-            return Error(caliper_codes::kResolveUnavailable,
+            return Error(keep_ui_frame ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable,
                          "No publication at or before the cursor for " + chain.catalog + ".", bound);
         values_[bound] = {v, g};
         *generation = g;
