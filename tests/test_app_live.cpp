@@ -810,6 +810,12 @@ TEST_CASE("app save: F3 New Instrument over unsaved changes asks Save changes fi
     go_on(t, "a4go");
     // Save: the Save dialog takes the name Beta and writes beta, then the new blueprint.
     CHECK(eventually(a.app, [&] { return fs::exists(t.str("ws/instruments/beta/beta.blueprint.toml")); }));
+    // The file can exist before the Save prompt resumes New Instrument.
+    REQUIRE(eventually(a.app, [&] {
+        const size_t saved = a.app.text.find("[session] command instrument.save (ui)\n");
+        return saved != std::string::npos &&
+            a.app.text.find("[session] command blueprint.new (ui)\n", saved) != std::string::npos;
+    }));
     go_on(t, "n3");
     a.reach(t, "a5");
     CHECK(title(a) == "Untitled");
