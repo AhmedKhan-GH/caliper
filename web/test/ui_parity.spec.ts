@@ -653,11 +653,12 @@ end }`;
     ];
     await mockApp(page, mock, WASM);
     await openBlueprint(page, 'loading_gate');
-    const waitGate = async (state: string, ready: number, shown: number | null) => {
-      await page.waitForFunction(([state, ready, shown]) => {
+    const waitGate = async (state: string, ready: number, shown: number | null, leftValue?: number) => {
+      await page.waitForFunction(([state, ready, shown, leftValue]) => {
         const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
-        return s?.state === state && s.sourcesReady === ready && s.shownStep === shown;
-      }, [state, ready, shown], { timeout: WAIT_MS });
+        return s?.state === state && s.sourcesReady === ready && s.shownStep === shown &&
+          (leftValue === undefined || s.stateValues?.left_value === leftValue);
+      }, [state, ready, shown, leftValue], { timeout: WAIT_MS });
       return page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
     };
     const loading = await waitGate('loading', 2, null);
@@ -741,7 +742,8 @@ end }`;
     panel.data.bound_sources[2].no_history = true;
     panel.data.tensors.left.values = [30];
     panel.version = 'newest-only-at-held-10';
-    const newestOnly = await waitGate('ready', 3, 10);
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    const newestOnly = await waitGate('ready', 3, 10, 30);
     expect(newestOnly.stateValues.left_value).toBe(30);
     expect(newestOnly.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
     expect(newestOnly.heldMark).toBe(false);
