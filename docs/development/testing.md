@@ -49,7 +49,7 @@ cmake --preset release -DCALIPER_ACCEPTANCE_PYTHON="$PWD/.venv/bin/python"
 cmake --build cmake-build-release --parallel 6
 CALIPER_REQUIRE_GPU=1 CALIPER_HIDDEN=1 CALIPER_TEST_NO_WINDOW=1 CALIPER_AGENT_OFFLINE=1 \
   ctest --test-dir cmake-build-release --output-on-failure -V \
-  -R '^caliper_(instrument|instrument_building|hosted_runs|gpu_programs|piece_path|mnist_agent|mnist_ui_piece|grand_tour)_acceptance$'
+  -R '^caliper_(instrument|instrument_building|hosted_runs|gpu_programs|piece_path|mnist_agent|mnist_ui_piece|class_separation)_acceptance$'
 ```
 
 Record a pass for each suite in the pull request. A skip fails this local gate, including a skip for a missing runtime module. Hosted CI can skip without Metal, thus its result does not replace this gate.

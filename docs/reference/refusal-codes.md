@@ -570,6 +570,7 @@ Codes under `mcp.*` originate from `src/builder/mcp/app_client.cpp`.
 | `mcp.bad_option` | `src/builder/mcp/server.cpp` | A command-line flag passed to `caliper-mcp` holds an invalid value. |
 | `mcp.bad_resource_dir` | `src/builder/mcp/resources.cpp` | A configured Caliper MCP documentation or SDK folder does not exist or is not a directory. |
 | `mcp.bad_response` | `src/builder/mcp/app_client.cpp` | Caliper API returns an unexpected HTTP status or malformed JSON envelope to Caliper MCP. |
+| `mcp.bad_schema_path` | `src/builder/mcp/tools.cpp` | The `path` argument passed to `tool_schema` does not resolve to an argument schema node. |
 | `mcp.cancelled` | `src/builder/mcp/app_client.cpp` | The caller cancels the MCP tool call before Caliper API answers. |
 | `mcp.forbidden` | `src/builder/mcp/app_client.cpp` | Caliper API refuses the Caliper MCP request with HTTP 403. |
 | `mcp.http_error` | `src/builder/mcp/app_client.cpp` | Caliper API returns an unhandled non-200 HTTP status to Caliper MCP. |
@@ -581,6 +582,7 @@ Codes under `mcp.*` originate from `src/builder/mcp/app_client.cpp`.
 | `mcp.response_too_large` | `src/builder/mcp/app_client.cpp` | The HTTP response from Caliper App exceeds the Caliper MCP client size cap. |
 | `mcp.timeout` | `src/builder/mcp/app_client.cpp` | Caliper App does not answer the Caliper MCP request before the client timeout elapses. |
 | `mcp.unauthorized` | `src/builder/mcp/app_client.cpp` | Caliper API rejects the bearer token in `api.json` with HTTP 401. |
+| `mcp.unknown_tool` | `src/builder/mcp/tools.cpp` | The `name` argument passed to `tool_schema` does not match an available MCP tool. |
 
 ### Blueprint Panels
 

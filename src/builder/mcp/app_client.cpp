@@ -278,12 +278,17 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
                      std::string_view turn_id) {
     // As the command layer reads it: a null or blank string on an optional argument
     // whose schema excludes it is the argument left out.
+    const std::string tool_name = command_tool_name(d.name);
     json args = sent;
     drop_null_optional_args(d.args, &args);
-    if (Error err = validate_command_value(d.args, args, "args")) return tool_error_result(err);
+    if (Error err = validate_command_value(d.args, args, "args")) {
+        return tool_error_result(enrich_invalid_args(tool_name, d.args, std::move(err)));
+    }
     const std::string body = dump(args);
-    if (body.size() > (1u << 20))
-        return tool_error_result({caliper_codes::kCommandInvalidArgs, "The arguments exceed 1 MiB as JSON text.", "args"});
+    if (body.size() > (1u << 20)) {
+        return tool_error_result(enrich_invalid_args(
+            tool_name, d.args, {caliper_codes::kCommandInvalidArgs, "The arguments exceed 1 MiB as JSON text.", "args"}));
+    }
 
     HttpRequest req;
     HttpLimits limits;
@@ -301,10 +306,11 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         route = Route::launch;
         const auto id = args.find("id");
         if (id == args.end() || !id->is_string() || !instrument_id_ok(id->get<std::string>()))
-            return tool_error_result(
+            return tool_error_result(enrich_invalid_args(
+                tool_name, d.args,
                 {caliper_codes::kCommandInvalidArgs,
                  "An instrument id is 1 to 128 characters of lowercase a-z, 0-9, and '-', in non-empty dot-separated segments.",
-                 "args.id"});
+                 "args.id"}));
         req.method = "POST";
         req.target = "/" CALIPER_VERSION_HTTP_API_PREFIX "/instruments/" + id->get<std::string>() + "/launch";
     } else if (d.name == "capture.frame") {
@@ -364,7 +370,9 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
         const std::string msg = server_message(r);
         if (r.status == 404) return tool_error_result({caliper_codes::kAppInstrumentNotFound, msg, "args.id"});
         if (r.status == 409) return tool_error_result({caliper_codes::kAppLaunchRefused, msg, "args.id"});
-        if (r.status == 400) return tool_error_result({caliper_codes::kCommandInvalidArgs, msg, "args.id"});
+        if (r.status == 400)
+            return tool_error_result(
+                enrich_invalid_args(tool_name, d.args, {caliper_codes::kCommandInvalidArgs, msg, "args.id"}));
     }
     if (r.status != 200) return tool_error_result(status_error(r, req.method + " " + req.target));
 
@@ -378,7 +386,11 @@ json AppClient::call(const CommandDescriptor& d, const json& sent, const std::at
     if (env.error)
         return tool_error_result(
             {caliper_codes::kMcpBadResponse, "The app's answer is not a command result: " + env.error.message, req.target});
-    if (!env.result.ok) return tool_error_result(env.result.error, env.result.approval);
+    if (!env.result.ok) {
+        Error err = env.result.error;
+        if (err.code == caliper_codes::kCommandInvalidArgs) err = enrich_invalid_args(tool_name, d.args, std::move(err));
+        return tool_error_result(err, env.result.approval);
+    }
     return tool_result_from_command(d, env.result.result);
 }
 

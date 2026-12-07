@@ -6,6 +6,12 @@ local SPACE_ITEMS: { string } = { "Probabilities", "Logits" }
 local FILTER_ITEMS: { string } = { "All", "Errors" }
 local CLASS_SEG_ITEMS: { string } = { "All", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
 
+-- Display scale of the Logits space, carried over from the first version of this piece. The centered logits are
+-- divided by it, so that the Logits picture has a size near the Probabilities picture. It bounds nothing. Measured on
+-- the stock demo (seed 1, 400 steps, probe every 2 steps) over the 512 probe digits: the longest centered logit vector
+-- is 20.20 at step 390 (19.15 at step 400), and the largest single component is 15.46. After the division the longest
+-- vector is 1.44. With the start basis the longest projected distance is 0.79 at step 206. The view radius grows
+-- from the data, so every point stays in view.
 local LOGIT_SCALE = 14.0
 local MAX_DIGITS = 512
 
@@ -189,26 +195,95 @@ local function rotate_basis_for_drag(q: { { number } }, dragged_row: number, tx:
 	return true
 end
 
+-- Grand Tour motion of Li, Zhao and Scheidegger, Distill 2020 (distillpub/post--grand-tour).
+local STEP_SIZE = 0.02 -- GrandTour.js:5
+local HOVER_RATE = 0.2 -- TeaserOverlay.js:445-450, the step size on a hovered handle
+local TRANSITION_SECONDS = 0.5 -- TeaserRenderer.js:6, framesPerTransition = 30, at 60 Hz
+local TOUR_LABEL = "Grand Tour Rotation"
+
+-- GrandTour.js:11-13, one angle factor for each of the 10 x 10 entries: (random + 0.5) * pi. The reference draws
+-- them at random. This piece draws them from a fixed linear congruential sequence, so that a capture, a test and a
+-- replay show the same motion. The seed is a decision of this piece, not a value of the reference.
+local thetas: { number } = table.create(100, 0.0)
+do
+	local seed = 20201
+	for k = 1, 100 do
+		seed = (seed * 1103515245 + 12345) % 2147483648
+		thetas[k] = (seed / 2147483648 + 0.5) * math.pi
+	end
+end
+
+-- GrandTour.js:84-99, multiplyRotationMatrix: rotate columns i and j of the matrix.
+local function rotate_columns(m: { { number } }, i: number, j: number, theta: number): ()
+	local sn = math.sin(theta)
+	local cs = math.cos(theta)
+	for r = 1, 10 do
+		local row = m[r]
+		local ci = row[i]
+		local cj = row[j]
+		row[i] = ci * cs + cj * -sn
+		row[j] = ci * sn + cj * cs
+	end
+end
+
+-- GrandTour.js:34-67, getMatrix: one rotation for each ordered pair i ~= j, in row order.
+local function tour_step(m: { { number } }, dt: number, step_size: number): ()
+	local k = 0
+	for i = 1, 10 do
+		for j = 1, 10 do
+			if i ~= j then
+				k += 1
+				rotate_columns(m, i, j, thetas[k] * dt * step_size)
+			end
+		end
+	end
+end
+
 -- Module-local interactive state
 local basis: { { number } } = make_initial_basis()
 local basis_ver = 1
 local basis_before_drag = make_initial_basis()
-local last_latest_step = 0
 
 local filter_mode = 1
 local class_filter = 1
-local show_trail = true
+local show_trail = false
 local show_centroids = true
 
 -- Preallocated module-local caches (zero GC churn on steady frames)
 local labels_loaded = false
 local cached_labels: { number } = table.create(MAX_DIGITS, 0)
 local last_logits_step = -1
-local last_logits_poll_frame = -1000
-local logits_refresh_countdown = 0
 local cached_n = 0
 local cached_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
 local cached_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local from_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local from_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local to_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local to_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
+local transition = 1.0
+local have_frame = false
+-- The view radius of each projection space, grown from the data (see the scene section).
+local view_extent: { number } = { 0.0, 0.0 }
+local last_latest_step = 0
+-- The trail of a new digit is taken only when its tensor differs from the one of the old digit.
+local old_traj_signature = ""
+local traj_signature = ""
+local awaiting_traj = false
+-- The digit that the kept trail belongs to. A selection that returns to that digit shows the trail again at once,
+-- because no tensor that differs from it will arrive.
+local traj_digit = -1
+local traj_visible = false
+local cent_x: { number } = table.create(10, 0.0)
+local cent_y: { number } = table.create(10, 0.0)
+local cent_n: { number } = table.create(10, 0)
+
+local function tensor_signature(values: { number }): string
+	local sum = 0.0
+	for k = 1, #values do
+		sum += values[k] * ((k % 7) + 1)
+	end
+	return string.format("%d:%.9g", #values, sum)
+end
 local cached_preds: { number } = table.create(MAX_DIGITS, 0)
 local cached_confs: { number } = table.create(MAX_DIGITS, 0.0)
 local cached_second_cls: { number } = table.create(MAX_DIGITS, 0)
@@ -234,10 +309,7 @@ local cached_caption_line1 = "Waiting for MNIST probe batch..."
 local cached_outlier_chips: { OutlierChip } = {}
 
 -- Cached selected digit trajectory
-local last_traj_step = -1
 local last_traj_sel = -1
-local last_traj_poll_frame = -1000
-local traj_refresh_countdown = 0
 local cached_traj_probs: { number } = {}
 local cached_traj_clogits: { number } = {}
 local cached_traj_steps = 0
@@ -737,6 +809,12 @@ local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 	table.clear(proj_err_indices)
 	local want_errors = filter_mode == 2
 	local want_class = class_filter - 2
+	for c = 1, 10 do
+		cent_x[c] = 0.0
+		cent_y[c] = 0.0
+		cent_n[c] = 0
+	end
+	local radius_sq = 0.0
 
 	for i = 0, n - 1 do
 		local base = i * 10
@@ -755,8 +833,27 @@ local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 		proj_ys[i + 1] = x1*v1 + x2*v2 + x3*v3 + x4*v4 + x5*v5 + x6*v6 + x7*v7 + x8*v8 + x9*v9 + x10*v10
 
 		local lbl = cached_labels[i + 1]
-		local is_err = cached_errors[i + 1]
+		-- The error flag and the centroids come from the drawn (interpolated) values, so that they move with the point.
+		local top = x1
+		local top_c = 0
+		if x2 > top then top = x2; top_c = 1 end
+		if x3 > top then top = x3; top_c = 2 end
+		if x4 > top then top = x4; top_c = 3 end
+		if x5 > top then top = x5; top_c = 4 end
+		if x6 > top then top = x6; top_c = 5 end
+		if x7 > top then top = x7; top_c = 6 end
+		if x8 > top then top = x8; top_c = 7 end
+		if x9 > top then top = x9; top_c = 8 end
+		if x10 > top then top = x10; top_c = 9 end
+		local is_err = top_c ~= lbl
 		local match = (not want_errors or is_err) and (want_class < 0 or lbl == want_class)
+		local px = proj_xs[i + 1]
+		local py = proj_ys[i + 1]
+		cent_x[lbl + 1] += px
+		cent_y[lbl + 1] += py
+		cent_n[lbl + 1] += 1
+		local r2 = px * px + py * py
+		if r2 > radius_sq then radius_sq = r2 end
 
 		if i == sel_idx then
 			proj_colors[i + 1] = class_color(lbl, 255)
@@ -769,6 +866,17 @@ local function recompute_projection(use_logits: boolean, sel_idx: number): ()
 		if is_err and match then
 			table.insert(proj_err_indices, i + 1)
 		end
+	end
+	for c = 1, 10 do
+		if cent_n[c] > 0 then
+			cent_x[c] /= cent_n[c]
+			cent_y[c] /= cent_n[c]
+		end
+	end
+	local space = if use_logits then 2 else 1
+	local radius = math.sqrt(radius_sq)
+	if radius > view_extent[space] then
+		view_extent[space] = radius
 	end
 end
 
@@ -816,28 +924,35 @@ return {
 		local use_logits = space_idx == 2
 
 		local sel_idx = state_typed.int("selected_digit", 0, 0, 511)
+		local tour_on = state_typed.bool("grand_tour_rotation", false)
 
 		local cur_info = cursor.get()
 
-		-- Reset cached per-run state if a new run started in the same session
+		-- Reset every result of the old run when the step numbers restart in the same session.
 		if cur_info.latest > 0 and cur_info.latest < last_latest_step then
 			labels_loaded = false
 			cached_n = 0
+			have_frame = false
+			transition = 1.0
 			last_logits_step = -1
-			logits_refresh_countdown = 2
-			last_traj_step = -1
 			last_traj_sel = -1
 			cached_traj_steps = 0
-			traj_refresh_countdown = 3
+			traj_xs = {}
+			traj_ys = {}
+			awaiting_traj = false
+			traj_digit = -1
+			traj_visible = false
 			table.clear(step_summaries)
 			table.clear(observed_steps)
 			cached_caption_line1 = "Waiting for MNIST probe batch..."
 			table.clear(cached_outlier_chips)
+			table.clear(proj_err_indices)
 			proj_key = ""
 			traj_proj_key = ""
+			view_extent[1] = 0.0
+			view_extent[2] = 0.0
 			data_ver += 1
 			traj_ver += 1
-
 		end
 		if cur_info.latest > 0 then
 			last_latest_step = cur_info.latest
@@ -855,44 +970,92 @@ return {
 			end
 		end
 
-		-- Lazy fetch logits ONLY when step changes (with 2-frame settle) or periodically while live
-		if cur_info.step ~= last_logits_step then
-			last_logits_step = cur_info.step
-			logits_refresh_countdown = 2
-		end
-		local need_logits = (cached_n == 0)
-			or (logits_refresh_countdown > 0)
-			or (cur_info.live and (ctx.frame - last_logits_poll_frame) >= 15)
-		if labels_loaded and need_logits then
-			if logits_refresh_countdown > 0 then
-				logits_refresh_countdown -= 1
-			end
-			last_logits_poll_frame = ctx.frame
+		-- The piece takes a frame only when the step of its bound data equals the cursor step, so a late
+		-- frame never shows under the label of another step. A frame stays until the next complete one.
+		local shown = ctx.step or cur_info.step
+		local frame_loaded = false
+		if labels_loaded and shown == cur_info.step and (cached_n == 0 or shown ~= last_logits_step) then
 			local logits_t = sources.tensor("logits")
 			if logits_t ~= nil and #logits_t.values >= 10 then
 				local n = math.min(math.floor(#logits_t.values / 10), MAX_DIGITS)
-				recompute_step_cache(logits_t.values, n, cur_info.step)
+				local animate = have_frame and n == cached_n and (cur_info.live or cur_info.playing)
+				if animate then
+					for k = 1, n * 10 do
+						from_probs[k] = cached_probs[k]
+						from_clogits[k] = cached_clogits[k]
+					end
+				end
+				recompute_step_cache(logits_t.values, n, shown)
+				for k = 1, n * 10 do
+					to_probs[k] = cached_probs[k]
+					to_clogits[k] = cached_clogits[k]
+				end
+				if animate then
+					for k = 1, n * 10 do
+						cached_probs[k] = from_probs[k]
+						cached_clogits[k] = from_clogits[k]
+					end
+					transition = 0.0
+				else
+					transition = 1.0
+				end
+				have_frame = true
+				data_ver += 1
+				last_logits_step = shown
+				frame_loaded = true
 			end
 		end
 
-		-- Lazy fetch selected digit trajectory ONLY when step or selected digit changes
-		if sel_idx ~= last_traj_sel or cur_info.step ~= last_traj_step then
-			last_traj_sel = sel_idx
-			last_traj_step = cur_info.step
-			traj_refresh_countdown = 3
-		end
-		if show_trail and (traj_refresh_countdown > 0 or (cur_info.live and (cached_traj_steps == 0 or (ctx.frame - last_traj_poll_frame) >= 20))) then
-			if traj_refresh_countdown > 0 then
-				traj_refresh_countdown -= 1
+		-- A move between two frames, 0.5 s as in the reference.
+		if transition < 1.0 then
+			local dt = ctx.dt
+			if dt == dt and dt > 0 then
+				transition += dt / TRANSITION_SECONDS
 			end
-			last_traj_poll_frame = ctx.frame
+			local t = math.min(transition, 1.0)
+			for k = 1, cached_n * 10 do
+				cached_probs[k] = from_probs[k] + (to_probs[k] - from_probs[k]) * t
+				cached_clogits[k] = from_clogits[k] + (to_clogits[k] - from_clogits[k]) * t
+			end
+			if transition >= 1.0 then
+				transition = 1.0
+			end
+			data_ver += 1
+		end
+
+		-- Another digit replaces the input: the trail of the old digit goes in this frame.
+		local sel_changed = sel_idx ~= last_traj_sel
+		if sel_changed then
+			if sel_idx == traj_digit then
+				-- The kept trail shows again, and the served tensor is not read in this frame: while the host still
+				-- serves the tensor of the digit that was selected in between, it would be kept under this digit.
+				awaiting_traj = false
+				traj_visible = true
+				last_traj_sel = sel_idx
+				sel_changed = false
+			else
+				old_traj_signature = traj_signature
+				awaiting_traj = true
+				traj_visible = false
+			end
+			traj_ver += 1
+		end
+		if show_trail and (frame_loaded or sel_changed or awaiting_traj or cached_traj_steps == 0) then
+			last_traj_sel = sel_idx
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
-				recompute_traj_cache(traj_t.values)
-			else
-				cached_traj_steps = 0
-				traj_ver += 1
+				-- The tensor of the old digit may still be served for a frame or two after the selection changed.
+				local signature = tensor_signature(traj_t.values)
+				if not awaiting_traj or signature ~= old_traj_signature then
+					awaiting_traj = false
+					traj_signature = signature
+					traj_digit = sel_idx
+					traj_visible = true
+					recompute_traj_cache(traj_t.values)
+				end
 			end
+		elseif sel_changed then
+			last_traj_sel = sel_idx
 		end
 
 		-- Toolbar row 1: Space, Filter, Display toggles, Reset Axes, Metrics
@@ -912,7 +1075,7 @@ return {
 			if trail_changed then
 				show_trail = next_trail
 				if show_trail then
-					traj_refresh_countdown = 2
+					cached_traj_steps = 0
 				end
 			end
 
@@ -921,10 +1084,20 @@ return {
 				show_centroids = next_cent
 			end
 
+			local next_tour, tour_changed = ui.checkbox(TOUR_LABEL, tour_on)
+			if tour_changed then
+				state.set("grand_tour_rotation", next_tour)
+				tour_on = next_tour
+			end
+
 			if ui.small_button("Reset Axes") then
 				basis = make_initial_basis()
 				basis_ver += 1
-
+				view_extent[1] = 0.0
+				view_extent[2] = 0.0
+				-- The projection is the start basis in this frame, and the tour stops.
+				state.set("grand_tour_rotation", false)
+				tour_on = false
 			end
 
 		end)
@@ -933,7 +1106,7 @@ return {
 			ui.text_mono(
 				string.format(
 					"step %d  acc %.1f%%  err %d/%d",
-					cur_info.step,
+					last_logits_step,
 					cached_acc * 100.0,
 					cached_error_count,
 					cached_n
@@ -1005,10 +1178,18 @@ return {
 		local view_h = math.max(180, avail_h - legend_h - theme.gap * 2 - 4)
 
 
+		-- The view radius comes from the data: the largest distance of a projected point or a handle from the
+		-- origin seen so far in this projection space. It only grows, so the scale never jumps during a tour,
+		-- and Reset Axes starts it again. Before any data it is the radius of the start handles.
+		local extent = math.max(view_extent[space_idx], R_EQ)
+		-- The margin is 16 pixels, enough for the handle (radius up to 13 pixels) at the largest distance.
+		local half_px = view_h * 0.5
+		local half_world = extent * half_px / math.max(half_px - 16.0, 1.0)
 		if scene.begin("class_axes_scene", avail_w, view_h, {
 			camera = "pan_zoom",
 			interactive = true,
-			half_height = 1.06,
+			lock_view = true,
+			half_height = half_world,
 			center_x = 0.0,
 			center_y = 0.0,
 		}) then
@@ -1043,6 +1224,12 @@ return {
                     if rotate_basis_for_drag(basis, c, ux * 0.92, uy * 0.92) then basis_ver += 1 end
                 end
             end
+			local tour_dt = ctx.dt
+			if tour_on and active_axis == nil and tour_dt == tour_dt and tour_dt > 0 then
+				local rate = if nearest_axis ~= nil then STEP_SIZE * HOVER_RATE else STEP_SIZE
+				tour_step(basis, tour_dt, rate)
+				basis_ver += 1
+			end
             for c = 1, 10 do
                 handle_px[c], handle_py[c] = scene.world_to_pixels(basis[c][1], basis[c][2], 0)
             end
@@ -1053,6 +1240,15 @@ return {
 					proj_key = key
 					recompute_projection(use_logits, sel_idx)
 				end
+			end
+
+			do
+				local ext = view_extent[space_idx]
+				for c = 1, 10 do
+					local hr = math.sqrt(basis[c][1] * basis[c][1] + basis[c][2] * basis[c][2])
+					if hr > ext then ext = hr end
+				end
+				view_extent[space_idx] = ext
 			end
 
 			if show_trail then
@@ -1074,7 +1270,7 @@ return {
 			end
 
 			-- 3. GPU trajectory strip (lines@1)
-			if show_trail and #traj_xs >= 2 then
+			if show_trail and traj_visible and #traj_xs >= 2 then
 				scene.lines("trajectory", {
 					xs = traj_xs,
 					ys = traj_ys,
@@ -1086,6 +1282,15 @@ return {
 
 			-- 4. Reference unit circle (r = 1.0) and equal-weight circle (r = sqrt(2/10))
 			local ox, oy = scene.world_to_pixels(0.0, 0.0, 0.0)
+			-- The unit circle and its label draw only when the whole circle lies inside the scene area (the pixels of the scene are local to its rectangle).
+			local scene_rect = scene.rect()
+			local unit_inside = true
+			for _, e in { { 1.0, 0.0 }, { -1.0, 0.0 }, { 0.0, 1.0 }, { 0.0, -1.0 } } do
+				local ex, ey = scene.world_to_pixels(e[1], e[2], 0.0)
+				if ex < 0 or ex > scene_rect.w or ey < 0 or ey > scene_rect.h then
+					unit_inside = false
+				end
+			end
 			local unit_col = theme.with_alpha(theme.rule, 155)
 			local inner_col = theme.with_alpha(theme.rule_faint, 115)
 			local prev_ux, prev_uy = scene.world_to_pixels(CIRCLE_COS[1], CIRCLE_SIN[1], 0.0)
@@ -1094,7 +1299,9 @@ return {
 				local ca = CIRCLE_COS[s]
 				local sa = CIRCLE_SIN[s]
 				local ux, uy = scene.world_to_pixels(ca, sa, 0.0)
-				canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				if unit_inside then
+					canvas.line(prev_ux, prev_uy, ux, uy, unit_col, 1.0)
+				end
 				prev_ux, prev_uy = ux, uy
 
 				local ix, iy = scene.world_to_pixels(R_EQ * ca, R_EQ * sa, 0.0)
@@ -1105,7 +1312,9 @@ return {
 			canvas.line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
 
 			local top_x, top_y = scene.world_to_pixels(0.0, 1.0, 0.0)
-			canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+			if unit_inside then
+				canvas.text(top_x + 6, top_y + 6, "r=1.0", theme.faint, true)
+			end
 
 			-- 5. Hollow error rings over misclassified test digits
 			local err_ring_col = theme.with_alpha(theme.text, 210)
@@ -1116,15 +1325,9 @@ return {
 
 			-- 6. 10 class centroids (diamonds)
 			if show_centroids and cached_n > 0 then
-				local cents = if use_logits then cached_centroid_logits else cached_centroid_probs
 				for c = 1, 10 do
-					if cached_class_counts[c] > 0 then
-						local cv = cents[c]
-						local cx_w = cv[1]*basis[1][1] + cv[2]*basis[2][1] + cv[3]*basis[3][1] + cv[4]*basis[4][1] + cv[5]*basis[5][1]
-							+ cv[6]*basis[6][1] + cv[7]*basis[7][1] + cv[8]*basis[8][1] + cv[9]*basis[9][1] + cv[10]*basis[10][1]
-						local cy_w = cv[1]*basis[1][2] + cv[2]*basis[2][2] + cv[3]*basis[3][2] + cv[4]*basis[4][2] + cv[5]*basis[5][2]
-							+ cv[6]*basis[6][2] + cv[7]*basis[7][2] + cv[8]*basis[8][2] + cv[9]*basis[9][2] + cv[10]*basis[10][2]
-						local cpx, cpy = scene.world_to_pixels(cx_w, cy_w, 0.0)
+					if cent_n[c] > 0 then
+						local cpx, cpy = scene.world_to_pixels(cent_x[c], cent_y[c], 0.0)
 						local d = 5.5
 						local cc = class_color(c - 1, 245)
 						canvas.line(cpx, cpy - d, cpx + d, cpy, cc, 1.6)
@@ -1157,7 +1360,7 @@ return {
 
 			-- 8. Highlight selected digit, its trajectory start marker, and a non-overlapping pill tag
 			if cached_n > 0 and sel_idx >= 0 and sel_idx < cached_n then
-				if show_trail and #traj_xs >= 2 then
+				if show_trail and traj_visible and #traj_xs >= 2 then
 					local sx, sy = scene.world_to_pixels(traj_xs[1], traj_ys[1], 0.0)
 					canvas.circle_filled(sx, sy, 3.8, theme.with_alpha(theme.accent, 220))
 					canvas.circle(sx, sy, 5.8, theme.with_alpha(theme.text, 170), 1.0)
@@ -1193,8 +1396,52 @@ return {
 						end
 					end
 				end
-				local leader_x = if overlaps_axis then math.clamp(spx, lx, lx + pill_w) else spx + dir_x * 21.0
-				local leader_y = if overlaps_axis then math.clamp(spy, ly, ly + pill_h) else spy + dir_y * 21.0
+				-- The tag stays inside the scene area, also for a digit near its edge: it moves to the other side of
+				-- the digit when it would leave the area, and then its leader goes to the nearest point of the tag.
+				-- A flipped tag that sits on a handle moves below or above the digit.
+				local moved = false
+				if ly < 2.0 then
+					ly = spy + 22.0
+					moved = true
+				elseif ly + pill_h > scene_rect.h - 2.0 then
+					ly = spy - 22.0 - pill_h
+					moved = true
+				end
+				if lx < 2.0 then
+					lx = spx + 22.0
+					moved = true
+				elseif lx + pill_w > scene_rect.w - 2.0 then
+					lx = spx - 22.0 - pill_w
+					moved = true
+				end
+				if moved then
+					local function on_handle(x: number, y: number): boolean
+						for c = 1, 10 do
+							if x < handle_px[c] + axis_clearance and x + pill_w > handle_px[c] - axis_clearance
+								and y < handle_py[c] + axis_clearance and y + pill_h > handle_py[c] - axis_clearance then
+								return true
+							end
+						end
+						return false
+					end
+					if on_handle(lx, ly) then
+						local found = false
+						for _, ty in { ly, spy + 22.0, spy - 22.0 - pill_h, spy + 22.0 + axis_clearance * 2.0, spy - 22.0 - pill_h - axis_clearance * 2.0 } do
+							for _, tx in { lx, spx - 22.0 - pill_w, spx + 22.0 } do
+								if not found and tx >= 2.0 and tx + pill_w <= scene_rect.w - 2.0
+									and ty >= 2.0 and ty + pill_h <= scene_rect.h - 2.0 and not on_handle(tx, ty) then
+									lx = tx
+									ly = ty
+									found = true
+								end
+							end
+						end
+					end
+				end
+				lx = math.clamp(lx, 2.0, math.max(2.0, scene_rect.w - pill_w - 2.0))
+				ly = math.clamp(ly, 2.0, math.max(2.0, scene_rect.h - pill_h - 2.0))
+				local leader_x = if overlaps_axis or moved then math.clamp(spx, lx, lx + pill_w) else spx + dir_x * 21.0
+				local leader_y = if overlaps_axis or moved then math.clamp(spy, ly, ly + pill_h) else spy + dir_y * 21.0
 				canvas.line(spx + dir_x * 12.5, spy + dir_y * 12.5, leader_x, leader_y, theme.accent, 1.2)
 				canvas.rect_filled(lx, ly, pill_w, pill_h, theme.with_alpha(theme.plate, 238))
 				canvas.rect(lx, ly, pill_w, pill_h, theme.accent, 1.0)

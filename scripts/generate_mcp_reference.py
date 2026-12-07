@@ -155,7 +155,9 @@ def render_markdown(commands: list[dict]) -> str:
         "",
         "Each command with `agents: true` becomes one MCP tool whose name replaces the first dot with an underscore.",
         "For example, `panel.create` becomes `panel_create`, while its MCP `title` keeps the dotted command name.",
-        "The tool input schema matches the command `args` schema, and the structured output schema matches `result`.",
+        "Each declaration carries the command `brief`, the top-level `args` property types with `required`, and the `result` output schema.",
+        "The local read-only `tool_schema` tool returns the full `summary`, flags, example, and nested `args` schema on demand.",
+        "The server still validates every tool call against the full command `args` schema before dispatch.",
         "Commands that return `png_base64` (`capture_frame` and `panel_render`) return MCP `image/png` content alongside the JSON metadata.",
         "The server marks a tool with `readOnlyHint: true` only when `mutates` is false, `effect` is not `run`, and the command is not `app.launch`.",
         "See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.md) for transport, token, and approval rules.",
@@ -188,8 +190,8 @@ def render_markdown(commands: list[dict]) -> str:
         lines.append("")
         lines.extend(
             [
-                "| MCP Tool | Command | Effect | Flags | Arguments | Summary |",
-                "|---|---|---|---|---|---|",
+                "| MCP Tool | Command | Effect | Flags | Arguments | Brief | Summary |",
+                "|---|---|---|---|---|---|---|",
             ]
         )
         for cmd in items:
@@ -197,10 +199,11 @@ def render_markdown(commands: list[dict]) -> str:
             effect = cmd.get("effect", "change")
             flags = format_flags(cmd)
             args_str = format_args(cmd.get("args") or {})
+            brief = md_cell(cmd.get("brief", ""))
             summary = md_cell(cmd.get("summary", ""))
             lines.append(
-                "| `%s` | `%s` | `%s` | %s | %s | %s |"
-                % (tname, cmd["name"], effect, flags, args_str, summary)
+                "| `%s` | `%s` | `%s` | %s | %s | %s | %s |"
+                % (tname, cmd["name"], effect, flags, args_str, brief, summary)
             )
         lines.append("")
 
@@ -212,18 +215,19 @@ def render_markdown(commands: list[dict]) -> str:
                 "Commands with `agents: false` belong to the person: the history moves of the desktop application and the decision on a review card, which the browser session of Caliper Web also sends.",
                 "The `caliper-mcp` server omits them from `tools/list` and refuses them for `mcp` and `agent` origins.",
                 "",
-                "| Command | Effect | Flags | Arguments | Summary |",
-                "|---|---|---|---|---|",
+                "| Command | Effect | Flags | Arguments | Brief | Summary |",
+                "|---|---|---|---|---|---|",
             ]
         )
         for cmd in session_only:
             lines.append(
-                "| `%s` | `%s` | %s | %s | %s |"
+                "| `%s` | `%s` | %s | %s | %s | %s |"
                 % (
                     cmd["name"],
                     cmd.get("effect", "change"),
                     format_flags(cmd),
                     format_args(cmd.get("args") or {}),
+                    md_cell(cmd.get("brief", "")),
                     md_cell(cmd.get("summary", "")),
                 )
             )

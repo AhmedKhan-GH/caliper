@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5804,7 +5804,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
     const fs::path repo_root = find_repo_root();
     const fs::path mnist_dir = repo_root / "examples" / "mnist";
     const fs::path pieces_root = mnist_dir / "pieces";
-    const fs::path grand_tour_dir = mnist_dir / "instruments" / "grand_tour";
+    const fs::path class_separation_dir = mnist_dir / "instruments" / "class_separation";
     const fs::path draw_dir = mnist_dir / "instruments" / "draw";
 
     struct InstrumentCheck {
@@ -5816,10 +5816,10 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
     };
     const InstrumentCheck instruments[] = {
         {
-            "grand_tour",
-            grand_tour_dir / "grand_tour.caliper.toml",
-            grand_tour_dir / "grand_tour.blueprint.toml",
-            "grand_tour.blueprint.toml",
+            "class_separation",
+            class_separation_dir / "class_separation.caliper.toml",
+            class_separation_dir / "class_separation.blueprint.toml",
+            "class_separation.blueprint.toml",
             2u,
         },
         {
@@ -6127,7 +6127,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, Digit Occlusion, and Spati
     }
 }
 
-TEST_CASE("ui_lint: Grand Tour and Draw pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+TEST_CASE("ui_lint: Class Separation and Draw pieces pass with zero findings while mnist_dashboard pieces are flagged") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -7338,6 +7338,104 @@ TEST_CASE("ui_lint: manual handle state is distinct from host gestures and freeh
     )") == 0);
 }
 
+namespace {
+
+struct DisabledDraw {
+    std::set<ImU32> colors;     // every vertex colour that the frame drew
+    bool tooltip = false;       // a tooltip window was active
+    bool error_card = false;
+    int imgui_errors = 0;
+    bool stacks_restored = false;
+};
+
+// One piece with a disabled button, drawn for three frames with the pointer on the button when `hover`.
+DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, bool hover) {
+    DisabledDraw out;
+    HeadlessImGui imgui;
+    ImGuiErrorCounter errors;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const float alpha = g.Style.DisabledAlpha;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("disabled_tokens", "sha256:disabled_tokens", src);
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    for (int frame = 0; frame < 3; ++frame) {
+        if (hover) ImGui::GetIO().AddMousePosEvent(60.0f, 14.0f);
+        imgui.new_frame();
+        const int colors_before = g.ColorStack.Size, vars_before = g.StyleVarStack.Size;
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(400, 60));
+        ImGui::Begin("##disabled_tokens", nullptr, ImGuiWindowFlags_NoDecoration);
+        caliper_ui::UiFrameInput in;
+        in.width = 400.0f;
+        in.height = 30.0f;
+        in.flush_padding = true;
+        in.control_chrome = control_chrome;
+        const caliper_ui::UiPanelDrawOutput drawn = host.draw(ImVec2(0, 0), ImVec2(400, 30), in, look);
+        out.error_card = drawn.error_card;
+        out.colors.clear();
+        out.tooltip = false;
+        for (ImGuiWindow* window : g.Windows) {
+            if (window->Active && std::string(window->Name).rfind("##Tooltip", 0) == 0) out.tooltip = true;
+            for (const ImDrawVert& v : window->DrawList->VtxBuffer) out.colors.insert(v.col);
+        }
+        ImGui::End();
+        out.stacks_restored = g.ColorStack.Size == colors_before && g.StyleVarStack.Size == vars_before &&
+                              g.Style.DisabledAlpha == alpha;
+        imgui.end_frame();
+    }
+    out.imgui_errors = errors.count;
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("ui.disabled in the control chrome draws the chrome's disabled tokens and keeps the hover reason") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            local _p: boolean = ui.button("Pause###b", 200, 24)
+        end)
+        if ui.item_hovered(true) then
+            ui.tooltip("No script is attached.")
+        end
+    end,
+}
+)luau";
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const DisabledDraw chrome = draw_disabled_button(src, true, true);
+    CHECK_FALSE(chrome.error_card);
+    CHECK(chrome.imgui_errors == 0);
+    CHECK(chrome.stacks_restored);
+    CHECK(chrome.colors.count(look.faint) > 0);        // the label
+    CHECK(chrome.colors.count(look.rule_faint) > 0);   // the border
+    CHECK(chrome.tooltip);                             // the reason shows on hover while disabled
+    // Outside the chrome, a disabled block keeps the alpha look and the label is not the faint token.
+    const DisabledDraw panel = draw_disabled_button(src, false, false);
+    CHECK(panel.imgui_errors == 0);
+    CHECK(panel.colors.count(look.faint) == 0);
+    CHECK_FALSE(panel.tooltip);
+}
+
+TEST_CASE("ui.disabled in the control chrome restores the style stacks when its body raises") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            local _p: boolean = ui.button("Pause###b", 200, 24)
+            error("boom inside disabled")
+        end)
+    end,
+}
+)luau";
+    const DisabledDraw out = draw_disabled_button(src, true, false);
+    CHECK(out.error_card);
+    CHECK(out.imgui_errors == 0);
+    CHECK(out.stacks_restored);
+}
+
 TEST_CASE("ui_piece: ctx.run_state follows the run through each state and is nil without a run") {
     const std::string source = R"luau(
 --!strict
@@ -7402,4 +7500,28 @@ return {
         REQUIRE(backend.calls.size() == 1);
         CHECK(backend.calls[0].label == "step=5");
     }
+}
+
+TEST_CASE("ui.disabled in the control chrome draws a disabled slider without the plate fill and the accent grab") {
+    const std::string src = R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.disabled(true, function(): ()
+            local _v, _ch = ui.slider_int("##disabled_slider", 4, 0, 12, { format = "%d" })
+        end)
+    end,
+}
+)luau";
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const DisabledDraw chrome = draw_disabled_button(src, true, false);
+    CHECK_FALSE(chrome.error_card);
+    CHECK(chrome.imgui_errors == 0);
+    CHECK(chrome.stacks_restored);
+    CHECK(chrome.colors.count(look.plate) == 0);    // no plate fill
+    CHECK(chrome.colors.count(look.accent) == 0);   // no accent grab
+    CHECK(chrome.colors.count(look.rule_faint) > 0);
+    // Outside the chrome the slider keeps its plate and its accent grab at the alpha look.
+    const DisabledDraw panel = draw_disabled_button(src, false, false);
+    CHECK(panel.imgui_errors == 0);
 }

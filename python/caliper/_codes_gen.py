@@ -306,6 +306,7 @@ CODES: dict[str, str] = {
     "mcp.bad_option": "mcp.bad_option",
     "mcp.bad_resource_dir": "mcp.bad_resource_dir",
     "mcp.bad_response": "mcp.bad_response",
+    "mcp.bad_schema_path": "mcp.bad_schema_path",
     "mcp.cancelled": "mcp.cancelled",
     "mcp.forbidden": "mcp.forbidden",
     "mcp.http_error": "mcp.http_error",
@@ -317,6 +318,7 @@ CODES: dict[str, str] = {
     "mcp.response_too_large": "mcp.response_too_large",
     "mcp.timeout": "mcp.timeout",
     "mcp.unauthorized": "mcp.unauthorized",
+    "mcp.unknown_tool": "mcp.unknown_tool",
     "panel.data_failed": "panel.data_failed",
     "panel.exists": "panel.exists",
     "panel.id_immutable": "panel.id_immutable",
@@ -874,6 +876,7 @@ MCP_BAD_DESCRIPTOR = "mcp.bad_descriptor"
 MCP_BAD_OPTION = "mcp.bad_option"
 MCP_BAD_RESOURCE_DIR = "mcp.bad_resource_dir"
 MCP_BAD_RESPONSE = "mcp.bad_response"
+MCP_BAD_SCHEMA_PATH = "mcp.bad_schema_path"
 MCP_CANCELLED = "mcp.cancelled"
 MCP_FORBIDDEN = "mcp.forbidden"
 MCP_HTTP_ERROR = "mcp.http_error"
@@ -885,6 +888,7 @@ MCP_RESOURCE_UNREADABLE = "mcp.resource_unreadable"
 MCP_RESPONSE_TOO_LARGE = "mcp.response_too_large"
 MCP_TIMEOUT = "mcp.timeout"
 MCP_UNAUTHORIZED = "mcp.unauthorized"
+MCP_UNKNOWN_TOOL = "mcp.unknown_tool"
 PANEL_DATA_FAILED = "panel.data_failed"
 PANEL_EXISTS = "panel.exists"
 PANEL_ID_IMMUTABLE = "panel.id_immutable"
