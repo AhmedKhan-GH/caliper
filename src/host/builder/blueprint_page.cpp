@@ -1005,6 +1005,16 @@ struct BlueprintPage::Impl {
             ImGui::End();
             return;
         }
+        // Entered while a long command or another process holds the session:
+        // the page cannot read the open document yet, so it shows the loading
+        // cover until it can, and then the instrument in one step, never a
+        // page without its instrument.
+        if (open && !from_file && app && !has_blueprint && !journal_read && app->worker_busy()) {
+            items["load:cover"] = area;
+            load.cover(area, load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr));
+            ImGui::End();
+            return;
+        }
         // A project with no instrument: one sentence and one action, New
         // Instrument (VS Code opens an empty folder with its start actions,
         // JetBrains an empty project with no editor). Until the page has read

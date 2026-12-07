@@ -892,10 +892,14 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "menu tab:meter_copy; click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy_2 none; "
         "menu tab:spare; click tab-menu:remove; dialog Remove; key enter; "
         "click tab:meter; tab meter; key cmd+b; "
-        "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; "
-        // Home while the workspace's lock is held, then the marks once it is free.
-        "touch " + busy + "; wait-file " + held + "; key escape; page landing; touch " + displayed + "; "
-        "key enter; page blueprint; tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
+        "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; tab marks meter Original · unsaved; "
+        // Home while another process holds the workspace's lock: the start screen
+        // lists no project instruments, so it has no loading state. Enter on the
+        // open project shows its page at once, with the loading cover until the
+        // page can read the instrument, and then the instrument with its marks.
+        "touch " + busy + "; wait-file " + held + "; key escape; page landing; "
+        "key enter; page blueprint; hold load:cover until load:cover; touch " + displayed + "; "
+        "tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
         "key escape; page landing; key enter; page blueprint; tab marks meter Original; key cmd+b; key cmd+shift+z; "
         "key escape; page landing; key enter; page blueprint; tab marks meter Original · unsaved; "
         "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; "
