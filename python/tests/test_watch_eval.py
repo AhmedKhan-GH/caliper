@@ -1763,8 +1763,10 @@ def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_
         for label, key, identity in (("new", "stroke", new_id), ("morph", "morph", morph_id)):
             (status, result, error), = replies[label]
             view = f"eval.owned.{key}"
-            assert (status, error, result["eval_id"], result["sources"]) == ("ok", None, identity, [view])
+            single = f"eval.own1.{key}"
+            assert (status, error, result["eval_id"], result["sources"]) == ("ok", None, identity, [view, single])
             frame = _publish._TENSORS[view].flatten()
+            assert torch.equal(frame, _publish._TENSORS[single].flatten())
             length = int(frame[0])
             header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
             assert header["id"] == identity and header["step"] == 20
@@ -1790,6 +1792,43 @@ def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_
         assert (header["id"], header["parent"], header["single"]) == (evidence_id, new_id, False)
         assert header["views"] == [["reply", [1, 5]]]
         assert frame[1 + length:3 + length].tolist() == [15.0, 20.0]
+
+        single = _publish._TENSORS["eval.own1.stroke"].clone()
+        batch_id = "0" * 31 + "5"
+        batch = _serve(svc, _scores_request(ink.repeat(2, 1), reply="full", key="stroke", eval_id=batch_id), 20)
+        assert batch["sources"] == ["eval.owned.stroke"]
+        assert torch.equal(single, _publish._TENSORS["eval.own1.stroke"])
+        assert not torch.equal(single, _publish._TENSORS["eval.owned.stroke"])
+    finally:
+        handle.remove()
+
+
+def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
+    from caliper import _programs
+
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        ink = torch.zeros((1, 4))
+        first = _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32)
+        _serve(svc, first, 20)
+        retained = _publish._TENSORS["eval.owned.stroke"]
+        monkeypatch.setattr(_programs, "PUBLISHED_BYTES_MAX", retained.numel() * retained.element_size())
+
+        # The two aliases of one reply share its allocation.
+        _serve(svc, _scores_request(ink, reply="full", key="stroke", eval_id="b" * 32), 20)
+        replies = []
+        svc.submit(_scores_request(ink, reply="full", key="morph", eval_id="c" * 32),
+                   lambda *reply: replies.append(reply))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert status == "error" and result is None
+        assert error["code"] == "interpret.result_limit"
+        assert "eval.owned.morph" not in _publish._TENSORS
+        assert "eval.own1.morph" not in _publish._TENSORS
     finally:
         handle.remove()
 

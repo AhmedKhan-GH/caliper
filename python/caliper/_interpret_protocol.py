@@ -27,6 +27,7 @@ EVAL_REPLY_SCORES = "scores"
 # The view of a scores reply. A request with a key replies in the view eval.reply.<key> (reply_view).
 EVAL_REPLY_VIEW = "eval.reply"
 EVAL_OWNED_VIEW = "eval.owned"
+EVAL_OWNED_SINGLE_VIEW = "eval.own1"
 # The byte limit of a view name (limit wire_name_max), which eval.reply.<key> must fit.
 VIEW_NAME_MAX = 63
 EVAL_KEY_MAX = VIEW_NAME_MAX - len(EVAL_REPLY_VIEW) - 1
@@ -174,6 +175,19 @@ def reply_view(key, owned=False):
     """Return a keyed evaluation view in its own publication namespace."""
     prefix = EVAL_OWNED_VIEW if owned else EVAL_REPLY_VIEW
     return f"{prefix}.{key}" if key else prefix
+
+
+def requested_reply_views(params):
+    """Return the keyed views that this request can publish."""
+    key = params.get("key")
+    if not key:
+        return ()
+    owned = "eval_id" in params
+    primary = reply_view(key, owned)
+    if (owned and params.get("reply", EVAL_REPLY_FULL) == EVAL_REPLY_FULL
+            and len(params["shape"]) >= 2 and params["shape"][0] == 1):
+        return primary, f"{EVAL_OWNED_SINGLE_VIEW}.{key}"
+    return (primary,)
 
 
 def eval_options(params):
