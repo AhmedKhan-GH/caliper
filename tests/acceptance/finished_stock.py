@@ -447,6 +447,13 @@ def main(args) -> dict:
             if app.poll() is not None or time.monotonic() > end:
                 raise Fail(f"stock app did not start: {app_log.read_text()[-1200:]}")
             time.sleep(.05)
+        # The app starts the demo's run itself at the launch, which also switches the workspace. Connect after that, or
+        # the first poll meets the switch and fails with command.shutdown: wait for the run's folder, as the old
+        # script waited for the approval of the card.
+        end = time.monotonic() + 90
+        runs_dir = work / "data/demos/mnist/workspace/runs"
+        while not (runs_dir.is_dir() and any(runs_dir.iterdir())) and time.monotonic() < end:
+            time.sleep(.05)
         mcp = Mcp([str(mcp_path), "--api-file", str(api)], env)
         mcp.request("server/discover", {})
         s = Session(mcp, approvals, captures, transcript)
