@@ -187,6 +187,7 @@ class Chunk:
     stamp_ns: int
     event: Any = None
     mps: bool = False
+    stamps: list = field(default_factory=list)   # (count, step, wall_ns) per tap call
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -196,8 +197,9 @@ class Chunk:
 class SeriesState:
     name: str
     view: ViewState
-    q: collections.deque = field(default_factory=collections.deque)  # floats (v, stamp) and Chunks
+    q: collections.deque = field(default_factory=collections.deque)  # floats (v, stamp, step, wall) and Chunks
     refs: list = field(default_factory=list)     # training thread: values not yet in a chunk
+    ref_stamps: list = field(default_factory=list)  # (count, step, wall_ns) for refs
     nref: int = 0
     thread: int = 0                              # the thread that gathered refs (device work
                                                  # happens only there: torch's MPS stream is
@@ -739,9 +741,14 @@ class NetRing:
                 v.offer = {"sources": []}
                 v.sig = KIND_SERIES
                 s = self.series[name] = SeriesState(name, v)
+        step = getattr(self._immediate, "step", None)
+        if step is None:
+            step = _run_step()
+        stamp_step = _wire.STAMP_ABSENT if step is None else step
+        wall_ns = time.time_ns()
         cls = value.__class__
         if (cls is float or cls is int) and not s.refs and not s.held:
-            s.q.append((float(value), time.monotonic_ns()))
+            s.q.append((float(value), time.monotonic_ns(), stamp_step, wall_ns))
             if s.watched:
                 # A wake at each step costs the training thread the sender's turn with the GIL:
                 # under the pass gate, floats wake it at most at the session's rate, and each
@@ -778,6 +785,7 @@ class NetRing:
         elif not scalar:
             s.scalars = False
         s.refs.append(t)
+        s.ref_stamps.append((n, stamp_step, wall_ns))
         s.nref += n
         now = time.perf_counter()
         s.seen = now
@@ -817,7 +825,7 @@ class NetRing:
 
     def _flush_series(self, s: SeriesState, now: float, tick: Tick | None = None) -> None:
         import torch
-        refs, s.refs, n = s.refs, [], s.nref
+        refs, s.refs, ref_stamps, s.ref_stamps, n = s.refs, [], s.ref_stamps, [], s.nref
         s.nref = 0
         s.flush_t = now
         if not refs:
@@ -828,7 +836,7 @@ class NetRing:
             except RuntimeError:             # on several devices
                 chunk = None
             if chunk is not None:
-                self._move(s, chunk, n, chunk.device, tick)
+                self._move(s, chunk, n, chunk.device, ref_stamps, tick)
                 return
         dev = next((r.device for r in refs if isinstance(r, torch.Tensor)), torch.device("cpu"))
         parts = []
@@ -844,9 +852,9 @@ class NetRing:
                 floats.append(r)
         if floats:
             parts.append(torch.tensor(floats, dtype=torch.float32).to(dev))
-        self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, tick)
+        self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, ref_stamps, tick)
 
-    def _move(self, s: SeriesState, chunk, n: int, dev, tick: Tick | None = None) -> None:
+    def _move(self, s: SeriesState, chunk, n: int, dev, stamps: list, tick: Tick | None = None) -> None:
         """Queue chunk's n values to pinned host memory (a buffer the pump has
         finished with when there is one): into ``tick``, whose event covers it,
         or with an event of its own."""
@@ -863,7 +871,7 @@ class NetRing:
         buf[:n].copy_(chunk, non_blocking=pin)                # casts to float32 if needed
         mps = dev.type == "mps"
         self.counters["series_chunks"] += 1
-        c = Chunk(buf, n, time.monotonic_ns(), None, mps)
+        c = Chunk(buf, n, time.monotonic_ns(), None, mps, stamps)
         if tick is not None:
             tick.chunks.append((s, c))
             tick.mps = tick.mps or mps
