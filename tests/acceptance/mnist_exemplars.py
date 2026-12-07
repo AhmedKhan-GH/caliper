@@ -65,26 +65,37 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         if np.allclose(row[1:785], expected.ravel(), rtol=0, atol=1e-6):
             return row[0], row[785:]
 
-    def capture(name, alpha):
+    columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
+
+    def capture_pixels(name):
         file = s.capture(name)
         with Image.open(file) as shot:
-            pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
-        # Sample the 28 texel centers and ten bar centers measured in the acceptance layout.
+            return np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
+
+    def chart_pixels(pixels):
+        # The 84-pixel canvas leaves 32 rows for the bars below its title.
+        return pixels[686:718, columns]
+
+    def capture(name, alpha):
+        pixels = capture_pixels(name)
+        # Sample the 28 texel centers measured in the acceptance layout.
         centers = (np.arange(28) + .5) * 86 / 28
         digit = pixels[(139 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
         # Two 8-bit levels cover greyscale quantization and raster rounding.
         np.testing.assert_allclose(digit, ((1 - alpha) * left + alpha * right) * 255, atol=2, rtol=0)
-        columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
-        return pixels[686:736, columns]
-
-    alpha = state["morph_alpha"]
-    _, scores = s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+        return chart_pixels(pixels)
 
     def check_bars(bars, expected):
         background = bars[0, expected.argmin()]
-        heights = np.any(bars != background, axis=2).sum(axis=0)
-        # The area above has 50 logical pixels. Allow two pixels at each bar edge.
-        np.testing.assert_allclose(heights, expected * len(bars), atol=2, rtol=0)
+        fill = np.any(bars != background, axis=2)
+        # Allow two pixels at each bar edge.
+        np.testing.assert_allclose(fill.sum(axis=0), expected * len(bars), atol=2, rtol=0)
+        return fill
+
+    alpha = state["morph_alpha"]
+    _, scores = s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
+    previous_bars = capture("morph-initial", alpha)
+    check_bars(previous_bars, scores)
 
     for name in ("rail", "plot"):
         previous_alpha = alpha
@@ -97,13 +108,13 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
             alpha = panel()["states"]["morph_alpha"]
             assert alpha != previous_alpha and matching_scores(alpha) is None
             bars = capture(f"morph-{name}-pending", alpha)
-            check_bars(bars, scores)
+            np.testing.assert_array_equal(bars, previous_bars)
         finally:
             os.kill(pid, signal.SIGCONT)
         reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
         assert reply_step == paused_step
-        bars = capture(f"morph-{name}-settled", alpha)
-        check_bars(bars, scores)
+        previous_bars = capture(f"morph-{name}-settled", alpha)
+        fill = check_bars(previous_bars, scores)
 
     os.kill(pid, signal.SIGSTOP)
     try:
@@ -111,12 +122,11 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
             ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
         s.call("state_set", {"id": "digit_b", "value": (state["digit_b"] + 1) % 80})
         s.until("Morph pair reset", lambda: panel()["states"].get("flip_alpha") == -1.0, 30)
-        file = s.capture("morph-pair-pending")
-        with Image.open(file) as shot:
-            pixels = np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
-        columns = np.rint(426.5 + np.arange(10) * 86.9).astype(int)
-        bars = pixels[686:736, columns]
-        assert np.all(bars == bars[0, 0]), "Old scores remain after the pair change"
+        bars = chart_pixels(capture_pixels("morph-pair-pending"))
+        # The progress bar can use these rows after a reset. The old class colors must clear.
+        assert np.any(fill) and not np.any(np.all(bars[fill] == previous_bars[fill], axis=-1)), (
+            "Old scores remain after the pair change"
+        )
     finally:
         os.kill(pid, signal.SIGCONT)
 
@@ -175,7 +185,6 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     try:
         for name, panel, x, y, x2, y2 in specs:
             s.log_step(name)
-            ready_error = None
             if name != "class_separation":
                 s.call("instrument_open", {"id": name})
             if name == "draw":
@@ -250,9 +259,12 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 try:
                     s.until("Morph sweep and live scores", morph_ready, 90)
                 except Fail as error:
-                    ready_error = str(error)
-                if ready_error is None:
-                    check_morph_scores(s, ws, s.run_step(run))
+                    data = s.call("panel_data", {"panel": panel}).get("data") or {}
+                    shapes = {key: tensor.get("shape") for key, tensor in data.get("tensors", {}).items()}
+                    capture = s.capture("morph-readiness-failure")
+                    raise Fail(f"{error}. States {data.get('states')}, sources {shapes}, "
+                               f"UI piece {data.get('ui_piece')}, capture {capture}") from error
+                check_morph_scores(s, ws, s.run_step(run))
             gestures = [{"op": "drag", "panel": panel, "fx": x, "fy": y,
                          "fx2": x2, "fy2": y2, "frames": 4, "expect_linked_change": True}]
             if name == "class_separation":
@@ -295,7 +307,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             panels = {p["id"]: s.call("panel_data", {"panel": p["id"]}) for p in blueprint["panel"]}
             fixture = {"blueprints": {name: blueprint}, "data": {name: panels}, "requests": []}
             (s.capture_dir / f"fix-pr9-{name}-web.json").write_text(json.dumps(fixture))
-            results[name] = {"step": s.run_step(run), "check": all(checks), "error": ready_error,
+            results[name] = {"step": s.run_step(run), "check": all(checks), "error": None,
                              "capture": capture}
     finally:
         s.call("run_stop", {"run": run})
