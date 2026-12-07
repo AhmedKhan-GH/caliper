@@ -361,7 +361,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         CAPTURE(name);
         const bool probe = name == "digit_occlusion";
         const std::string piece = probe ? "mnist_transform_probe" : name;
-        const std::string version = probe ? "4" : (name == "mnist_probe_scores" ? "2" : "1");
+        const std::string version = probe ? "5" : (name == "mnist_probe_scores" ? "2" : "1");
         const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 
