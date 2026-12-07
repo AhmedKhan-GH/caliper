@@ -40,8 +40,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         set(_runs_python "${CALIPER_BUILDER_TEST_PYTHON}")
     endif()
     add_executable(caliper_runs_panel_tests ${_runs_dir}/tests/test_runs_panel.cpp)
-    target_link_libraries(caliper_runs_panel_tests PRIVATE caliper_runs_panel caliper_runner caliper_builder_test_main
-        doctest::doctest)
+    target_link_libraries(caliper_runs_panel_tests PRIVATE caliper_runs_panel caliper_runner caliper_cli_setup
+        caliper_builder_test_main doctest::doctest)
     target_compile_definitions(caliper_runs_panel_tests PRIVATE
         CALIPER_RUNS_PANEL_TEST_PYTHON="${_runs_python}"
         CALIPER_RUNS_PANEL_PYTHONPATH="${CMAKE_SOURCE_DIR}/python"
