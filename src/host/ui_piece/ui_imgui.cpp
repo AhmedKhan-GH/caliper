@@ -1565,8 +1565,12 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
         }
     }
     if (gate.unavailable) {
+        // The page's run decides what a source without data means: a run to wait for, or a run that ended without it.
+        const auto* run = caliper_host::LoadingRun::snapshot();
+        const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
         draw_load_surface(rect_min, rect_max,
-                          {caliper::source_gate_title(gate), caliper::source_gate_detail(gate), 0, 0, false, true}, look);
+                          {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
+                          look);
         return;
     }
     // Standalone gates (including WebAssembly mounts) live in their panel's ImGui window.
@@ -2763,6 +2767,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             &impl_->image_pool,
             vlim);
         backend_out->defer_key_mask_commit = true;
+        backend_out->set_control_chrome(active_input->control_chrome);
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)
@@ -2915,6 +2920,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate.total += out.missing_sources.size();
         out.source_gate.missing = out.missing_sources.front();
         out.source_gate.unavailable = true;
+        out.source_gate.fault = true;
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
@@ -2993,6 +2999,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         } else {
             out.partial_frame = true;
             out.source_gate.unavailable = true;
+            out.source_gate.fault = true;
             out.source_gate.missing = "View Frame Cache Unavailable";
             unwind_attempt(*backend);
             hold_frame();
