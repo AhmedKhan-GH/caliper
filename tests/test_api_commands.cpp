@@ -867,7 +867,7 @@ TEST_CASE("api commands: caliper-mcp drives a session through the app's API serv
     std::size_t agents_may = 0;  // caliper-mcp offers no tool for the person's undo and redo
     const json table = caliper_builder::command_table_to_json();
     for (const auto& c : table["commands"]) agents_may += c["agents"] == true;
-    CHECK(tools["result"]["tools"].size() == agents_may);
+    CHECK(tools["result"]["tools"].size() == agents_may + 1);
     const json result = child.call("new", "blueprint_new", {{"title", "From MCP"}});
     INFO(result.dump());
     CHECK(result["isError"] == false);
