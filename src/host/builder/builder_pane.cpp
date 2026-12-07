@@ -211,6 +211,12 @@ void BuilderPane::invalidate_caches() {
 
 void BuilderPane::update() {
     if (!port_->ready()) return;
+    if (save_ && save_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const CommandResult result = save_->get();
+        save_.reset();
+        if (!result.ok) error_ = result.error;
+        else { error_ = {}; reread(); }
+    }
     // The import's answer: the sources it made are selected.
     if (import_ && import_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const CommandResult r = import_->get();
@@ -1480,13 +1486,15 @@ bool BuilderPane::save() {
 }
 
 bool BuilderPane::save_current() {
+    if (save_) return refuse(Error(caliper_codes::kBuilderBusy, "A save is running.", ""));
     json args = json::object();
     // The open blueprint's own instrument is saved over; a new one is written new.
     if (open_->path) args["overwrite"] = true;
-    const CommandResult r = send(invocation("instrument.save", args), {}, {});
-    if (!r.ok) return refuse(r.error);
+    args["document_id"] = open_->document_id;
+    auto inv = invocation("instrument.save", args);
+    record_sent(inv);
+    save_ = port_->submit(std::move(inv));
     error_ = {};
-    reread();
     return true;
 }
 

@@ -73,7 +73,9 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         // The saved file against the open blueprint it would be overwritten with.
         const std::string id = str_arg(inv.args, "id", default_save_id(*doc));
         if (!valid_id(id)) return out;
-        after = blueprint::to_toml(doc->blueprint);
+        auto saved_blueprint = doc->blueprint;
+        if (inv.args.contains("title")) saved_blueprint.instrument.title = str_arg(inv.args, "title");
+        after = blueprint::to_toml(saved_blueprint);
         SaveTarget target;
         out.applies = true;
         out.doc = doc->id;
@@ -82,7 +84,7 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         out.digest = target.digest(id, doc->id, after);
         if (target.blueprint) before = std::move(*target.blueprint);
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
-        diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
+        diagnostics = blueprint::validate(saved_blueprint, resolver()).diagnostics;
     } else if (replaces_document(inv.name)) {
         // The open blueprint with unsaved changes against the one that would replace it.
         if (!doc->dirty()) return out;

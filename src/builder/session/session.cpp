@@ -782,7 +782,7 @@ std::optional<OpenBlueprint> Session::open_blueprint() const {
     std::lock_guard<std::mutex> lock(impl_->doc_mutex);
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
-    return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+    return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
 }
 
 bool Session::open_blueprint_staged() const {
@@ -795,12 +795,12 @@ std::optional<OpenBlueprint> Session::displayed_open_blueprint() const {
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
     if (!d.staged) {
-        return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+        return OpenBlueprint{d.blueprint, d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
     }
     if (!d.displayed_blueprint) return std::nullopt;
     const std::string text = blueprint::to_toml(*d.displayed_blueprint);
     const bool dirty = !d.displayed_path || text != d.displayed_saved_text;
-    return OpenBlueprint{*d.displayed_blueprint, d.displayed_instrument_id, d.displayed_path, dirty, text};
+    return OpenBlueprint{*d.displayed_blueprint, d.displayed_instrument_id, d.displayed_path, dirty, text, d.id};
 }
 
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
@@ -874,7 +874,7 @@ PreviewState Session::preview(std::string_view id) const {
     if (out.error) return out;
     const Document& d = *document;
     const std::string text = blueprint::to_toml(p->shadow);
-    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text};
+    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text, d.id};
     out.edits = p->stack.size();
     out.panel = p->panel;
     out.source = p->source;

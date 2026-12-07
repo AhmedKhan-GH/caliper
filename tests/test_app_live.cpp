@@ -34,7 +34,9 @@
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -864,6 +866,34 @@ TEST_CASE("app save: the Save dialog of a first save ignores Cmd+S; its Save end
     // The close asks, and Don't Save quits.
     CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);
     CHECK(a.app.text.find("[save] Don't Save: Untitled is left unsaved") != std::string::npos);
+}
+
+TEST_CASE("app save: the Save dialog of a first save keeps frames moving while the workspace is locked") {
+    const Env env = test_env();
+    if (!env.ok) return;
+    TempDir t("save-dialog-lock");
+    fs::create_directories(t.str("data"));
+    fs::create_directories(t.str("user-instruments"));
+    const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;"
+                               "hold empty:new-instrument until canvas;key cmd+s;dialog Save Instrument;"
+                               "key cmd+a;type Locked;touch " + t.str("ready") + ";wait-file " + t.str("held") +
+                               ";key enter;touch " + t.str("frame") + ";wait-file " + t.str("release") +
+                               ";tab marks locked none;quit";
+    SaveApp a;
+    if (!a.start(env, t, script, t.str(""))) return;
+    a.reach(t, "ready");
+    const int fd = ::open(t.str("ws/.caliper-files.lock").c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(fd >= 0);
+    REQUIRE(::flock(fd, LOCK_EX) == 0);
+    go_on(t, "held");
+    a.reach(t, "frame");
+    CHECK_FALSE(fs::exists(t.str("ws/instruments/locked/locked.blueprint.toml")));
+    ::flock(fd, LOCK_UN);
+    ::close(fd);
+    go_on(t, "release");
+    CHECK_MESSAGE(a.app.wait(60000) == 0, a.app.text);
+    CHECK(a.app.text.find("[ui] done") != std::string::npos);
+    CHECK(fs::exists(t.str("ws/instruments/locked/locked.blueprint.toml")));
 }
 
 // The Save dialog names the open document that was never saved. When another

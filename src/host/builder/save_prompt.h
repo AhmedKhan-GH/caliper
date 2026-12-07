@@ -204,6 +204,7 @@ public:
             say("save changes", "Save changes to " + name_ + "? waiting for Save, Don't Save or Cancel (" + what_ + ")");
         }
         if (state_ == State::asking && pending_ != Answer::none) {
+            if (pending_ == Answer::save && app.worker_busy()) return;
             const Answer a = pending_;
             pending_ = Answer::none;
             if (a == Answer::cancel) {

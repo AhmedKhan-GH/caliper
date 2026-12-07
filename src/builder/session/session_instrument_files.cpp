@@ -113,7 +113,6 @@ void Session::Impl::bind_instrument_undo() {
 }
 
 CommandOutput Session::Impl::instrument_file_command(const CommandContext& ctx) {
-    std::lock_guard<std::mutex> lock(doc_mutex);
     const auto& inv = ctx.invocation;
     const bool copy = inv.name == "instrument.copy";
     const bool remove = inv.name == "instrument.remove";
@@ -122,6 +121,7 @@ CommandOutput Session::Impl::instrument_file_command(const CommandContext& ctx) 
     std::error_code ec;
     caliper_workspace::WorkspaceLock workspace_lock(ws(), ec);
     if (ec) return fail(caliper_codes::kSessionIo, "The workspace could not be locked: " + ec.message());
+    std::lock_guard<std::mutex> lock(doc_mutex);
     if (!copy)
         if (Error e = writable_instrument(ws(), source)) return CommandOutput::fail(e);
     SavedInstrument saved;

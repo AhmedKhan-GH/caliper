@@ -514,6 +514,8 @@ TEST_CASE("builder pane: the dashboard by hand, one undo step per gesture, equal
 
     // Saved as an instrument, whose file is the fixture.
     REQUIRE(r.pane->save());
+    r.s->queue().drain();
+    r.pane->update();
     REQUIRE(r.pane->open_blueprint()->path);
     auto saved = blueprint::parse_toml(read_text(r.ws + "/" + *r.pane->open_blueprint()->path));
     REQUIRE(saved.ok());
@@ -521,6 +523,8 @@ TEST_CASE("builder pane: the dashboard by hand, one undo step per gesture, equal
     CHECK_FALSE(r.pane->open_blueprint()->dirty);
     // A second save overwrites its own instrument.
     REQUIRE(r.pane->save());
+    r.s->queue().drain();
+    r.pane->update();
 }
 
 TEST_CASE("builder pane: what does not fit is refused before anything is sent") {
@@ -1306,6 +1310,8 @@ TEST_CASE("builder pane: piece actions preserve the saved source and move the op
     CHECK(pane.open_blueprint()->blueprint == before);
     REQUIRE(pane.redo());
     REQUIRE(pane.save());
+    r.s->queue().drain();
+    pane.update();
     CHECK_FALSE(pane.remove_piece(pin));
     CHECK(pane.error().code == "piece.in_use");
     CHECK(pane.error().message.find("original") != std::string::npos);

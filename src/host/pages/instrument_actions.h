@@ -58,6 +58,7 @@ private:
     using Action = LandingScreen::FileAction;
     bool refresh(AppSession& app);
     bool name_in_use(const std::string& id, bool new_manifest) const;
+    std::string available_save_id(const std::string& title) const;
     std::string validation() const;
     void begin(Action action, const std::string& id);
     bool apply(AppSession& app);
@@ -65,6 +66,7 @@ private:
     bool listed_ = false;   // a list was read in this workspace (set_catalog keeps it; reset() clears it)
     std::uint64_t scan_version_ = 0;
     std::optional<std::future<caliper_builder::CommandResult>> scan_;
+    std::optional<std::future<caliper_builder::CommandResult>> request_;
     std::string scan_error_;
     LandingScreen::SavedRows rows_;
     std::set<std::string> occupied_;

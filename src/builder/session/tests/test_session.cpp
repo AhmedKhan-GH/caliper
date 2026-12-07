@@ -652,6 +652,35 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
     CHECK(err(*f.s, "blueprint.open", {{"path", "big.blueprint.toml"}}) == "blueprint.too_large");
 }
 
+TEST_CASE("a named first save changes the draft only after its files are written") {
+    Fixture f("named-save-failure");
+    ok(*f.s, "blueprint.new", {{"title", "Draft"}});
+    const auto before = f.s->open_blueprint()->text;
+    const auto staging = fs::path(f.ws) / "instruments/.staging";
+    fs::rename(staging, staging.string() + "-old");
+    write_text(staging.string(), "occupied");
+    CHECK(err(*f.s, "instrument.save", {{"id", "named"}, {"title", "Named"}}, kUi) == "instrument.write_failed");
+    CHECK(f.s->open_blueprint()->text == before);
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/named"));
+    fs::remove(staging);
+    fs::rename(staging.string() + "-old", staging);
+    ok(*f.s, "instrument.save", {{"id", "named"}, {"title", "Named"}}, kUi);
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Named");
+    CHECK(read_text(f.ws + "/instruments/named/named.blueprint.toml") == f.s->open_blueprint()->text);
+}
+
+TEST_CASE("a save refuses a document that replaced the named draft") {
+    Fixture f("save-document-identity");
+    ok(*f.s, "blueprint.new", {{"title", "First"}});
+    const auto identity = f.s->open_blueprint()->document_id;
+    ok(*f.s, "blueprint.new", {{"title", "Second"}});
+    CHECK(err(*f.s, "instrument.save", {{"id", "first"}, {"title", "First"}, {"document_id", identity}}, kUi) ==
+          "history.conflict");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Second");
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/first"));
+    CHECK(err(*f.s, "instrument.save", {{"title", "Named"}}, kUi) == "command.invalid_args");
+}
+
 TEST_CASE("a bundled instrument stays read-only and its saved files can be copied with approval") {
     Fixture f("bundled-instrument");
     ok(*f.s, "blueprint.new", {{"title", "Tour"}});

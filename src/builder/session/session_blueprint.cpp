@@ -807,20 +807,26 @@ std::future<CommandResult> Session::submit_approve_foreign_piece(const std::stri
 // ---- instruments and panel data --------------------------------------------
 
 CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
+    std::error_code lock_error;
+    caliper_workspace::WorkspaceLock workspace_lock(ws(), lock_error);
+    if (lock_error) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + lock_error.message());
     std::lock_guard<std::mutex> lock(doc_mutex);
     if (!doc) return no_open_blueprint();
     const json& a = ctx.invocation.args;
+    if (a.contains("title") && !a.contains("id"))
+        return fail(caliper_codes::kCommandInvalidArgs, "A title requires an instrument id.", "args.id");
+    if (a.contains("document_id") && a.at("document_id").get<std::uint64_t>() != doc->id)
+        return fail(caliper_codes::kHistoryConflict, "The open instrument changed.");
     const std::string id = str_arg(a, "id", default_save_id(*doc));
     const bool overwrite = bool_arg(a, "overwrite", false);
     if (!valid_id(id))
         return fail(caliper_codes::kBlueprintInvalidId, "An instrument id matches [a-z][a-z0-9_-]{0,63}.", "args.id");
 
-    std::error_code lock_error;
-    caliper_workspace::WorkspaceLock workspace_lock(ws(), lock_error);
-    if (lock_error) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + lock_error.message());
     if (Error e = check_instrument_folder(ws(), id)) return CommandOutput::fail(e);
     if (Error e = writable_instrument(ws(), id)) return CommandOutput::fail(e);
-    if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
+    auto saved_blueprint = doc->blueprint;
+    if (a.contains("title")) saved_blueprint.instrument.title = str_arg(a, "title");
+    if (Error e = first_blueprint_error(blueprint::validate(saved_blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     const fs::path blueprint_file = folder / fs::u8path(id + ".blueprint.toml");
@@ -830,7 +836,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     if (exists && !overwrite)
         return fail(caliper_codes::kInstrumentExists,
                     "An instrument " + id + " is saved already; set overwrite to replace it.", "args.id");
-    const std::string text = blueprint::to_toml(doc->blueprint);
+    const std::string text = blueprint::to_toml(saved_blueprint);
     if (!user_origin(ctx.invocation.origin) && (exists || ctx.approved_digest) &&
         (!ctx.approved_digest || *ctx.approved_digest != target.digest(id, doc->id, text)))
         return fail(caliper_codes::kHistoryConflict, "The save target or draft differs from the approved files.");
@@ -849,11 +855,11 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     if (Error e = check_manifest_id(ws() / "instruments", manifest_id, id, named ? "args.manifest_id" : "args.id"))
         return CommandOutput::fail(e);
     std::optional<std::string> summary;
-    if (doc->blueprint.instrument.description &&
-        doc->blueprint.instrument.description->find_first_of("\r\n") == std::string::npos &&
-        command_code_points(*doc->blueprint.instrument.description) <= 200)
-        summary = *doc->blueprint.instrument.description;
-    const std::string name = doc->blueprint.instrument.title.value_or(id);
+    if (saved_blueprint.instrument.description &&
+        saved_blueprint.instrument.description->find_first_of("\r\n") == std::string::npos &&
+        command_code_points(*saved_blueprint.instrument.description) <= 200)
+        summary = *saved_blueprint.instrument.description;
+    const std::string name = saved_blueprint.instrument.title.value_or(id);
     if (touches_protected_file(blueprint_file.u8string()) || touches_protected_file(manifest.u8string()))
         return fail(caliper_codes::kInstrumentWriteFailed, "A saved instrument file is protected.", id);
     const auto manifest_data = manifest_text(manifest_id, name, version, summary, id + ".blueprint.toml");
@@ -869,12 +875,14 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     // instrument under another id writes a copy and leaves the open home intact.
     if (!doc->instrument_id || id == *doc->instrument_id) {
         edit_document();
+        doc->blueprint = saved_blueprint;
         doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;
         doc->saved_file_changed = false;
         state_changed();
         if (!doc->staged) {
+            doc->displayed_blueprint = doc->blueprint;
             doc->displayed_instrument_id = doc->instrument_id;
             doc->displayed_path = doc->path;
             doc->displayed_saved_text = doc->saved_text;

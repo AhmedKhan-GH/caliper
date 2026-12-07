@@ -1628,7 +1628,7 @@ const Row kRows[] = {
      R"json({"id": "widget-1"})json"},
 
     // instrument
-    {"instrument.save", true, true, true,
+    {"instrument.save", true, true, false,
      "Writes or overwrites instrument files without undo and waits for approval unless allowed.",
      "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest "
      "<id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's "
@@ -1639,6 +1639,8 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled)."},
+        "title": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The title to save with the blueprint; requires id. When absent, keeps its title."},
+        "document_id": {"type": "integer", "minimum": 1, "description": "The open document identity to save; refuses the save if another document is open."},
         "manifest_id": {"type": "string", "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$", "minLength": 1, "maxLength": 128,
                         "description": "The manifest id to write, lowercase reverse-DNS such as ai.caliperapp.circuit-trace; when absent, the saved manifest's id for an overwrite and local.<id> otherwise."},
         "overwrite": {"type": "boolean", "default": false, "description": "Whether to replace a saved instrument of the same id; false when absent."}}})json",
@@ -1648,7 +1650,7 @@ const Row kRows[] = {
         "manifest": {"type": "string", "description": "The manifest's path, relative to the workspace."},
         "blueprint": {"type": "string", "description": "The blueprint's path, relative to the workspace."}}})json",
      R"json({"id": "attention-entropy"})json"},
-    {"instrument.copy", true, true, true,
+    {"instrument.copy", true, true, false,
      "Copies a saved or bundled instrument to a new ID and waits for approval unless allowed.",
      "Copies a saved blueprint instrument to a new workspace id. An optional title names the copy in its blueprint and manifest. The copy shares the workspace pieces. "
      "The source can be a bundled original. An agent needs approval. Undo removes the copy.",
@@ -1656,7 +1658,7 @@ const Row kRows[] = {
        "properties":{"from":{"$use":"id","description":"The saved source id."},"id":{"$use":"id","description":"The new workspace id."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The display name of the copy. When absent, the copy keeps the source title."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"from":"dashboard","id":"my_tour"})json"},
-    {"instrument.rename", true, true, true,
+    {"instrument.rename", true, true, false,
      "Renames the workspace ID of a saved instrument and waits for approval unless allowed.",
      "Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. "
      "An agent needs approval. Undo restores the old folder and files.",
@@ -1664,7 +1666,7 @@ const Row kRows[] = {
        "properties":{"id":{"$use":"id","description":"The saved source id."},"to":{"$use":"id","description":"The new workspace id."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"id":"my_tour","to":"digit_view"})json"},
-    {"instrument.remove", true, true, true,
+    {"instrument.remove", true, true, false,
      "Deletes a saved workspace blueprint instrument and waits for approval unless allowed.",
      "Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",

@@ -20,14 +20,6 @@ namespace {
 
 using Action = LandingScreen::FileAction;
 
-caliper_builder::CommandResult command(AppSession& app, const char* name, nlohmann::json args) {
-    caliper_builder::CommandInvocation inv;
-    inv.name = name;
-    inv.args = std::move(args);
-    inv.origin = caliper_builder::CommandOrigin::ui;
-    return app.session()->invoke(std::move(inv));
-}
-
 const char* label(Action action) {
     switch (action) {
         case Action::open_copy: return "Open as Copy";
@@ -155,6 +147,11 @@ void InstrumentActions::save_untitled(AppSession& app, std::function<void(bool)>
     // The ID that a save derives from the name today (Run 42 gives run-42),
     // so the first save's IDs stay as they were; one in use takes -2, -3 and
     // so on, as that save does, so keeping "Untitled" still saves.
+    const std::string target = available_save_id(title);
+    std::snprintf(target_.data(), target_.size(), "%s", target.c_str());
+}
+
+std::string InstrumentActions::available_save_id(const std::string& title) const {
     const std::string base = caliper_builder::session_detail::title_save_id(title);
     std::string target = base;
     for (unsigned n = 2; name_in_use(target, true); ++n) {
@@ -164,7 +161,7 @@ void InstrumentActions::save_untitled(AppSession& app, std::function<void(bool)>
             stem.resize(caliper_builder::blueprint::limits::kIdChars - suffix.size());
         target = stem + suffix;
     }
-    std::snprintf(target_.data(), target_.size(), "%s", target.c_str());
+    return target;
 }
 
 bool InstrumentActions::name_in_use(const std::string& id, bool new_manifest) const {
@@ -221,9 +218,12 @@ std::string InstrumentActions::validation() const {
 bool InstrumentActions::apply(AppSession& app) {
     const std::string target(target_.data());
     auto run = [&](const char* name, nlohmann::json args) {
-        const auto result = command(app, name, std::move(args));
-        if (!result.ok) error_ = result.error.message;
-        return result.ok;
+        caliper_builder::CommandInvocation inv;
+        inv.name = name;
+        inv.args = std::move(args);
+        inv.origin = caliper_builder::CommandOrigin::ui;
+        request_ = app.session()->queue().submit(std::move(inv));
+        return true;
     };
     if (published_) return run("instrument.open", {{"id", target}});
     switch (*action_) {
@@ -231,16 +231,14 @@ bool InstrumentActions::apply(AppSession& app) {
         case Action::remove: return run("instrument.remove", {{"id", source_}});
         case Action::duplicate:
         case Action::open_copy:
-            if (!run("instrument.copy", {{"from", source_}, {"id", target}, {"title", title_.data()}})) return false;
-            break;
+            return run("instrument.copy", {{"from", source_}, {"id", target}, {"title", title_.data()}});
         case Action::save_copy: {
             const auto open = app.session()->open_blueprint();
             if (!open || open->id != source_) {
                 error_ = "The open instrument changed.";
                 return false;
             }
-            if (!run("instrument.save", {{"id", target}})) return false;
-            break;
+            return run("instrument.save", {{"id", target}, {"document_id", open->document_id}});
         }
         case Action::save: {
             // The open instrument, still never saved: its name, then the save
@@ -250,18 +248,10 @@ bool InstrumentActions::apply(AppSession& app) {
                 error_ = "The open instrument changed.";
                 return false;
             }
-            if (open->blueprint.instrument.title.value_or("") != title_.data()) {
-                auto named = open->blueprint;
-                named.instrument.title = std::string(title_.data());
-                if (!run("blueprint.set_text", {{"text", caliper_builder::blueprint::to_toml(named)}})) return false;
-            }
-            return run("instrument.save", {{"id", target}});
+            return run("instrument.save", {{"id", target}, {"title", title_.data()}, {"document_id", open->document_id}});
         }
     }
-    // A save before another navigation already has its destination.
-    if (*action_ == Action::duplicate || done_) return true;
-    published_ = true;
-    return run("instrument.open", {{"id", target}});
+    return false;
 }
 
 void InstrumentActions::draw(AppSession& app) {
@@ -277,6 +267,16 @@ void InstrumentActions::draw(AppSession& app) {
         else save();
     }
     if (!action_) return;
+    bool applied = false;
+    if (request_ && request_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto result = request_->get();
+        request_.reset();
+        if (!result.ok) error_ = result.error.message;
+        else if (!published_ && (*action_ == Action::open_copy || (*action_ == Action::save_copy && !done_))) {
+            published_ = true;
+            apply(app);
+        } else applied = true;
+    }
     const char* title = label(*action_);
     // Teal for focus, as on the start screen; bronze only on the dialog's one
     // primary action.
@@ -292,6 +292,7 @@ void InstrumentActions::draw(AppSession& app) {
     if (published_) {
         ImGui::Text("Saved as %s", target_.data());
     } else if (*action_ != Action::remove) {
+        ImGui::BeginDisabled(request_.has_value());
         // The labels stand in one column at the left of their fields, as the
         // macOS save sheet sets "Save As:" before its field.
         const bool named = *action_ == Action::open_copy || *action_ == Action::duplicate || *action_ == Action::save;
@@ -310,7 +311,7 @@ void InstrumentActions::draw(AppSession& app) {
             if (ImGui::InputText("##name", title_.data(), title_.size(), ImGuiInputTextFlags_AutoSelectAll)) {
                 error_.clear();
                 if (!custom_id_) {
-                    const auto id = *action_ == Action::save ? caliper_builder::session_detail::title_save_id(title_.data())
+                    const auto id = *action_ == Action::save ? available_save_id(title_.data())
                                                              : caliper_builder::make_id(title_.data());
                     std::snprintf(target_.data(), target_.size(), "%s", id.c_str());
                 }
@@ -322,8 +323,13 @@ void InstrumentActions::draw(AppSession& app) {
             error_.clear();
             custom_id_ = true;
         }
+        ImGui::EndDisabled();
     }
-    const bool scanned = refresh(app);
+    const bool scanned = !request_ && refresh(app);
+    if (scanned && *action_ == Action::save && !custom_id_) {
+        const auto id = available_save_id(title_.data());
+        std::snprintf(target_.data(), target_.size(), "%s", id.c_str());
+    }
     const auto why = !scanned ? std::string{} : !scan_error_.empty() ? scan_error_ : validation();
     if (!error_.empty()) ImGui::TextWrapped("%s", error_.c_str());
     else if (!why.empty()) ImGui::TextWrapped("%s", why.c_str());
@@ -339,8 +345,11 @@ void InstrumentActions::draw(AppSession& app) {
     // approved agent's blueprint.new, an outside open): the dialog closes as
     // Cancel does, so the person's name never goes to the other document.
     const bool replaced = *action_ == Action::save && !published_ && app.documents_opened() != save_documents_;
-    const bool cancel = sternbild::key_button("esc", "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || replaced;
-    const bool applied = !cancel && ready && submit && apply(app);
+    ImGui::BeginDisabled(request_.has_value());
+    const bool cancel_button = sternbild::key_button("esc", "Cancel");
+    const bool cancel = !request_ && (cancel_button || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || replaced);
+    ImGui::EndDisabled();
+    if (!cancel && !applied && ready && submit) apply(app);
     if (cancel || applied) {
         ImGui::CloseCurrentPopup();
         action_.reset();
