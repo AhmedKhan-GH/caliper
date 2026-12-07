@@ -159,7 +159,6 @@ const CommandDescriptor& tool_schema_descriptor() {
               {"path",
                {{"type", "string"},
                 {"minLength", 1},
-                {"maxLength", 256},
                 {"description", "Optional dot-separated argument path inside the schema, such as patch.bind."}}},
               {"depth",
                {{"type", "integer"},

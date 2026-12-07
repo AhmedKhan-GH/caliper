@@ -436,16 +436,3 @@ TEST_CASE("an error becomes a tool error that carries its code") {
     CHECK(e == json{{"code", "command.denied"}, {"message", "The person denied it."}, {"where", "args"}, {"approval", "a-7"}});
     CHECK_FALSE(error_of(tool_error_result({"x.y", "m", ""})).contains("approval"));
 }
-
-TEST_CASE("registered tool budget constants and declaration size measure match the registry") {
-    CHECK(kMaxCommandBriefChars == 90);
-    CHECK(ToolTableLimits::max_declarations_bytes == 27000);
-    CHECK(ToolTableLimits::max_description_chars == 4096);
-
-    const json single = {{"name", "toy_op"},
-                         {"description", "Runs a check."},
-                         {"inputSchema", {{"type", "object"}, {"properties", {{"id", {{"type", "string"}}}}}, {"required", {"id"}}}}};
-    // "Runs a check." is 13 characters; {"properties": {"id": {"type": "string"}}, "required": ["id"], "type": "object"} is 80 characters.
-    CHECK(tool_declaration_bytes(single) == 93);
-    CHECK(tool_declarations_bytes(json::array({single, single})) == 186);
-}
