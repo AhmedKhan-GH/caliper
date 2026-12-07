@@ -62,6 +62,14 @@ def checkpoint(programs, step):
     record("run.step", counts, monotonic_ns(), step)
 
 
+def cadence(step, n, cost_s, is_pass, taken, next_pass):
+    """The cadence at the checkpoint of ``step``: N, the pass cost D, whether the step was a pass
+    and how many snapshots it took, and whether the next step is a pass."""
+    d = "-" if cost_s is None else f"{cost_s * 1e3:.3f}"
+    record("run.cadence", f"n={n} d_ms={d} pass={int(bool(is_pass))} taken={taken} next={int(bool(next_pass))}",
+           monotonic_ns(), step)
+
+
 def published(program):
     if enabled and program.trace_first_ns:
         record("run.first_publish", program.id, program.trace_first_ns, program.last_step)

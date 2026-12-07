@@ -217,6 +217,27 @@ TEST_CASE("saved instruments rebuild training sources from newer raw snapshots")
     CHECK(values.back().second.element(0) == 30);
 }
 
+TEST_CASE("a run that becomes active again keeps the depth that the project asks now") {
+    // Rule G3. Run a's raw ring begins before the project asks more than 64 steps; the project asks
+    // 200 while run b is active, and run a then becomes active again: its raw ring keeps 200.
+    const blueprint::Blueprint other = parse(std::string(kHead) +
+        "[[source]]\nid = \"accuracy\"\ncatalog = \"live:accuracy\"\n");
+    const blueprint::Blueprint kept = parse(std::string(kHead) +
+        "[[source]]\nid = \"logits\"\ncatalog = \"live:probe.logits\"\nhistory = 200\n");
+    StepHistory h;
+    h.select_run("a");
+    h.configure(other, "grand_tour");
+    h.append_view("live:probe.logits", 1, filled({2}, 1));
+    h.select_run("b");
+    h.retain_depths(requested_depths(kept));
+    h.select_run("a");
+    for (int step = 2; step <= 150; ++step) h.append_view("live:probe.logits", step, filled({2}, float(step)));
+    h.configure(kept, "kept_frames");
+    const auto values = h.window("logits", 0, 150);
+    REQUIRE(values.size() == 150);
+    CHECK(values.front().first == 1);
+}
+
 TEST_CASE("the budget shortens the largest rings first") {
     // Every view shares this 64 KiB buffer. The history counts each retained
     // value, but the test allocates no large payload. Each large ring asks
