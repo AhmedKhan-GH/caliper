@@ -32,6 +32,7 @@ struct ProgramError {
     std::string message;
     std::uint32_t line = 0;
     std::uint32_t column = 0;
+    std::optional<std::uint64_t> occurrence{};
 };
 
 // The draw half of an instance of a piece in the viewer

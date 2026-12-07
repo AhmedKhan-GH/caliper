@@ -66,6 +66,7 @@ json program_status_json(const ProgramStatus& s) {
         const ProgramError& f = *s.last_failure;
         out["failed_passes"] = s.failed_passes;
         out["last_failure"] = {{"code", f.code}, {"message", f.message}, {"line", f.line}, {"column", f.column}};
+        if (f.occurrence) out["last_failure"]["occurrence"] = *f.occurrence;
     }
     if (s.error)
         out["error"] = {{"code", s.error->code},

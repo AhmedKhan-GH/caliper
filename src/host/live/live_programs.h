@@ -923,8 +923,12 @@ public:
     static std::optional<caliper_builder::ProgramError> program_error(const caliper_net::Json* value) {
         using namespace program_sync_detail;
         if (!value || !value->is_object()) return std::nullopt;
+        std::uint64_t count = 0;
+        const auto* occurrence = value->find("occurrence");
+        const bool has_occurrence = occurrence && occurrence->get_u64(&count);
         return caliper_builder::ProgramError{str_of(*value, "code"), str_of(*value, "message"),
-                                             u32_of(*value, "line"), u32_of(*value, "column")};
+                                             u32_of(*value, "line"), u32_of(*value, "column"),
+                                             has_occurrence ? std::optional(count) : std::nullopt};
     }
 
     // The status item of program.status of `r`.
