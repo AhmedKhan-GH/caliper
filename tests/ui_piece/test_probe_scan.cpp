@@ -318,6 +318,46 @@ TEST_CASE("probe scan: a reply that carries another tag is dropped") {
     CHECK_FALSE(p.backend.shows("Top-1 Change"));
 }
 
+TEST_CASE("probe scan: a reattached paused run ignores the retired reply and completes the new scan") {
+    Probe p;
+    p.input.run_state = "paused";
+    auto scan_requests = [&] {
+        std::vector<const caliper_ui::UiCommandCall*> requests;
+        for (const auto& call : p.sent)
+            if (call.args.value("key", "") == "scan") requests.push_back(&call);
+        return requests;
+    };
+
+    p.frame();
+    REQUIRE(scan_requests().size() == 1);
+    const auto retired = *scan_requests().front();
+    p.input.run_state = std::nullopt;
+    p.frame();
+    CHECK(scan_requests().size() == 1);
+    p.input.run_state = "paused";
+    p.frame();
+    REQUIRE(scan_requests().size() == 2);
+    const auto first = *scan_requests().back();
+    CHECK(first.args.at("tag") != retired.args.at("tag"));
+
+    p.input.tensors["eval_reply"] = p.reply(retired, 10);
+    p.frame();
+    CHECK(scan_requests().size() == 2);
+    CHECK(p.input.states.at("sr_scan_digits") == 0);
+
+    p.input.tensors["eval_reply"] = p.reply(first, 10);
+    p.next_id += static_cast<int>(Probe::rows_of(first));
+    p.frame();
+    REQUIRE(scan_requests().size() == 3);
+    const auto& second = *scan_requests().back();
+    CHECK(Probe::rows_of(first) + Probe::rows_of(second) == static_cast<std::size_t>(kDigits * 9));
+    p.input.tensors["eval_reply"] = p.reply(second, 10);
+    p.frame();
+    CHECK(p.input.states.at("sr_scan_digits") == kDigits);
+    CHECK(p.input.states.at("sr_scan_step_lo") == 10);
+    CHECK(p.input.states.at("sr_scan_step_hi") == 10);
+}
+
 TEST_CASE("probe scan: a reply that is no newer than the data at the send is dropped") {
     Probe p;
     p.input.tensors["eval_reply"] = tensor({1, 12}, std::vector<double>(12, 0.0), 5);
