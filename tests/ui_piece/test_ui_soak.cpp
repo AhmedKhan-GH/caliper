@@ -253,21 +253,25 @@ caliper_ui::UiFrameInput make_exemplar_input(const std::string& name) {
         in.series["accuracy"] = make_series(40, 0.35, 0.96);
         in.series["loss"] = make_series(40, 1.80, 0.12);
     }
-    if (name == "digit_occlusion" || name == "spatial_invariance") {
+    if (name == "digit_occlusion" || name == "spatial_robustness" || name == "mnist_probe_scores") {
         for (int page = 0; page < 8; ++page)
             in.tensors["images_" + std::to_string(page)] = make_synthetic_tensor({64, 784}, 0.4, 0.5);
         in.tensors["labels"] = {{512}, "f32", std::vector<double>(512, 4)};
-        // The probe blueprint binds both sources from an initialized MNIST run.
-        in.tensors["loss"] = {{}, "f32", {0.12}};
-        in.tensors["loss"].generation = 100;
+        // Digit Occlusion reads the last loss at the step before the checkpoint.
+        in.series["loss"] = {{99.0}, {0.12}};
         in.tensors["eval_result"] = make_classification_tensor(
             make_synthetic_tensor({1, 1, 28, 28}, 0.45, 0.5), make_probs_tensor(1, 4), 100);
-        in.states["probe_method"] = name == "spatial_invariance" ? "shift" : "occlusion";
+        in.states["probe_method"] = "occlusion";
+        // The scan reads the scores reply of the run, which exists before the first reply as an empty view.
+        in.tensors["eval_reply"] = {{1, 12}, "f32", std::vector<double>(12, 0.0)};
     }
     if (name == "mnist_probe_scores") {
         const auto probabilities = make_probs_tensor(1, 4);
-        for (int c = 0; c < 10; ++c) in.states["score_" + std::to_string(c)] = probabilities.values[c];
-        in.states["true_class"] = 4;
+        for (int c = 0; c < 10; ++c) in.states["sr_score_" + std::to_string(c)] = probabilities.values[c];
+        in.states["sr_digit"] = 0;
+    }
+    if (name == "spatial_robustness") {
+        in.tensors["draws"] = {{512, 51}, "f32", std::vector<double>(512 * 51, std::nan(""))};
     }
     return in;
 }
@@ -292,6 +296,28 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
         }
         const std::size_t batch = ev_in.values.size() / 784u;
         if (batch == 0) continue;
+        if (cmd.args.value("reply", std::string("full")) == "scores") {
+            // A scores reply: the tag, the step, then 10 log-probabilities for each row.
+            caliper_ui::UiTensorData reply;
+            std::size_t rows = batch;
+            if (cmd.args.contains("expand")) {
+                const auto& affine = cmd.args.at("expand").at("affine");
+                rows = batch * (1 + affine.at("dx").size() * affine.at("dy").size() * affine.at("angles").size());
+            }
+            reply.shape = {static_cast<std::int64_t>(rows), 12};
+            reply.dtype = "f32";
+            reply.values.assign(rows * 12, 0.0);
+            for (std::size_t r = 0; r < rows; ++r) {
+                reply.values[r * 12] = cmd.args.at("tag").get<double>();
+                reply.values[r * 12 + 1] = static_cast<double>(in.step.value_or(-1));
+                for (std::size_t c = 0; c < 10; ++c) reply.values[r * 12 + 2 + c] = std::log(c == 4 ? 0.8 : 0.2 / 9.0);
+            }
+            const std::string key = cmd.args.value("key", std::string());
+            const std::string destination = key == "grid" ? "grid_reply" : "eval_reply";
+            reply.generation = in.tensors[destination].generation + 1;
+            in.tensors[destination] = std::move(reply);
+            continue;
+        }
         ev_in.shape = {static_cast<std::int64_t>(batch), 1, 28, 28};
         ev_in.dtype = "f32";
         auto probabilities = make_probs_tensor(batch, 4);
@@ -307,43 +333,6 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
 
 }  // namespace
 
-TEST_CASE("MNIST probes recover discarded evaluations with a paused model") {
-    HeadlessImGui ui;
-    caliper_ui::UiPanelHost host;
-    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/mnist_transform_probe/1/ui.luau";
-    host.set_piece("probe", "probe", read_file_text(path));
-    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-    auto in = make_exemplar_input("spatial_invariance");
-    in.dt = 0.25f;
-    int requests = 0;
-    for (int frame = 0; frame < 1000; ++frame) {
-        ui.new_frame();
-        ImGui::SetNextWindowSize(ImVec2(800, 640));
-        ImGui::Begin("Probe Recovery");
-        in.frame++;
-        const auto out = host.draw(ImVec2(8, 8), ImVec2(768, 608), in, caliper_ui::sternbild_ui_look());
-        ImGui::End();
-        ui.end_frame();
-        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
-        REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
-        service_synthetic_eval(out, in);
-        if (!out.commands.empty()) {
-            ++requests;
-            // The first reply is overwritten. The second request fails without a snapshot.
-            if (requests <= 2) {
-                in.tensors["eval_result"] = {{1, 795}, "f32", std::vector<double>(795, 0)};
-                in.tensors["eval_result"].generation = 100;
-            }
-        }
-        if (in.states.value("completed", 0) == 512 * 9) break;
-    }
-    CHECK(requests > 2);
-    CHECK(in.states["completed"] == 512 * 9);
-    CHECK(in.states["complete_digits"] == 512);
-    CHECK(in.states["scan_step"] == 100);
-}
-
 TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
     const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
     const std::vector<std::string> exemplars = {
@@ -354,8 +343,8 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         "mnist_digit_inspector",
         "pool_and_channel_detail",
         "digit_occlusion",
-        "spatial_invariance",
         "mnist_probe_scores",
+        "spatial_robustness",
     };
 
     HeadlessImGui ui;
@@ -370,9 +359,10 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
 
     for (const std::string& name : exemplars) {
         CAPTURE(name);
-        const bool probe = name == "digit_occlusion" || name == "spatial_invariance";
+        const bool probe = name == "digit_occlusion";
         const std::string piece = probe ? "mnist_transform_probe" : name;
-        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / "1" / "ui.luau";
+        const std::string version = probe ? "4" : (name == "mnist_probe_scores" ? "2" : "1");
+        const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 
         caliper_ui::UiPanelHost host;
@@ -383,7 +373,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         caliper_ui::UiFrameInput in = make_exemplar_input(name);
 
         // Probe scans must finish before heap growth becomes a leak measurement.
-        const int expected = name == "spatial_invariance" ? 512 * 9 : 23 * 23;
+        const int expected = 23 * 23;
         int warmup_frames = 0;
         for (int f = 1; f <= kSoakFrames; ++f) {
             ui.new_frame();
@@ -403,6 +393,8 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
             if (f >= kWarmupFrames && (!probe || in.states.at("completed") == expected)) break;
         }
         if (probe) REQUIRE(in.states.at("completed") == expected);
+        if (name == "mnist_probe_scores") REQUIRE(in.states.at("sr_scan_digits") == 512);
+        if (name == "spatial_robustness") REQUIRE(in.states.at("sr_land_done") == 13);
 
         const std::size_t warmup_heap = host.collect_garbage();
         std::size_t heap_500 = 0;
