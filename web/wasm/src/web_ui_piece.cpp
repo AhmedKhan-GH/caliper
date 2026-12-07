@@ -487,6 +487,8 @@ bool WebUiPieceController::feed_data(const char* data_json) {
                 source.step = value["step"].get<std::int64_t>();
             source.on_demand = bool_field(value, "on_demand", false);
             source.no_history = bool_field(value, "no_history", false);
+            source.evaluation_id = string_field(value, "evaluation_id");
+            source.parent_evaluation = string_field(value, "parent_evaluation");
             bound_sources_.push_back(std::move(source));
         }
     }
