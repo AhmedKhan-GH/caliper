@@ -6,11 +6,19 @@ namespace {
 // The gallery uses a deterministic distance classifier, not saved or invented MNIST model scores.
 // Every reply comes from the piece's actual normalized input buffer.
 void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::UiCommandCall& call) {
-    if (call.name != "run.eval" || !call.buffers.count("values")) return;
-    const auto& bytes = *call.buffers.at("values");
-    const std::size_t rows = bytes.size() / (784 * sizeof(float));
-    std::vector<float> input(rows * 784);
-    std::memcpy(input.data(), bytes.data(), bytes.size());
+    if (call.name != "run.eval") return;
+    // The probes send a float buffer. The Morph stage sends a number array.
+    std::vector<float> input;
+    if (call.buffers.count("values")) {
+        const auto& bytes = *call.buffers.at("values");
+        input.resize(bytes.size() / sizeof(float));
+        std::memcpy(input.data(), bytes.data(), input.size() * sizeof(float));
+    } else if (call.args.contains("values") && call.args["values"].is_array()) {
+        for (const auto& value : call.args["values"]) input.push_back(static_cast<float>(value.get<double>()));
+    } else {
+        return;
+    }
+    const std::size_t rows = input.size() / 784;
     std::vector<float> probs(rows * 10);
     for (std::size_t row = 0; row < rows; ++row) {
         double sum = 0;
