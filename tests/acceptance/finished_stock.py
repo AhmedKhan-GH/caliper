@@ -333,6 +333,8 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     count = min(64, 795 - start)
                     sample = s.call("catalog_sample", {"id": "live:eval.classification",
                                                        "start": [0, start], "count": [shape[0], count]})
+                    if tuple(sample["shape"]) != shape:
+                        raise Fail(f"{name} held evaluation shape {shape} differs from live {sample['shape']}")
                     columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32)
                                    .reshape(shape[0], count))
                 np.testing.assert_array_equal(rows, np.concatenate(columns, axis=1))
