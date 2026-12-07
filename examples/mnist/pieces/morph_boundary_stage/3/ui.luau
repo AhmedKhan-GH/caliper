@@ -94,6 +94,7 @@ type Request = {
     waited: number,
     matched: boolean,
     matched_generation: number,
+    retired: boolean,
 }
 type Job = { kind: string, stage: number, alphas: { number } }
 local live_due = false
@@ -377,6 +378,7 @@ local function send_request(job: Job, live_alpha: number, result_generation: num
         waited = 0,
         matched = false,
         matched_generation = 0,
+        retired = false,
     }
 end
 
@@ -790,7 +792,7 @@ local function adopt_stored(result: TensorData): boolean
             local ef = sources.tensor("eval_fc1")
             local req_like: Request = {
                 kind = "stored", stage = 1, alphas = coarse, rows = COARSE_COUNT + 1, sent = live_row, live_alpha = last_cur_alpha,
-                result_generation = 0, step = step, waited = 0, matched = true, matched_generation = 0,
+                result_generation = 0, step = step, waited = 0, matched = true, matched_generation = 0, retired = false,
             }
             take_curve(result, req_like, ep, eo, ef)
             publish_flip_states()
@@ -981,7 +983,13 @@ return {
             curve_version += 1
             curve_exact = false
             row_cache = {}
-            request = nil
+            -- A previous request can still answer with the same pixels at the same step.
+            -- Read its reply before starting the new scan.
+            if request and not request.matched then
+                request.retired = true
+            else
+                request = nil
+            end
             prep = nil
             adopt_generation = -1
             adopt_result = nil
@@ -1018,13 +1026,26 @@ return {
                             waiting.result_generation = generation
                         end
                     end
-                    if waiting.matched and accept_reply(result, waiting) then
-                        request = nil
+                    if waiting.matched then
+                        if waiting.retired or waiting.kind == "drain" then
+                            request = nil
+                            adopt_generation = generation
+                        elseif accept_reply(result, waiting) then
+                            request = nil
+                        end
                     end
                 end
-                -- A request that no reply answered in 90 frames is sent again.
                 if request and waiting.waited > 90 then
-                    request = nil
+                    -- A single-row reply follows the unanswered sweep on the same full-evaluation lane.
+                    -- Wait for it before sending another sweep that the old reply could match.
+                    if waiting.rows > 1 or waiting.kind == "drain" then
+                        if can_send then
+                            send_request({ kind = "drain", stage = 0, alphas = {} },
+                                cur_alpha, observed_generation, live_cursor.latest)
+                        end
+                    else
+                        request = nil
+                    end
                 end
             end
 
@@ -1579,7 +1600,8 @@ return {
             })
             canvas.finish()
         elseif evaluable and live_cursor.live then
-            local rows = if request then request.rows elseif prep then #prep.alphas + 1 else COARSE_COUNT + 1
+            local rows = if request and not request.retired and request.kind ~= "drain"
+                then request.rows elseif prep then #prep.alphas + 1 else COARSE_COUNT + 1
             local _, before_h = ui.avail_size()
             local bar_h = ui.frame_height()
             local pad_top = math.floor(math.max(0.0, (bars_h - bar_h) * 0.5 - 6.0))

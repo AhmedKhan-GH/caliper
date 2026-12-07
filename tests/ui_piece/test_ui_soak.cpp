@@ -657,19 +657,128 @@ TEST_CASE("Morph rescan waits for a new reply generation") {
     run.reply(old_request, 100, 8);
     run.frame();
     CHECK(run.in.states.value("test_samples", 0) == 15);
+    REQUIRE(run.sent_rows() == 28);
+    const auto refinement = MorphRun::sent_values(run.sent[0]);
+    const auto old_reply = run.in.tensors.at("eval_result");
     run.in.states["rescan_seq"] = 1;
     run.frame();
     run.frame();
+    CHECK(run.sent.empty());
+    CHECK(run.in.states.value("progress_label", std::string()) == "Scanning 16 of 39");
+    run.reply(refinement, 100, 8);
+    run.frame();
     REQUIRE(run.sent_rows() == 16);
     const auto new_request = MorphRun::sent_values(run.sent[0]);
+    const auto latest_reply = run.in.tensors.at("eval_result");
+    run.in.tensors["eval_result"] = old_reply;
     for (int i = 0; i < 4; ++i) {
         run.frame();
         CHECK(run.sent.empty());
         CHECK(run.in.states.value("flip_count", -1) == 0);
     }
+    run.in.tensors["eval_result"] = latest_reply;
     run.reply(new_request, 100, 8);
     run.frame();
     CHECK(run.in.states.value("flip_count", 0) > 0);
+    CHECK(run.sent_rows() == 28);
+}
+
+TEST_CASE("Morph rescan retires a late reply that matches the fresh scan") {
+    for (const std::int64_t step : {100, 101}) {
+        MorphRun run;
+        run.frame();
+        run.frame();
+        REQUIRE(run.sent_rows() == 16);
+        const auto old_request = MorphRun::sent_values(run.sent[0]);
+        run.in.states["rescan_seq"] = 1;
+        run.frame();
+        run.frame();
+        CHECK(run.sent.empty());
+        CHECK(run.in.states.value("flip_count", -1) == 0);
+
+        run.in.step = step;
+        run.in.cursor.step = step;
+        run.in.cursor.latest = step;
+        run.reply(old_request, step, 8);
+        run.frame();
+        CHECK(run.in.states.value("test_samples", 0) == 0);
+        CHECK(run.in.states.value("bars_drawn", 0) == 0);
+        REQUIRE(run.sent_rows() == 16);
+        const auto fresh_request = MorphRun::sent_values(run.sent[0]);
+        CHECK(fresh_request == old_request);
+
+        run.frame();
+        CHECK(run.sent.empty());
+        CHECK(run.in.states.value("flip_count", -1) == 0);
+        run.reply(fresh_request, step, 8);
+        run.frame();
+        CHECK(run.in.states.value("test_samples", 0) == 15);
+        CHECK(run.in.states.value("test_curve_step", -1) == step);
+        CHECK(run.in.states.value("bars_drawn", 0) > 0);
+        CHECK(run.sent_rows() == 28);
+    }
+}
+
+TEST_CASE("Morph waits for a single-row reply before it replaces an unanswered sweep") {
+    for (const bool old_reply_arrives : {false, true}) {
+        MorphRun run;
+        run.frame();
+        run.frame();
+        REQUIRE(run.sent_rows() == 16);
+        const auto old_request = MorphRun::sent_values(run.sent[0]);
+        run.in.states["rescan_seq"] = 1;
+        run.frame();
+        for (int i = 0; i < 90; ++i) {
+            run.frame();
+            REQUIRE(run.sent.empty());
+        }
+        run.frame();
+        REQUIRE(run.sent_rows() == 1);
+        CHECK(run.in.states.value("progress_label", std::string()) == "Scanning 16 of 39");
+        const auto drain = MorphRun::sent_values(run.sent[0]);
+        REQUIRE(std::equal(drain.begin(), drain.end(), old_request.begin()));
+
+        if (old_reply_arrives) {
+            run.reply(old_request, 100, 8);
+            run.frame();
+            CHECK(run.sent.empty());
+            CHECK(run.in.states.value("bars_drawn", 0) == 0);
+        }
+        run.reply(drain, 100, -1);
+        run.frame();
+        CHECK(run.in.states.value("bars_drawn", 0) == 0);
+        CHECK(run.in.states.value("flip_count", -1) == 0);
+        REQUIRE(run.sent_rows() == 16);
+        const auto fresh_request = MorphRun::sent_values(run.sent[0]);
+        CHECK(fresh_request == old_request);
+        run.reply(fresh_request, 100, 8);
+        run.frame();
+        CHECK(run.in.states.value("bars_drawn", 0) > 0);
+        CHECK(run.sent_rows() == 28);
+    }
+}
+
+TEST_CASE("Morph rechecks the input when the reply generation changes") {
+    MorphRun run;
+    run.frame();
+    run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    const auto request = MorphRun::sent_values(run.sent[0]);
+    run.reply(request, 100, 8);
+    run.in.tensors["eval_output"].shape = {1, 10};
+    run.in.tensors["eval_output"].values.resize(10);
+    run.frame();
+    CHECK(run.in.states.value("bars_drawn", 0) == 0);
+    auto different = request;
+    different[100] += 0.001;
+    run.reply(different, 100, 8);
+    run.frame();
+    CHECK(run.in.states.value("bars_drawn", 0) == 0);
+    CHECK(run.in.states.value("flip_count", -1) == 0);
+    CHECK(run.sent.empty());
+    run.reply(request, 100, 8);
+    run.frame();
+    CHECK(run.in.states.value("bars_drawn", 0) > 0);
     CHECK(run.sent_rows() == 28);
 }
 
