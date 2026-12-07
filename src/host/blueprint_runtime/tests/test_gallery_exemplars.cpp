@@ -138,4 +138,40 @@ TEST_CASE("gallery: four MNIST exemplars retain same-frame links at two sizes") 
     }
 }
 
+TEST_CASE("gallery: the digit tag of Class Separation stays inside the plot and off the handles for the selected digits") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    const fs::path mnist = fs::path(CALIPER_EXAMPLES_DIR) / "mnist";
+    const std::string ws = fresh_dir("exemplar_digit_tag");
+    copy_pieces_dir(mnist, ws);
+    auto session = open_test_session(ws);
+    auto& s = *session;
+    auto live = make_synthetic_mnist_source();
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+    const std::string text =
+        read_text_file(mnist / "instruments" / "class_separation" / "class_separation.blueprint.toml");
+    invoke_ok(s, "blueprint.new", {{"title", "Digit Tag Check"}});
+    invoke_ok(s, "blueprint.set_text", {{"text", text}});
+    const auto bp = s.open_blueprint();
+    REQUIRE(bp.has_value());
+    seed_class_separation_history(s.history(), bp->blueprint);
+    s.values().set_cursor(s.history().cursor());
+    auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
+    s.set_host(host);
+    // Every seventh digit puts the tag at another place of the plot, near each of its edges and corners among them.
+    for (const auto size : {std::pair{960, 600}, std::pair{1440, 900}}) {
+        for (int digit = 0; digit < 512; digit += 7) {
+            CAPTURE(size.first);
+            CAPTURE(digit);
+            invoke_ok(s, "state.set", {{"id", "selected_digit"}, {"value", digit}});
+            const json result = invoke_ok(s, "blueprint.check", {{"width", size.first}, {"height", size.second}});
+            CHECK(result["runtime_errors"].empty());
+            CHECK(result["clipped_text"].empty());
+            INFO("overlap=" << result["overlapping_text"].dump());
+            CHECK(result["overlapping_text"].empty());
+        }
+    }
+    s.close();
+}
+
 } // TEST_SUITE("gpu")

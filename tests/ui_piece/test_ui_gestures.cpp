@@ -1464,7 +1464,12 @@ public:
         for (std::size_t i = 0; i < pts.count; ++i)
             points_sum += static_cast<double>(pts.xs[i]) + 3.0 * static_cast<double>(pts.ys[i]);
     }
-    void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override { ++lines; }
+    double lines_sum = 0.0;
+    void stage_lines(std::string_view, const caliper_ui::UiSceneLines& l) override {
+        ++lines;
+        lines_sum = 0.0;
+        for (std::size_t i = 0; i < l.count; ++i) lines_sum += static_cast<double>(l.xs[i]) + 3.0 * static_cast<double>(l.ys[i]);
+    }
     std::pair<float, float> world_to_pixels(double x, double y, double) const override {
         return {static_cast<float>(300.0 + 200.0 * x), static_cast<float>(200.0 - 200.0 * y)};
     }
@@ -1495,6 +1500,7 @@ struct ClassSeparationPiece {
     bool with_data = true;
     int tensor_digit = 3;   // the digit that the served slices of the trajectory and the image show
     int lag_left = 0;       // frames that the served slices still show the old digit after a selection
+    int override_digit = -1;   // the digit that the host serves whatever is selected, for a host that lags
     float mouse_x = -50.0f;
     float mouse_y = -50.0f;
     bool mouse_down = false;
@@ -1537,7 +1543,7 @@ struct ClassSeparationPiece {
             if (lag_left <= 0) tensor_digit = selected;
             else --lag_left;
         }
-        const double mark = static_cast<double>(tensor_digit);
+        const double mark = static_cast<double>(override_digit >= 0 ? override_digit : tensor_digit);
         input.states["selected_digit"] = selected;
         input.states["grand_tour_rotation"] = tour;
         input.dt = dt;
@@ -1876,4 +1882,21 @@ TEST_CASE("ui_gestures: going back to the first digit before the second digit's 
     piece.frame();
     piece.frame();
     CHECK(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: a return to the first digit does not keep the trail of the digit that was selected in between") {
+    ClassSeparationPiece piece("examples/mnist/pieces/mnist_class_axes/3/ui.luau");
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);
+    const double first = piece.scene.lines_sum;     // the trail of digit 3
+    piece.select(4, 100);                           // digit 4 is picked, and the host lags
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.override_digit = 4;                       // the host now serves the tensor of digit 4 ...
+    piece.select(3, 0);                             // ... while digit 3 is selected again
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+    CHECK(piece.scene.lines_sum == first);          // digit 3 shows its own kept trail, not the tensor of digit 4
 }

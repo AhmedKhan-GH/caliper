@@ -1027,8 +1027,12 @@ return {
 		local sel_changed = sel_idx ~= last_traj_sel
 		if sel_changed then
 			if sel_idx == traj_digit then
+				-- The kept trail shows again, and the served tensor is not read in this frame: while the host still
+				-- serves the tensor of the digit that was selected in between, it would be kept under this digit.
 				awaiting_traj = false
 				traj_visible = true
+				last_traj_sel = sel_idx
+				sel_changed = false
 			else
 				old_traj_signature = traj_signature
 				awaiting_traj = true
@@ -1394,6 +1398,7 @@ return {
 				end
 				-- The tag stays inside the scene area, also for a digit near its edge: it moves to the other side of
 				-- the digit when it would leave the area, and then its leader goes to the nearest point of the tag.
+				-- A flipped tag that sits on a handle moves below or above the digit.
 				local moved = false
 				if ly < 2.0 then
 					ly = spy + 22.0
@@ -1402,10 +1407,38 @@ return {
 					ly = spy - 22.0 - pill_h
 					moved = true
 				end
-				if lx < 2.0 or lx + pill_w > scene_rect.w - 2.0 then
-					lx = math.clamp(lx, 2.0, math.max(2.0, scene_rect.w - pill_w - 2.0))
+				if lx < 2.0 then
+					lx = spx + 22.0
+					moved = true
+				elseif lx + pill_w > scene_rect.w - 2.0 then
+					lx = spx - 22.0 - pill_w
 					moved = true
 				end
+				if moved then
+					local function on_handle(x: number, y: number): boolean
+						for c = 1, 10 do
+							if x < handle_px[c] + axis_clearance and x + pill_w > handle_px[c] - axis_clearance
+								and y < handle_py[c] + axis_clearance and y + pill_h > handle_py[c] - axis_clearance then
+								return true
+							end
+						end
+						return false
+					end
+					if on_handle(lx, ly) then
+						local found = false
+						for _, ty in { ly, spy + 22.0, spy - 22.0 - pill_h, spy + 22.0 + axis_clearance * 2.0, spy - 22.0 - pill_h - axis_clearance * 2.0 } do
+							for _, tx in { lx, spx - 22.0 - pill_w, spx + 22.0 } do
+								if not found and tx >= 2.0 and tx + pill_w <= scene_rect.w - 2.0
+									and ty >= 2.0 and ty + pill_h <= scene_rect.h - 2.0 and not on_handle(tx, ty) then
+									lx = tx
+									ly = ty
+									found = true
+								end
+							end
+						end
+					end
+				end
+				lx = math.clamp(lx, 2.0, math.max(2.0, scene_rect.w - pill_w - 2.0))
 				ly = math.clamp(ly, 2.0, math.max(2.0, scene_rect.h - pill_h - 2.0))
 				local leader_x = if overlaps_axis or moved then math.clamp(spx, lx, lx + pill_w) else spx + dir_x * 21.0
 				local leader_y = if overlaps_axis or moved then math.clamp(spy, ly, ly + pill_h) else spy + dir_y * 21.0

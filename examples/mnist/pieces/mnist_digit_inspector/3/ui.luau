@@ -169,6 +169,7 @@ return {
 
 		-- Another digit replaces the input: the image and trace of the old digit go in this frame.
 		if sel_idx ~= last_img_sel then
+			local returned_to_kept = false
 			last_img_sel = sel_idx
 			-- The kept image stays in cached_img_vals, and shows again only for the digit that it belongs to.
 			has_stitched_img = sel_idx == img_digit
@@ -178,6 +179,7 @@ return {
 				cached_traj_vals = kept_traj_vals
 				cached_traj_steps = math.floor(#kept_traj_vals / 10)
 				awaiting_traj = false
+				returned_to_kept = true
 			else
 				old_traj_signature = traj_signature
 				awaiting_traj = true
@@ -185,7 +187,9 @@ return {
 				cached_traj_steps = 0
 			end
 			traj_ver += 1
-			last_traj_sel = -1
+			-- A return to the digit of the kept trail does not read the served tensor in this frame: it may be the
+			-- tensor of the digit that was selected in between.
+			last_traj_sel = if returned_to_kept then sel_idx else -1
 		end
 		if not has_stitched_img then
 			local img_top_t = sources.tensor("image_top")
