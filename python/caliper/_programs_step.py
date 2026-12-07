@@ -4,13 +4,16 @@ from __future__ import annotations
 from contextlib import ExitStack
 from time import perf_counter
 
-from . import _controls, _wire
+from . import _controls
 from ._codes_gen import PROGRAM_DEVICE_LOST, PROGRAM_PASS_FAILED, PROGRAM_UNAVAILABLE, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
-def _clamp_text(text: str, most: int = _wire.TEXT_MAX) -> str:
-    """``text`` cut to at most ``most`` UTF-8 bytes (the wire's TEXT_MAX), on a character boundary."""
+def _clamp_text(text: str) -> str:
+    """Cut text at the wire's UTF-8 byte limit on a character boundary."""
+    from . import _wire
+
+    most = _wire.TEXT_MAX
     raw = text.encode("utf-8")
     return text if len(raw) <= most else raw[:most].decode("utf-8", "ignore")
 
