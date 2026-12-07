@@ -4125,9 +4125,9 @@ copies = [
 
 [limit.command_brief_chars]
 summary = "Maximum character length of a one-sentence command brief in CommandDescriptor."
-source = "Measured Candidate A brief bound that keeps 102 Caliper MCP tool declarations under mcp_tool_declarations_bytes."
+source = "Decision: one-sentence cap chosen by the tool-budget design so all tool briefs fit inside mcp_tool_declarations_bytes beside top-level schemas."
 status = "active"
-class = "input_safety"
+class = "tuning"
 value = 90
 copies = [
     { file = "src/builder/include/caliper_builder/commands/command.h", pattern = 'inline constexpr std::size_t kMaxCommandBriefChars = (?P<value>\d+);' },
