@@ -49,6 +49,12 @@ nlohmann::json tool_output_schema(const CommandDescriptor& descriptor);
 // The MCP Tool object of one command.
 nlohmann::json tool_definition(const CommandDescriptor& descriptor);
 
+inline constexpr std::string_view kToolSchemaName = "tool_schema";
+
+// The MCP Tool object of the local `tool_schema` helper, carrying `_meta`
+// marks so lazy clients load it up front.
+nlohmann::json tool_schema_definition();
+
 struct ToolTable {
     std::vector<CommandDescriptor> commands;
     std::vector<std::string> tool_names;   // parallel to `commands`
@@ -79,12 +85,16 @@ struct ToolTableLimits {
 std::size_t tool_declaration_bytes(const nlohmann::json& tool);
 std::size_t tool_declarations_bytes(const nlohmann::json& tools);
 
-// Builds the tools of `descriptors`. A descriptor whose `agents` is false
-// (history.undo, history.redo: the person's own tools) is left out without a
-// report, since no agent may run it. A descriptor that fails
-// check_command_descriptor(), repeats a name or makes a tool name MCP refuses
-// is dropped and reported (mcp.bad_descriptor).
+// Builds the tools of `descriptors` and appends `tool_schema`. A descriptor
+// whose `agents` is false (history.undo, history.redo, approval.decide) is
+// left out without a report, since no agent may run it. A descriptor that
+// fails check_command_descriptor(), uses the reserved group `tool`, repeats a
+// name or makes a tool name MCP refuses is dropped and reported
+// (mcp.bad_descriptor).
 ToolTableBuild build_tool_table(std::vector<CommandDescriptor> descriptors, std::string source);
+
+// Answers a local `tool_schema` call from `table` without contacting the app.
+nlohmann::json call_tool_schema(const ToolTable& table, const nlohmann::json& arguments);
 
 // Parses the body of GET /v0/commands ({"version": 0, "commands": [...]}).
 // The envelope must be that, with version 0 and at most max_commands

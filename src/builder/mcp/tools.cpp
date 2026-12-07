@@ -139,6 +139,164 @@ std::string fallback_brief_from_summary(std::string_view summary) {
     return cut.empty() ? std::string() : cut + ".";
 }
 
+const CommandDescriptor& tool_schema_descriptor() {
+    static const CommandDescriptor d = [] {
+        CommandDescriptor x;
+        x.name = std::string(kToolSchemaName);
+        x.brief = "Return the argument schema, summary, flags, and example of one Caliper tool.";
+        x.summary =
+            "Return the full summary, effect, flags, argument schema, and example of one Caliper tool from the command "
+            "table. When path is omitted, return the root argument schema one level deep with nested object field "
+            "names. Pass path to inspect a nested argument, and depth up to 32 to expand deeper levels.";
+        x.args = {
+            {"type", "object"},
+            {"properties",
+             {{"name",
+               {{"type", "string"},
+                {"minLength", 1},
+                {"maxLength", 128},
+                {"description", "Tool name (such as panel_patch) or dotted command name."}}},
+              {"path",
+               {{"type", "string"},
+                {"minLength", 1},
+                {"maxLength", 256},
+                {"description", "Optional dot-separated argument path inside the schema, such as patch.bind."}}},
+              {"depth",
+               {{"type", "integer"},
+                {"minimum", 1},
+                {"maximum", static_cast<int>(CommandSchemaLimits::max_schema_depth)},
+                {"description",
+                 "Number of schema levels to expand, 1 by default and up to 32 for the full subtree."}}}}},
+            {"required", json::array({"name"})},
+            {"additionalProperties", false},
+        };
+        x.result = {
+            {"type", "object"},
+            {"properties",
+             {{"name", {{"type", "string"}, {"description", "MCP tool name."}}},
+              {"command", {{"type", "string"}, {"description", "Command name in the command table."}}},
+              {"summary", {{"type", "string"}, {"description", "Full summary of the command."}}},
+              {"effect",
+               {{"type", "string"},
+                {"enum", {"read", "edit", "change", "run"}},
+                {"description", "Permission effect."}}},
+              {"mutates", {{"type", "boolean"}, {"description", "Whether the command mutates state."}}},
+              {"destructive",
+               {{"type", "boolean"}, {"description", "Whether the command deletes or overwrites saved data."}}},
+              {"frame_thread", {{"type", "boolean"}, {"description", "Whether the command runs on the frame thread."}}},
+              {"path", {{"type", "string"}, {"description", "Resolved schema path, empty for the root schema."}}},
+              {"depth", {{"type", "integer"}, {"description", "Expansion depth applied to schema."}}},
+              {"schema", {{"type", "object"}, {"description", "Projected JSON Schema at path."}}},
+              {"example", {{"type", "object"}, {"description", "Example argument object for the tool."}}}}},
+            {"required",
+             json::array({"name", "command", "summary", "effect", "mutates", "destructive", "frame_thread", "path",
+                          "depth", "schema", "example"})},
+            {"additionalProperties", false},
+        };
+        x.examples = {json{{"name", "panel_patch"}, {"path", "patch"}}};
+        x.effect = CommandEffect::read;
+        return x;
+    }();
+    return d;
+}
+
+const json* resolve_schema_path(const json& root, std::string_view schema_path) {
+    if (schema_path.empty()) return &root;
+    if (schema_path.front() == '.' || schema_path.back() == '.') return nullptr;
+    for (char ch : schema_path) {
+        if (ch == '/' || ch == '\\') return nullptr;
+    }
+    const json* cur = &root;
+    std::size_t pos = 0;
+    while (pos < schema_path.size()) {
+        const std::size_t dot = schema_path.find('.', pos);
+        const std::string_view seg =
+            dot == std::string_view::npos ? schema_path.substr(pos) : schema_path.substr(pos, dot - pos);
+        if (seg.empty() || seg == "." || seg == "..") return nullptr;
+        if (!cur->is_object()) return nullptr;
+        const std::string key(seg);
+        const auto props = cur->find("properties");
+        if (props != cur->end() && props->is_object() && props->contains(key)) {
+            cur = &(*props)[key];
+        } else if (seg == "items" && cur->contains("items") && (*cur)["items"].is_object()) {
+            cur = &(*cur)["items"];
+        } else if (seg == "additionalProperties" && cur->contains("additionalProperties") &&
+                   (*cur)["additionalProperties"].is_object()) {
+            cur = &(*cur)["additionalProperties"];
+        } else if (cur->contains("items") && (*cur)["items"].is_object()) {
+            const json* item = &(*cur)["items"];
+            while (item->is_object() && !item->contains("properties") && item->contains("items") &&
+                   (*item)["items"].is_object()) {
+                item = &(*item)["items"];
+            }
+            const auto ip = item->is_object() ? item->find("properties") : item->end();
+            if (item->is_object() && ip != item->end() && ip->is_object() && ip->contains(key)) {
+                cur = &(*ip)[key];
+            } else {
+                return nullptr;
+            }
+        } else {
+            return nullptr;
+        }
+        if (dot == std::string_view::npos) break;
+        pos = dot + 1;
+    }
+    return cur->is_object() ? cur : nullptr;
+}
+
+json project_schema_node(const json& node, int depth) {
+    if (!node.is_object()) return node;
+    json out = json::object();
+    for (const char* k : {"type", "description", "title", "enum", "minimum", "maximum", "minLength", "maxLength",
+                          "pattern", "minItems", "maxItems", "default"}) {
+        if (const auto it = node.find(k); it != node.end()) out[k] = *it;
+    }
+    if (const auto props = node.find("properties"); props != node.end() && props->is_object()) {
+        if (depth > 0) {
+            json p = json::object();
+            for (const auto& item : props->items()) {
+                p[item.key()] = project_schema_node(item.value(), depth - 1);
+            }
+            out["properties"] = std::move(p);
+            if (const auto req = node.find("required"); req != node.end()) out["required"] = *req;
+            if (const auto ap = node.find("additionalProperties"); ap != node.end()) {
+                out["additionalProperties"] = ap->is_object() ? project_schema_node(*ap, depth - 1) : *ap;
+            }
+        } else {
+            json fields = json::array();
+            for (const auto& item : props->items()) fields.push_back(item.key());
+            out["fields"] = std::move(fields);
+        }
+    } else if (const auto ap = node.find("additionalProperties"); ap != node.end() && depth > 0) {
+        out["additionalProperties"] = ap->is_object() ? project_schema_node(*ap, depth - 1) : *ap;
+    }
+    if (const auto items = node.find("items"); items != node.end() && items->is_object()) {
+        if (depth > 0) {
+            out["items"] = project_schema_node(*items, depth - 1);
+        } else {
+            json item_out = json::object();
+            for (const char* k : {"type", "enum"}) {
+                if (const auto it = items->find(k); it != items->end()) item_out[k] = *it;
+            }
+            if (const auto ip = items->find("properties"); ip != items->end() && ip->is_object()) {
+                json fields = json::array();
+                for (const auto& item : ip->items()) fields.push_back(item.key());
+                item_out["fields"] = std::move(fields);
+            }
+            out["items"] = std::move(item_out);
+        }
+    }
+    return out;
+}
+
+json project_schema(const json& target, int depth) {
+    if (target.is_object() && !target.contains("properties") && target.contains("items") &&
+        target["items"].is_object()) {
+        return project_schema_node(target, depth + 1);
+    }
+    return project_schema_node(target, depth);
+}
+
 }  // namespace
 
 bool is_valid_mcp_tool_name(std::string_view name) {
@@ -211,6 +369,19 @@ json tool_definition(const CommandDescriptor& d) {
     return tool;
 }
 
+json tool_schema_definition() {
+    const CommandDescriptor& d = tool_schema_descriptor();
+    return {
+        {"name", std::string(kToolSchemaName)},
+        {"title", std::string(kToolSchemaName)},
+        {"description", d.brief},
+        {"inputSchema", tool_input_schema(d)},
+        {"outputSchema", d.result},
+        {"annotations", {{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", false}}},
+        {"_meta", {{"anthropic/alwaysLoad", true}, {"antigravity/alwaysLoad", true}}},
+    };
+}
+
 std::size_t tool_declaration_bytes(const json& tool) {
     if (!tool.is_object()) return 0;
     std::size_t total = 0;
@@ -267,6 +438,13 @@ ToolTableBuild build_tool_table(std::vector<CommandDescriptor> descriptors, std:
             out.dropped.push_back({caliper_codes::kMcpBadDescriptor, err.message, d.name.size() <= 64 ? d.name : std::string()});
             continue;
         }
+        const auto dot = d.name.find('.');
+        if (dot != std::string::npos && std::string_view(d.name).substr(0, dot) == "tool") {
+            out.dropped.push_back({caliper_codes::kMcpBadDescriptor,
+                                   "The command group 'tool' is reserved for local MCP tools.",
+                                   d.name});
+            continue;
+        }
         const std::string tool = command_tool_name(d.name);
         if (!is_valid_mcp_tool_name(tool)) {
             out.dropped.push_back({caliper_codes::kMcpBadDescriptor, "The command's tool name breaks MCP's name rule.", d.name});
@@ -280,9 +458,59 @@ ToolTableBuild build_tool_table(std::vector<CommandDescriptor> descriptors, std:
         table->tool_names.push_back(tool);
         table->commands.push_back(std::move(d));
     }
+    table->tools.push_back(tool_schema_definition());
     table->fingerprint = command_sha256_hex(dump(table->to_json()));
     out.table = std::move(table);
     return out;
+}
+
+json call_tool_schema(const ToolTable& table, const json& sent) {
+    const CommandDescriptor& self = tool_schema_descriptor();
+    json args = sent;
+    drop_null_optional_args(self.args, &args);
+    if (Error err = validate_command_value(self.args, args, "args")) return tool_error_result(err);
+
+    const std::string& asked = args["name"].get_ref<const std::string&>();
+    const CommandDescriptor* target = nullptr;
+    std::string tool_name;
+    if (asked == kToolSchemaName) {
+        target = &self;
+        tool_name = std::string(kToolSchemaName);
+    } else {
+        target = table.find_tool(asked);
+        if (!target) target = table.find_command(asked);
+        if (!target) {
+            const std::string shown = asked.size() <= 128 ? asked : asked.substr(0, 128) + "...";
+            return tool_error_result(
+                {caliper_codes::kMcpUnknownTool, "No MCP tool is named \"" + shown + "\".", "args.name"});
+        }
+        tool_name = command_tool_name(target->name);
+    }
+
+    const std::string schema_path = args.value("path", std::string());
+    const int depth = args.value("depth", 1);
+    const json* node = resolve_schema_path(target->args, schema_path);
+    if (!node) {
+        const std::string shown = schema_path.size() <= 128 ? schema_path : schema_path.substr(0, 128) + "...";
+        return tool_error_result({caliper_codes::kMcpBadSchemaPath,
+                                  "Tool " + tool_name + " has no argument schema at path \"" + shown + "\".",
+                                  "args.path"});
+    }
+
+    const json payload = {
+        {"name", tool_name},
+        {"command", target->name},
+        {"summary", target->summary},
+        {"effect", command_effect_name(target->effect)},
+        {"mutates", target->mutates},
+        {"destructive", target->destructive},
+        {"frame_thread", target->frame_thread},
+        {"path", schema_path},
+        {"depth", depth},
+        {"schema", project_schema(*node, depth)},
+        {"example", target->examples.empty() ? json::object() : target->examples.front()},
+    };
+    return tool_result_from_command(self, payload);
 }
 
 ToolTableBuild parse_app_command_table(const json& body) {

@@ -60,7 +60,7 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
     REQUIRE(b.table);
     CHECK(b.dropped.empty());
     CHECK(b.table->commands.size() == table.size());
-    CHECK(b.table->tools.size() == table.size());
+    CHECK(b.table->tools.size() == table.size() + 1);
     CHECK(b.table->source == "built-in");
     CHECK(b.table->fingerprint.size() == 64);
 
@@ -71,6 +71,7 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
         const json& tool = b.table->tools[i];
         const std::string name = tool["name"];
         CAPTURE(name);
+        CHECK(d.name.substr(0, d.name.find('.')) != "tool");
         CHECK(is_valid_mcp_tool_name(name));
         CHECK(names.insert(name).second);
         CHECK(command_name_from_tool(name) == d.name);
@@ -151,7 +152,34 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
             }
         }
     }
+    const json& schema_tool = b.table->tools.back();
+    CHECK(schema_tool["name"] == "tool_schema");
+    CHECK(schema_tool["title"] == "tool_schema");
+    CHECK(names.insert(schema_tool["name"].get<std::string>()).second);
+    const std::string schema_desc = schema_tool["description"].get<std::string>();
+    CHECK_FALSE(schema_desc.empty());
+    CHECK(command_code_points(schema_desc) <= kMaxCommandBriefChars);
+    CHECK(command_code_points(schema_desc) <= ToolTableLimits::max_description_chars);
+    CHECK(descriptions.insert(schema_desc).second);
+    CHECK(schema_tool["inputSchema"] ==
+          json{{"type", "object"},
+               {"properties",
+                {{"name", {{"type", "string"}}}, {"path", {{"type", "string"}}}, {"depth", {{"type", "integer"}}}}},
+               {"required", json::array({"name"})}});
+    CHECK(schema_tool["annotations"] ==
+          json{{"readOnlyHint", true}, {"destructiveHint", false}, {"openWorldHint", false}});
+    CHECK(schema_tool["_meta"] == json{{"anthropic/alwaysLoad", true}, {"antigravity/alwaysLoad", true}});
+    REQUIRE(schema_tool.contains("outputSchema"));
+    CHECK(check_command_schema(schema_tool["outputSchema"]).ok());
     CHECK(tool_declarations_bytes(b.table->tools) <= ToolTableLimits::max_declarations_bytes);
+
+    CommandDescriptor reserved = table.front();
+    reserved.name = "tool.custom";
+    reserved.brief = "Test reserved group rejection.";
+    ToolTableBuild reserved_build = build_tool_table({reserved}, "test");
+    REQUIRE(reserved_build.error.ok());
+    REQUIRE(reserved_build.dropped.size() == 1);
+    CHECK(reserved_build.dropped[0].code == "mcp.bad_descriptor");
 }
 
 TEST_CASE("tool names follow MCP's rule") {
