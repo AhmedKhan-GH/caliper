@@ -39,6 +39,7 @@
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/context_bundle.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/session/session.h>
 
 #include <imgui.h>
@@ -234,15 +235,30 @@ struct BlueprintPage::Impl {
         std::string panel, name;
         std::uint64_t generation = 0;
         std::future<cb::CommandResult> result;
+        std::string evaluation_lane;
+        cb::CommandInvocation poll;
     };
     std::vector<PieceCommand> piece_commands;
-    void note_piece_commands() {
+    void note_piece_commands(cb::Session& session) {
         for (auto it = piece_commands.begin(); it != piece_commands.end();) {
+            if (it->generation != runtime->blueprint_generation()) {
+                it = piece_commands.erase(it);
+                continue;
+            }
             if (it->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
                 ++it;
                 continue;
             }
-            runtime->note_command_result(it->panel, it->name, it->result.get(), it->generation);
+            const auto result = it->result.get();
+            if (!it->evaluation_lane.empty() && result.ok && result.result.value("pending", false)) {
+                // The queue's first result acknowledges the request. Poll its
+                // transport ID to show any later refusal in the panel notice.
+                it->poll.args = {{"request_id", result.result.at("request_id")}};
+                it->result = session.queue().submit(it->poll, cb::SubmitOptions{false});
+                ++it;
+                continue;
+            }
+            runtime->note_command_result(it->panel, it->name, result, it->generation);
             it = piece_commands.erase(it);
         }
     }
@@ -1045,10 +1061,39 @@ struct BlueprintPage::Impl {
                         inv.origin = cb::CommandOrigin::agent;
                         inv.client = "piece";
                         inv.source_panel = uc.panel_id;
-                        piece_commands.push_back({std::move(uc.panel_id), inv.name, runtime->blueprint_generation(),
-                                                  ses->queue().submit(std::move(inv), cb::SubmitOptions{false})});
+                        PieceCommand pending;
+                        pending.panel = uc.panel_id;
+                        pending.name = inv.name;
+                        pending.generation = runtime->blueprint_generation();
+                        if (const auto& bp = runtime->blueprint();
+                            bp && !bp->evaluation_owner.empty() && !uc.command.evaluation_id.empty()) {
+                            inv.evaluation_owner = bp->evaluation_owner;
+                            inv.evaluation_id = std::move(uc.command.evaluation_id);
+                            inv.parent_evaluation = std::move(uc.command.parent_evaluation);
+                            inv.evaluation_run = std::move(uc.command.evaluation_run);
+                            if (const auto* control = ses->run_control())
+                                inv.evaluation_attachment = control->control_session();
+                            const auto key = inv.args.find("key");
+                            const auto reply = inv.args.find("reply");
+                            const std::string_view logical = key != inv.args.end() && key->is_string()
+                                ? std::string_view(key->get_ref<const std::string&>()) : std::string_view{};
+                            pending.evaluation_lane = cb::evaluation_lane(inv.evaluation_owner, logical,
+                                                                         reply != inv.args.end() && *reply == "scores");
+                            pending.poll.name = inv.name;
+                            pending.poll.origin = inv.origin;
+                            pending.poll.client = inv.client;
+                            pending.poll.source_panel = inv.source_panel;
+                            pending.poll.evaluation_owner = inv.evaluation_owner;
+                            pending.poll.evaluation_run = inv.evaluation_run;
+                            pending.poll.evaluation_attachment = inv.evaluation_attachment;
+                            piece_commands.erase(std::remove_if(piece_commands.begin(), piece_commands.end(),
+                                [&](const PieceCommand& old) { return old.evaluation_lane == pending.evaluation_lane; }),
+                                piece_commands.end());
+                        }
+                        pending.result = ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
+                        piece_commands.push_back(std::move(pending));
                     }
-                    note_piece_commands();
+                    note_piece_commands(*ses);
                     for (auto& fa : runtime->take_foreign_piece_approvals()) {
                         ses->submit_approve_foreign_piece(fa.target, fa.sha256);
                     }

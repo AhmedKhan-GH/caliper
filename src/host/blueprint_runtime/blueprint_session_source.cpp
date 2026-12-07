@@ -24,9 +24,11 @@ static caliper_builder::ChainContext session_chain(caliper_builder::Session& ses
 
 PanelData SessionPanelSource::resolve(const blueprint::Blueprint& s, std::string_view panel_id) {
     const auto displayed = session_.displayed_open_blueprint();
-    if (displayed && displayed->blueprint == s) return session_.resolve_displayed(panel_id);
+    if (displayed && displayed->blueprint == s && displayed->blueprint.evaluation_owner == s.evaluation_owner)
+        return session_.resolve_displayed(panel_id);
     const auto open = session_.open_blueprint();
-    if (open && open->blueprint == s) return session_.resolve(panel_id);
+    if (open && open->blueprint == s && open->blueprint.evaluation_owner == s.evaluation_owner)
+        return session_.resolve(panel_id);
     const caliper_builder::ChainContext chain = session_chain(session_);
     return caliper_builder::resolve_panel(s, panel_id, session_.store(), limits_, &session_.data_sources(), &chain);
 }

@@ -19,6 +19,7 @@ Error saved_piece_usage(const std::string& workspace, PieceUsage& usage);
 // requests for each live catalog id (requested_depths() in history.h), for the
 // raw rings of the step history (rule G3). An instrument that cannot be read
 // requests nothing; the first such problem is returned.
-Error saved_history_depths(const std::string& workspace, std::map<std::string, std::int64_t>& depths);
+Error saved_history_depths(const std::string& workspace, std::map<std::string, std::int64_t>& depths,
+                           bool scope_evaluations = false);
 
 }  // namespace caliper_builder

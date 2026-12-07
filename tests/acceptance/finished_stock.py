@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from hashlib import sha256
 
 import numpy as np
 
@@ -58,17 +59,38 @@ def check_direct_evaluation(s: Session, name: str, values: list[float], probabil
                    f"direct={direct}") from error
 
 
-def draw_complete(s: Session) -> bool:
+def stroke_evidence_complete(s: Session) -> bool:
     required = {
         "draw_pad": ["eval_input", "eval_result", "eval_probs"],
         "conv_layers": ["eval_conv1", "eval_conv2", "eval_probs"],
         "pool_inspector": ["eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"],
         "dense_layers": ["eval_conv1", "eval_conv2", "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"],
     }
+    evaluation_id = None
     for panel, names in required.items():
-        tensors = (s.call("panel_data", {"panel": panel}).get("data") or {}).get("tensors", {})
+        data = s.call("panel_data", {"panel": panel}).get("data") or {}
+        tensors = data.get("tensors", {})
         if any(name not in tensors for name in names):
             return False
+        sources = {source["slot"]: source for source in data.get("bound_sources", ())}
+        if any(name not in sources for name in names):
+            return False
+        if evaluation_id is None:
+            evaluation_id = sources["eval_result"].get("evaluation_id")
+        if not evaluation_id or any(sources[name].get("evaluation_id") != evaluation_id for name in names):
+            return False
+    evidence = s.call("panel_data", {"panel": "evidence"}).get("data") or {}
+    scores = next((source for source in evidence.get("bound_sources", ()) if source["slot"] == "eval_reply"), {})
+    if scores.get("parent_evaluation") != evaluation_id or not scores.get("evaluation_id"):
+        return False
+    shape, flat = tensor_value(evidence, "eval_reply")
+    if shape != (1 + 23 * 23, 12):
+        return False
+    rows = flat.reshape(shape)
+    if not np.isfinite(rows).all() or not np.all(rows[:, :2] == rows[0, :2]):
+        return False
+    if not np.allclose(np.exp(rows[:, 2:]).sum(axis=1), 1.0, atol=1e-5):
+        return False
     return True
 
 
@@ -77,6 +99,63 @@ def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
     if tensor.get("truncated"):
         raise Fail(f"{name} is truncated")
     return tuple(tensor["shape"]), decode_values(tensor["values"]).copy()
+
+
+def check_morph_input(data: dict, row: np.ndarray) -> None:
+    _, bank_values = tensor_value(data, "bank")
+    atlas = bank_values.reshape(10, 28, 8, 28)
+    state = data["states"]
+    left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
+    expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
+    np.testing.assert_allclose(row[1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
+
+
+def check_morph_newest(s: Session, held_step: int, captures: Path) -> None:
+    def cursor_position():
+        cursor = s.call("cursor_get")["cursor"]
+        return cursor.get("live"), cursor.get("step")
+
+    def classification_id(data):
+        sources = {item["slot"]: item for item in data.get("bound_sources", [])}
+        identity = sources.get("eval_result", {}).get("evaluation_id")
+        return identity if identity == sources.get("eval_probs", {}).get("evaluation_id") else None
+
+    def matching_replies():
+        held = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
+        live = s.call("panel_data", {"panel": "morph_stage", "cursor_step": None}).get("data") or {}
+        identity = classification_id(held)
+        if identity and identity == classification_id(live):
+            return held, live, identity
+        return None
+
+    before = cursor_position()
+    if before != (False, held_step):
+        raise Fail(f"Morph cursor moved before the newest reply check: {before}")
+    held, live, evaluation_id = s.until("same newest Morph reply at live and held cursors", matching_replies, 45)
+    after = cursor_position()
+    if after != before:
+        raise Fail(f"Morph live lookup changed the held cursor from {before} to {after}")
+
+    shape, held_flat = tensor_value(held, "eval_result")
+    live_shape, live_flat = tensor_value(live, "eval_result")
+    if len(shape) != 2 or shape[0] < 1 or shape[1] != 795 or live_shape != shape:
+        raise Fail(f"Morph newest evaluation shapes differ or are incomplete: held {shape}, live {live_shape}")
+    np.testing.assert_array_equal(held_flat, live_flat)
+    rows = live_flat.reshape(shape)
+    np.testing.assert_array_equal(rows[:, 0], 400)
+    check_morph_input(live, rows[0])
+    probabilities = rows[:, 785:]
+    if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
+        raise Fail("The newest Morph probabilities are invalid.")
+    for data in (held, live):
+        probs_shape, probs = tensor_value(data, "eval_probs")
+        if probs_shape != (shape[0], 10):
+            raise Fail(f"The newest Morph probability tensor has shape {probs_shape}.")
+        np.testing.assert_allclose(probs.reshape(probs_shape), probabilities, rtol=0, atol=1e-7)
+    (captures / "finished-morph-newest.json").write_text(json.dumps({
+        "cursor_before": before, "cursor_after": after, "evaluation_id": evaluation_id, "step": 400,
+        "shape": shape, "content_sha256": sha256(live_flat.tobytes()).hexdigest(),
+    }, indent=2))
 
 
 def class_projection_values(s: Session, cursor_step: int | None = None) -> dict:
@@ -103,9 +182,10 @@ def values_snapshot(s: Session, name: str) -> dict:
             "accuracy_y": ((y.size,), y),
             **projection,
         }
-    if name == "draw":
+    if name == "stroke_evidence":
         pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
         dense = s.call("panel_data", {"panel": "dense_layers"})["data"]
+        evidence = s.call("panel_data", {"panel": "evidence"})["data"]
         return {
             "eval_result": tensor_value(pad, "eval_result"),
             "eval_input": tensor_value(pad, "eval_input"),
@@ -113,6 +193,7 @@ def values_snapshot(s: Session, name: str) -> dict:
             "eval_fc1_pre": tensor_value(dense, "eval_fc1_pre"),
             "eval_fc1": tensor_value(dense, "eval_fc1"),
             "eval_fc2": tensor_value(dense, "eval_fc2"),
+            "eval_reply": tensor_value(evidence, "eval_reply"),
         }
     if name == "morph":
         data = s.call("panel_data", {"panel": "morph_stage"})["data"]
@@ -239,19 +320,25 @@ def check_occlusion_map(s: Session) -> None:
             images.append(((image - .1307) / .3081).astype(np.float32).ravel())
         batch = np.stack(images)
         evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
+
         def matching():
-            current = s.call("panel_data", {"panel": "probe_stage"})["data"]
-            if "eval_result" not in current["tensors"]:
+            columns = []
+            # Compare with the direct evaluator's reply separately from the
+            # result of the instrument's own scan.
+            for start in range(0, 795, 64):
+                width = min(64, 795 - start)
+                sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
+                                                   "count": [count, width]}, allow_error=True)
+                if sample.get("shape") != [count, 795]:
+                    return None
+                columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
+            rows = np.concatenate(columns, axis=1)
+            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
                 return None
-            shape, flat = tensor_value(current, "eval_result")
-            if shape != (count, 795):
-                return None
-            rows = flat.reshape(shape)
-            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch.reshape(count, 784)):
-                return None
-            return {"rows": rows}
+            return rows.tolist()
+
         reply = s.until(f"direct occlusion batch {first}", matching, 45)
-        rows = reply["rows"]
+        rows = np.asarray(reply, dtype=np.float32)
         expected[first:first + count] = rows[:, 785:]
 
     ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
@@ -320,7 +407,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
 
     specs = [
         ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
-        ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "frames": 4, "expect_linked_change": True}),
         ("morph", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "frames": 4, "expect_linked_change": True}),
@@ -330,7 +417,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
     for name, panel, gesture in specs:
         s.log_step(f"finished stock {name}")
         s.call("instrument_open", {"id": name})
-        if name == "draw":
+        if name == "stroke_evidence":
             s.call("state_set", {"id": "stamp_digit", "value": 7})
         if name == "digit_occlusion":
             s.call("state_set", {"id": "probe_digit", "value": 7})
@@ -339,15 +426,15 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             s.call("state_set", {"id": "morph_alpha", "value": .35})
         required = {
             "class_separation": ["labels", "logits", "trajectory"],
-            "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+            "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
             "morph": ["bank", "meta", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
         def ready():
             data = s.call("panel_data", {"panel": panel}).get("data") or {}
             return data if all(k in data.get("tensors", {}) for k in required) else None
         s.until(f"{name} complete model data", ready, 90)
-        if name == "draw":
-            s.until("complete Draw evaluations", lambda: draw_complete(s), 60)
+        if name == "stroke_evidence":
+            s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
         if name == "morph":
             def final_morph_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -423,20 +510,17 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             natural_probabilities = probabilities[0]
             direct_input = rows[0, 1:785].tolist()
             direct_prediction = int(natural_probabilities.argmax())
-            if name in ("draw", "morph"):
+            if name in ("stroke_evidence", "morph"):
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
-            if name == "draw":
+            if name == "stroke_evidence":
                 image = final_values["eval_input"][1]
                 np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
+                score_shape, scores = final_values["eval_reply"]
+                np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
             if name == "morph":
                 data = s.call("panel_data", {"panel": panel})["data"]
-                _, bank_values = tensor_value(data, "bank")
-                atlas = bank_values.reshape(10, 28, 8, 28)
-                state = data["states"]
-                left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
-                expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
-                np.testing.assert_allclose(rows[0, 1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
+                check_morph_input(data, rows[0])
         s.call("cursor_set", {"live": True})
         final_check = complete_frame(s, name, panel, gesture)
         final_capture = s.capture(f"finished-{name}")
@@ -454,30 +538,25 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 for p in s.call("blueprint_get")["json"]["panel"]), 45)
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
-            if name in ("draw", "spatial_robustness"):
+            if name in ("stroke_evidence", "spatial_robustness"):
                 check_recorded_values(s, name, early_values[name])
-            elif name in ("morph", "digit_occlusion"):
+            elif name == "morph":
+                # The live selection can complete after the first finished snapshot.
+                # Compare the held and live reads of the same newest reply.
+                check_morph_newest(s, held_step, captures)
+            elif name == "digit_occlusion":
                 # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
                 # Each row holds the model step, the 784 input pixels and the 10 class scores.
                 shape, flat = values_snapshot(s, name)["eval_result"]
-                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
-                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
-                if name == "digit_occlusion" and shape != (17, 795):
+                if shape != (17, 795):
                     raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
                 rows = flat.reshape(shape)
                 if np.any(rows[:, 0] != 400):
                     raise Fail(f"{name} at the held cursor does not show the newest evaluation")
-                # catalog.sample limits each axis to 64 values. Each column slice covers all rows.
-                columns = []
-                for start in range(0, 795, 64):
-                    count = min(64, 795 - start)
-                    sample = s.call("catalog_sample", {"id": "live:eval.classification",
-                                                       "start": [0, start], "count": [shape[0], count]})
-                    if tuple(sample["shape"]) != shape:
-                        raise Fail(f"{name} held evaluation shape {shape} differs from live {sample['shape']}")
-                    columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32)
-                                   .reshape(shape[0], count))
-                np.testing.assert_array_equal(rows, np.concatenate(columns, axis=1))
+                live_shape, live_values = final_values["eval_result"]
+                if live_shape != shape:
+                    raise Fail(f"{name} held evaluation shape {shape} differs from live {live_shape}")
+                np.testing.assert_array_equal(rows, live_values.reshape(shape))
             if spatial is not None:
                 landscape = s.call("panel_data", {"panel": "landscape"})["data"]
                 for key, rows in spatial_replies(s, landscape, 400).items():
@@ -645,7 +724,7 @@ def main(args) -> dict:
             (captures / "results.json").write_text(json.dumps(results, indent=2))
             return results
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
-        s.call("instrument_open", {"id": "draw"})
+        s.call("instrument_open", {"id": "stroke_evidence"})
         s.call("state_set", {"id": "stamp_digit", "value": 7})
         s.call("instrument_open", {"id": "class_separation"})
         left_step = s.run_step(rid)
@@ -656,11 +735,11 @@ def main(args) -> dict:
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("class_separation", "draw", "morph", "digit_occlusion", "spatial_robustness"):
+        for instrument in ("class_separation", "stroke_evidence", "morph", "digit_occlusion", "spatial_robustness"):
             s.call("instrument_open", {"id": instrument})
-            if instrument == "draw":
+            if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
-                s.until("early Draw evaluation", lambda: draw_complete(s), 45)
+                s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
             if instrument == "morph":
                 s.call("state_set", {"id": "morph_alpha", "value": .35})
                 def early_morph_ready():
