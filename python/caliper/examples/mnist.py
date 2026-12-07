@@ -242,6 +242,12 @@ def robustness(
 
 
 
+def stamp_robust_draws(draws: torch.Tensor, step: int) -> torch.Tensor:
+    """Attach the model step to each digit's ten draws."""
+    steps = torch.full((draws.size(0), 1), float(step), dtype=draws.dtype, device=draws.device)
+    return torch.cat((draws, steps), dim=1)
+
+
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -288,7 +294,7 @@ def train(
         caliper.series(natural, "robust.natural")
         caliper.series(random_accuracy, "robust.random")
         caliper.series(worst_accuracy, "robust.worst10")
-        publish_tensor("robust.draws", draws.to(probe_x.device))
+        publish_tensor("robust.draws", stamp_robust_draws(draws, step).to(probe_x.device))
 
     def publish_probe() -> None:
         nonlocal capturing
@@ -460,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     # the instrument draws none for it.
     publish_tensor(
         "robust.draws",
-        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS), float("nan"), dtype=torch.float32, device=device),
+        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
     )
 
     # --8<-- [start:setup]

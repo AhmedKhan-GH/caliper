@@ -73,6 +73,10 @@ def test_robustness_is_repeatable_for_a_seed_and_a_step_and_names_its_draws():
     natural, random_accuracy, worst_accuracy, draws = first
     assert draws.shape == (8, 5 * mnist.ROBUST_DRAWS)
     assert torch.equal(draws, again[3]) and not torch.equal(draws, other[3])
+    stamped = mnist.stamp_robust_draws(draws, 5)
+    assert stamped.shape == (8, 5 * mnist.ROBUST_DRAWS + 1)
+    assert torch.equal(stamped[:, :-1], draws)
+    assert torch.all(stamped[:, -1] == 5)
     # The draws stay inside the attack space of the paper.
     assert draws[:, 0::5].abs().max() <= mnist.ROBUST_SHIFT_MAX
     assert draws[:, 2::5].abs().max() <= mnist.ROBUST_ANGLE_MAX

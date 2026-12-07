@@ -789,3 +789,16 @@ TEST_CASE("landscape: in a 320 by 240 panel no fill or outline leaves the panel,
         }
     }
 }
+
+TEST_CASE("landscape: draw projection identifies a different or unknown model step") {
+    Harness h;
+    std::vector<double> draws(512 * 51, 0.0);
+    for (int digit = 0; digit < 512; ++digit) draws[digit * 51 + 50] = 3;
+    h.input.tensors["draws"] = tensor({512, 51}, std::move(draws), 1);
+    h.complete({7, 7});
+    CHECK_MESSAGE(h.backend.shows("draws: step 3"), h.backend.all_texts());
+    CHECK(h.backend.shows("any dy"));
+    h.input.tensors["draws"] = tensor({512, 50}, std::vector<double>(512 * 50, 0.0), 2);
+    h.frame();
+    CHECK_MESSAGE(h.backend.shows("draws: step unknown"), h.backend.all_texts());
+}

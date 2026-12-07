@@ -43,8 +43,8 @@ local COLOR_ITEMS: { string } = { "Loss", "True-Class P", "Top Class" }
 -- worst-of-10 takes the teal of the chart's Random series, and the worst grid point the color of its Grid series.
 local HINT = "drag: shift   ring: rotate"
 local KEY: { string } = {
-	"random draw, right",
-	"random draw, wrong",
+	"right draw (any dy)",
+	"wrong draw (any dy)",
 	"kept draw",
 	"worst grid point",
 	"wrong-cell boundary",
@@ -118,6 +118,7 @@ local grab = ""
 
 type Draw = { dx: number, dy: number, angle: number, loss: number, wrong: boolean }
 local draws_key = ""
+local draws_step = -1
 local draws_shown: { Draw } = {}
 local draws_worst = 0
 
@@ -471,8 +472,8 @@ end
 
 -- The ten draws of the script for the digit at the step: read when the digit or the step changes, not every frame.
 -- The kept draw of one digit in a draws tensor, 1 based, or 0 when the natural digit stays kept.
-local function kept_draw(values: { number }, digit: number): number
-	local base = digit * DRAWS_WIDTH
+local function kept_draw(values: { number }, digit: number, stride: number): number
+	local base = digit * stride
 	return kept_index(DRAW_COUNT, function(k: number): number
 		return values[base + k * DRAW_COLS + 4]
 	end, function(k: number): boolean
@@ -481,7 +482,7 @@ local function kept_draw(values: { number }, digit: number): number
 end
 
 local function draws_fit(t: TensorData?): boolean
-	return t ~= nil and #t.shape == 2 and t.shape[2] == DRAWS_WIDTH and #t.values == t.shape[1] * DRAWS_WIDTH
+	return t ~= nil and #t.shape == 2 and (t.shape[2] == DRAWS_WIDTH or t.shape[2] == DRAWS_WIDTH + 1) and #t.values == t.shape[1] * t.shape[2]
 end
 
 -- The ten draws of the script for the digit at the step: read when the digit, the step or the draws change, not
@@ -495,18 +496,24 @@ local function load_draws(sel: number, step: number): ()
 	draws_key = key
 	draws_shown = {}
 	draws_worst = 0
-	if t == nil or not draws_fit(t) or #t.values < (sel + 1) * DRAWS_WIDTH then
+	draws_step = -1
+	if t == nil or not draws_fit(t) or #t.values < (sel + 1) * t.shape[2] then
 		return
 	end
+	local stride = t.shape[2]
+	if stride > DRAWS_WIDTH then
+		local stamped = t.values[sel * stride + stride]
+		if stamped == stamped and stamped >= 0 and stamped < math.huge then draws_step = stamped end
+	end
 	for k = 0, DRAW_COUNT - 1 do
-		local base = sel * DRAWS_WIDTH + k * DRAW_COLS
+		local base = sel * stride + k * DRAW_COLS
 		local values = t.values
 		if values[base + 1] == values[base + 1] then
 			table.insert(draws_shown, { dx = values[base + 1], dy = values[base + 2], angle = values[base + 3], loss = values[base + 4], wrong = values[base + 5] > 0.5 })
 		end
 	end
 	if #draws_shown == DRAW_COUNT then
-		draws_worst = kept_draw(t.values, sel)
+		draws_worst = kept_draw(t.values, sel, stride)
 	end
 end
 
@@ -517,11 +524,12 @@ local function next_fragile(sel: number): number?
 	if t == nil or not draws_fit(t) then
 		return nil
 	end
-	local digits = t.shape[1]
+	local digits = math.min(t.shape[1], MAX_DIGITS)
+	local stride = t.shape[2]
 	for offset = 1, digits - 1 do
 		local digit = (sel + offset) % digits
-		local kept = kept_draw(t.values, digit)
-		if kept > 0 and t.values[digit * DRAWS_WIDTH + (kept - 1) * DRAW_COLS + 5] > 0.5 then
+		local kept = kept_draw(t.values, digit, stride)
+		if kept > 0 and t.values[digit * stride + (kept - 1) * DRAW_COLS + 5] > 0.5 then
 			return digit
 		end
 	end
@@ -803,7 +811,8 @@ return {
 		-- Header.
 		if frame ~= nil then
 			canvas.text(0, 0, string.format("Digit %d  label %d  wrong %d of %d grid points  %s", frame.digit, frame.label, frame.wrong_total, PAPER_GRID_POINTS, step_label(frame)), theme.text, true)
-			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d  loss %.2f  predicted %d%s", dx, dy, angle, frame.loss[here], frame.pred[here], if wrong_here then " (wrong)" else ""), theme.secondary, true)
+			local draw_label = if #draws_shown == 0 then "" elseif draws_step < 0 then "  draws: step unknown" elseif draws_step ~= frame.step_lo or draws_step ~= frame.step_hi then string.format("  draws: step %d", draws_step) else ""
+			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d  loss %.2f  predicted %d%s%s", dx, dy, angle, frame.loss[here], frame.pred[here], if wrong_here then " (wrong)" else "", draw_label), theme.secondary, true)
 		else
 			canvas.text(0, 0, if label ~= nil then string.format("Digit %d  label %d", sel, label) else string.format("Digit %d", sel), theme.text, true)
 			canvas.text(0, th + 2, string.format("dx %+.1f  dy %+.1f  angle %+d", dx, dy, angle), theme.secondary, true)

@@ -349,7 +349,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 id = "landscape_ui"
 title = "Spatial Robustness UI"
 panel = "landscape"
-piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:5d50db73ac13fa0d63581a534118091454f4b2cc395fd7c0f6a2dcf6356afdcb" }
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:f2c2251a14e0ae56e236fac8bb38d16f262037aa6f07e4312669439a17dce75b" }
 
 [[panel]]
 id = "probe_scores"
@@ -560,9 +560,9 @@ id = "robust_draws"
 title = "Robustness Draws Bridge"
 entry = "copy_draws"
 inputs = [{ source = "live:robust.draws", var = "src" }]
-output = { kind = "tensor", shape = [512, 50] }
+output = { kind = "tensor", shape = [512, 51] }
 limits = { every = 1, memory_mb = 16, time_ms = 4.0 }
-workgroups = [400, 1, 1]
+workgroups = [408, 1, 1]
 wgsl = """
 @group(0) @binding(0) var<storage, read> src: array<f32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
@@ -570,8 +570,21 @@ wgsl = """
 @compute @workgroup_size(64, 1, 1)
 fn copy_draws(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if (i < 25600u) {
-        out[i] = src[i];
+    if (i < 26112u) {
+        let col = i % 51u;
+        let row = i / 51u;
+        let old_format = arrayLength(&src) < 26112u;
+        if (old_format && col == 50u) {
+            out[i] = -1.0;
+        } else {
+            let stride = select(51u, 50u, old_format);
+            let index = row * stride + col;
+            if (index < arrayLength(&src)) {
+                out[i] = src[index];
+            } else {
+                out[i] = -1.0;
+            }
+        }
     }
 }
 """
