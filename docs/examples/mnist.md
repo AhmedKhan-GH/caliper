@@ -32,7 +32,7 @@ Open **MNIST** under **Projects** on Home, then approve its run review card.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Draw, Morph, Digit Occlusion, and Spatial Robustness.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Morph, Digit Occlusion, and Spatial Robustness.
 
 ## Class Separation
 
@@ -150,7 +150,7 @@ When the run pauses or finishes, the Grid line measures all 512 probe digits aga
 
 Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A held cursor reads the kept training and draw data. The evaluation sources still serve their newest replies. A read-only Caliper Web session requires a complete stored result to show a landscape or a scan. The newest reply from a two-part request contains only part of that result.
 
-## Draw and Morph
+## Stroke Evidence
 
 Start `python/caliper/examples/mnist.py` in `--mode app`, then open Caliper App with `--workspace examples/mnist` and attach to the run:
 
@@ -159,18 +159,19 @@ python -m caliper.examples.mnist --mode app
 caliper --workspace examples/mnist
 ```
 
-Two additional parts in `examples/mnist/instruments/` evaluate custom inputs through `run.eval` with six versioned pieces in `examples/mnist/pieces/`:
+One additional part in `examples/mnist/instruments/`, **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`), evaluates custom inputs through `run.eval` with five versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@4`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@2`, `pool_and_channel_detail@2`, and `dense_layer_response@2`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate. A fifth panel (`stroke_evidence@1`) maps how a movable grey square changes class probabilities across the drawn digit.
 
-1. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`): Lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@3`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate.
-2. **Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@2` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@3` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
+## Morph
 
-    The linear mode uses the input interpolation formula from mixup, `x = lambda * x_i + (1 - lambda) * x_j`, with `lambda = 1 - alpha`. [Zhang, Cisse, Dauphin, and Lopez-Paz, ICLR 2018](https://arxiv.org/abs/1710.09412)
-    The sharp mode multiplies the linear blend by `1 + 0.55 * 4 * alpha * (1 - alpha)`. It clips the result to the pixel range.
-    The aligned mode shifts both centers of mass to a common, alpha-weighted position. It then blends the shifted digits linearly.
+**Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@2` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@3` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
 
-    The stage evaluates the curve through read-only `run.eval` with no review cards. The coarse request has 16 rows. A coarse reply with no crossing ends the sweep. The first and second refinement requests have 28 and 39 rows. Each refinement includes the previous sweep samples. The stage restarts the sweep if a saved bracket no longer contains a change in sampled predictions. Each reply uses one model step, and the status line shows that step.
+The linear mode uses the input interpolation formula from mixup, `x = lambda * x_i + (1 - lambda) * x_j`, with `lambda = 1 - alpha`. [Zhang, Cisse, Dauphin, and Lopez-Paz, ICLR 2018](https://arxiv.org/abs/1710.09412)
+The sharp mode multiplies the linear blend by `1 + 0.55 * 4 * alpha * (1 - alpha)`. It clips the result to the pixel range.
+The aligned mode shifts both centers of mass to a common, alpha-weighted position. It then blends the shifted digits linearly.
 
-    The stage accepts a reply when every echoed input row equals the row that it sent. A new digit pair, a new mode, or a rescan removes every result of the old input at once. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
+The stage evaluates the curve through read-only `run.eval` with no review cards. The coarse request has 16 rows. A coarse reply with no crossing ends the sweep. The first and second refinement requests have 28 and 39 rows. Each refinement includes the previous sweep samples. The stage restarts the sweep if a saved bracket no longer contains a change in sampled predictions. Each reply uses one model step, and the status line shows that step.
+
+The stage accepts a reply when every echoed input row equals the row that it sent. A new digit pair, a new mode, or a rescan removes every result of the old input at once. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
 
 ## Execution Modes
 
@@ -248,7 +249,7 @@ After 80 training steps, the script pauses the run and captures the baseline ins
 
 ## Visual Signals
 
-Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Class Separation, Draw, Morph, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
+Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Class Separation, Stroke Evidence, Morph, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
 
 During the agent intervention, watch the confusion matrix diagonal and off-diagonal cells when `conv1#3` switches off. Digits that rely on the stroke direction of that filter lose recall on the diagonal. Off-diagonal confusion cells grow, and new wrong predictions appear in the `image_grid@1` panel. After the script clears `conv1#3`, diagonal values recover and those added errors disappear.
 
@@ -266,7 +267,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
 | `class_projection` | `mnist_class_axes@4` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
-| Draw | `digit_draw_pad@3`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
+| Stroke Evidence | `digit_draw_pad@4`, `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, `stroke_evidence@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, `fc2`, class probabilities, and occlusion evidence live. |
 | Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@2`, `morph_boundary_stage@3` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
 ## Training Script Source

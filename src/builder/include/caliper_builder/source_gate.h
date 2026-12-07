@@ -23,6 +23,8 @@ struct BoundSource {
     // The source keeps no history (history 0): it has no older copy to show at a held cursor, so
     // its newest copy is in range at any cursor (rule G1).
     bool no_history = false;
+    std::string evaluation_id;
+    std::string parent_evaluation;
 };
 
 // The catalog prefix of an evaluation source, which answers the present model on demand: live:eval.reply,

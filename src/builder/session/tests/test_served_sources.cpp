@@ -5,6 +5,8 @@
 // runs a chain's transforms once per generation, columns of a served table,
 // a source that went away, a tensor past the limit, and the registry's rules.
 #include <caliper_builder/catalog/memory_provider.h>
+#include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/session.h>
 
@@ -14,6 +16,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -92,6 +95,17 @@ public:
     int reads = 0;
     ServedRequest last_request;
 };
+
+std::vector<float> packed_evaluation(char request, std::int64_t step, float ink, float activation) {
+    const json views = json::array({{"input", {1, 2}}, {"conv1.act", {1, 2}}});
+    const std::string header = json{
+        {"format", "instrument_eval/1"}, {"id", std::string(32, request)}, {"step", step},
+        {"views", views}, {"single", true}}.dump();
+    std::vector<float> packed{static_cast<float>(header.size())};
+    for (unsigned char byte : header) packed.push_back(static_cast<float>(byte));
+    packed.insert(packed.end(), {ink, ink, activation, activation});
+    return packed;
+}
 
 // [layers=2, heads=2, tokens=2, tokens=3]: the rows of the last axis.
 const std::vector<float> kAttention = {
@@ -559,4 +573,177 @@ TEST_CASE("served source gate keeps step stamps through transforms and cache hit
     CHECK(retained["source_gate"]["complete"] == true);
     CHECK(retained["data"]["bound_sources"][0]["step"] == 6);
     CHECK(f.s->history().cursor().live);
+}
+
+TEST_CASE("owned evaluations isolate tabs and retain one complete reply at a repeated step") {
+    Fixture f("owned-evaluations");
+    REQUIRE(f.s->data_sources().set(CatalogKind::live, f.live));
+    const auto parsed = blueprint::parse_toml(R"(
+caliper_blueprint = 4
+[instrument]
+title = "Evaluation"
+[[source]]
+id = "input"
+catalog = "live:eval.single.input"
+history = 8
+[[source]]
+id = "activation"
+catalog = "live:eval.single.conv1.act"
+history = 8
+[[panel]]
+id = "ink"
+primitive = "heatmap"
+bind = { values = "input" }
+[[panel]]
+id = "activation"
+primitive = "heatmap"
+bind = { values = "activation" }
+)");
+    REQUIRE(parsed.ok());
+    auto draw = parsed.blueprint;
+    auto morph = parsed.blueprint;
+    scope_evaluation_sources(draw, f.s->workspace(), "draw", 0);
+    scope_evaluation_sources(morph, f.s->workspace(), "morph", 0);
+    const std::string draw_catalog = draw.find_source("input")->evaluation_catalog;
+    const std::string morph_catalog = morph.find_source("input")->evaluation_catalog;
+    CHECK(draw_catalog != morph_catalog);
+    CHECK(draw.find_source("activation")->evaluation_catalog == draw_catalog);
+
+    auto& history = f.s->history();
+    history.configure(draw, "draw");
+    ChainContext ctx{&f.s->values(), &history};
+    const auto resolve = [&](const blueprint::Blueprint& bp, const char* panel) {
+        return resolve_panel(bp, panel, f.s->store(), {}, &f.s->data_sources(), &ctx);
+    };
+    const auto publish = [&](const std::string& catalog, char request, std::int64_t measured,
+                             float ink, float activation) {
+        const auto packed = packed_evaluation(request, measured, ink, activation);
+        f.live->put_tensor(catalog, {1, static_cast<std::int64_t>(packed.size())}, packed);
+        history.append_view(catalog, 50, f.live->read(catalog, {}).tensor);
+    };
+    f.live->put_tensor("live:eval.single.input", {1, 2}, {9, 9});
+    publish(morph_catalog, 'a', 4, 9, 10);
+    CHECK_FALSE(resolve(draw, "ink").error.ok());
+    const auto morph_result = resolve(morph, "ink");
+    REQUIRE(morph_result.error.ok());
+    CHECK(morph_result.slots.front().tensor.element(0) == 9);
+
+    publish(draw_catalog, 'b', 4, 1, 2);
+    publish(draw_catalog, 'c', 4, 3, 4);
+    publish(draw_catalog, 'd', 9, 5, 6);
+    publish(draw_catalog, 'e', 10, 7, 8);
+    CHECK(history.kept_steps() == std::vector<std::int64_t>{4, 9, 10});
+    CHECK(history.cursor().first == 4);
+    REQUIRE(history.at("input", 4).has_value());
+    CHECK(history.at("input", 4)->second.element(0) == 3);
+    const auto window = history.window("input", 9, 10);
+    REQUIRE(window.size() == 2);
+    CHECK(window[0].first == 9);
+    CHECK(window[0].second.element(0) == 5);
+    CHECK(window[1].first == 10);
+    CHECK(window[1].second.element(0) == 7);
+    ctx.cursor_live = false;
+    ctx.cursor_step = 4;
+    const auto ink = resolve(draw, "ink");
+    const auto activation = resolve(draw, "activation");
+    REQUIRE(ink.error.ok());
+    REQUIRE(activation.error.ok());
+    CHECK(ink.slots.front().snapshot_step == 4);
+    CHECK(activation.slots.front().snapshot_step == 4);
+    CHECK(ink.slots.front().evaluation_id == std::string(32, 'c'));
+    CHECK(activation.slots.front().evaluation_id == ink.slots.front().evaluation_id);
+    CHECK(ink.slots.front().tensor.element(0) == 3);
+    CHECK(activation.slots.front().tensor.element(0) == 4);
+
+    {
+        DataSources::Frame frame(f.s->data_sources());
+        const auto before = resolve(draw, "ink");
+        REQUIRE(before.error.ok());
+        publish(draw_catalog, 'f', 4, 11, 12);
+        const auto sibling = resolve(draw, "activation");
+        REQUIRE(sibling.error.ok());
+        CHECK(sibling.slots.front().evaluation_id == before.slots.front().evaluation_id);
+        CHECK(sibling.slots.front().tensor.element(0) == 4);
+    }
+    const auto replacement = resolve(draw, "activation");
+    REQUIRE(replacement.error.ok());
+    CHECK(replacement.slots.front().evaluation_id == std::string(32, 'f'));
+    CHECK(replacement.slots.front().tensor.element(0) == 12);
+
+    for (auto& source : draw.sources)
+        if (source.id == "activation") source.history = 1;
+    history.configure(draw, "draw");
+    CHECK_FALSE(history.at("activation", 4).has_value());
+    CHECK_FALSE(kept_value_at(history, &draw, "activation", 4).has_value());
+    CHECK_FALSE(resolve(draw, "activation").error.ok());
+    CHECK(resolve(draw, "ink").error.ok());
+    ctx.cursor_step = 10;
+    const auto newest = resolve(draw, "activation");
+    REQUIRE(newest.error.ok());
+    CHECK(newest.slots.front().evaluation_id == std::string(32, 'e'));
+}
+
+TEST_CASE("panel.data pins one held evaluation for all UI slots at a repeated step") {
+    struct InterleavedSource : FakeSource {
+        std::function<void()> replace;
+        int requests = 0;
+        std::uint64_t generation(const std::string& id) override {
+            // Two calls read the data version. The next call follows resolution of the first slot.
+            if (replace && ++requests == 3) replace();
+            return FakeSource::generation(id);
+        }
+    };
+    SessionOptions options;
+    options.scope_instrument_evaluations = true;
+    auto s = open_session(fresh_dir("owned-ui-response") + "/workspace", options);
+    auto live = std::make_shared<InterleavedSource>();
+    REQUIRE(s->data_sources().set(CatalogKind::live, live));
+    ok(*s, "blueprint.new");
+    ok(*s, "blueprint.set_text", {{"text", R"(
+caliper_blueprint = 4
+[instrument]
+title = "Held UI Evaluation"
+[[source]]
+id = "input"
+catalog = "live:eval.single.input"
+history = 8
+[[source]]
+id = "activation"
+catalog = "live:eval.single.conv1.act"
+history = 8
+[[panel]]
+id = "digit"
+primitive = "ui"
+bind = { ink = "input", activation = "activation" }
+)"}});
+    const auto bp = s->open_blueprint();
+    REQUIRE(bp);
+    const std::string catalog = bp->blueprint.find_source("input")->evaluation_catalog;
+    REQUIRE_FALSE(catalog.empty());
+    const auto publish = [&](char request, float ink, float activation) {
+        const auto packed = packed_evaluation(request, 12, ink, activation);
+        live->put_tensor(catalog, {1, static_cast<std::int64_t>(packed.size())}, packed);
+        s->history().append_view(catalog, 12, live->read(catalog, {}).tensor);
+    };
+    publish('a', 1, 2);
+    bool replaced = false;
+    live->replace = [&] {
+        publish('b', 3, 4);
+        replaced = true;
+    };
+    const auto read = [&] {
+        return ok(*s, "panel.data", {{"panel", "digit"}, {"cursor_step", 12}}, CommandOrigin::viewer)["data"];
+    };
+    const auto before = read();
+    REQUIRE(replaced);
+    const auto after = read();
+    for (const auto& [data, request] : {std::pair{before, 'a'}, std::pair{after, 'b'}}) {
+        const auto& sources = data.at("bound_sources");
+        REQUIRE(sources.size() == 2);
+        for (const auto& source : sources) {
+            CHECK(source.at("evaluation_id") == std::string(32, request));
+            CHECK(source.at("step") == 12);
+            CHECK(data.at("tensors").at(source.at("slot").get<std::string>()).at("shape") == json{1, 2});
+        }
+    }
 }

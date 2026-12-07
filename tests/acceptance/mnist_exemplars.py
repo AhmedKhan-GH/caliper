@@ -178,7 +178,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     results = {}
     specs = [
         ("class_separation", "class_projection", .784, .472, .66, .56),   # the handle of class 2 at 1440x900
-        ("draw", "conv_layers", .12, .32, .40, .48),
+        ("stroke_evidence", "conv_layers", .12, .32, .40, .48),
         ("morph", "morph_stage", .35, .49, .65, .49),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
         ("spatial_robustness", "landscape", .18, .48, .22, .48),
@@ -188,14 +188,14 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             s.log_step(name)
             if name != "class_separation":
                 s.call("instrument_open", {"id": name})
-            if name == "draw":
+            if name == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
             before = s.run_step(run)
             s.call("run_pause", {"op": "resume", "run": run})
             s.until("probe publications", lambda: s.run_step(run) >= before + 24)
             required = {
                 "class_separation": ["labels", "logits", "trajectory"],
-                "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+                "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
                 "morph": ["bank", "meta", "eval_probs"],
             }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
             def sources_ready():
@@ -240,7 +240,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 raw = (data_dir / "MNIST/raw/t10k-images-idx3-ubyte").read_bytes()[16:16 + 512 * 784]
                 np.testing.assert_allclose(pixels,
                                            np.frombuffer(raw, dtype=np.uint8) / 255, rtol=0, atol=1e-6)
-                # Other controls share the latest-wins evaluation queue on this paused run.
+                # Direct evaluations run alongside the instrument's scan on the paused model.
                 for _ in range(5):
                     s.call("run_eval", {"shape": [1, 1, 28, 28], "values": [0.0] * 784})
                 expected = 23 * 23
@@ -280,7 +280,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             elif name == "morph":
                 gestures[0].update(x=1440 * (.28 + .72 * .35), y=230,
                                    x2=1440 * (.28 + .72 * .65), y2=230)
-            elif name == "draw":
+            elif name == "stroke_evidence":
                 gestures.append({"op": "drag", "panel": "draw_pad", "fx": .40, "fy": .30,
                                  "fx2": .65, "fy2": .40, "frames": 4})
             checks = []
@@ -288,6 +288,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 replay = [dict(gesture) for gesture in gestures]
                 if name == "class_separation":
                     replay[0]["fx"], replay[0]["fy"] = (.707, .539) if width == 960 else (.784, .472)
+                elif name == "stroke_evidence" and width == 1440:
+                    replay[0].update(fy=.25, fy2=.25)
                 elif name == "morph":
                     replay[0].update(x=width * (.28 + .72 * .35), x2=width * (.28 + .72 * .65))
                 elif name == "spatial_robustness" and width == 960:

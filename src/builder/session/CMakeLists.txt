@@ -28,6 +28,7 @@ add_library(caliper_builder_session STATIC
     event.cpp
     event_ring.cpp
     intervene_commands.cpp
+    evaluation_scope.cpp
     line_diff.cpp
     loader_catalog.cpp
     panel_data.cpp
