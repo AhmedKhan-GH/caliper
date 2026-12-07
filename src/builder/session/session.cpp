@@ -387,7 +387,7 @@ void Session::Impl::reset_instruments() {
     instrumented_doc_id = doc_id;
     values.reset(now, doc_id);
     deps.rebuild(now);
-    history.configure(now, instrument_id);
+    history.configure(now, instrument_id, &values);
 }
 
 void Session::Impl::retain_saved_depths() {

@@ -80,7 +80,9 @@ The cursor is the built-in state `cursor`. A reference reads its fields. Only th
 
 The cursor is live when a blueprint opens, and it moves to each new step. During playback it moves through the available range. It becomes live at the newest step. A held cursor stays at its step. Step back and step forward move between available steps. A request outside the range goes to the nearest available step. The result gives the applied step.
 
-When a UI panel requires a history window, the range starts at the first step that every timed panel source can serve. A source can use a sample at or before that step. This keeps both cursor controls available when a shorter source history sets the start of the range. Static inputs and on-demand replies do not set the start. The cursor uses the union of kept steps when the instrument has no required UI window.
+The range starts when all timed bindings of panels with a required fixed window can serve a step. A source can use a sample at or before that step. The current source choices and window bounds apply to the range. Static inputs and on-demand replies use their own availability rules.
+
+Only fixed window bounds set the start. When all windows use cursor-dependent bounds or the panels use no windows, the cursor uses the union of kept steps.
 
 ## Latest at the Cursor
 

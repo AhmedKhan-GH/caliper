@@ -42,6 +42,8 @@
 
 namespace caliper_builder {
 
+class ValueStore;
+
 inline constexpr std::int64_t kDefaultLiveDepth = 64;
 // Total history memory budget floor: 768 MiB (512 MiB published resources +
 // 256 MiB step sources). At runtime StepHistory scales as 2% of physical RAM
@@ -185,7 +187,9 @@ public:
     // source rings rebuild from the raw snapshots kept while the instrument was closed.
     // The versions of a resource of a program that the blueprint no longer has, or
     // that pins another piece, are dropped.
-    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {});
+    // When supplied, values must outlive this history. Copies keep the resolved range.
+    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {},
+                   const ValueStore* values = nullptr);
     // Compute programs that serve other instruments of this workspace keep
     // their published versions across blueprint changes, within the same budget.
     void retain_programs(const std::vector<blueprint::Program>& programs);
