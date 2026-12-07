@@ -39,7 +39,7 @@ from torchvision import datasets, transforms
 import caliper
 # --8<-- [end:imports]
 
-from caliper import _env_gen
+from caliper import _env_gen, _managed
 from caliper._dataview import LIMIT_MAX_EXTENT
 from caliper._intervention_protocol import internal_forward
 
@@ -277,12 +277,6 @@ def train(
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
-    # watch() can restore a checkpoint. Evaluate the weights that the run actually starts with.
-    model.eval()
-    with torch.no_grad(), internal_forward():
-        probe_logits.copy_(model(probe_x))
-    publish_tensor("probe.logits", probe_logits)
-
     initial_step = caliper._CTL.n
     ring = getattr(caliper._server, "ring", None)
     probe_views = ("probe.labels", "probe.images", "probe.logits")
@@ -490,12 +484,23 @@ def main(argv: list[str] | None = None) -> int:
 
     # --8<-- [start:setup]
     model = Net().to(device)
-    probe_logits = torch.empty((probe_x.size(0), 10), device=device)
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
+    scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
+    managed = _managed.current()
+    if managed is not None:
+        managed.restore_checkpoint(caliper, model, optimizer)
+
+    # The app can install programs as soon as the stream opens in watch().
+    model.eval()
+    with torch.no_grad(), internal_forward():
+        probe_logits = model(probe_x).contiguous()
+    model.train()
 
     probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
     probe_labels = probe_y.to(torch.int32).contiguous()
     publish_tensor("probe.images", probe_images)
     publish_tensor("probe.labels", probe_labels)
+    publish_tensor("probe.logits", probe_logits)
     # Limit the number of offered digits without pooling across their identities.
     pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
     caliper.offer("probe.images", pixels, dims=("digit", "pixel"),
@@ -507,8 +512,6 @@ def main(argv: list[str] | None = None) -> int:
     caliper.offer("probe.logits", logits, dims=("digit", "class"),
                   data_view={"budget": {"max_extent": max(logits.shape)}})
 
-    optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
-    scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
     # --8<-- [start:watch]
     watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False,
                           pace=args.pace)
