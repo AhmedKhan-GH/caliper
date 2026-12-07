@@ -44,6 +44,7 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -1960,4 +1961,51 @@ if __name__ == "__main__":
 
     verify_run_views("parent", 1);
     verify_run_views("child", 2);
+}
+
+TEST_CASE("runner: a shipped start takes the interpreter and the import path from the app, not the workspace") {
+    Workspace w("shipped-start");
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv(caliper_env::kRunPython)) old = value;
+            unsetenv(caliper_env::kRunPython);
+        }
+        ~Environment() {
+            if (old) setenv(caliper_env::kRunPython, old->c_str(), 1);
+        }
+    } environment;
+    // The interpreter: a workspace .venv is used for an ordinary start and skipped for a shipped one.
+    fs::create_directories(w.ws + "/.venv/bin");
+    std::ofstream(w.ws + "/.venv/bin/python") << "";
+    cr::ModelRunner::Options options;
+    options.workspace = w.ws;
+    std::string error;
+    CHECK(cr::runner_python(options, &error, false) == w.ws + "/.venv/bin/python");
+    CHECK(cr::runner_python(options, &error, true) != w.ws + "/.venv/bin/python");
+    options.python = w.python;
+    CHECK(cr::runner_python(options, &error, true) == w.python);
+
+    // The import path: a module beside the script is found by an ordinary start and not by a shipped one.
+    std::ofstream(w.ws + "/shadowmod.py") << "";
+    std::ofstream(w.ws + "/path_probe.py")
+        << "import importlib.util, json, sys\n"
+           "print(json.dumps({'found': importlib.util.find_spec('shadowmod') is not None,\n"
+           "                  'safe_path': bool(sys.flags.safe_path)}))\n";
+    cr::ModelRunner runner(options);
+    struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
+    for (const bool shipped : {false, true}) {
+        cb::RunStartRequest request;
+        request.script = "path_probe.py";
+        request.script_path = w.ws + "/path_probe.py";
+        request.id = shipped ? "probe-shipped" : "probe-ordinary";
+        request.shipped = shipped;
+        cb::RunEntry entry;
+        REQUIRE(!runner.start(request, &entry));
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));   // hang guard
+        const auto seen = json::parse(read_file(w.ws + "/runs/" + entry.id + "/output.log"));
+        CHECK(seen.at("found") == !shipped);
+        CHECK(seen.at("safe_path") == shipped);
+    }
+    CHECK(runner.running_pids().empty());
 }

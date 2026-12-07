@@ -101,7 +101,7 @@ Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses a
 The browser session has three tokens, and the app holds one browser session at most:
 
 - The launch code of the Open in browser link opens `GET /v0/blueprint`, which does not use it up, and `POST /v0/session`, which uses it up.
-- The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, Runs panel, project tabs and review cards, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
+- The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, project tabs and review cards, and the run commands, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
 - The asset token opens only the three view files, in the query of their addresses.
 
 Every other route and command is refused with 403, and the stream refuses all three tokens. When a request with one of them carries an `Origin` header, it must be the server itself (`http://127.0.0.1:<port>` or `http://localhost:<port>`), not another loopback page. The session ends, and its tokens answer 401 on every route at once, in these cases:
@@ -121,11 +121,11 @@ The browser session token runs these commands, which match what the app's own UI
 | Run controls | `run.state`, `run.pause`, `run.set_param`, `run.action` |
 | State, controls and picks | `state.get`, `state.set`, `control.set`, `selection.get`, `selection.set` |
 | Page data and piece evaluations | `blueprint.get`, `panel.data`, `run.eval` |
-| Runs panel | `run.list`, `run.start`, `run.fork`, `run.stop` |
+| Run commands | `run.list`, `run.start`, `run.fork`, `run.stop` |
 | Project tabs | `instrument.list`, `instrument.open` |
 | Review cards | `approval.decide` |
 
-A start and a fork of a run still wait for a card, from the browser as from the app's Runs panel. The browser page can approve such a card only when it asked for that start or fork in the same session. Every other card, such as an agent's loader run, an instrument write or the review of an edit, waits for you in the app. Thus no blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
+A start and a fork of a run wait for a card in the approval tray of the app, also from the browser session. The Runs panel is hidden in the beta, and the browser page has no control for these commands. The browser page can approve such a card only when it asked for that start or fork in the same session. Every other card, such as an agent's loader run, an instrument write or the review of an edit, waits for you in the app. Thus no blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
 
 ### Command Origin
 

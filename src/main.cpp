@@ -53,7 +53,6 @@
 #if CALIPER_WITH_BUILDER
 #include "host/cli_setup.h"
 #include "host/builder/agent_settings.h"
-#include "host/builder/runs_panel.h"
 #include "host/builder/demo_launch.h"
 #include "host/builder/widget_app.h"
 #include "host/runner/model_runner.h"
@@ -626,12 +625,6 @@ public:
                     landing_.select(-1);
                 }
             }
-            if (!pending_history_run_.empty()) {
-                live_.detach();
-                live_url_.clear();
-                providers_.restore(pending_history_run_);
-                pending_history_run_.clear();
-            }
             frame_runner();
             providers_.frame(*session_, live_, program_host_);
             // GPU programs (design/gpu-programs.md, Attachment): the attached
@@ -658,6 +651,10 @@ public:
             if (recorded_project_ != workspace_dir_ && session_->session()) remember_project(workspace_dir_);
             save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
+            // The same note in the instrument's status bar while the demo is open and no run is attached.
+            blueprint_page_->set_status_note(
+                active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
+                active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
             note_drops();
@@ -681,7 +678,6 @@ public:
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
             agent_settings_.read_keys();
-            runs_panel_.read_keys();
 #endif
 
             // Jobs tray (§7.5), on every page while a job runs or a failure
@@ -862,17 +858,11 @@ public:
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 agent_settings_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
                                      caliper_host::house_blueprint_look());
-            } else if (page_ == AppPage::Landing && !runs_panel_.is_open() &&
-                       agent_settings_.has_first_launch_offer()) {
+            } else if (page_ == AppPage::Landing && agent_settings_.has_first_launch_offer()) {
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 agent_settings_.draw_first_launch(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
                                                   caliper_host::house_blueprint_look());
             }
-            // The managed runs (design/hosted-runs.md), over whatever page is
-            // shown; ⌘⇧R opens them anywhere. A start or a fork shows the
-            // session's card in the panel, the same card as the tray's.
-            runs_panel_.frame(session_->session(), runner_.get(), session_->worker_busy(),
-                              runs_panel_.is_open() ? providers_.metrics_runs() : nullptr);
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
                 // A demo reopened at launch shows its instrument and starts no
@@ -882,20 +872,15 @@ public:
                     demo_without_run_ = false;
                 }
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
-                    if (caliper_host::review_demo_run(*active_demo_, pending_demo_run_, runs_panel_, *runner_,
-                        [this](const std::string& run) {
-                            if (session_->session()->history().run() == run) return;
-                            pending_history_run_ = run;
-                        }))
-                        pending_demo_run_.clear();
+                    // The person's own launch of the unchanged shipped demo starts its run at once. No card
+                    // and no panel come up, and a launch by an agent or the API starts nothing.
+                    std::string run_error;
+                    caliper_host::start_demo_run(*active_demo_, workspace_dir_, *runner_, demo_launch_by_person_, &run_error);
+                    if (!run_error.empty()) landing_.log("run failed", active_demo_->title, run_error);
+                    pending_demo_run_.clear();
                 }
                 const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
                 if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
-            }
-            if (runs_panel_.is_open()) {
-                const ImGuiViewport* vp = ImGui::GetMainViewport();
-                runs_panel_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
-                                 caliper_host::house_blueprint_look());
             }
 #endif
 
@@ -1675,7 +1660,6 @@ private:
 #if CALIPER_WITH_BUILDER
         save_prompt_.instruments.reset();
         pending_demo_run_.clear();
-        pending_history_run_.clear();
         if (from != "demo") {
             active_demo_.reset();
             demo_capture_ = {};
@@ -1709,7 +1693,6 @@ private:
         providers_.close(*session_);
 #if CALIPER_WITH_BUILDER
         close_runner();
-        runs_panel_.frame(nullptr, nullptr, false);
 #endif
         approvals_->close();
         blueprint_page_->leave();
@@ -1871,6 +1854,10 @@ private:
                     }
                 }
             }
+            // A changed demo script is never started. The inspector says so, until a run attaches.
+            if (item.install_note.empty())
+                item.install_note = demo_script_check_.notice(
+                    d, (std::filesystem::path(caliper::demo_workspaces_root()) / d.id / "workspace").string(), live_.attached());
             out.push_back(std::move(item));
         }
         for (const auto& demo : external_demos_) {
@@ -1881,6 +1868,8 @@ private:
                 item.demo.launchable = false;
             }
             item.install_note = item.demo.launch_note;
+            if (item.install_note.empty() && item.demo.launchable)
+                item.install_note = demo_script_check_.notice(item.demo, {}, live_.attached());
             out.push_back(std::move(item));
         }
         return out;
@@ -1897,10 +1886,11 @@ private:
         }
     }
 
-    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}) {
+    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}, bool by_person = true) {
         demo_without_run_ = false;   // the person's Launch starts the run
         const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
+        demo_launch_by_person_ = by_person;
         for (const auto& item : build_landing_demos()) {
             if (item.demo.id != demo_id) continue;
             if (!item.demo.launchable || !item.missing_features.empty()) {
@@ -2138,7 +2128,8 @@ private:
     bool launch_blueprint_instrument(int idx, std::string* why, const caliper_api::CommandSource& source = {"ui"}) {
 #if CALIPER_WITH_BUILDER
         if (const auto demo = demo_for_instrument(loader_->at(idx)); !demo.empty()) {
-            request_launch_demo(demo, std::filesystem::path(loader_->at(idx).folder).filename().string());
+            request_launch_demo(demo, std::filesystem::path(loader_->at(idx).folder).filename().string(),
+                                source.origin == "ui");
             return true;
         }
 #endif
@@ -2514,11 +2505,10 @@ private:
     // the previous frame on purpose: WantTextInput is computed from last
     // frame's active field, and ImGui closes a popup on Esc inside NewFrame(),
     // before this code can see it open.
-    // The widget agent's settings and the runs panel take Escape while they
-    // are open.
+    // The widget agent's settings take Escape while they are open.
     bool agent_settings_open() const {
 #if CALIPER_WITH_BUILDER
-        return agent_settings_.is_open() || runs_panel_.is_open() ||
+        return agent_settings_.is_open() ||
                (page_ == AppPage::Landing && agent_settings_.has_first_launch_offer());
 #else
         return false;
@@ -3203,15 +3193,15 @@ private:
     std::unique_ptr<caliper_runner::ModelRunner> runner_;   // the managed runs (design/hosted-runs.md)
     caliper_builder::Session* runner_session_ = nullptr;    // the session that holds its run sources
     caliper_host::AgentSettings agent_settings_;   // the widget agent's settings, a popup over any page
-    caliper_host::RunsPanel runs_panel_;           // the managed runs, a popup over any page
     caliper_live::AppProgramHost program_host_;    // the open blueprint's programs in the attached script
     caliper_live::AttachmentProgramLink program_link_{live_};
     std::vector<caliper_host::BuiltInDemo> external_demos_;
     std::optional<caliper_host::BuiltInDemo> active_demo_;
     caliper_builder::blueprint::Blueprint demo_capture_;
     std::set<std::string> demo_forks_attempted_;
-    std::string pending_history_run_;
     std::string pending_demo_run_;
+    bool demo_launch_by_person_ = false;   // the launch that set pending_demo_run_ was the person's own action
+    mutable caliper_host::DemoScriptCheck demo_script_check_;
     double demo_refresh_at_ = 0;
     std::vector<caliper_host::BuiltInDemo> builtin_demos_;  // discovered from shipped_examples_dir()
     std::map<std::string, DemoFeatureProbe> demo_feature_probes_;  // keyed by external runner Python path

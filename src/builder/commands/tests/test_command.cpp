@@ -146,9 +146,10 @@ TEST_CASE("a result is ok with a result, or not ok with an error") {
     CHECK_NOTHROW(cb::command_result_to_json(broken).dump());
 }
 
-TEST_CASE("a descriptor is checked: name, summary, schemas and examples") {
+TEST_CASE("a descriptor is checked: name, brief, summary, schemas and examples") {
     CommandDescriptor d;
     d.name = "toy.set";
+    d.brief = "Sets a value.";
     d.summary = "Sets a value.";
     d.args = json::parse(R"({"type": "object", "properties": {"v": {"type": "number"}}, "required": ["v"]})");
     d.result = json::parse(R"({"type": "object"})");
@@ -157,12 +158,27 @@ TEST_CASE("a descriptor is checked: name, summary, schemas and examples") {
 
     const json j = cb::command_descriptor_to_json(d);
     CHECK(j["name"] == "toy.set");
+    CHECK(j["brief"] == "Sets a value.");
     CHECK(j["examples"].size() == 1);
     CHECK(j["mutates"] == false);
-    CHECK(j.size() == 10);
+    CHECK(j.size() == 11);
 
     CommandDescriptor bad = d;
     bad.name = "toy";
+    CHECK(cb::check_command_descriptor(bad).code == "command.bad_descriptor");
+    bad = d;
+    bad.brief.clear();
+    CHECK(cb::check_command_descriptor(bad).code == "command.bad_descriptor");
+    bad = d;
+    bad.brief = "Sets a value";
+    CHECK(cb::check_command_descriptor(bad).code == "command.bad_descriptor");
+    bad = d;
+    bad.brief = "Sets a value. Twice.";
+    CHECK(cb::check_command_descriptor(bad).code == "command.bad_descriptor");
+    bad = d;
+    bad.brief = "S" + std::string(cb::kMaxCommandBriefChars - 2, 'a') + ".";
+    CHECK(cb::check_command_descriptor(bad).ok());
+    bad.brief = "S" + std::string(cb::kMaxCommandBriefChars - 1, 'a') + ".";
     CHECK(cb::check_command_descriptor(bad).code == "command.bad_descriptor");
     bad = d;
     bad.summary.clear();

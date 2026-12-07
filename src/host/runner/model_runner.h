@@ -117,7 +117,8 @@ private:
     std::shared_ptr<RunnerState> state_;
 };
 
-// The name of the child's interpreter for `options`, or "" with *error.
-std::string runner_python(const ModelRunner::Options& options, std::string* error);
+// The name of the child's interpreter for `options`, or "" with *error. With `shipped`, the workspace's
+// .venv is skipped: the choice is the option, CALIPER_RUN_PYTHON, then the managed Python.
+std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped = false);
 
 }  // namespace caliper_runner

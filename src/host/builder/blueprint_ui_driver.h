@@ -59,7 +59,8 @@
 //                        answers each open agent permission card with its
 //                        allow or deny option as it arrives (manual stops)
 //   cards <n>            wait until the approval cards' strip shows at least n
-//                        waiting cards at its full height (approval_cards.h)
+//                        waiting cards at its full height (approval_cards.h);
+//                        cards 0 fails at once if any card waits
 //   click <item> [fx fy] a click on a named rectangle of the blueprint page
 //                        (BlueprintPage::item_rect: "page:browser") or of the
 //                        builder pane (BuilderPane::item_rect:
@@ -1024,8 +1025,13 @@ public:
         } else if (s.verb == "cards") {
             if (!cards_) return void(error_ = "cards: the app gave no approval cards");
             const int want = std::atoi(s.arg.c_str());
-            if (want < 1) return void(error_ = "cards takes a number of cards from 1");
+            if (want < 0 || (want == 0 && s.arg != "0")) return void(error_ = "cards takes a number of cards from 0");
             const int shown = cards_();
+            // cards 0 asserts that none waits now, as a run that the app starts by itself raises no card.
+            if (want == 0) {
+                if (shown > 0) return void(error_ = "cards 0: the approval strip shows " + std::to_string(shown) + " waiting cards");
+                return next("the approval strip shows no waiting card");
+            }
             if (shown < want) return patience("the approval strip shows " + std::to_string(shown) + " waiting cards");
             next("the approval strip shows " + std::to_string(shown) + (shown == 1 ? " waiting card" : " waiting cards"));
         } else if (s.verb == "patience") {
