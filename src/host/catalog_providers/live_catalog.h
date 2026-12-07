@@ -221,6 +221,7 @@ private:
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
         std::uint64_t kept_series_total = 0;
+        std::shared_ptr<const std::vector<std::int64_t>> kept_series_steps;
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
@@ -240,11 +241,18 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
+    struct SeriesUpdate {
+        std::uint64_t first;
+        std::size_t offset;
+        std::uint64_t previous_total;
+        caliper_builder::TensorData previous_values;
+        std::shared_ptr<const std::vector<std::int64_t>> previous_steps;
+    };
     // Appends the copies of the views whose steps the history keeps, at
     // their steps, outside the catalog's lock.
     void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
                     const std::map<std::string, std::int64_t>& steps,
-                    const std::map<std::string, std::size_t>& series_offsets);
+                    const std::map<std::string, SeriesUpdate>& series_updates);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;

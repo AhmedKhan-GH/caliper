@@ -368,7 +368,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
     const std::uint64_t t = now();
     std::vector<const ViewFrame*> to_copy;
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
-    std::map<std::string, std::size_t> series_offsets;   // first new index in series_steps, by view
+    std::map<std::string, SeriesUpdate> series_updates;
     bool new_attachment = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -455,24 +455,15 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             bool keeps = false;
             bool needs_history = false;
             if (stamped_series) {
-                std::optional<std::int64_t> last_stamped;
-                for (auto it2 = f.series_steps.rbegin(); it2 != f.series_steps.rend(); ++it2)
-                    if (*it2 != INT64_MIN) {
-                        last_stamped = *it2;
-                        break;
-                    }
-                needs_history = options_.history && last_stamped && !f.retained &&
-                    options_.history->window(make_catalog_id(CatalogKind::live, f.name), *last_stamped, *last_stamped).empty();
-                if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
+                // An unchanged series can still contain samples from before a run rewind.
+                if (!f.has_payload || !f.data || v.copied_updates == f.updates) continue;
                 const std::size_t count = !f.shape.empty() && f.shape[0] > 0 ? static_cast<std::size_t>(f.shape[0]) : 0;
                 const std::uint64_t total = f.series_total >= count ? f.series_total : count;
                 const std::uint64_t first = total - count;
-                const std::uint64_t append_from =
-                    (total < v.kept_series_total || (total == v.kept_series_total && needs_history))
-                        ? first
-                        : std::max(first, v.kept_series_total);
-                if (options_.history && !f.retained && last_stamped && append_from < total) {
-                    series_offsets[f.name] = static_cast<std::size_t>(append_from - first);
+                if (options_.history && !f.retained) {
+                    const auto append_from = total < v.kept_series_total ? first : std::max(first, v.kept_series_total);
+                    series_updates.emplace(f.name, SeriesUpdate{first, static_cast<std::size_t>(append_from - first),
+                        v.kept_series_total, v.copy, v.kept_series_steps});
                     keeps = true;
                 }
             } else {
@@ -513,7 +504,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         made.emplace_back(f, std::move(r.tensor));
     }
     if (made.empty()) return;
-    keep_steps(made, steps, series_offsets);
+    keep_steps(made, steps, series_updates);
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& [f, tensor] : made) {
         const auto it = views_.find(f->name);
@@ -527,6 +518,12 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         if (f->kind == CALIPER_LIVE_KIND_SERIES && !f->series_steps.empty()) {
             const std::size_t count = !f->shape.empty() && f->shape[0] > 0 ? static_cast<std::size_t>(f->shape[0]) : 0;
             v.kept_series_total = f->series_total >= count ? f->series_total : count;
+            const auto n = std::min(f->series_steps.size(), static_cast<std::size_t>(v.copy.numel()));
+            v.kept_series_steps = std::make_shared<const std::vector<std::int64_t>>(
+                f->series_steps.begin(), f->series_steps.begin() + n);
+        } else {
+            v.kept_series_total = 0;
+            v.kept_series_steps.reset();
         }
         v.copied_at = t;
         ++copies_;
@@ -762,13 +759,49 @@ std::unique_ptr<ServedSet> LiveCatalog::served_set() { return std::make_unique<S
 
 void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, TensorData>>& made,
                              const std::map<std::string, std::int64_t>& steps,
-                             const std::map<std::string, std::size_t>& series_offsets) {
-    if (!options_.history || (steps.empty() && series_offsets.empty())) return;
+                             const std::map<std::string, SeriesUpdate>& series_updates) {
+    if (!options_.history || (steps.empty() && series_updates.empty())) return;
     const caliper_builder::CursorState before = options_.history->cursor();
     for (const auto& [f, tensor] : made) {
         const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
-        if (const auto off = series_offsets.find(f->name); off != series_offsets.end()) {
-            options_.history->append_view(id, f->series_steps, tensor, off->second, f->kind);
+        if (const auto it = series_updates.find(f->name); it != series_updates.end()) {
+            const SeriesUpdate& update = it->second;
+            SeriesCorrections corrections;
+            const auto count = std::min(f->series_steps.size(), static_cast<std::size_t>(tensor.numel()));
+            const auto prefix = std::min(update.offset, count);
+            if (prefix && update.previous_steps && update.previous_values.valid()) {
+                const auto& previous = *update.previous_steps;
+                const auto previous_first = update.previous_total - previous.size();
+                const auto first = std::max(update.first, previous_first);
+                const auto end = std::min(update.first + prefix, update.previous_total);
+                const auto* old_data = update.previous_values.data();
+                const auto* data = tensor.data();
+                const bool same_dtype = update.previous_values.dtype() == tensor.dtype();
+                const auto item_bytes = dtype_size(tensor.dtype());
+                for (std::uint64_t i = first; i < end; ++i) {
+                    const auto old_index = i - previous_first;
+                    const auto index = i - update.first;
+                    const auto old_step = previous[old_index];
+                    const auto step = f->series_steps[index];
+                    if (old_step == step && same_dtype &&
+                        std::memcmp(old_data + old_index * item_bytes, data + index * item_bytes, item_bytes) == 0)
+                        continue;
+                    if (old_step != INT64_MIN) corrections.values.try_emplace(old_step);
+                    if (step != INT64_MIN) corrections.values.try_emplace(step);
+                }
+                // Read the last sample at each affected step, including unchanged duplicates.
+                if (!corrections.values.empty()) {
+                    for (const auto step : previous)
+                        if (step != INT64_MIN) corrections.previous_last = step;
+                    for (std::size_t i = 0; i < prefix; ++i) {
+                        const auto step = f->series_steps[i];
+                        if (step != INT64_MIN) corrections.last = step;
+                        if (auto corrected = corrections.values.find(step); corrected != corrections.values.end())
+                            corrected->second = static_cast<float>(tensor.element(i));
+                    }
+                }
+            }
+            options_.history->append_view(id, f->series_steps, tensor, update.offset, f->kind, corrections);
             continue;
         }
         const auto step = steps.find(f->name);

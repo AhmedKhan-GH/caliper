@@ -854,20 +854,27 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
 }
 
 void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
-                              const TensorData& value, std::size_t offset, std::uint32_t kind) {
+                              const TensorData& value, std::size_t offset, std::uint32_t kind,
+                              const SeriesCorrections& corrections) {
     if (!value.valid()) return;
     const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
-    if (offset >= count) return;
+    offset = std::min(offset, count);
     constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
     std::vector<std::pair<std::int64_t, TensorData>> entries;
-    entries.reserve(count - offset);
-    for (std::size_t i = offset; i < count; ++i) {
-        if (steps[i] == absent) continue;
+    entries.reserve(corrections.values.size() + count - offset);
+    const auto add = [&](std::int64_t step, float sample) {
         TensorResult one = TensorData::allocate(DType::f32, {});
-        if (one.error) return;
-        *reinterpret_cast<float*>(one.tensor.mutable_data()) = static_cast<float>(value.element(i));
-        entries.emplace_back(steps[i], std::move(one.tensor));
-    }
+        if (one.error) return false;
+        *reinterpret_cast<float*>(one.tensor.mutable_data()) = sample;
+        entries.emplace_back(step, std::move(one.tensor));
+        return true;
+    };
+    for (const auto& [step, sample] : corrections.values)
+        if (!sample) entries.emplace_back(step, TensorData{});
+        else if (!add(step, *sample)) return;
+    const std::size_t first_new = entries.size();
+    for (std::size_t i = offset; i < count; ++i)
+        if (steps[i] != absent && !add(steps[i], static_cast<float>(value.element(i)))) return;
     if (entries.empty()) return;
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -902,11 +909,30 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
     if (targets.empty()) return;
 
-    for (auto& [step, scalar] : entries) {
-        const auto seen = impl_->newest.find(catalog_id);
-        if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
-        impl_->newest[catalog_id] = step;
+    // Moving the last existing stamp can change the boundary for a new tail.
+    // A different marker means another source already moved the run to a new epoch.
+    if (const auto old = impl_->newest.find(catalog_id);
+        old != impl_->newest.end() && corrections.previous_last == old->second) {
+        if (corrections.last) old->second = *corrections.last;
+        else impl_->newest.erase(old);
+    }
+
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto& [step, scalar] = entries[i];
+        if (i >= first_new) {
+            const auto seen = impl_->newest.find(catalog_id);
+            if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
+            impl_->newest[catalog_id] = step;
+        }
         for (Impl::Ring* rp : targets) {
+            if (!scalar.valid()) {
+                const auto old = rp->values.find(step);
+                if (old != rp->values.end()) {
+                    rp->bytes -= old->second.nbytes();
+                    rp->values.erase(old);
+                }
+                continue;
+            }
             TensorData kept = scalar;
             if (!rp->steps.empty()) {
                 TensorResult t = apply_transforms(scalar, rp->steps);
