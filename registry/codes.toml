@@ -2973,6 +2973,14 @@ copies = [
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kMcpBadResponse\b' },
 ]
 
+[entries."mcp.bad_schema_path"]
+summary = "The `path` argument passed to `tool_schema` does not resolve to an argument schema node."
+source = "src/builder/mcp/tools.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/tools.cpp", pattern = '\bcaliper_codes::kMcpBadSchemaPath\b' },
+]
+
 [entries."mcp.cancelled"]
 summary = "The caller cancels the MCP tool call before Caliper API answers."
 source = "src/builder/mcp/app_client.cpp"
@@ -3059,6 +3067,14 @@ source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kMcpUnauthorized\b' },
+]
+
+[entries."mcp.unknown_tool"]
+summary = "The `name` argument passed to `tool_schema` does not match an available MCP tool."
+source = "src/builder/mcp/tools.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/tools.cpp", pattern = '\bcaliper_codes::kMcpUnknownTool\b' },
 ]
 
 # --- panel.* ---

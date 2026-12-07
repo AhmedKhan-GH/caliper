@@ -69,6 +69,7 @@ Error apply(json& doc, const JournalEvent& e) {
 CommandDescriptor describe(const char* name, const char* summary, bool destructive, const char* args) {
     CommandDescriptor d;
     d.name = name;
+    d.brief = summary;
     d.summary = summary;
     d.args = json::parse(args);
     d.result = json::parse(R"({"type": "object", "additionalProperties": false, "required": [],

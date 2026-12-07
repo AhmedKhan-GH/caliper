@@ -714,7 +714,7 @@ json panel_data_unchanged(const blueprint::Blueprint& blueprint, const std::stri
 }
 
 json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& data, std::uint64_t catalog_revision,
-                       const PanelDataLimits& limits) {
+                       const PanelDataLimits& limits, caliper::RunPhase run) {
     const blueprint::Panel* panel = blueprint.find_panel(data.panel);
     json out = {{"panel", data.panel},
                 {"primitive", panel ? blueprint::to_string(panel->primitive) : ""},
@@ -727,7 +727,7 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
     const auto gate = caliper::source_gate(data.sources);
     out["source_gate"] = {{"ready", gate.ready}, {"total", gate.total}, {"complete", gate.complete()},
                           {"unavailable", gate.unavailable}, {"step", gate.step ? json(*gate.step) : json(nullptr)},
-                          {"title", caliper::source_gate_title(gate)}, {"detail", caliper::source_gate_detail(gate)}};
+                          {"title", caliper::source_gate_title(gate, run)}, {"detail", caliper::source_gate_detail(gate, run)}};
     if (data.error || !panel) {
         const Error err =
             data.error ? data.error : Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + data.panel + ".", "");

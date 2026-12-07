@@ -1042,7 +1042,12 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     }
     const std::string version = panel_data_version(s, id, revision, generation);
     if (str_arg(args, "known") == version) return CommandOutput::ok(panel_data_unchanged(s, id, version));
-    json r = panel_data_result(s, resolve_panel(s, id, *store, options.resolve, &sources, &chain), revision);
+    caliper::RunPhase phase = caliper::RunPhase::none;
+    if (RunControl* rc = run_control.load()) {
+        const RunState rs = rc->state();
+        phase = caliper::run_phase(rs.attached, rs.state);
+    }
+    json r = panel_data_result(s, resolve_panel(s, id, *store, options.resolve, &sources, &chain), revision, {}, phase);
     if (is_ui) {
         r["version"] = version;
         if (r["data"].is_object()) {

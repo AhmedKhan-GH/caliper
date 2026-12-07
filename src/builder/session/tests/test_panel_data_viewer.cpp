@@ -1327,3 +1327,27 @@ TEST_CASE("viewer_ui_piece selects ui program after draw program and panel.data 
     CHECK(h1["data"]["states"]["gain"].get<double>() == doctest::Approx(2.75));
     CHECK(h1["data"]["programs"][0]["params"]["gain"].get<double>() == doctest::Approx(2.75));
 }
+
+TEST_CASE("panel.data: a source without data waits for the run, and says so by the run phase") {
+    sp::Blueprint bp;
+    bp.version = 4;
+    sp::Panel panel;
+    panel.id = "ui_wait";
+    panel.primitive = sp::Primitive::ui;
+    bp.panels.push_back(panel);
+    PanelData pd;
+    pd.panel = "ui_wait";
+    pd.sources = {{"probe_logits", "logits", caliper::SourceState::unavailable, {}, false}};
+    // No run attached: the person starts one.
+    json none = panel_data_result(bp, pd, 1, {}, caliper::RunPhase::none);
+    CHECK(none["source_gate"]["title"] == "Waiting for Data");
+    CHECK(none["source_gate"]["detail"] == "Run your script with Python, and Caliper App attaches to it.");
+    // A run attached and going on, also before its first step.
+    json live = panel_data_result(bp, pd, 1, {}, caliper::RunPhase::live);
+    CHECK(live["source_gate"]["title"] == "Waiting for Data");
+    CHECK(live["source_gate"]["detail"] == "No data for the source probe_logits yet.");
+    // A run that ended without the source.
+    json ended = panel_data_result(bp, pd, 1, {}, caliper::RunPhase::ended);
+    CHECK(ended["source_gate"]["title"] == "Source Unavailable");
+    CHECK(ended["source_gate"]["detail"] == "No data for the source probe_logits.");
+}
