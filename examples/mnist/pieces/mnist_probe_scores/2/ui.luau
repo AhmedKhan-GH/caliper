@@ -519,7 +519,9 @@ return {
 				ui.text(string.format("Grid: %.1f%% at step %d", grid * 100, grid_step))
 				ui.text_muted(string.format("%d of %d digits wrong at some point", math.floor((1 - grid) * last_digits + 0.5), last_digits))
 			else
+				-- Before the first pass the grid's second row says when the value comes.
 				ui.text(accuracy_line("Grid", -1))
+				ui.text_muted("Measured when the run pauses or ends.")
 			end
 		end)
 		ui.area("shift_left", 0, band2_y, 0.5, band2_h, SCROLL, function()
