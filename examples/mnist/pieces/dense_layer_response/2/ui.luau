@@ -179,6 +179,10 @@ return {
                 stats[5].mean_pos = top_p
                 stats[5].peak = peak_l
                 stats[5].active_pct = top_p * 100.0
+            else
+                stats[5].mean_pos = 0.0
+                stats[5].peak = 0.0
+                stats[5].active_pct = 0.0
             end
         end
 

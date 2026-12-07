@@ -16,13 +16,14 @@ local tool_mode = 1
 local brush_radius = 1.95
 local eval_count = 0
 local result_generation = 0
-local generation_at_request = 0
-local step_at_request = 0
+local generation_at_reset = -1
+local step_at_reset = 0
 local was_held = false
 local live_pixels = table.create(784, 0.0)
 -- The hashes of the inputs sent since the last Clear. The layer panels show a result only if its input is in
 -- this list (`draw_inputs`), and an empty list is the state before the first evaluation.
 local sent_inputs: { number } = {}
+local live_sent_inputs: { number } = {}
 local empty_canvas = false
 local adopted_hash = -1
 local SENT_KEPT = 16
@@ -32,6 +33,19 @@ local function input_hash_of_buffer(): number
     local h = 7
     for i = 0, 783 do h = (h * 31 + math.floor(buffer.readf32(normalized, i * 4) * 1000 + 0.5)) % 2147483629 end
     return h
+end
+
+local function input_hash_of_row(row: { number }): number
+    local h = 7
+    for i = 2, 785 do h = (h * 31 + math.floor(row[i] * 1000 + 0.5)) % 2147483629 end
+    return h
+end
+
+local function in_sent_inputs(h: number): boolean
+    for _, v in sent_inputs do
+        if v == h then return true end
+    end
+    return false
 end
 
 local function publish_inputs(): ()
@@ -80,6 +94,7 @@ local function submit_eval(center_pad: boolean?): ()
         publish_inputs()
         return
     end
+    local starting_fresh = empty_canvas or #sent_inputs == 0
     empty_canvas = false
     local dx, dy = center_offset()
     for y = 0, 27 do
@@ -97,8 +112,10 @@ local function submit_eval(center_pad: boolean?): ()
     publish_inputs()
     cmd.run("run.eval", { shape = { 1, 1, 28, 28 }, values = normalized })
     eval_count += 1
-    generation_at_request = result_generation
-    step_at_request = cursor.get().latest
+    if starting_fresh then
+        generation_at_reset = result_generation
+        step_at_reset = cursor.get().latest
+    end
 end
 
 local function clear_pixels(): ()
@@ -219,22 +236,21 @@ local function stamp_digit_strokes(digit: number): ()
 end
 
 -- The classification row contains the model step, the normalized input, and ten scores.
-local function scores_for_pad(result: TensorData?, can_evaluate: boolean): { number }?
-    if empty_canvas then return nil end
+local function scores_for_pad(result: TensorData?, can_evaluate: boolean): ({ number }?, number)
+    if empty_canvas then return nil, -1 end
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
-        or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
+        or result.shape[2] ~= 795 or #result.values ~= 795 then return nil, -1 end
     local row = result.values
     local held = not cursor.get().live
+    local h = input_hash_of_row(row)
     if eval_count > 0 and not held then
-        if result_generation <= generation_at_request or row[1] < step_at_request then return nil end
-        for i = 1, 784 do
-            if row[i + 1] ~= buffer.readf32(normalized, (i - 1) * 4) then return nil end
-        end
+        if result_generation <= generation_at_reset or row[1] < step_at_reset then return nil, -1 end
+        if not in_sent_inputs(h) then return nil, -1 end
     end
     local scores = table.create(10, 0)
     for c = 1, 10 do
         local prob = row[785 + c]
-        if prob ~= prob or prob < 0 or prob > 1 then return nil end
+        if prob ~= prob or prob < 0 or prob > 1 then return nil, -1 end
         scores[c] = prob
     end
     if held or eval_count == 0 then
@@ -242,15 +258,17 @@ local function scores_for_pad(result: TensorData?, can_evaluate: boolean): { num
             pixels[i] = math.clamp(row[i + 1] * MNIST_STD + MNIST_MEAN, 0.0, 1.0)
         end
         -- The adopted result belongs to the pad now, so the layer panels show it too.
-        local h = 7
-        for i = 2, 785 do h = (h * 31 + math.floor(row[i] * 1000 + 0.5)) % 2147483629 end
         if can_evaluate and h ~= adopted_hash then
             adopted_hash = h
             sent_inputs = { h }
+            if not held then
+                generation_at_reset = -1
+                step_at_reset = 0
+            end
             publish_inputs()
         end
     end
-    return scores
+    return scores, h
 end
 
 return {
@@ -270,12 +288,18 @@ return {
         if held ~= was_held then
             if held then
                 table.move(pixels, 1, 784, 1, live_pixels)
+                live_sent_inputs = table.clone(sent_inputs)
             else
                 table.move(live_pixels, 1, 784, 1, pixels)
+                sent_inputs = table.clone(live_sent_inputs)
+                adopted_hash = -1
+                if can_eval then publish_inputs() end
             end
             was_held = held
         end
-        local probs = scores_for_pad(result, can_eval)
+        local probs, accepted_hash = scores_for_pad(result, can_eval)
+        local latest_sent = if #sent_inputs > 0 then sent_inputs[#sent_inputs] else -1
+        local updating = can_eval and not held and probs ~= nil and latest_sent >= 0 and accepted_hash ~= latest_sent
         local top_digit = -1
         local top_prob = 0.0
         local second_prob = 0.0
@@ -303,6 +327,13 @@ return {
         if probs and top_digit >= 0 then
             canvas.circle_filled(12, 23, 4.0, theme.status_run)
             canvas.text(24, 14, "PREDICTION", theme.secondary, { size = theme.small_size, align_y = 0.5 })
+            local pred_w = canvas.text_size("PREDICTION", { size = theme.small_size })
+            local top_left_w = pred_w
+            if updating then
+                local upd_w = canvas.text_size("Updating", { size = theme.small_size })
+                canvas.text(24 + pred_w + theme.space_2, 14, "Updating", theme.secondary, { size = theme.small_size, align_y = 0.5 })
+                top_left_w = pred_w + theme.space_2 + upd_w
+            end
             local margin_text = string.format("margin +%.1f%%", (top_prob - second_prob) * 100.0)
             canvas.text(24, 33, margin_text, theme.faint, { mono = true, size = theme.small_size, align_y = 0.5 })
             -- The digit and the percentage keep their place right of the margin text at every width: they shrink
@@ -310,7 +341,8 @@ return {
             local digit_text = string.format("%d", top_digit)
             local pct_text = string.format("%5.1f%%", top_prob * 100.0)
             local margin_w = canvas.text_size(margin_text, { mono = true, size = theme.small_size })
-            local room = w - 24 - margin_w - 8 - 10
+            local left_w = math.max(margin_w, top_left_w)
+            local room = math.max(24, w - 24 - left_w - 8 - 10)
             local digit_w = canvas.text_size(digit_text, { mono = true, size = 28 })
             local pct_w = canvas.text_size(pct_text, { mono = true, size = 18 })
             local scale = math.min(1.0, room / (digit_w + 8 + pct_w))
@@ -385,6 +417,8 @@ return {
             cursor.follow()
             if was_held then
                 table.move(live_pixels, 1, 784, 1, pixels)
+                sent_inputs = table.clone(live_sent_inputs)
+                adopted_hash = -1
                 was_held = false
             end
             table.move(pixels, 1, 784, 1, stroke_pixels)

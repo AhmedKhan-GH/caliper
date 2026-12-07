@@ -156,7 +156,7 @@ bind = { eval_result = "eval_result", eval_reply = "eval_reply" }
 [[program]]
 id = "draw_pad_ui"
 title = "Digit Canvas"
-piece = { from = "workspace", hash = "sha256:dfcef89f886790286756663fb107dbec68938e9271a204399d61216fb89c73cb", name = "digit_draw_pad", version = 4 }
+piece = { from = "workspace", hash = "sha256:783968d1b751563ffeeb4d1c9cc63d91364261edab486832a417a16087e7ec1b", name = "digit_draw_pad", version = 4 }
 panel = "draw_pad"
 
 [[program]]
@@ -174,13 +174,13 @@ panel = "pool_inspector"
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:1f2f3ed748ad111d22d0223c80b81b073c359ed8ee87133f1206c21c03851d3b", name = "dense_layer_response", version = 2 }
+piece = { from = "workspace", hash = "sha256:fe386b9cae980d9ffaa178941a4abab0502a000e662ebff893fdf0fd9c1bb722", name = "dense_layer_response", version = 2 }
 panel = "dense_layers"
 
 [[program]]
 id = "evidence_ui"
 title = "Stroke Evidence"
-piece = { from = "workspace", hash = "sha256:c3e9a337df6330fd4f809aed38cc335e09f66fe05c48f28356ca13ad2e5cf4da", name = "stroke_evidence", version = 1 }
+piece = { from = "workspace", hash = "sha256:67fb729e35c0ff3b7eb218be5bef47104efbbf4a39e2b129229bd0dd82792501", name = "stroke_evidence", version = 1 }
 panel = "evidence"
 
 [layout]

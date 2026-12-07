@@ -244,13 +244,19 @@ local function draw_scale(width: number, size: number, record: Shown?): ()
         canvas.rect(0, top, strip, bottom - top, theme.rule, 1.0)
         local x = strip + theme.space_2
         local opts = { mono = true, size = theme.small_size, align_y = 0.5 }
+        local _, label_h = canvas.text_size("0", { mono = true, size = theme.small_size })
+        local half_h = label_h * 0.5
+        local y_min = half_h
+        local y_max = math.max(half_h, size - half_h)
         if map_flat then
-            canvas.text(x, (top + bottom) * 0.5, string.format("%.3f", map_hi), theme.text, opts)
+            canvas.text(x, math.clamp((top + bottom) * 0.5, y_min, y_max), string.format("%.3f", map_hi), theme.text, opts)
         else
             local d = decimals_for(map_hi - map_lo)
             local format = "%." .. d .. "f"
-            canvas.text(x, top, string.format(format, map_hi), theme.text, opts)
-            canvas.text(x, bottom, string.format(format, map_lo), theme.text, opts)
+            local top_y = math.clamp(top, y_min, y_max)
+            local bot_y = math.clamp(bottom, math.min(y_max, top_y + label_h), y_max)
+            canvas.text(x, top_y, string.format(format, map_hi), theme.text, opts)
+            canvas.text(x, bot_y, string.format(format, map_lo), theme.text, opts)
         end
     end
     canvas.finish()

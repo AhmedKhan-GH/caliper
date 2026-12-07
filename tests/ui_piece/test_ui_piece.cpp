@@ -7275,6 +7275,272 @@ TEST_CASE("ui_piece: Stroke Evidence sends its own keyed scores request for the 
     CHECK(shows("Draw a digit"));
 }
 
+TEST_CASE("ui_piece: Draw pad keeps prediction banner and bars during a continuous stroke with Updating") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/4/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct StrokeBackend final : RecordingBackend {
+        std::string active_canvas;
+        caliper_ui::UiCanvasInput pad_input;
+        std::vector<std::string> labels;
+        bool loading = false;
+        bool bars_drawn = false;
+        bool click_clear = false;
+
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float, float) override {
+            active_canvas = std::string(id);
+            if (id == "probs_bars") bars_drawn = true;
+            return active_canvas == "digit_pad" ? pad_input : caliper_ui::UiCanvasInput{};
+        }
+
+        caliper_ui::UiCanvasInput canvas_input() const override {
+            return active_canvas == "digit_pad" ? pad_input : caliper_ui::UiCanvasInput{};
+        }
+
+        caliper_ui::UiCanvasLocalPointer canvas_local_pointer() const override {
+            caliper_ui::UiCanvasLocalPointer lp;
+            if (active_canvas == "digit_pad") {
+                lp.hovered = pad_input.hovered;
+                lp.active = pad_input.active;
+                lp.x = pad_input.x;
+                lp.y = pad_input.y;
+                lp.dx = pad_input.dx;
+                lp.dy = pad_input.dy;
+            }
+            return lp;
+        }
+
+        bool button(std::string_view label, float, float) override { return click_clear && label == "Clear"; }
+        void progress_bar(float, std::optional<std::string_view>) override { loading = true; }
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            labels.emplace_back(text);
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.step = 12;
+    input.cursor.live = true;
+    input.cursor.latest = 12;
+
+    auto frame = [&]() {
+        backend.loading = false;
+        backend.bars_drawn = false;
+        backend.labels.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto displays = [&](std::string_view text) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(), [&](const std::string& label) {
+            return label.find(text) != std::string::npos;
+        });
+    };
+
+    // Dab 1: press on the pad and supply its reply.
+    backend.pad_input = {};
+    backend.pad_input.hovered = true;
+    backend.pad_input.active = true;
+    backend.pad_input.x = 70.0f;
+    backend.pad_input.y = 70.0f;
+    backend.pad_input.down.left = true;
+    backend.pad_input.pressed.left = true;
+    auto dab1_out = frame();
+    REQUIRE(dab1_out.commands.size() == 1);
+    auto dab1_reply = mnist_classification_reply(dab1_out, 12, 3, 0.75, 1);
+
+    // Reply 1 arrives while pointer stays down at the same position.
+    backend.pad_input.pressed.left = false;
+    input.tensors["eval_result"] = dab1_reply;
+    frame();
+    CHECK_FALSE(backend.loading);
+    CHECK(backend.bars_drawn);
+    CHECK(displays("75.0%"));
+    CHECK_FALSE(displays("Updating"));
+
+    // Dab 2: continue the drag to a new pixel, sending a second eval.
+    backend.pad_input.x = 120.0f;
+    backend.pad_input.y = 120.0f;
+    backend.pad_input.dx = 50.0f;
+    backend.pad_input.dy = 50.0f;
+    auto dab2_out = frame();
+    REQUIRE(dab2_out.commands.size() == 1);
+    auto dab2_reply = mnist_classification_reply(dab2_out, 12, 8, 0.85, 2);
+
+    // Before dab 2's reply arrives, dab 1's banner and bars stay visible with Updating.
+    backend.pad_input.dx = 0.0f;
+    backend.pad_input.dy = 0.0f;
+    frame();
+    CHECK_FALSE(backend.loading);
+    CHECK(backend.bars_drawn);
+    CHECK(displays("75.0%"));
+    CHECK_FALSE(displays("Awaiting eval"));
+    CHECK(displays("Updating"));
+
+    // Dab 2's reply arrives: banner updates and Updating clears.
+    input.tensors["eval_result"] = dab2_reply;
+    frame();
+    CHECK_FALSE(backend.loading);
+    CHECK(backend.bars_drawn);
+    CHECK(displays("85.0%"));
+    CHECK_FALSE(displays("Updating"));
+
+    // Release the drag.
+    backend.pad_input.down.left = false;
+    backend.pad_input.released.left = true;
+    frame();
+    backend.pad_input = {};
+
+    // Stamp replaces the input and clears old results in the same frame.
+    input.states["stamp_digit"] = 5;
+    auto stamp_out = frame();
+    REQUIRE(stamp_out.commands.size() == 1);
+    CHECK(backend.loading);
+    CHECK_FALSE(backend.bars_drawn);
+    CHECK_FALSE(displays("85.0%"));
+    CHECK(displays("Awaiting eval"));
+    CHECK_FALSE(displays("Updating"));
+
+    input.tensors["eval_result"] = mnist_classification_reply(stamp_out, 12, 5, 0.92, 3);
+    frame();
+    CHECK(displays("92.0%"));
+
+    // Clear removes the result without sending an eval.
+    backend.click_clear = true;
+    auto cleared = frame();
+    backend.click_clear = false;
+    CHECK(cleared.commands.empty());
+    frame();
+    CHECK_FALSE(displays("92.0%"));
+    CHECK(displays("Awaiting eval"));
+    CHECK_FALSE(displays("Updating"));
+    CHECK(input.states.at("draw_inputs") == "");
+}
+
+TEST_CASE("ui_piece: dense_layer_response resets fc2 flow card to p 0% after Clear") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/dense_layer_response/2/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct FlowBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        void text(std::string_view t, bool, bool) override { labels.emplace_back(t); }
+        void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 900;
+    input.height = 500;
+    std::vector<double> row(795, 0.0);
+    for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
+    double h = 7;
+    for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(row[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
+    input.tensors["eval_result"] = {{1, 795}, "f32", row};
+    input.tensors["eval_conv1"] = {{21632}, "f32", std::vector<double>(21632, 0.5)};
+    input.tensors["eval_conv2"] = {{36864}, "f32", std::vector<double>(36864, 0.5)};
+    input.tensors["eval_pool1"] = {{9216}, "f32", std::vector<double>(9216, 0.5)};
+    input.tensors["eval_fc1"] = {{128}, "f32", std::vector<double>(128, 0.5)};
+    input.tensors["eval_fc1_pre"] = {{128}, "f32", std::vector<double>(128, 0.5)};
+    input.tensors["eval_fc2"] = {{10}, "f32", {-1.0, 0.2, 0.5, 3.1, -0.4, 0.1, -0.8, 0.7, -0.2, 0.0}};
+    input.tensors["eval_probs"] = {{10}, "f32", {0.02, 0.03, 0.05, 0.34, 0.04, 0.06, 0.02, 0.20, 0.12, 0.12}};
+
+    auto frame = [&]() {
+        backend.labels.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+    };
+    auto shows = [&](std::string_view exact) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label == exact; });
+    };
+
+    input.states["draw_inputs"] = std::to_string(static_cast<long long>(h));
+    frame();
+    CHECK(shows("p 34%"));
+
+    // Clear empties draw_inputs: fc2 flow card must immediately reset to p 0%.
+    input.states["draw_inputs"] = "";
+    frame();
+    CHECK_FALSE(shows("p 34%"));
+    CHECK(shows("p 0%"));
+}
+
+TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canvas at 1 px") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/stroke_evidence/1/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct ScaleBackend final : RecordingBackend {
+        std::string active_canvas;
+        float scale_h = 0.0f;
+        struct TextDraw { float y; float half_h; std::string text; };
+        std::vector<TextDraw> scale_texts;
+
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float, float h) override {
+            active_canvas = std::string(id);
+            if (id == "scale") scale_h = h;
+            return {};
+        }
+
+        bool canvas_text_ex(
+            float, float y, std::string_view text, std::uint32_t,
+            const caliper_ui::UiCanvasTextOptions& opts, bool, std::string*) override {
+            if (active_canvas == "scale") {
+                const auto [tw, th] = canvas_text_size(text, opts);
+                (void)tw;
+                scale_texts.push_back({y, th * 0.5f, std::string(text)});
+            }
+            return true;
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 480;
+    input.height = 620;
+    input.cursor.live = true;
+    input.cursor.latest = 12;
+    input.states["square_size"] = 1;
+
+    std::vector<double> row(795, 0.0);
+    row[0] = 12;
+    for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
+    double h = 7;
+    for (int i = 1; i <= 784; ++i) h = std::fmod(h * 31 + std::floor(row[i] * 1000 + 0.5) + 2147483629.0 * 4, 2147483629.0);
+    input.tensors["eval_result"] = {{1, 795}, "f32", row, false, 1};
+    input.states["draw_inputs"] = std::to_string(static_cast<long long>(h));
+
+    auto frame = [&]() {
+        backend.scale_texts.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+
+    auto req = frame();
+    REQUIRE(req.commands.size() == 1);
+    CHECK(req.commands.front().args.at("expand").at("occlude").at("size") == 1);
+
+    input.tensors["eval_reply"] = scores_reply_for(req.commands.front(), 12, 3, 2);
+    frame();
+    REQUIRE(backend.scale_h > 0.0f);
+    REQUIRE(backend.scale_texts.size() == 2);
+    for (const auto& td : backend.scale_texts) {
+        CHECK(td.y - td.half_h >= -0.01f);
+        CHECK(td.y + td.half_h <= backend.scale_h + 0.01f);
+    }
+    CHECK(backend.scale_texts[1].y >= backend.scale_texts[0].y + backend.scale_texts[0].half_h * 2.0f - 0.01f);
+}
+
 TEST_CASE("ui_piece: Draw pad and Stroke Evidence in a frozen view send nothing and show the stored result") {
     const auto root = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces";
     const char* kReadOnly = "Read-only view: model evaluation is unavailable.";
