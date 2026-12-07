@@ -131,7 +131,7 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     for (size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.37f) * 0.5f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
 
-    // Probe digit atlas [280, 224] and metadata [80, 4], read by the mnist_dashboard fixture.
+    // Morph digit atlas [280, 224] and metadata [80, 4].
     std::vector<float> bank(280 * 224, 0.0f);
     for (int r = 0; r < 280; ++r) {
         for (int c = 0; c < 224; ++c) {
@@ -430,7 +430,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation, Draw, and Morph pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -459,6 +459,7 @@ TEST_CASE("blueprint.check: Class Separation and Draw pass offscreen self-check 
         {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
         {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
         {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
+        {"morph", "instruments/morph/morph.blueprint.toml", true, 2},
     };
 
     for (const Case& c : cases) {
