@@ -73,22 +73,23 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
             return np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
 
     def chart_pixels(pixels):
-        # The 84-pixel canvas leaves 32 rows for the bars below its title.
-        return pixels[686:718, columns]
+        # These 32 rows hold the chart in the paused 1280 by 800 capture.
+        return pixels[685:717, columns]
 
     def capture(name, alpha):
         pixels = capture_pixels(name)
-        # Sample the 28 texel centers measured in the acceptance layout.
+        # Sample the 28 texel centers measured in the paused app capture.
         centers = (np.arange(28) + .5) * 86 / 28
-        digit = pixels[(139 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
+        digit = pixels[(190 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
         # Two 8-bit levels cover greyscale quantization and raster rounding.
         np.testing.assert_allclose(digit, ((1 - alpha) * left + alpha * right) * 255, atol=2, rtol=0)
         return chart_pixels(pixels)
 
     def check_bars(bars, expected):
-        background = bars[0, expected.argmin()]
+        background = bars[1, expected.argmin()]
         fill = np.any(bars != background, axis=2)
-        # Allow two pixels at each bar edge.
+        # The first and last rows have partial pixel coverage.
+        fill[[0, -1]] = False
         np.testing.assert_allclose(fill.sum(axis=0), expected * len(bars), atol=2, rtol=0)
         return fill
 
