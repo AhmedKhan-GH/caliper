@@ -497,7 +497,7 @@ const std::pair<const char*, const char*> kFragments[] = {
         "every": {"type": ["integer", "null"], "description": "The steps between two passes of the program: the cadence N that all programs share, or a multiple of N for a larger limits.every; null before the first pass."},
         "every_min": {"type": ["integer", "null"], "description": "The declared limits.every; null when absent."},
         "last_pass_ms": {"type": ["number", "null"], "description": "The GPU time of the last pass or frame in milliseconds, or null."},
-        "median_pass_ms": {"type": ["number", "null"], "minimum": 0, "description": "The median GPU time of the last 8 passes in milliseconds, or null."},
+        "median_pass_ms": {"type": ["number", "null"], "minimum": 0, "description": "The median GPU time of the last 3 passes in milliseconds, or null."},
         "last_cost_ms": {"type": ["number", "null"], "description": "The pass cost D in milliseconds: in a training run, the time that a pass adds to the wall clock; in an interpretability run, the program work time of the pass; null before it is measured."},
         "step_ms": {"type": ["number", "null"], "description": "The base training step time b in milliseconds far from a pass; null in interpretability runs or before it is measured."},
         "overhead_share": {"type": ["number", "null"], "minimum": 0, "description": "The measured share of the training time that the passes take, D / (N b), which training runs aim to keep at or below 0.04; null in interpretability runs or before it is measured."},

@@ -65,7 +65,7 @@ struct ProgramStatus {
     std::optional<std::uint32_t> every;           // steps between passes: N, or a multiple of N
     std::optional<std::uint32_t> every_min;       // the declared limits.every
     std::optional<double> last_pass_ms;           // GPU time of the last pass or frame
-    std::optional<double> median_pass_ms;         // the median GPU time of the last 8 passes
+    std::optional<double> median_pass_ms;         // the median GPU time of the last 3 passes
     std::optional<double> last_cost_ms;           // the overhead D of a pass, shared by all programs
     std::optional<double> step_ms;                // the base step time b
     std::optional<double> overhead_share;         // D / (N b): the share of the training time
