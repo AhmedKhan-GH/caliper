@@ -39,7 +39,7 @@ TEST_CASE("the installed UI stack draws a headless frame") {
     CHECK(ImGui::GetDrawData() != nullptr);
 
     ImGuiFileDialog dialog;
-    CHECK_FALSE(dialog.IsOpened());
+    CHECK_FALSE(dialog.isOpened());
 
     ImPlot3D::DestroyContext(implot3d);
     ImPlot::DestroyContext(implot);
