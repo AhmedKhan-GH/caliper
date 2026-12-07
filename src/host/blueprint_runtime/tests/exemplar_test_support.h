@@ -357,7 +357,29 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     for (std::size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.43f) * 0.6f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
 
-    // Eval tensors (digit 3 normalized for Stroke Evidence).
+    // Morph digit atlas [280, 224] (10 rows x 8 cols of 28x28 synthetic digits) & metadata [80, 4].
+    std::vector<float> bank(280 * 224, 0.0f);
+    std::vector<float> meta(80 * 4, 0.0f);
+    for (int d = 0; d < 10; ++d) {
+        for (int ex = 0; ex < 8; ++ex) {
+            const std::vector<float> glyph = synthetic_digit_image(d, ex);
+            for (int r = 0; r < 28; ++r) {
+                for (int c = 0; c < 28; ++c) {
+                    bank[static_cast<std::size_t>((d * 28 + r) * 224 + (ex * 28 + c))] =
+                        glyph[static_cast<std::size_t>(r * 28 + c)];
+                }
+            }
+            const int slot = d * 8 + ex;
+            meta[static_cast<std::size_t>(slot * 4 + 0)] = static_cast<float>(d);
+            meta[static_cast<std::size_t>(slot * 4 + 1)] = static_cast<float>(d);
+            meta[static_cast<std::size_t>(slot * 4 + 2)] = 0.94f + 0.005f * static_cast<float>(ex);
+            meta[static_cast<std::size_t>(slot * 4 + 3)] = static_cast<float>(slot);
+        }
+    }
+    live->set_tensor("live:program.probe_digit_bank", make_f32_tensor({280, 224}, bank));
+    live->set_tensor("live:program.probe_digit_meta", make_f32_tensor({80, 4}, meta));
+
+    // Eval tensors (digit 3 normalized for Stroke Evidence and Morph).
     const std::vector<float> digit3 = synthetic_digit_image(3, 0);
     std::vector<float> eval_in(784, 0.0f);
     for (std::size_t i = 0; i < 784; ++i) eval_in[i] = (digit3[i] - 0.1307f) / 0.3081f;

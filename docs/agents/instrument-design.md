@@ -90,6 +90,7 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 |---|---|---|
 | Class Separation | When do the ten classes separate? | Handles on a class projection |
 | Stroke Evidence | Which features respond to a stroke? | Input image as a freehand control |
+| Morph | Where between two digits does the class flip? | Blend control with an interpolated crossing mark |
 | Digit Occlusion | Which region changes the predicted class? | Movable occlusion square with linked scores |
 | Spatial Robustness | Which rotations and shifts keep the prediction? | Image translation handle with a consistency map and a loss landscape |
 

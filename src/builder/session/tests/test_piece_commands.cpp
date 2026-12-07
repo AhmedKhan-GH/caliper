@@ -954,7 +954,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         return j;
     };
 
-    // 1. All shipped MNIST pieces pass piece.check with ok == true and zero warnings.
+    // 1. The exemplar pieces pass piece.check with ok == true and zero warnings.
     struct GoodPiece {
         const char* name;
         int version;
@@ -962,6 +962,12 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     const GoodPiece kGoodPieces[] = {
         {"mnist_class_axes", 1},
         {"mnist_digit_inspector", 1},
+        {"digit_draw_pad", 1},
+        {"conv_layer_maps", 1},
+        {"pool_and_channel_detail", 1},
+        {"dense_layer_response", 1},
+        {"morph_boundary_stage", 3},
+        {"morph_digit_selector", 2},
         {"digit_draw_pad", 4},
         {"conv_layer_maps", 2},
         {"pool_and_channel_detail", 2},
@@ -1018,7 +1024,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
 #endif
     }
 
-    // 3. The Class Separation, Stroke Evidence, Digit Occlusion, and Spatial Robustness blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. All five exemplar blueprints pass lint and validation with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
@@ -1026,6 +1032,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
         mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
+        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_robustness" / "spatial_robustness.blueprint.toml",
     };

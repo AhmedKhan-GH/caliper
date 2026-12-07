@@ -14,7 +14,7 @@ import time
 import numpy as np
 
 from agent_instrument import Fail, Mcp, ROOT, Session, Skip, build_parser
-from mnist_exemplars import decode_values
+from mnist_exemplars import check_morph_frames, decode_values
 
 SPATIAL_DIGITS = 512
 SPATIAL_SHIFTS = 13
@@ -137,6 +137,9 @@ def values_snapshot(s: Session, name: str) -> dict:
             "eval_fc2": tensor_value(dense, "eval_fc2"),
             "eval_reply": tensor_value(evidence, "eval_reply"),
         }
+    if name == "morph":
+        data = s.call("panel_data", {"panel": "morph_stage"})["data"]
+        return {key: tensor_value(data, key) for key in ("eval_result", "eval_probs")}
     if name == "spatial_robustness":
         # Only the draws keep history. The probe labels and images are fixed, and the keyed reply
         # views expose the newest publications even when the chart cursor is held.
@@ -309,6 +312,9 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
         piece = data.get("ui_piece")
         if piece and (piece.get("state") != "ready" or piece.get("error")):
             raise Fail(f"{name}/{item['id']} has a UI error: {json.dumps(piece)}")
+    if name == "morph":
+        check_morph_frames(s, [])
+        return {"ok": True, "panels": []}
     check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": [gesture]})
     if not check.get("ok") or check.get("empty_sources"):
         history = s.call("cursor_get", {})
@@ -344,6 +350,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
     specs = [
         ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
         ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "frames": 4, "expect_linked_change": True}),
+        ("morph", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "frames": 4, "expect_linked_change": True}),
     ]
@@ -357,9 +364,12 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         if name == "digit_occlusion":
             s.call("state_set", {"id": "probe_digit", "value": 7})
             s.call("state_set", {"id": "cover_index", "value": 3})
+        if name == "morph":
+            s.call("state_set", {"id": "morph_alpha", "value": .35})
         required = {
             "class_separation": ["labels", "logits", "trajectory"],
             "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
+            "morph": ["bank", "meta", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
         def ready():
             data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -367,6 +377,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         s.until(f"{name} complete model data", ready, 90)
         if name == "stroke_evidence":
             s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
+        if name == "morph":
+            def final_morph_ready():
+                data = s.call("panel_data", {"panel": panel}).get("data") or {}
+                tensor = data.get("tensors", {}).get("eval_result")
+                return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                        and tensor is not None and tensor.get("shape") == [1, 795])
+            s.until("Morph sweep and live scores", final_morph_ready, 90)
         spatial = None
         if name == "spatial_robustness":
             s.call("cursor_set", {"live": True})
@@ -435,13 +452,22 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             natural_probabilities = probabilities[0]
             direct_input = rows[0, 1:785].tolist()
             direct_prediction = int(natural_probabilities.argmax())
-            if name == "stroke_evidence":
+            if name in ("stroke_evidence", "morph"):
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
+            if name == "stroke_evidence":
                 image = final_values["eval_input"][1]
                 np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
                 score_shape, scores = final_values["eval_reply"]
                 np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
+            if name == "morph":
+                data = s.call("panel_data", {"panel": panel})["data"]
+                _, bank_values = tensor_value(data, "bank")
+                atlas = bank_values.reshape(10, 28, 8, 28)
+                state = data["states"]
+                left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
+                expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
+                np.testing.assert_allclose(rows[0, 1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
         s.call("cursor_set", {"live": True})
         final_check = complete_frame(s, name, panel, gesture)
         final_capture = s.capture(f"finished-{name}")
@@ -461,11 +487,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             replay = complete_frame(s, name, panel, gesture)
             if name in ("stroke_evidence", "spatial_robustness"):
                 check_recorded_values(s, name, early_values[name])
-            elif name == "digit_occlusion":
+            elif name in ("morph", "digit_occlusion"):
                 # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
                 # Each row holds the model step, the 784 input pixels and the 10 class scores.
                 shape, flat = values_snapshot(s, name)["eval_result"]
-                if shape != (17, 795):
+                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
+                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
+                if name == "digit_occlusion" and shape != (17, 795):
                     raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
                 rows = flat.reshape(shape)
                 if np.any(rows[:, 0] != 400):
@@ -652,11 +680,19 @@ def main(args) -> dict:
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("class_separation", "stroke_evidence", "digit_occlusion", "spatial_robustness"):
+        for instrument in ("class_separation", "stroke_evidence", "morph", "digit_occlusion", "spatial_robustness"):
             s.call("instrument_open", {"id": instrument})
             if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
                 s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
+            if instrument == "morph":
+                s.call("state_set", {"id": "morph_alpha", "value": .35})
+                def early_morph_ready():
+                    data = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
+                    tensor = data.get("tensors", {}).get("eval_result")
+                    return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                            and tensor is not None and tensor.get("shape") == [1, 795])
+                s.until("early Morph sweep and live scores", early_morph_ready, 90)
             if instrument == "digit_occlusion":
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
                         ["states"][0]["value"] == 23 * 23, 180)
