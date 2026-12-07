@@ -92,6 +92,10 @@ public:
         return inner_.resolve(blueprint, panel_id);
     }
 
+    cb::DataSources* frame_sources() override {
+        return app_.worker_busy() ? nullptr : inner_.frame_sources();
+    }
+
     // A panel's served generation (live views, feed channels, metrics), the
     // last one read while a worker runs, so that a frame never waits on it.
     uint64_t generation(const cb::blueprint::Blueprint& blueprint, std::string_view panel_id) override {
@@ -138,7 +142,8 @@ public:
     cb::CommandOutput render_panel(const cb::blueprint::Blueprint& blueprint, const cb::PanelData& data, int width,
                                    int height) override {
         cb::Session* s = session_ ? session_() : nullptr;
-        renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr);
+        renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr,
+                                       s ? &s->data_sources() : nullptr);
         renderer_.set_workspace(s ? s->workspace() : std::string());
         const cb::blueprint::Panel* p = blueprint.find_panel(data.panel);
         if (p && p->primitive == cb::blueprint::Primitive::scene && !p->entities.empty())
@@ -152,7 +157,8 @@ public:
     cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& blueprint, const std::vector<cb::PanelData>& panels,
                                       int width, int height, const cb::BlueprintCheckOptions& options) override {
         cb::Session* s = session_ ? session_() : nullptr;
-        renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr);
+        renderer_.set_instrument_state(s ? &s->values() : nullptr, s ? &s->history() : nullptr,
+                                       s ? &s->data_sources() : nullptr);
         renderer_.set_workspace(s ? s->workspace() : std::string());
         return blueprint_check_output(renderer_.check_blueprint(blueprint, panels, width, height, options));
     }

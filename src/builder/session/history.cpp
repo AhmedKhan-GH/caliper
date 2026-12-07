@@ -80,6 +80,33 @@ struct RingPlan {
     bool declared = false;        // the source states `history`, so it keeps the steps of a series too
 };
 
+// The records of the first `point` steps of a chain, which a kept value has
+// applied.
+json kept_prefix(const std::vector<const blueprint::Source*>& path, std::size_t point) {
+    json prefix = json::array();
+    std::size_t k = 0;
+    for (const blueprint::Source* p : path) {
+        json records = blueprint::to_json(*p).value("transform", json::array());
+        for (auto& r : records) {
+            if (k++ >= point) break;
+            if (r.is_object()) r.erase("x");
+            prefix.push_back(std::move(r));
+        }
+    }
+    return prefix;
+}
+
+// The parsed steps of a prefix, up to the first record that does not parse.
+std::vector<TensorTransform> prefix_steps(const json& prefix) {
+    std::vector<TensorTransform> steps;
+    for (const json& record : prefix) {
+        TensorTransform t;
+        if (transform_from_json(record, &t)) break;
+        steps.push_back(t);
+    }
+    return steps;
+}
+
 std::optional<RingPlan> plan_of(const blueprint::Blueprint& s, const blueprint::Source& source) {
     const std::vector<const blueprint::Source*> path = chain_path(s, source);
     if (path.empty() || !is_live_catalog(path.front()->catalog)) return std::nullopt;
@@ -89,15 +116,7 @@ std::optional<RingPlan> plan_of(const blueprint::Blueprint& s, const blueprint::
     plan.requested = history_depth(s, source);
     plan.declared = source.history.has_value();
     if (plan.requested <= 0) return std::nullopt;
-    std::size_t k = 0;
-    for (const blueprint::Source* p : path) {
-        json records = blueprint::to_json(*p).value("transform", json::array());
-        for (auto& r : records) {
-            if (k++ >= plan.point) break;
-            if (r.is_object()) r.erase("x");
-            plan.prefix.push_back(std::move(r));
-        }
-    }
+    plan.prefix = kept_prefix(path, plan.point);
     return plan;
 }
 
@@ -187,6 +206,9 @@ std::int64_t history_depth(const blueprint::Blueprint& s, const blueprint::Sourc
     // The first step of a live root that is an operator runs in the script and
     // gives geometry, whose steps this work does not keep.
     if (!source.transforms.empty() && !is_shipped(source.transforms.front().op)) return 0;
+    // An on-demand evaluation answers the present model, thus its root keeps
+    // steps only when it states `history`.
+    if (caliper::is_on_demand_catalog(*path.front()->catalog)) return 0;
     return kDefaultLiveDepth;
 }
 
@@ -199,6 +221,38 @@ bool keeps_no_history(const blueprint::Blueprint& s, const blueprint::Source& so
             if (t.op == blueprint::TransformOp::window) return false;
     }
     return true;
+}
+
+bool reads_newest_evaluation(const blueprint::Blueprint& s, const blueprint::Source& source) {
+    // An evaluation source that keeps no history (rule G1) reads the newest reply of its run.
+    return keeps_no_history(s, source) && caliper::is_on_demand_catalog(*chain_path(s, source).front()->catalog);
+}
+
+std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistorySource& history,
+                                                                  const blueprint::Blueprint* blueprint,
+                                                                  const std::string& source, std::int64_t step,
+                                                                  DataSources* sources) {
+    const blueprint::Source* found = blueprint ? blueprint->find_source(source) : nullptr;
+    if (!found || !reads_newest_evaluation(*blueprint, *found)) return history.at(source, step);
+    // Read the live reply even when the raw history exceeds its budget.
+    const std::vector<const blueprint::Source*> path = chain_path(*blueprint, *found);
+    std::optional<std::pair<std::int64_t, TensorData>> newest;
+    const bool has_live_provider = sources && sources->get(CatalogKind::live);
+    if (has_live_provider) {
+        ServedData served = sources->read(*path.front()->catalog, {});
+        if (!served.error && served.tensor.valid())
+            newest = std::make_pair(served.step.value_or(0), std::move(served.tensor));
+    }
+    if (!has_live_provider)
+        newest = history.at(*path.front()->catalog, std::numeric_limits<std::int64_t>::max());
+    if (!newest) return std::nullopt;
+    const std::vector<TensorTransform> steps = prefix_steps(kept_prefix(path, history_point(*blueprint, *found)));
+    if (!steps.empty()) {
+        TensorResult t = apply_transforms(newest->second, steps);
+        if (t.error) return std::nullopt;
+        newest->second = std::move(t.tensor);
+    }
+    return newest;
 }
 
 std::size_t history_point(const blueprint::Blueprint& s, const blueprint::Source& source) {
@@ -291,9 +345,11 @@ struct StepHistory::Impl {
         return total;
     }
 
-    // What the raw ring of `catalog` requests: 64, or more when an instrument
+    // What the raw ring of `catalog` requests: 1 for an evaluation view, which
+    // keeps only its newest reply (append_to), else 64, or more when an instrument
     // of the project or a source ring of the open blueprint asks for more.
     std::int64_t raw_request(const std::string& catalog) const {
+        if (caliper::is_on_demand_catalog(catalog)) return 1;
         std::int64_t want = kDefaultLiveDepth;
         if (const auto it = project_depths.find(catalog); it != project_depths.end()) want = std::max(want, it->second);
         for (const auto& [id, ring] : rings)
@@ -694,11 +750,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
                    saved->second.plan.prefix == plan->prefix) {
             ring = std::move(saved->second);
         } else {
-            for (const json& record : plan->prefix) {
-                TensorTransform t;
-                if (transform_from_json(record, &t)) break;
-                ring.steps.push_back(t);
-            }
+            ring.steps = prefix_steps(plan->prefix);
             const auto raw = next.find(plan->catalog);
             const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
             if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
@@ -863,6 +915,9 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
         // Wire protocol limit: CALIPER_NET_MAX_VIEWS is 256 per session.
         const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
                                              [](const auto& entry) { return entry.second.raw_view; });
+        // An evaluation view keeps only its newest reply: no ring seeds from
+        // it, and a reader that states no history reads only the newest.
+        const bool evaluation = caliper::is_on_demand_catalog(catalog_id);
         if (raw == impl_->rings.end() && raw_count < 256) {
             Impl::Ring ring;
             ring.raw_view = true;
@@ -878,7 +933,8 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
             raw->second.kind = kind;
             raw->second.dims = std::move(dims);
             for (const auto& [id, ring] : impl_->rings)
-                if (!ring.raw_view && ring.plan.catalog == catalog_id && ring.plan.requested > raw->second.plan.requested) {
+                if (!evaluation && !ring.raw_view && ring.plan.catalog == catalog_id &&
+                    ring.plan.requested > raw->second.plan.requested) {
                     raw->second.plan.requested = std::max(raw->second.plan.requested, ring.plan.requested);
                     resized = true;
                 }

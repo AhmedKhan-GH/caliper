@@ -309,7 +309,9 @@ struct AtlasTextureHolds {
     void release(ImTextureData* texture, int unique_id) {
         for (auto it = textures.begin(); it != textures.end(); ++it) {
             if (it->texture != texture || it->unique_id != unique_id || --it->holds > 0) continue;
-            if (it->deferred && context && atlas && atlas->TexList.contains(texture) && texture->UniqueID == unique_id)
+            // ImGui unregisters and can free the atlas before it runs the shutdown hooks.
+            if (it->deferred && context && context->FontAtlases.contains(atlas) &&
+                atlas->TexList.contains(texture) && texture->UniqueID == unique_id)
                 texture->WantDestroyNextFrame = true;
             textures.erase(it);
             return;
