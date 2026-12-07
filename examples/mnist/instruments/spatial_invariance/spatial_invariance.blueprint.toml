@@ -16,7 +16,8 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
-history = 64
+# Keep as many loss points as panel.data lists cursor steps (kViewerCursorStepsMax).
+history = 4096
 
 [[source]]
 id = "images_0"

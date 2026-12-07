@@ -52,7 +52,7 @@ Caliper retains at most 16 inactive runs and releases them when the system repor
 
 When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside the range is `blueprint.out_of_range`.
 
-A live series keeps its own ring of values but no steps. A source over a live series that states `history` keeps the newest value of the series at each step. A window over that source then gives the values with their steps. A series without `history` keeps nothing, and the series panel draws its ring as before.
+Over `caliper.serve()`, each value of a live series carries the step at which the script logged it. A source over a live series that states `history` keeps each value at its own step. For an unstamped series, that source keeps the newest value at the arrival step. A window over that source then gives the values with their steps. A series without `history` keeps nothing in step history, and the series panel draws its ring as before.
 
 ## Window Step
 

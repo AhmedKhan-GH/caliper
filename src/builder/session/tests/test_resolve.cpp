@@ -343,6 +343,8 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     REQUIRE(d.sources.size() == 1);
     CHECK(d.sources[0].no_history);
     CHECK(caliper::source_gate(d.sources, 3).complete());
+    const auto newest_only = panel_data_result(raw_only, d, 2);
+    CHECK(newest_only["data"]["bound_sources"][0]["no_history"] == true);
 
     // The generation follows a held cursor, and panel_generation() agrees.
     const std::uint64_t g25 = resolve_panel(s, "now", store, {}, &sources, &held).generation;
@@ -351,6 +353,46 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     CHECK(g25 != g10);
     CHECK(panel_generation(s, "now", sources, &held) == g25);
     CHECK(panel_generation(s, "now", sources, &at_live) == panel_generation(s, "now", sources));
+}
+
+TEST_CASE("an implicit series reads recent raw steps after a declared source closes") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-series-switch"));
+    REQUIRE(opened.error.ok());
+    const blueprint::ParseResult parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    const auto& implicit = parsed.blueprint;
+    auto declared = implicit;
+    declared.sources.front().history = 4096;
+
+    DataSources sources;
+    sources.set(CatalogKind::live, std::make_shared<LiveFake>());
+    StepHistory history;
+    history.configure(declared, "declared");
+    history.append_view("live:act", std::vector<std::int64_t>{262}, row(262, 1), 0, 4);
+    REQUIRE(history.at("act", 262));
+
+    history.configure(implicit, "implicit");
+    history.append_view("live:act", {398, 399}, row(398), 0, 4);
+    const auto raw = history.at("live:act", 398);
+    REQUIRE(raw);
+    CHECK(raw->first == 398);
+    CHECK(raw->second.element(0) == 398);
+
+    const ChainContext held{nullptr, &history, 398, false};
+    const PanelData panel = resolve_panel(implicit, "now", *opened.store, {}, &sources, &held);
+    REQUIRE(panel.error.ok());
+    REQUIRE(panel.slots.size() == 1);
+    REQUIRE(panel.slots[0].snapshot_step);
+    CHECK(*panel.slots[0].snapshot_step == 398);
+    REQUIRE(panel.slots[0].tensor.numel() == 1);
+    CHECK(panel.slots[0].tensor.element(0) == 398);
+
+    history.configure(declared, "declared");
+    const auto restored = history.window("act", 0, 399);
+    REQUIRE(restored.size() == 3);
+    CHECK(restored.front().first == 262);
+    CHECK(restored[1].first == 398);
+    CHECK(restored.back().first == 399);
 }
 
 TEST_CASE("a window stacks the kept steps up to the cursor with the step of each row") {
@@ -441,6 +483,42 @@ TEST_CASE("the loading gate resolves a live history window and a slower snapshot
     CHECK(data.generation == panel_generation(bp, "pair", sources, &at_live));
     CHECK(panel_data_result(bp, data, 1)["data"]["cursor"]["step"].is_null());
     CHECK(at_live.cursor_live);
+}
+
+TEST_CASE("a UI panel can keep its complete frame across a gap before the first retained sample") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-ui-history-gap"));
+    REQUIRE(opened.error.ok());
+    auto parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    auto& spec = parsed.blueprint;
+    for (auto& panel : spec.panels) {
+        if (panel.id == "now" || panel.id == "trail") panel.primitive = blueprint::Primitive::ui;
+    }
+
+    auto live = std::make_shared<LiveFake>();
+    live->stamp = 10;
+    live->put(row(10));
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(spec);
+    history.append("live:act", 10, row(10));
+
+    for (const char* panel : {"now", "trail"}) {
+        ChainContext cursor{nullptr, &history, 0, false};
+        const auto gap = resolve_panel(spec, panel, *opened.store, {}, &sources, &cursor);
+        REQUIRE(gap.error.ok());
+        const auto waiting = caliper::source_gate(gap.sources);
+        CHECK_FALSE(waiting.complete());
+        CHECK_FALSE(waiting.unavailable);
+
+        cursor.cursor_step = 10;
+        const auto complete = resolve_panel(spec, panel, *opened.store, {}, &sources, &cursor);
+        REQUIRE(complete.error.ok());
+        const auto ready = caliper::source_gate(complete.sources);
+        CHECK(ready.complete());
+        CHECK(ready.step == 10);
+    }
 }
 
 TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and skips on-demand eval sources") {

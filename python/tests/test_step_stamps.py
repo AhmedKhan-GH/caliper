@@ -16,6 +16,8 @@ from caliper._net_dataview import Reduced
 
 FIXTURE = (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "wire_v3" / "v3_2"
            / "snapshot_stamped.json")
+SERIES_FIXTURE = (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "wire_v3" / "v3_2"
+                  / "series_stamps.json")
 INT64_MIN = -(1 << 63)
 
 
@@ -96,3 +98,27 @@ def test_run_step_follows_the_controls_step():
         assert _net_ring._run_step() is None
     finally:
         _controls.CONTROLS.n = old
+
+
+def test_series_history_stamps_and_fixture_layout():
+    want = json.loads(SERIES_FIXTURE.read_text())["meta"]["sections"]
+    h = _net._History()
+    # Exercise initial growth past 4096 and ring wrap-around.
+    vals = np.arange(5000, dtype=np.float32)
+    stamps = np.column_stack((np.arange(5000, dtype=np.int64),
+                              np.arange(100, 5100, dtype=np.int64)))
+    h.append(vals, 123456, stamps)
+    sliced_vals = h.values(1200, 1203)
+    sliced_stamps = h.stamps_slice(1200, 1203)
+    assert sliced_vals.tolist() == [1200.0, 1201.0, 1202.0]
+    assert sliced_stamps.tolist() == [[1200, 1300], [1201, 1301], [1202, 1302]]
+    parts, n = _wire.encode_parts(_wire.Series(3, "loss", 0, 3, 81234567891123,
+                                               sliced_vals, stamps=sliced_stamps))
+    buf = b"".join(bytes(p) for p in parts)
+    assert len(buf) == n
+    f = _wire.decode_frame(buf)
+    got = [{"name": s["name"], "dtype": s["dtype"], "shape": s["shape"]}
+           for s in f.meta["sections"]]
+    assert got == want
+    decoded = _wire.decode(buf)
+    assert decoded.stamps.array().tolist() == [[1200, 1300], [1201, 1301], [1202, 1302]]

@@ -125,7 +125,8 @@ NB_MODULE(_netio, m) {
         .def("sub_close", &NetSender::sub_close, R())
         .def("series_drop", &NetSender::series_drop, R())
         .def("publish", &NetSender::publish, R())
-        .def("series_append", &NetSender::series_append, R())
+        .def("series_append", &NetSender::series_append, nb::arg("view"), nb::arg("ptr"), nb::arg("n"),
+             nb::arg("stamp_ns"), nb::arg("stamps_ptr") = 0, R())
         .def("stats", [](NetSender& self) {
                  NetSender::Stats st;
                  {

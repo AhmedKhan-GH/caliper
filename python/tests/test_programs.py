@@ -625,6 +625,73 @@ def test_the_runtime_loads_only_at_the_first_program():
 
 
 @needs_device
+@pytest.mark.parametrize("resume", [False, True], ids=["seeded", "restored"])
+def test_mnist_initial_probe_can_be_imported_when_the_stream_starts(tmp_path, monkeypatch, resume):
+    from types import SimpleNamespace
+
+    from caliper import _controls, _dataview, _managed
+    from caliper.examples import mnist
+
+    device = torch.device("mps")
+    inputs = torch.linspace(-0.4, 1.2, 4 * 28 * 28).reshape(4, 1, 28, 28).to(device)
+    labels = torch.arange(4, device=device)
+    monkeypatch.setattr(mnist, "load_mnist", lambda *_: ([], [], None))
+    monkeypatch.setattr(mnist, "make_probe", lambda *_: (inputs, labels, None))
+
+    controls = _controls.Controls()
+    monkeypatch.setattr(caliper, "_CTL", controls)
+    monkeypatch.setattr(_controls, "CONTROLS", controls)
+    monkeypatch.setenv(_managed.ENV_DIR, str(tmp_path))
+    monkeypatch.setenv(_managed.ENV_LINK, str(tmp_path / "link.txt"))
+    monkeypatch.delenv(_managed.ENV_RESUME, raising=False)
+    monkeypatch.setattr(_managed, "watch_parent", lambda: None)
+    monkeypatch.setattr(caliper, "scene", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(caliper, "finish", lambda: None)
+
+    with torch.random.fork_rng(devices=[]), torch.no_grad():
+        torch.manual_seed(1)
+        model = mnist.Net().to(device).eval()
+        if resume:
+            model.fc2.bias.add_(torch.arange(10, device=device) / 3)
+            checkpoint = tmp_path / "checkpoint.pt"
+            checkpoint.write_bytes(_managed.TORCH.state(
+                model, extra={"format": _managed.FORMAT, "step": 8, "finished": True}))
+            monkeypatch.setenv(_managed.ENV_RESUME, str(checkpoint))
+        expected = model(inputs)
+
+    checked = False
+
+    def serve():
+        nonlocal checked
+        if not checked:
+            decl = {"inputs": [{"var": "w", "source": "live:probe.logits"}],
+                    "output": {"kind": "pixels", "width": 8, "height": 4, "format": "rgba8unorm"}}
+            item = P.install("probe_start", decl, PIXELS)
+            assert item["state"] == "compiled", item["error"]
+            torch.testing.assert_close(P._resolve("probe.logits"), expected)
+            assert controls.n == (8 if resume else 0)
+            P.remove("probe_start")
+            checked = True
+        return SimpleNamespace(url="http://127.0.0.1:1/")
+
+    def train(*_args, probe_logits, **_kwargs):
+        assert checked
+        torch.testing.assert_close(probe_logits, expected)
+        return {"steps": 0, "elapsed_s": 0.0, "train_loss": 0.0, "test_loss": 0.0, "test_acc": 0.0}
+
+    monkeypatch.setattr(caliper, "serve", serve)
+    monkeypatch.setattr(mnist, "train", train)
+    try:
+        assert mnist.main(["--mode", "none", "--device", "mps", "--seed", "1"]) == 0
+    finally:
+        _dataview.REGISTRY.clear()
+        P.detach()
+        if P._STATE["rt"] is not None:
+            P._STATE["rt"].close()
+            P._STATE["rt"] = None
+
+
+@needs_device
 def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(run):
     net, opt, calls, _ = run
     seen = []
