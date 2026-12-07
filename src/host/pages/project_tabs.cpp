@@ -154,6 +154,10 @@ bool ProjectTabs::has(const std::string& id) const {
     return std::any_of(tabs_.begin(), tabs_.end(), [&](const Tab& tab) { return tab.id == id; });
 }
 
+bool ProjectTabs::available(const std::string& id) const {
+    return std::any_of(tabs_.begin(), tabs_.end(), [&](const Tab& tab) { return tab.id == id && tab.available; });
+}
+
 std::string ProjectTabs::ids() const {
     std::string out;
     for (const auto& tab : tabs_) out += (out.empty() ? "" : ",") + tab.id;

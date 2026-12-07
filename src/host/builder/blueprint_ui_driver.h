@@ -106,6 +106,9 @@
 //   page <name>          wait until the app shows that page (landing, blueprint,
 //                        live, instrument)
 //   tab <id>             wait for the selected project tab with this workspace ID
+//   tab ready <id>       wait until there is a project tab of that workspace ID
+//                        whose instrument loaded (READY or ACTIVE), so the tab
+//                        opens (ProjectTabs::available)
 //   tab marks <id> <marks>|none
 //                        wait until there is a project tab of that workspace ID
 //                        and it shows those marks ("Original", "unsaved", or
@@ -708,6 +711,17 @@ public:
             for (std::string p; words >> p;) paths.push_back(p);
             drop_(paths);
             next("dropped " + std::to_string(paths.size()) + " files");
+            return;
+        }
+        if (s.verb == "tab" && s.arg.rfind("ready ", 0) == 0) {
+            const std::string id = s.arg.substr(6);
+#if CALIPER_WITH_BUILDER
+            const bool ready = save_prompt_ && save_prompt_->instruments.tabs.available(id);
+#else
+            const bool ready = false;
+#endif
+            if (page_ != "blueprint" || !ready) return patience("the tab " + id + " does not open yet");
+            next("the tab " + id + " opens");
             return;
         }
         if (s.verb == "tab" && s.arg.rfind("marks ", 0) == 0) {

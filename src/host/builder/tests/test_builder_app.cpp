@@ -886,10 +886,10 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         // Don't Save submits the tab open between frames. Home arrives before the queue drains.
         "key cmd+b; click prop:blueprint.description; type Discard this; key enter; "
         "click tab:meter; save dont-save; key escape; page landing; key enter; page blueprint; "
-        "tab marks meter_copy none; menu tab:meter_copy; "
-        "click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy none; "
-        "menu tab:meter_copy_copy; click tab-menu:rename; dialog Rename; type spare; key enter; tab marks spare none; "
-        "menu tab:meter_copy; click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy_2 none; "
+        "tab marks meter_copy none; tab ready meter_copy; menu tab:meter_copy; "
+        "click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy none; tab ready meter_copy_copy; "
+        "menu tab:meter_copy_copy; click tab-menu:rename; dialog Rename; type spare; key enter; tab marks spare none; tab ready spare; "
+        "menu tab:meter_copy; click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy_2 none; tab ready meter_copy_copy_2; "
         "menu tab:spare; click tab-menu:remove; dialog Remove; key enter; "
         "click tab:meter; tab meter; key cmd+b; "
         "click prop:blueprint.title; key cmd+a; type Edited Meter; key enter; tab marks meter Original · unsaved; "
@@ -902,10 +902,10 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "tab marks meter Original · unsaved; key cmd+b; key cmd+z; "
         "key escape; page landing; key enter; page blueprint; tab marks meter Original; key cmd+b; key cmd+shift+z; "
         "key escape; page landing; key enter; page blueprint; tab marks meter Original · unsaved; "
-        "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; "
+        "key cmd+b; key cmd+s; dialog Save as Copy; type edited; key enter; page blueprint; tab marks edited none; tab ready edited; "
         "tab marks meter Original; click tab:meter; tab meter; key cmd+b; click prop:blueprint.title; key cmd+a; "
         "type Before Leave; key enter; tab marks meter Original · unsaved; click page:new-instrument; "
-        "save save; dialog Save as Copy; type retained; key enter; page blueprint; tab marks retained none; quit");
+        "save save; dialog Save as Copy; type retained; key enter; page blueprint; tab marks retained none; tab ready retained; quit");
         ended = true;
     });
     auto wait_for_file = [&](const std::string& file) {

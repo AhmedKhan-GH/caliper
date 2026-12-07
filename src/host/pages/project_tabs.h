@@ -55,6 +55,9 @@ public:
     // Whether the strip has a tab of that workspace id, and the tabs' ids in
     // their order, joined by commas (the driver's `tabs`).
     bool has(const std::string& id) const;
+    // The tab of `id` opens: its instrument loaded (READY or ACTIVE). A tab
+    // that does not load is disabled, with its reason in the tooltip.
+    bool available(const std::string& id) const;
     std::string ids() const;
 
     // The tab's Original tooltip: what an original is and what it takes to
