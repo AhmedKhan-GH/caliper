@@ -159,6 +159,9 @@ class RunHooks:
         handle._handles.append(optimizer.register_step_post_hook(self._post))
         TORCH.tap_on()
         self._tapped = True
+        if self.pace > 0.0:              # last, so that a failure above leaves no pace behind
+            from . import _programs
+            _programs.set_pace(self, self.pace)   # the cadence's base step time
 
     # -- the scene -------------------------------------------------------------
     def modules(self, labels, mods) -> None:
@@ -332,6 +335,9 @@ class RunHooks:
         and stop announcing ``programs`` and ``interventions`` when no other watch with an
         optimizer is on."""
         self._closed = True
+        if self.pace > 0.0:
+            from . import _programs
+            _programs.set_pace(self, 0.0)
         self._drop_caps()
         self._restore()
         if self.lr is not None:

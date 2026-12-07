@@ -13344,7 +13344,7 @@
             "type": "string"
           },
           "state": {
-            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step.",
+            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step and for the programs of that step to run), paused, stepping or finished at its final step.",
             "enum": [
               "none",
               "running",
@@ -13569,7 +13569,7 @@
             "type": "string"
           },
           "state": {
-            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step), paused, stepping or finished at its final step.",
+            "description": "The run's state: none before the script's first step, then running, pausing (a pause waits for the next step and for the programs of that step to run), paused, stepping or finished at its final step.",
             "enum": [
               "none",
               "running",

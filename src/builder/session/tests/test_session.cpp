@@ -4,6 +4,7 @@
 // instrument files and the approval policy, the SessionHost binding, and the
 // failure paths of each.
 #include <caliper_builder/session/session.h>
+#include <caliper_builder/session/history.h>
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/sha256.h>
@@ -108,6 +109,52 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
     CHECK(err(*f.s, "source.add", {{"id", "a"}, {"sql", "SELECT 1"}}) == "blueprint.no_open_blueprint");
     CHECK(err(*f.s, "instrument.save") == "blueprint.no_open_blueprint");
     CHECK(!f.s->open_blueprint());
+}
+
+TEST_CASE("a raw ring keeps the depth that a saved instrument asks for while another instrument is open") {
+    // Rule G3. Kept Frames asks for 200 steps of live:probe.logits. The person shows another
+    // instrument while the run passes the default depth of a raw ring (kDefaultLiveDepth, 64), then
+    // opens Kept Frames: it holds every step from the first, also after a switch away and back.
+    const std::string ws = fresh_dir("session-saved-depths");
+    auto value = [](int step) {
+        TensorResult r = TensorData::allocate(DType::f32, {2});
+        REQUIRE(r.error.ok());
+        auto* p = reinterpret_cast<float*>(r.tensor.mutable_data());
+        p[0] = p[1] = float(step);
+        return r.tensor;
+    };
+    auto run = [&](Session& s, int first, int last) {
+        for (int step = first; step <= last; ++step) s.history().append_view("live:probe.logits", step, value(step));
+    };
+    {
+        // The depth follows a save of the instrument.
+        auto s = open_session(ws);
+        ok(*s, "blueprint.new", {{"title", "Other"}});
+        ok(*s, "source.add", {{"id", "accuracy"}, {"catalog", "live:accuracy"}});
+        ok(*s, "instrument.save", {{"id", "other"}});
+        ok(*s, "blueprint.new", {{"title", "Kept Frames"}});
+        ok(*s, "source.add", {{"id", "logits"}, {"catalog", "live:probe.logits"}, {"history", 200}});
+        ok(*s, "instrument.save", {{"id", "kept_frames"}});
+        ok(*s, "instrument.open", {{"id", "other"}});
+        run(*s, 1, 150);
+        ok(*s, "instrument.open", {{"id", "kept_frames"}});
+        CHECK(s->history().window("logits", 0, 150).size() == 150);
+    }
+    // A session that opens the workspace takes the depth from the saved instruments before a run attaches.
+    auto s = open_session(ws);
+    ok(*s, "instrument.open", {{"id", "other"}});
+    run(*s, 1, 150);
+    ok(*s, "instrument.open", {{"id", "kept_frames"}});
+    auto kept = s->history().window("logits", 0, 150);
+    REQUIRE(kept.size() == 150);
+    CHECK(kept.front().first == 1);
+    ok(*s, "instrument.open", {{"id", "other"}});
+    run(*s, 151, 180);
+    ok(*s, "instrument.open", {{"id", "kept_frames"}});
+    kept = s->history().window("logits", 0, 180);
+    REQUIRE(kept.size() == 180);
+    CHECK(kept.front().first == 1);
+    CHECK(kept.back().first == 180);
 }
 
 TEST_CASE("data.import refuses an outside path from an agent and grants it from the person") {
