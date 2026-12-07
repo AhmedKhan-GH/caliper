@@ -1205,7 +1205,7 @@ public:
     void configure_workspace_session(caliper_host::AppSession::Options so) {
         caliper_host::AppSession::Hooks h = caliper_host::app_session_hooks();
         h.stop_instrument = [this](const std::string& id) { return loader_->stop_process(id); };
-        h.instruments_json = [this] { return caliper_host::instruments_json(*loader_); };
+        h.instruments_json = [this] { return listed_instruments_json(); };
         h.launch = [this](const std::string& id, const caliper_api::CommandSource& source) { return launch_by_id(id, source); };
         if (!renderer_->window_capture_supported())
             h.capture_unavailable = caliper_host::WindowCaptures::unsupported(renderer_->name());
@@ -2253,10 +2253,8 @@ private:
 
     // Once per frame, after the session's: a pending launch of a workspace
     // blueprint-based instrument goes out as instrument.open, its refusal goes to
-    // Activity, every instrument.open that succeeded, from any origin, shows
-    // the blueprint page, and every instrument.save lists the workspace's
-    // instruments again, while no library instrument runs (the loader moves
-    // its entries).
+    // Activity, and every instrument.open that succeeded shows the blueprint
+    // page. Completed file commands also refresh the workspace's instrument list.
     void note_blueprint_instruments() {
         if (!pending_blueprint_open_.empty()) {
             if (session_->session()) {
@@ -2309,27 +2307,33 @@ private:
             new_pending_ = false;
             drop_new_asked_ = false;   // the drop's new blueprint is made: it goes into it, wherever the person is now
         }
-        if (session_->instruments_saved() != instruments_saved_) {
-            instruments_saved_ = session_->instruments_saved();
-            const int sel = landing_.selected_index();
-            const std::string selected = sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : "";
-            const std::string shown = blueprint_entry_;
-            const int listed = loader_->rescan_workspace(&active_instrument_);
-            if (listed >= 0) {
+        refresh_workspace_instruments();
+    }
+
+    void refresh_workspace_instruments() {
+        const uint64_t saved = session_->instruments_saved();
+        if (saved == instruments_saved_) return;
+        instruments_saved_ = saved;
+        const int sel = landing_.selected_index();
+        const std::string selected = sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : "";
+        const std::string shown = blueprint_entry_;
+        if (loader_->rescan_workspace(&active_instrument_) < 0) return;
 #if CALIPER_WITH_BUILDER
-                save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
+        save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
 #endif
-                if (!selected.empty()) landing_.select(loader_->find(selected));
-                // The blueprint the page shows is ACTIVE and the landing's
-                // selection, so that Home returns to its row: also once it
-                // is saved for the first time, which lists it only now.
-                if (page_ == AppPage::Blueprint) {
-                    const int now = workspace_blueprint_entry(blueprint_page_->instrument_id());
-                    if (now >= 0) mark_blueprint_entry(now);
-                    else if (!shown.empty()) mark_blueprint_entry(loader_->find(shown));
-                }
-            }
+        if (!selected.empty()) landing_.select(loader_->find(selected));
+        // The open instrument stays ACTIVE when the scan replaces its entry.
+        if (page_ == AppPage::Blueprint) {
+            const int now = workspace_blueprint_entry(blueprint_page_->instrument_id());
+            if (now >= 0) mark_blueprint_entry(now);
+            else if (!shown.empty()) mark_blueprint_entry(loader_->find(shown));
         }
+    }
+
+    // File commands can answer from the worker before the frame refreshes the loader.
+    std::string listed_instruments_json() {
+        refresh_workspace_instruments();
+        return caliper_host::instruments_json(*loader_);
     }
 
     // An agent's blueprint.new, blueprint.open or instrument.open while the person is on
@@ -2456,7 +2460,7 @@ private:
         for (const caliper_api::Call& c : api_.take()) {
             switch (c.kind) {
                 case caliper_api::Call::Kind::Instruments:
-                    api_.reply(c.ticket, 200, caliper_host::instruments_json(*loader_));
+                    api_.reply(c.ticket, 200, listed_instruments_json());
                     break;
                 case caliper_api::Call::Kind::Launch:
                     api_launch(c);
@@ -2481,6 +2485,7 @@ private:
     // `origin`: who asked, "ui" for the person (and CALIPER_AUTOLAUNCH, the
     // person's own setting), else the app.launch's or the API token's.
     caliper_host::LaunchOutcome launch_by_id(const std::string& id, const caliper_api::CommandSource& source) {
+        refresh_workspace_instruments();
         const int i = loader_->find(id);
         if (i < 0)
             return {404, "no instrument with the id " + id + " in the search folders (GET /v0/instruments lists them)",
