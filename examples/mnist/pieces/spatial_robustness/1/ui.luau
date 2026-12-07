@@ -696,9 +696,9 @@ return {
 		local map_y = top + th * 2 + 8
 		local map_h = math.max(0, legend_y - gap - map_y)
 		local cell_h = map_h / ANGLE_COUNT
-		-- The map needs one pixel for each row and each column to show all of them; a smaller panel shows the digit
-		-- and the header only.
-		local map_shown = cell_w >= 1 and cell_h >= 1
+		-- The map draws at any size it has, so that a small panel shows the whole view, smaller; its rows blend when
+		-- the panel gives a row less than a pixel.
+		local map_shown = map_w > 0 and map_h > 0
 
 		local inp = canvas.begin("spatial_robustness", aw, ah)
 
