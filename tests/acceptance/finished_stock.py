@@ -161,21 +161,18 @@ def spatial_reply(data: dict, slot: str, expected_rows: int, step: int) -> np.nd
     probabilities = np.exp(rows[:, 2:])
     if not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
         raise Fail(f"Spatial Robustness {slot} has invalid probabilities")
-    return probabilities
+    return rows
 
 
-def spatial_final_evaluation(s: Session, digit: int, step: int) -> tuple[list[float], np.ndarray]:
-    landscape = s.call("panel_data", {"panel": "landscape"})["data"]
+def spatial_replies(s: Session, landscape: dict, step: int) -> dict[str, np.ndarray]:
     scores = s.call("panel_data", {"panel": "probe_scores"})["data"]
     # The landscape splits the 13 shifts into seven and six. Each reply starts with the unchanged digit.
-    probabilities = spatial_reply(landscape, "eval_reply", 1 + SPATIAL_SHIFTS * 6 * 31, step)
     # The shift scan splits the bank into two equal groups. The grid pass sends one digit per request.
-    spatial_reply(scores, "eval_reply", (SPATIAL_DIGITS // 2) * 9, step)
-    spatial_reply(scores, "grid_reply", 1 + 5 * 5 * 31, step)
-    page, index = divmod(digit, 64)
-    _, values = tensor_value(landscape, f"images_{page}")
-    pixels = values.reshape(64, 784)[index].astype(np.float64)
-    return ((pixels - .1307) / .3081).astype(np.float32).tolist(), probabilities[0]
+    return {
+        "landscape": spatial_reply(landscape, "eval_reply", 1 + SPATIAL_SHIFTS * 6 * 31, step),
+        "scan": spatial_reply(scores, "eval_reply", (SPATIAL_DIGITS // 2) * 9, step),
+        "grid": spatial_reply(scores, "grid_reply", 1 + 5 * 5 * 31, step),
+    }
 
 
 def spatial_curves(s: Session) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -352,7 +349,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
                 raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
         elif spatial is not None:
-            direct_input, natural_probabilities = spatial_final_evaluation(s, spatial["sr_digit"], 400)
+            landscape = s.call("panel_data", {"panel": "landscape"})["data"]
+            final_replies = spatial_replies(s, landscape, 400)
+            page, index = divmod(spatial["sr_digit"], 64)
+            _, values = tensor_value(landscape, f"images_{page}")
+            pixels = values.reshape(64, 784)[index].astype(np.float64)
+            direct_input = ((pixels - .1307) / .3081).astype(np.float32).tolist()
+            natural_probabilities = np.exp(final_replies["landscape"][0, 2:])
             direct_prediction = int(natural_probabilities.argmax())
             curves_at_finish = spatial_curves(s)
             for measure, (steps, accuracy) in curves_at_finish.items():
@@ -399,7 +402,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
                 # Each row holds the model step, the 784 input pixels and the 10 class scores.
                 shape, flat = values_snapshot(s, name)["eval_result"]
-                if len(shape) != 2 or shape[0] < 1 or shape[1] != 795:
+                if shape != (17, 795):
                     raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
                 rows = flat.reshape(shape)
                 if np.any(rows[:, 0] != 400):
@@ -417,6 +420,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                                    .reshape(shape[0], count))
                 np.testing.assert_array_equal(rows, np.concatenate(columns, axis=1))
             if spatial is not None:
+                landscape = s.call("panel_data", {"panel": "landscape"})["data"]
+                for key, rows in spatial_replies(s, landscape, 400).items():
+                    np.testing.assert_array_equal(rows, final_replies[key], err_msg=f"held Spatial {key} reply")
                 for measure, (steps, accuracy) in spatial_curves(s).items():
                     finished_steps, finished_accuracy = curves_at_finish[measure]
                     visible = finished_steps <= held_step
