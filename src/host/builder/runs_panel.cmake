@@ -40,8 +40,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         set(_runs_python "${CALIPER_BUILDER_TEST_PYTHON}")
     endif()
     add_executable(caliper_runs_panel_tests ${_runs_dir}/tests/test_runs_panel.cpp)
-    target_link_libraries(caliper_runs_panel_tests PRIVATE caliper_runs_panel caliper_runner caliper_builder_test_main
-        doctest::doctest)
+    target_link_libraries(caliper_runs_panel_tests PRIVATE caliper_runs_panel caliper_runner caliper_cli_setup
+        caliper_builder_test_main doctest::doctest)
     target_compile_definitions(caliper_runs_panel_tests PRIVATE
         CALIPER_RUNS_PANEL_TEST_PYTHON="${_runs_python}"
         CALIPER_RUNS_PANEL_PYTHONPATH="${CMAKE_SOURCE_DIR}/python"
@@ -52,13 +52,13 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_runs_panel PROPERTIES LABELS "builder" TIMEOUT 300
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_runs_panel")
-    add_test(NAME caliper_runs_panel_shot COMMAND caliper-runs-panel-shot --scenario fork-card
+    add_test(NAME caliper_runs_panel_shot COMMAND caliper-runs-panel-shot --scenario start-card
         --workspace ${CMAKE_CURRENT_BINARY_DIR}/runs-panel-shot-workspace
         --out ${CMAKE_CURRENT_BINARY_DIR}/runs-panel-shot.png)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_runs_panel_shot PROPERTIES LABELS "builder" TIMEOUT 120 RESOURCE_LOCK gpu
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1" SKIP_REGULAR_EXPRESSION "caliper_runs_panel_shot skipped"
-        PASS_REGULAR_EXPRESSION "\"card\":\"Fork the run train-1")
+        PASS_REGULAR_EXPRESSION "\"card\":\"Start scripts/train[.]py")
 endif()
 
 # The app shows the panel (src/main.cpp).
