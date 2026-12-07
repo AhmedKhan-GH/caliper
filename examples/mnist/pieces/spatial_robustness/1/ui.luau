@@ -675,7 +675,15 @@ return {
 		-- 28 pixels drops the text.
 		local body_h = math.max(0, ah - top)
 		local lw = math.floor(aw * 0.36)
-		local text_h = (#KEY + 1) * th + gap
+		-- The key takes two columns when the column holds two entries side by side, and one column otherwise.
+		local entry_w = 0
+		for _, name in KEY do
+			entry_w = math.max(entry_w, canvas.text_size(name, true))
+		end
+		entry_w += 20 + gap -- the glyph, its space and the gap to the next column
+		local key_cols = if lw - pad >= 2 * entry_w then 2 else 1
+		local key_rows = math.ceil(#KEY / key_cols)
+		local text_h = (key_rows + 1) * th + gap
 		local show_text = body_h - text_h >= 28 + 2 * pad
 		local digit_h = if show_text then body_h - text_h else body_h
 		local ring_r = math.max(0, math.min(lw, digit_h) / 2 - pad)
@@ -809,8 +817,10 @@ return {
 			local text_y = top + digit_h + gap
 			canvas.text(pad, text_y, HINT, theme.secondary, true)
 			for k, name in KEY do
-				local y = text_y + k * th
-				local sx, sy = pad + 6, y + th / 2
+				local col = (k - 1) % key_cols
+				local y = text_y + (math.floor((k - 1) / key_cols) + 1) * th
+				local x0 = pad + col * entry_w
+				local sx, sy = x0 + 6, y + th / 2
 				if k == 1 then
 					canvas.circle(sx, sy, 5, theme.text, 1.2)
 				elseif k == 2 then
@@ -828,7 +838,7 @@ return {
 				else
 					canvas.rect(sx - 6, sy - 3, 12, 6, theme.accent, 2.5)
 				end
-				canvas.text(pad + 20, y, name, theme.secondary, true)
+				canvas.text(x0 + 20, y, name, theme.secondary, true)
 			end
 		end
 
