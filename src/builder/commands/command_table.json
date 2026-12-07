@@ -10272,6 +10272,11 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "document_id": {
+            "description": "The open document identity to save; refuses the save if another document is open.",
+            "minimum": 1,
+            "type": "integer"
+          },
           "id": {
             "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled).",
             "maxLength": 64,
@@ -10290,6 +10295,12 @@
             "default": false,
             "description": "Whether to replace a saved instrument of the same id; false when absent.",
             "type": "boolean"
+          },
+          "title": {
+            "description": "The title to save with the blueprint; requires id. When absent, keeps its title.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [],
@@ -10303,7 +10314,7 @@
           "id": "attention-entropy"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.save",
       "result": {
@@ -10372,7 +10383,7 @@
           "id": "my_tour"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.copy",
       "result": {
@@ -10428,7 +10439,7 @@
           "to": "digit_view"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.rename",
       "result": {
@@ -10475,7 +10486,7 @@
           "id": "digit_view"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.remove",
       "result": {
