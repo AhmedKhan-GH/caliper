@@ -7,6 +7,8 @@ description = "Morph one MNIST test digit into another and inspect where the pre
 [[source]]
 id = "digit_bank"
 catalog = "live:program.probe_digit_bank"
+# The fixed probe images and labels supply the same atlas at all checkpoints.
+history = 0
 
 [[source]]
 id = "digit_meta"
