@@ -804,7 +804,7 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, a vertex bound withou
     store.end_frame();
     CHECK(res.state.points.size() == 1);
 
-    // Each move past the decimation distance appends one vertex; no vertex count truncates the lasso.
+    // Each move past the decimation distance appends one vertex, up to the cap that the next check tests.
     constexpr std::size_t kMoves = 100;
     for (std::size_t i = 0; i < kMoves; ++i) {
         store.begin_frame();
