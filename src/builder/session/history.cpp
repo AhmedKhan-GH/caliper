@@ -120,6 +120,54 @@ std::optional<RingPlan> plan_of(const blueprint::Blueprint& s, const blueprint::
     return plan;
 }
 
+struct CursorSource {
+    std::string id;
+    std::string raw_fallback;
+    std::int64_t start = std::numeric_limits<std::int64_t>::min();
+    std::int64_t stop = std::numeric_limits<std::int64_t>::max();
+};
+
+// The same history a held panel binding reads. A window uses its named ring.
+// A direct binding can use the attached view if its named ring has no sample.
+std::optional<CursorSource> cursor_source(const blueprint::Blueprint& blueprint, const blueprint::Source& source) {
+    const auto path = chain_path(blueprint, source);
+    if (path.empty() || !is_live_catalog(path.front()->catalog) ||
+        caliper::is_on_demand_catalog(*path.front()->catalog)) return std::nullopt;
+    for (auto part = path.rbegin(); part != path.rend(); ++part) {
+        for (auto step = (*part)->transforms.rbegin(); step != (*part)->transforms.rend(); ++step) {
+            if (step->op != blueprint::TransformOp::window) continue;
+            if (!(*part)->from) return std::nullopt;
+            CursorSource out{*(*part)->from, {}};
+            if (step->start) out.start = *step->start;
+            if (step->stop) out.stop = *step->stop;
+            return out;
+        }
+    }
+    for (auto part = path.rbegin(); part != path.rend(); ++part)
+        if (history_depth(blueprint, **part) > 0) return CursorSource{(*part)->id, *path.front()->catalog};
+    return std::nullopt;
+}
+
+std::vector<CursorSource> cursor_sources(const blueprint::Blueprint& blueprint) {
+    std::vector<CursorSource> out;
+    bool window_required = false;
+    for (const blueprint::Panel& panel : blueprint.panels) {
+        for (const auto& [_, slot] : panel.bind)
+            for (const std::string& binding : slot.bindings) {
+                const auto* source = blueprint.find_source(binding.substr(0, binding.find('.')));
+                if (!source) continue;
+                auto plan = cursor_source(blueprint, *source);
+                if (!plan) continue;
+                window_required |= panel.primitive == blueprint::Primitive::ui && plan->raw_fallback.empty();
+                out.push_back(std::move(*plan));
+            }
+    }
+    // A UI panel gates its entire frame on a bound window. Independent plots
+    // can still show partial history and use the union of their steps.
+    if (!window_required) out.clear();
+    return out;
+}
+
 // Water filling over bytes: the depth of each ring so that all fit the
 // budget, the largest rings shortened first.
 std::vector<std::int64_t> budget_depths(const std::vector<std::int64_t>& requested,
@@ -327,6 +375,7 @@ struct StepHistory::Impl {
     std::uint64_t resource_bytes = 0;
     std::uint64_t resource_serial = 0;        // the serial of the newest version kept
     CursorState cursor;
+    std::vector<CursorSource> required_cursor_sources;
     std::optional<double> blueprint_speed;         // the transport's speed at the last configure
     double play = 0;                          // the fraction of a step that play has moved
     // The newest step of each live view in this epoch, by catalog id.
@@ -436,13 +485,39 @@ struct StepHistory::Impl {
         }
     }
 
+    std::optional<std::int64_t> first_usable(const std::string& id, const CursorSource& source) const {
+        const auto ring = rings.find(id);
+        if (ring == rings.end()) return std::nullopt;
+        const auto sample = ring->second.values.lower_bound(source.start);
+        if (sample == ring->second.values.end() || sample->first > source.stop) return std::nullopt;
+        return sample->first;
+    }
+
+    // The latest of the first usable stamps. Earlier samples stay readable
+    // through the history even when they cannot supply the whole instrument.
+    std::optional<std::int64_t> cursor_floor() const {
+        std::int64_t first = std::numeric_limits<std::int64_t>::min();
+        for (const CursorSource& source : required_cursor_sources) {
+            auto sample = first_usable(source.id, source);
+            if (!source.raw_fallback.empty()) {
+                const auto raw = first_usable(source.raw_fallback, source);
+                if (raw && (!sample || *raw < *sample)) sample = raw;
+            }
+            if (!sample) return std::nullopt;
+            first = std::max(first, *sample);
+        }
+        return first;
+    }
+
     std::vector<std::int64_t> steps_locked() const {
+        const auto floor = cursor_floor();
+        if (!floor) return {};
         std::set<std::int64_t> all;
         for (const auto& [id, r] : rings)
             if (!r.raw_view)
-            for (const auto& [step, v] : r.values) all.insert(step);
+                for (auto it = r.values.lower_bound(*floor); it != r.values.end(); ++it) all.insert(it->first);
         for (const auto& [key, r] : resources)
-            for (const auto& [step, v] : r.versions) all.insert(step);
+            for (auto it = r.versions.lower_bound(*floor); it != r.versions.end(); ++it) all.insert(it->first);
         return {all.begin(), all.end()};
     }
 
@@ -548,15 +623,25 @@ struct StepHistory::Impl {
         }
     }
 
-    // Updates `first` and clamps a held cursor that fell out of every source.
+    // Updates `first` and clamps a held cursor that fell out of the usable range.
     void bounds() {
+        const auto floor = cursor_floor();
         std::optional<std::int64_t> first;
-        for (const auto& [id, r] : rings)
-            if (!r.raw_view && !r.values.empty()) first = first ? std::min(*first, r.values.begin()->first) : r.values.begin()->first;
-        for (const auto& [key, r] : resources)
-            if (!r.versions.empty())
-                first = first ? std::min(*first, r.versions.begin()->first) : r.versions.begin()->first;
+        if (floor) {
+            const auto add_first = [&](const auto& values) {
+                const auto it = required_cursor_sources.empty() ? values.begin() : values.lower_bound(*floor);
+                if (it != values.end()) first = first ? std::min(*first, it->first) : it->first;
+            };
+            for (const auto& [_, r] : rings)
+                if (!r.raw_view) add_first(r.values);
+            for (const auto& [_, r] : resources) add_first(r.versions);
+        }
         cursor.first = first.value_or(cursor.latest);
+        if (!first && !required_cursor_sources.empty()) {
+            cursor.live = true;
+            cursor.playing = false;
+            play = 0;
+        }
         if (cursor.live) {
             cursor.step = cursor.latest;
         } else if (cursor.step < cursor.first) {
@@ -802,6 +887,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
     // playback factor of a wire CURSOR, which is 1/16 to 64.
     if (speed && speed != impl_->blueprint_speed) impl_->cursor.speed = std::clamp(*speed, 0.1, 1000.0);
     impl_->blueprint_speed = speed;
+    impl_->required_cursor_sources = cursor_sources(blueprint);
     // A blueprint whose sources and resources keep nothing any more starts live.
     bool any = false;
     for (const auto& [id, r] : impl_->rings) any = any || !r.values.empty();
@@ -1314,6 +1400,7 @@ std::unique_ptr<StepHistory> StepHistory::clone() const {
     dst.resource_bytes = src.resource_bytes;
     dst.resource_serial = src.resource_serial;
     dst.cursor = src.cursor;
+    dst.required_cursor_sources = src.required_cursor_sources;
     dst.blueprint_speed = src.blueprint_speed;
     dst.play = src.play;
     dst.newest = src.newest;

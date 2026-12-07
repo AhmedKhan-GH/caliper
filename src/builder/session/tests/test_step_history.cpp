@@ -563,6 +563,85 @@ TEST_CASE("shrink_for_pressure drops older steps while keeping the latest and he
     }
 }
 
+TEST_CASE("the instrument cursor starts when every kept panel source can serve it after pressure") {
+    const blueprint::Blueprint s = parse(std::string(kHead) + R"(
+[[source]]
+id = "probe"
+catalog = "live:probe"
+history = 8
+
+[[source]]
+id = "trajectory"
+from = "probe"
+transform = [{ op = "window", steps = 8 }]
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+history = 4096
+
+[[source]]
+id = "labels"
+catalog = "live:labels"
+history = 0
+
+[[source]]
+id = "reply"
+catalog = "live:eval.reply"
+history = 4
+
+[[panel]]
+id = "class_projection"
+primitive = "ui"
+bind = { logits = "probe", labels = "labels", trajectory = "trajectory" }
+
+[[panel]]
+id = "digit_inspector"
+primitive = "ui"
+bind = { logits = "probe", accuracy = "accuracy", reply = "reply" }
+)");
+    StepHistory h;
+    h.configure(s, "class_separation");
+    h.append_view("live:labels", 0, filled({1}, 7));
+    h.append_view("live:probe", 0, filled({1}, 0));
+    h.append_series("live:accuracy", 0, 0);
+    h.append_series("live:accuracy", 295, 0.9);
+    h.append_view("live:probe", 296, filled({1}, 296));
+    CHECK(h.cursor().first == 0);
+
+    h.shrink_for_pressure();
+    for (int step = 296; step < 400; ++step) h.append_series("live:accuracy", step, 0.9);
+    h.append_view("live:probe", 400, filled({1}, 400));
+    h.append_view("live:labels", 400, filled({1}, 7));
+    h.append_view("live:eval.reply", 400, filled({1}, 1));
+
+    REQUIRE(h.at("accuracy", 295));
+    CHECK_FALSE(h.at("probe", 295));
+    CHECK(h.cursor().first == 296);
+    std::vector<std::int64_t> expected;
+    for (int step = 296; step <= 400; ++step) expected.push_back(step);
+    CHECK(h.kept_steps() == expected);
+    CursorState wanted = h.cursor();
+    wanted.live = false;
+    wanted.step = 0;
+    CHECK(h.set_cursor(wanted).step == 296);
+    CHECK(h.step_cursor(-1).step == 296);
+    const CursorState next = h.step_cursor(1);
+    CHECK(next.step == 297);
+    REQUIRE(h.at("probe", next.step));
+    CHECK(h.at("probe", next.step)->first == 296);
+    REQUIRE(h.window("probe", 0, next.step).size() == 1);
+    CHECK(h.window("probe", 0, next.step).front().first == 296);
+    CHECK(h.at("accuracy", next.step)->first == 297);
+
+    blueprint::Blueprint independent = s;
+    independent.panels.front().bind.erase("trajectory");
+    h.configure(independent, "class_separation");
+    expected.insert(expected.begin(), 295);
+    CHECK(h.kept_steps() == expected);
+    CHECK(h.set_cursor(wanted).step == 295);
+}
+
 TEST_CASE("the transport speed of the blueprint holds when the run changes, and a speed the person set stays with its run") {
     const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n"
                                                     "[[control]]\nid = \"t\"\nkind = \"transport\"\nbind = \"cursor\"\n"

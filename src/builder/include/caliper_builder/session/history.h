@@ -265,8 +265,8 @@ public:
     std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
                                                             std::int64_t hi) const override;
     std::vector<KeptSource> kept() const;
-    // The union of the kept steps of every source and every resource, for a
-    // step back or forward.
+    // The union of kept source and resource steps within the usable range.
+    // A required UI window limits the range to steps all timed bindings can serve.
     std::vector<std::int64_t> kept_steps() const override;
 
     CursorState cursor() const override;

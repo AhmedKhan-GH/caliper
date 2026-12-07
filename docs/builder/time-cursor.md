@@ -78,7 +78,9 @@ The cursor is the built-in state `cursor`. A reference reads its fields. Only th
 | `playing` | Boolean | Whether the cursor moves toward the newest step |
 | `speed` | Number | The steps for each second of play, from 0.1 to 1,000 |
 
-The cursor is live when a blueprint opens, and it moves to each new step. While it plays, it moves through the kept steps at its speed, and at the newest step it becomes live. A held cursor stays at its step. A step back or forward moves it to the previous or the next step that any source keeps. A move to a step that no source keeps goes to the nearest kept step, and the answer gives the step that the cursor took.
+The cursor is live when a blueprint opens, and it moves to each new step. During playback it moves through the available range. It becomes live at the newest step. A held cursor stays at its step. Step back and step forward move between available steps. A request outside the range goes to the nearest available step. The result gives the applied step.
+
+When a UI panel requires a history window, the range starts at the first step that every timed panel source can serve. A source can use a sample at or before that step. This keeps both cursor controls available when a shorter source history sets the start of the range. Static inputs and on-demand replies do not set the start. The cursor uses the union of kept steps when the instrument has no required UI window.
 
 ## Latest at the Cursor
 
