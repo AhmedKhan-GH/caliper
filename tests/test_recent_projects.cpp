@@ -16,6 +16,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 #ifdef _WIN32
 #include <process.h>
@@ -109,6 +110,44 @@ TEST_CASE("recent projects: Remove from Recent Projects takes the project off th
     RecentProjects again(t.str("recent-projects.json"));
     REQUIRE(again.load());
     CHECK(paths_of(again) == std::vector<std::string>{t.str("keep")});
+}
+
+TEST_CASE("recent projects: stale instances preserve additions and removals") {
+    TempDir t("concurrent");
+    const std::string file = t.str("data/recent-projects.json");
+    RecentProjects a(file), b(file);
+    REQUIRE(a.load());
+    REQUIRE(b.load());
+    REQUIRE(a.add(t.str("alpha"), 1));
+    REQUIRE(b.add(t.str("beta"), 2));
+    REQUIRE(a.remove(t.str("beta")));
+    REQUIRE(b.add(t.str("gamma"), 3));
+    RecentProjects result(file);
+    REQUIRE(result.load());
+    CHECK(paths_of(result) == std::vector<std::string>{t.str("gamma"), t.str("alpha")});
+    CHECK_FALSE(fs::exists(file + ".tmp"));
+}
+
+TEST_CASE("recent projects: simultaneous writers keep both entries") {
+    TempDir t("parallel");
+    const std::string file = t.str("data/recent-projects.json");
+    RecentProjects a(file), b(file);
+    std::atomic<int> ready{0};
+    bool ok_a = false, ok_b = false;
+    auto add = [&](RecentProjects& list, const std::string& name, bool& ok) {
+        ++ready;
+        while (ready.load() != 2) std::this_thread::yield();
+        ok = list.add(t.str(name), 1);
+    };
+    std::thread first(add, std::ref(a), "alpha", std::ref(ok_a));
+    std::thread second(add, std::ref(b), "beta", std::ref(ok_b));
+    first.join();
+    second.join();
+    CHECK(ok_a);
+    CHECK(ok_b);
+    RecentProjects result(file);
+    REQUIRE(result.load());
+    CHECK(result.projects().size() == 2);
 }
 
 TEST_CASE("recent projects: a missing folder stays on the list, and a file that does not read is an empty list") {
