@@ -219,11 +219,12 @@ std::string InstrumentActions::validation() const {
 
 bool InstrumentActions::apply(AppSession& app) {
     const std::string target(target_.data());
-    auto run = [&](const char* name, nlohmann::json args) {
+    auto run = [&](const char* name, nlohmann::json args, std::string title = {}) {
         caliper_builder::CommandInvocation inv;
         inv.name = name;
         inv.args = std::move(args);
         inv.origin = caliper_builder::CommandOrigin::ui;
+        inv.instrument_save_title = std::move(title);
         request_ = app.session()->queue().submit(std::move(inv));
         return true;
     };
@@ -250,7 +251,7 @@ bool InstrumentActions::apply(AppSession& app) {
                 error_ = "The open instrument changed.";
                 return false;
             }
-            return run("instrument.save", {{"id", target}, {"title", title_.data()}, {"document_id", open->document_id}});
+            return run("instrument.save", {{"id", target}, {"document_id", open->document_id}}, title_.data());
         }
     }
     return false;
@@ -271,16 +272,6 @@ void InstrumentActions::draw(AppSession& app) {
         }
     }
     if (!action_) return;
-    bool applied = false;
-    if (request_ && request_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        auto result = request_->get();
-        request_.reset();
-        if (!result.ok) error_ = result.error.message;
-        else if (!published_ && (*action_ == Action::open_copy || (*action_ == Action::save_copy && !done_))) {
-            published_ = true;
-            apply(app);
-        } else applied = true;
-    }
     const char* title = label(*action_);
     // Teal for focus, as on the start screen; bronze only on the dialog's one
     // primary action.
@@ -291,6 +282,16 @@ void InstrumentActions::draw(AppSession& app) {
     if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PopStyleColor(2);
         return;
+    }
+    bool applied = false;
+    if (request_ && request_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto result = request_->get();
+        request_.reset();
+        if (!result.ok) error_ = result.error.message;
+        else if (!published_ && (*action_ == Action::open_copy || (*action_ == Action::save_copy && !done_))) {
+            published_ = true;
+            apply(app);
+        } else applied = true;
     }
     if (!source_.empty()) ImGui::TextUnformatted(source_.c_str());
     if (published_) {

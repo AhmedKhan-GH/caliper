@@ -813,8 +813,9 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
     if (!doc) return no_open_blueprint();
     const json& a = ctx.invocation.args;
-    if (a.contains("title") && !a.contains("id"))
-        return fail(caliper_codes::kCommandInvalidArgs, "A title requires an instrument id.", "args.id");
+    const auto& title = ctx.invocation.instrument_save_title;
+    if (!title.empty() && (ctx.invocation.origin != CommandOrigin::ui || !a.contains("id") || doc->instrument_id))
+        return fail(caliper_codes::kCommandInvalidArgs, "The save dialog can name only a new instrument with an id.");
     if (a.contains("document_id") && a.at("document_id").get<std::uint64_t>() != doc->id)
         return fail(caliper_codes::kHistoryConflict, "The open instrument changed.");
     const std::string id = str_arg(a, "id", default_save_id(*doc));
@@ -825,7 +826,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     if (Error e = check_instrument_folder(ws(), id)) return CommandOutput::fail(e);
     if (Error e = writable_instrument(ws(), id)) return CommandOutput::fail(e);
     auto saved_blueprint = doc->blueprint;
-    if (a.contains("title")) saved_blueprint.instrument.title = str_arg(a, "title");
+    if (!title.empty()) saved_blueprint.instrument.title = title;
     if (Error e = first_blueprint_error(blueprint::validate(saved_blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");

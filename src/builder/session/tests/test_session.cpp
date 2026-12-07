@@ -659,12 +659,17 @@ TEST_CASE("a named first save changes the draft only after its files are written
     const auto staging = fs::path(f.ws) / "instruments/.staging";
     fs::rename(staging, staging.string() + "-old");
     write_text(staging.string(), "occupied");
-    CHECK(err(*f.s, "instrument.save", {{"id", "named"}, {"title", "Named"}}, kUi) == "instrument.write_failed");
+    CommandInvocation save;
+    save.name = "instrument.save";
+    save.args = {{"id", "named"}, {"document_id", f.s->open_blueprint()->document_id}};
+    save.origin = kUi;
+    save.instrument_save_title = "Named";
+    CHECK(f.s->invoke(save).error.code == "instrument.write_failed");
     CHECK(f.s->open_blueprint()->text == before);
     CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/named"));
     fs::remove(staging);
     fs::rename(staging.string() + "-old", staging);
-    ok(*f.s, "instrument.save", {{"id", "named"}, {"title", "Named"}}, kUi);
+    REQUIRE(f.s->invoke(save).ok);
     CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Named");
     CHECK(read_text(f.ws + "/instruments/named/named.blueprint.toml") == f.s->open_blueprint()->text);
 }
@@ -674,11 +679,10 @@ TEST_CASE("a save refuses a document that replaced the named draft") {
     ok(*f.s, "blueprint.new", {{"title", "First"}});
     const auto identity = f.s->open_blueprint()->document_id;
     ok(*f.s, "blueprint.new", {{"title", "Second"}});
-    CHECK(err(*f.s, "instrument.save", {{"id", "first"}, {"title", "First"}, {"document_id", identity}}, kUi) ==
+    CHECK(err(*f.s, "instrument.save", {{"id", "first"}, {"document_id", identity}}, kUi) ==
           "history.conflict");
     CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Second");
     CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/first"));
-    CHECK(err(*f.s, "instrument.save", {{"title", "Named"}}, kUi) == "command.invalid_args");
 }
 
 TEST_CASE("a bundled instrument stays read-only and its saved files can be copied with approval") {

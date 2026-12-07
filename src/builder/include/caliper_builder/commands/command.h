@@ -130,6 +130,9 @@ struct CommandInvocation {
     std::shared_ptr<const std::atomic<bool>> turn_open;  // shared with the authenticated connection or prompt
     // A view refresh reads data without a command from the person.
     bool view_refresh = false;
+    // The app's Save Instrument dialog names the draft in the same write.
+    // This context comes from the local dialog and is never serialized.
+    std::string instrument_save_title;
 };
 
 // Checks the id, the name, the group and the merge key, and that `args` is an

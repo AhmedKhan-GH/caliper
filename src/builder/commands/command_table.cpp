@@ -1639,7 +1639,6 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled)."},
-        "title": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The title to save with the blueprint; requires id. When absent, keeps its title."},
         "document_id": {"type": "integer", "minimum": 1, "description": "The open document identity to save; refuses the save if another document is open."},
         "manifest_id": {"type": "string", "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$", "minLength": 1, "maxLength": 128,
                         "description": "The manifest id to write, lowercase reverse-DNS such as ai.caliperapp.circuit-trace; when absent, the saved manifest's id for an overwrite and local.<id> otherwise."},

@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <iostream>
@@ -71,7 +72,9 @@ public:
     // the open blueprint cannot be read. A new blueprint that was never saved has
     // unsaved changes. `unknown` is never "nothing to save".
     enum class Unsaved { no, yes, unknown };
-    static Unsaved state(AppSession& app, std::string* id = nullptr, std::string* name = nullptr) {
+    static Unsaved state(AppSession& app, std::string* id = nullptr, std::string* name = nullptr,
+                         std::uint64_t* document_id = nullptr) {
+        if (document_id) *document_id = 0;
 #if CALIPER_WITH_BUILDER
         caliper_builder::Session* s = app.session();
         if (!s) return app.opening() ? Unsaved::unknown : Unsaved::no;
@@ -80,6 +83,7 @@ public:
         if (!open) return Unsaved::no;
         if (id) *id = open->id.value_or("");
         if (name) *name = open->blueprint.instrument.title.value_or(open->id.value_or("Untitled"));
+        if (document_id) *document_id = open->document_id;
         return open->dirty ? Unsaved::yes : Unsaved::no;
 #else
         (void)app, (void)id, (void)name;
@@ -160,21 +164,21 @@ public:
     // Between two frames: decides a waiting check, acts on the answer, reads
     // the save's result, and runs `go`.
     void frame(AppSession& app) {
+        // A save can complete before the worker releases the session.
         if (state_ == State::copied) {
-            finish();
+            if (app.worker_busy()) return;
+            if (same_document(app)) finish();
+            else cancel();
             return;
         }
         if (state_ == State::checking && pending_ == Answer::cancel) {
             pending_ = Answer::none;
-            say("cancel", "Cancel: " + what_ + " is not done");
-            state_ = State::idle;
-            go_ = nullptr;
-            keep_ = nullptr;
+            cancel();
             return;
         }
         if (state_ == State::checking) {
             std::string id;
-            const Unsaved u = state(app, &id, &name_);
+            const Unsaved u = state(app, &id, &name_, &document_id_);
             if (u == Unsaved::unknown) {   // the open blueprint cannot be read yet: wait, never "nothing to save"
                 if (++waited_ == kShowWaitFrames + 1)
                     say("wait", "Waiting for the running command before " + what_ + ", then asks about unsaved changes");
@@ -204,13 +208,11 @@ public:
             say("save changes", "Save changes to " + name_ + "? waiting for Save, Don't Save or Cancel (" + what_ + ")");
         }
         if (state_ == State::asking && pending_ != Answer::none) {
-            if (pending_ == Answer::save && app.worker_busy()) return;
             const Answer a = pending_;
+            if (a != Answer::cancel && app.worker_busy()) return;
             pending_ = Answer::none;
-            if (a == Answer::cancel) {
-                say("cancel", "Cancel: " + what_ + " is not done");
-                state_ = State::idle;
-                go_ = nullptr;
+            if (a == Answer::cancel || !same_document(app)) {
+                cancel();
             } else if (a == Answer::dont_save) {
                 say("don't save", "Don't Save: " + name_ + " is left unsaved");
                 finish();
@@ -228,10 +230,7 @@ public:
                         state_ = State::copied;
                         return;
                     }
-                    say("cancel", "Cancel: " + what_ + " is not done");
-                    state_ = State::idle;
-                    go_ = nullptr;
-                    keep_ = nullptr;
+                    cancel();
                 });
                 state_ = State::copying;
 #endif
@@ -241,13 +240,15 @@ public:
             }
         }
 #if CALIPER_WITH_BUILDER
-        if (state_ == State::saving && request_ &&
+        if (state_ == State::saving && !app.worker_busy() && request_ &&
             request_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             const caliper_builder::CommandResult r = request_->get();
             request_.reset();
             if (r.ok) {
-                say("saved", "Save: " + name_ + " saved");
-                finish();
+                if (same_document(app)) {
+                    say("saved", "Save: " + name_ + " saved");
+                    finish();
+                } else cancel();
             } else {
                 // The question stays, with the reason, so nothing is lost.
                 error_ = r.error.message.empty() ? r.error.code : r.error.message;
@@ -322,6 +323,18 @@ private:
     enum class State { idle, checking, asking, saving, copying, copied };
     enum class Answer { none, save, dont_save, cancel };
 
+    bool same_document(AppSession& app) const {
+        std::uint64_t id = 0;
+        return state(app, nullptr, nullptr, &id) != Unsaved::unknown && id == document_id_;
+    }
+
+    void cancel() {
+        say("cancel", "Cancel: " + what_ + " is not done");
+        state_ = State::idle;
+        go_ = nullptr;
+        keep_ = nullptr;
+    }
+
     void finish() {
         state_ = State::idle;
         std::function<void()> go = std::move(go_);
@@ -336,14 +349,8 @@ private:
         if (!s) return false;
         caliper_builder::CommandInvocation inv;
         inv.name = "instrument.save";
-        inv.args = nlohmann::json::object();
-        // The open blueprint's own instrument is saved over; a new one is written new
-        // (BuilderPane::save's rule).
-        const std::optional<caliper_builder::OpenBlueprint> open = s->open_blueprint();
-        if (open) {
-            inv.args["document_id"] = open->document_id;
-            if (open->path) inv.args["overwrite"] = true;
-        }
+        // A named draft and a bundled instrument each use their own dialog.
+        inv.args = {{"document_id", document_id_}, {"overwrite", true}};
         inv.origin = caliper_builder::CommandOrigin::ui;
         request_ = s->queue().submit(std::move(inv));
         state_ = State::saving;
@@ -362,6 +369,7 @@ private:
     static constexpr int kShowWaitFrames = 10;   // a short wait shows nothing
     State state_ = State::idle;
     Answer pending_ = Answer::none;
+    std::uint64_t document_id_ = 0;
     std::string what_, name_, error_, keep_id_, original_id_;
     bool untitled_ = false;   // the open blueprint was never saved: Save asks for its name
     std::function<void()> go_, keep_;

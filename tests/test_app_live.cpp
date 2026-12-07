@@ -896,6 +896,32 @@ TEST_CASE("app save: the Save dialog of a first save keeps frames moving while t
     CHECK(fs::exists(t.str("ws/instruments/locked/locked.blueprint.toml")));
 }
 
+TEST_CASE("app save: the Save dialog of a first save cannot start after the question's document changes") {
+    const Env env = test_env();
+    if (!env.ok) return;
+    std::string answer;
+    SUBCASE("Save") { answer = "save"; }
+    SUBCASE("Don't Save") { answer = "dont-save"; }
+    TempDir t("save-question-replaced");
+    fs::create_directories(t.str("data"));
+    fs::create_directories(t.str("user-instruments"));
+    const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;"
+                               "hold empty:new-instrument until canvas;key f3;save until;touch " + t.str("question") +
+                               ";wait-file " + t.str("replaced") + ";save " + answer;
+    SaveApp a;
+    if (!a.start(env, t, script, t.str(""))) return;
+    a.reach(t, "question");
+    ok(a.port, a.token, "blueprint.new", {{"title", "Replacement"}});
+    go_on(t, "replaced");
+    CHECK(app_says(a.app, "[save] Cancel: new instrument is not done", 10000));
+    CHECK(a.blueprint()["json"]["instrument"]["title"] == "Replacement");
+    CHECK(a.blueprint()["id"].is_null());
+    CHECK_FALSE(fs::exists(t.str("ws/instruments/replacement")));
+    REQUIRE(script_ended(a.app, 30000));
+    ::kill(a.app.pid, SIGTERM);
+    CHECK_MESSAGE(a.app.wait(30000) == 0, a.app.text);
+}
+
 // The Save dialog names the open document that was never saved. When another
 // document replaces it (an approved agent's blueprint.new, the person's own
 // token here), the dialog closes as Cancel does, so the name and the save never
