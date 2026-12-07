@@ -134,6 +134,12 @@ Leftover check_leftover(const fs::path& root, const fs::path& workspace, const f
     return Leftover::unchanged;
 }
 
+// Removes instruments/.staging when nothing waits in it, so that an update never leaves the folder behind. A folder that
+// is not empty, a link, or a missing folder stays as it is.
+void drop_empty_staging(const fs::path& root, const fs::path& workspace) {
+    caliper_workspace::remove_empty_directory(root, workspace / "instruments" / ".staging");
+}
+
 fs::path waiting_folder(const std::string& id) { return fs::path("instruments") / ".staging" / (kRemovalPrefix + id); }
 
 
@@ -282,6 +288,11 @@ void resolve_demo_removals(const fs::path& root, const fs::path& workspace, cons
     std::error_code ec;
     caliper_workspace::WorkspaceLock lock(root, ec, workspace, false);
     if (ec) return;
+    struct StagingGuard {
+        const fs::path& root;
+        const fs::path& workspace;
+        ~StagingGuard() { drop_empty_staging(root, workspace); }
+    } staging_guard{root, workspace};
     std::map<std::string, std::string> previous;
     std::set<std::string> removed;
     if (previous_digests(root, workspace, previous, removed)) previous.clear();
@@ -312,6 +323,12 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     std::error_code ec;
     WorkspaceLock lock(demos_root, ec, workspace);
     if (ec) return fail(workspace, ec);
+    // Whatever way this update ends, no empty staging folder stays behind in instruments/.
+    struct StagingGuard {
+        const fs::path& root;
+        const fs::path& workspace;
+        ~StagingGuard() { drop_empty_staging(root, workspace); }
+    } staging_guard{demos_root, workspace};
     std::map<std::string, std::string> previous;
     std::set<std::string> removed;
     const auto list_error = previous_digests(demos_root, workspace, previous, removed);

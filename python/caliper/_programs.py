@@ -68,6 +68,7 @@ otherwise it compiles the program again.
 from __future__ import annotations
 
 from collections import deque
+import math
 import sys
 import threading
 import time
@@ -178,6 +179,8 @@ VIEWS_SHARE = 0.02      # the share while views are attached: the sender's and t
 N_MIN = 3               # a cycle keeps two steps without a pass, which the measurement needs
 BASE_SAMPLES = 9        # stretches without a pass in the median of the base step time b
 COST_SAMPLES = 8        # cycles in the trimmed mean of the overhead D
+PACED_SAMPLES = 3       # passes before a paced run's N may rise: the smallest odd median that one
+                        # slow pass cannot move
 CHANGE = 0.25           # N moves down only when it is more than this share above the wanted value
 GROW, SHRINK = 2.0, 1.5 # the largest factors of one change of N, up and down
 CEILING_S = 10.0        # N is at most the steps of this many seconds of training
@@ -756,6 +759,36 @@ def _reap() -> None:
         done = False
     if done:
         _ABANDONED.clear()
+
+
+_PACES: dict = {}       # each paced watch (its hooks) -> its pace in seconds, the newest last
+
+
+def note_update(names) -> None:
+    """``caliper.update`` of the offered views ``names``: the cadence keeps their schedule under a
+    library pace. Their snapshots go with the pass that the next checkpoint closes."""
+    with _LOCK:
+        step = _STATE["step"]
+        _CAD.note_update(names, (step if step is not None else 0) + 1)
+
+
+def set_pace(owner, seconds: float) -> None:
+    """The library pace of a paced watch ``owner`` (``caliper.watch(pace=)``) in seconds, or 0 when
+    it ends. The cadence takes the pace of the newest paced watch as the base step time, and may
+    pass at each step (``_Cadence``); closing one of two paced watches leaves the other's pace. A
+    change of the pace starts the measurement again. A pace that is not a finite number of at
+    least 0 raises ``ValueError``."""
+    seconds = float(seconds)
+    if not (math.isfinite(seconds) and seconds >= 0.0):
+        raise ValueError(f"a pace is a finite number of seconds of at least 0, not {seconds!r}")
+    with _LOCK:
+        _PACES.pop(owner, None)
+        if seconds > 0.0:
+            _PACES[owner] = seconds
+        pace = next(reversed(_PACES.values()), 0.0)
+        if _CAD.pace != pace:
+            _CAD.pace = pace
+            _CAD.reset_mode()
 
 
 def views(ring) -> None:
