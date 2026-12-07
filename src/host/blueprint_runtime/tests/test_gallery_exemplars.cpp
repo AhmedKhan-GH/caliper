@@ -137,7 +137,8 @@ void set_synthetic_stroke_replies(SyntheticMnistLiveSource& live, const blueprin
         for (const auto& [role, tensor] : tensors) {
             for (std::uint64_t i = 0; i < tensor.numel(); ++i) packed.push_back(tensor.element(i));
         }
-        const std::string catalog = std::string(caliper_builder::kOwnedEvalPrefix) +
+        const std::string catalog = std::string(scores ? caliper_builder::kOwnedEvalPrefix
+                                                      : caliper_builder::kOwnedSingleEvalPrefix) +
                                     caliper_builder::evaluation_lane(bp.evaluation_owner, key, scores);
         live.set_tensor(catalog, make_f32_tensor({1, static_cast<std::int64_t>(packed.size())}, packed));
     };

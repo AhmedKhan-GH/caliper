@@ -42,6 +42,7 @@
 // resolve.timeout and the transform.* and loader.* codes of the libraries
 // below. Nothing here throws.
 #include <caliper_builder/source_gate.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/query.h>
@@ -239,10 +240,14 @@ public:
         Frame* previous_;                                  // the frame open on this thread before
         std::map<CatalogKind, Set> sets_;
         std::map<Key, ServedData> kept_;                   // by id and request bounds
+        std::map<std::tuple<const StepHistorySource*, std::string, std::int64_t>,
+                 std::optional<RetainedEvaluation>> evaluations_;
         std::map<std::string, std::uint64_t> kept_generations_;   // by id: of its first kept read
     };
     // A served source's data: through the frame of this thread when one is open.
     ServedData read(const std::string& catalog_id, const ServedRequest& request);
+    std::optional<RetainedEvaluation> read_evaluation(const StepHistorySource& history, const std::string& catalog,
+                                                      std::int64_t step);
     // Whether a frame of this thread keeps each read of `catalog_id` (its
     // source gives no set of copies), so that a chain reads it before it asks
     // the cache: the cache's generation is then the generation of that read.

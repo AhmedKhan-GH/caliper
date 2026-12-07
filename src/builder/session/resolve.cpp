@@ -835,10 +835,20 @@ private:
             for (auto it = chain.path.rbegin(); it != chain.path.rend() && !keeper; ++it)
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
             std::optional<std::pair<std::int64_t, TensorData>> kept;
-            if (keeper && chain.evaluation_role.empty()) kept = chain_.history->at(keeper->id, chain_.cursor_step);
             std::size_t first_transform = 0;
-            if (kept) first_transform = history_point(blueprint_, *keeper);
-            else kept = chain_.history->at(chain.catalog, chain_.cursor_step);
+            if (!chain.evaluation_role.empty()) {
+                auto retained = sources_->read_evaluation(*chain_.history, chain.catalog, chain_.cursor_step);
+                if (retained) {
+                    if (keeper && retained->rank > static_cast<std::size_t>(history_depth(blueprint_, *keeper)))
+                        return Error(keep_ui_frame ? caliper_codes::kResolveWaiting : caliper_codes::kResolveUnavailable,
+                                     "No kept evaluation at or before this cursor.", bound);
+                    kept.emplace(retained->step, std::move(retained->frame));
+                }
+            } else {
+                if (keeper) kept = chain_.history->at(keeper->id, chain_.cursor_step);
+                if (kept) first_transform = history_point(blueprint_, *keeper);
+                else kept = chain_.history->at(chain.catalog, chain_.cursor_step);
+            }
             if (kept) {
                 v.tensor = std::move(kept->second);
                 v.step = kept->first;

@@ -6,6 +6,7 @@
 #include <caliper_builder/session/resolve.h>
 
 #include <caliper_builder/catalog/catalog_entry.h>
+#include <caliper_builder/session/history.h>
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/reference.h>
 
@@ -121,6 +122,17 @@ ServedData DataSources::read(const std::string& catalog_id, const ServedRequest&
     if (!out.error) f->kept_generations_.try_emplace(catalog_id, out.generation);
     f->kept_.emplace(key, out);
     return out;
+}
+
+std::optional<RetainedEvaluation> DataSources::read_evaluation(const StepHistorySource& history,
+                                                              const std::string& catalog, std::int64_t step) {
+    Frame* f = frame();
+    if (!f) return history.evaluation_at(catalog, step);
+    // Same-step publications can arrive as a held frame draws. Keep the first
+    // selected record for every role and panel in this frame.
+    const auto [it, inserted] = f->evaluations_.try_emplace(std::make_tuple(&history, catalog, step));
+    if (inserted) it->second = history.evaluation_at(catalog, step);
+    return it->second;
 }
 
 DataSources::CacheStats DataSources::cache_stats() const {

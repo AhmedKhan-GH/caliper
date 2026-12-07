@@ -244,7 +244,7 @@ std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHisto
     const auto& root = *path.front();
     const bool scoped = !root.evaluation_catalog.empty();
     const bool reads_newest = reads_newest_evaluation(*blueprint, *found);
-    if (!reads_newest && !scoped) return history.at(source, step);
+    if (!reads_newest) return history.at(source, step);
     const std::string& catalog = scoped ? root.evaluation_catalog : *root.catalog;
     std::optional<std::pair<std::int64_t, TensorData>> newest;
     const bool has_live_provider = sources && sources->get(CatalogKind::live);
@@ -369,7 +369,7 @@ struct StepHistory::Impl {
     std::int64_t raw_request(const std::string& catalog) const {
         const bool evaluation = caliper::is_on_demand_catalog(catalog);
         std::int64_t want = evaluation ? 1 : kDefaultLiveDepth;
-        if (catalog.rfind(kOwnedEvalPrefix, 0) == 0) {
+        if (is_owned_evaluation_catalog(catalog)) {
             if (const auto it = project_depths.find(catalog); it != project_depths.end())
                 want = std::max(want, it->second);
             if (const auto it = instrument_depths.find(catalog); it != instrument_depths.end())
@@ -463,7 +463,7 @@ struct StepHistory::Impl {
     }
 
     bool shows_steps(const std::string& id, const Ring& ring) const {
-        return !ring.raw_view || (id.rfind(kOwnedEvalPrefix, 0) == 0 && instrument_depths.count(id) != 0);
+        return !ring.raw_view || (is_owned_evaluation_catalog(id) && instrument_depths.count(id) != 0);
     }
 
     static auto first_of(const Ring& ring, std::int64_t depth) {
@@ -951,7 +951,7 @@ void StepHistory::append_series(const std::string& catalog_id, std::int64_t step
 
 void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
                               const TensorData& value, bool series, std::uint32_t kind, std::vector<std::string> dims) {
-    if (catalog_id.rfind(kOwnedEvalPrefix, 0) == 0) {
+    if (is_owned_evaluation_catalog(catalog_id)) {
         const auto measured = evaluation_frame_step(value);
         if (!measured || *measured < 0 || series) return;
         step = *measured;
@@ -1116,7 +1116,7 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
     // from an earlier step). A new epoch starts, so that the new values are
     // kept rather than trimmed as the oldest of a ring full of the old run.
     const auto seen = impl_->newest.find(catalog_id);
-    const bool owned = catalog_id.rfind(kOwnedEvalPrefix, 0) == 0;
+    const bool owned = is_owned_evaluation_catalog(catalog_id);
     if (seen != impl_->newest.end() && step < seen->second) {
         // A cached evaluation can be republished after its measured step.
         if (!owned) impl_->new_epoch(step);
@@ -1279,6 +1279,17 @@ std::vector<std::pair<std::int64_t, TensorData>> StepHistory::window(const std::
     }
     std::reverse(out.begin(), out.end());
     return out;
+}
+
+std::optional<RetainedEvaluation> StepHistory::evaluation_at(const std::string& catalog, std::int64_t step) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it = impl_->rings.find(catalog);
+    if (it == impl_->rings.end()) return std::nullopt;
+    const auto& values = it->second.values;
+    const auto next = values.upper_bound(step);
+    if (next == values.begin()) return std::nullopt;
+    const auto kept = std::prev(next);
+    return RetainedEvaluation{kept->first, static_cast<std::size_t>(std::distance(kept, values.end())), kept->second};
 }
 
 std::vector<KeptSource> StepHistory::kept() const {

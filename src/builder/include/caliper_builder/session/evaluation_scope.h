@@ -5,6 +5,7 @@
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/source_gate.h>
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +13,11 @@
 namespace caliper_builder {
 
 inline constexpr std::string_view kOwnedEvalPrefix = "live:eval.owned.";
+inline constexpr std::string_view kOwnedSingleEvalPrefix = "live:eval.own1.";
+
+inline bool is_owned_evaluation_catalog(std::string_view catalog) {
+    return catalog.rfind(kOwnedEvalPrefix, 0) == 0 || catalog.rfind(kOwnedSingleEvalPrefix, 0) == 0;
+}
 
 inline std::string evaluation_lane(std::string_view owner, std::string_view key, bool scores) {
     std::string identity(owner);
@@ -35,8 +41,9 @@ inline std::optional<OwnedEvaluationSource> owned_evaluation_source(
     constexpr std::string_view reply = "reply";
     const bool scores = name == reply || name.substr(0, reply.size() + 1) == "reply.";
     const auto key = scores && name.size() > reply.size() ? name.substr(reply.size() + 1) : std::string_view{};
+    const auto prefix = name.rfind("single.", 0) == 0 ? kOwnedSingleEvalPrefix : kOwnedEvalPrefix;
     return OwnedEvaluationSource{
-        std::string(kOwnedEvalPrefix) + evaluation_lane(owner, key, scores),
+        std::string(prefix) + evaluation_lane(owner, key, scores),
         std::string(scores ? reply : name),
     };
 }
@@ -49,6 +56,12 @@ struct EvaluationTensor {
     std::string id;
     std::string parent_id;
     std::optional<std::int64_t> step;
+};
+
+struct RetainedEvaluation {
+    std::int64_t step;
+    std::size_t rank;  // One is the newest frame in the ring.
+    TensorData frame;
 };
 
 // Select a logical tensor from an immutable, identified publication.

@@ -648,4 +648,31 @@ bind = { values = "activation" }
     CHECK(activation.slots.front().evaluation_id == ink.slots.front().evaluation_id);
     CHECK(ink.slots.front().tensor.element(0) == 3);
     CHECK(activation.slots.front().tensor.element(0) == 4);
+
+    {
+        DataSources::Frame frame(f.s->data_sources());
+        const auto before = resolve(draw, "ink");
+        REQUIRE(before.error.ok());
+        publish(draw_catalog, 'f', 4, 11, 12);
+        const auto sibling = resolve(draw, "activation");
+        REQUIRE(sibling.error.ok());
+        CHECK(sibling.slots.front().evaluation_id == before.slots.front().evaluation_id);
+        CHECK(sibling.slots.front().tensor.element(0) == 4);
+    }
+    const auto replacement = resolve(draw, "activation");
+    REQUIRE(replacement.error.ok());
+    CHECK(replacement.slots.front().evaluation_id == std::string(32, 'f'));
+    CHECK(replacement.slots.front().tensor.element(0) == 12);
+
+    for (auto& source : draw.sources)
+        if (source.id == "activation") source.history = 1;
+    history.configure(draw, "draw");
+    CHECK_FALSE(history.at("activation", 4).has_value());
+    CHECK_FALSE(kept_value_at(history, &draw, "activation", 4).has_value());
+    CHECK_FALSE(resolve(draw, "activation").error.ok());
+    CHECK(resolve(draw, "ink").error.ok());
+    ctx.cursor_step = 10;
+    const auto newest = resolve(draw, "activation");
+    REQUIRE(newest.error.ok());
+    CHECK(newest.slots.front().evaluation_id == std::string(32, 'e'));
 }
