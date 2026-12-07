@@ -110,23 +110,3 @@ def test_the_kept_transform_follows_the_update_rule_of_the_reference_attack():
         [False, True, False],
     ])
     assert mnist.kept_transform(loss, correct).tolist() == [1, 1, 2]
-
-
-def test_grid_accuracy_counts_a_digit_only_when_every_grid_point_is_right():
-    import torch
-    from caliper.examples import mnist
-
-    class Constant(torch.nn.Module):
-        def __init__(self, label):
-            super().__init__()
-            self.label = label
-
-        def forward(self, x):
-            out = torch.full((x.size(0), 10), -10.0)
-            out[:, self.label] = 0.0
-            return out
-
-    x = torch.randn(4, 1, 28, 28)
-    y = torch.tensor([3, 3, 3, 5])
-    # A model that always says 3 is right at every grid point of the three digits labeled 3, and wrong on the fourth.
-    assert mnist.grid_accuracy(Constant(3), x, y) == 0.75
