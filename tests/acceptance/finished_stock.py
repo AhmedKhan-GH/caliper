@@ -77,7 +77,7 @@ def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
 
 
 def values_snapshot(s: Session, name: str) -> dict:
-    if name == "grand_tour":
+    if name == "class_separation":
         projection = s.call("panel_data", {"panel": "class_projection"})["data"]
         inspector = s.call("panel_data", {"panel": "digit_inspector"})["data"]
         series = inspector["series"]["accuracy"]
@@ -193,6 +193,11 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
     if not check.get("ok") or check.get("empty_sources"):
         history = s.call("cursor_get", {})
         raise Fail(f"{name} replay failed: {json.dumps(check)[:1000]}; history={json.dumps(history)[:2000]}")
+    if name == "class_separation":
+        # A drag that misses the handle moves nothing, and blueprint_check still reports ok: assert the move.
+        moved = (check.get("replay") or [{}])[0].get("changed_panels", [])
+        if panel not in moved:
+            raise Fail(f"{name} drag did not move the class handle: changed panels {moved}")
     for item in check.get("panels", []):
         if item.get("loading") or item.get("partial_frame") or item.get("missing_sources"):
             raise Fail(f"{name} replay has an incomplete panel: {json.dumps(item)}")
@@ -217,7 +222,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         raise Fail(f"finished producer {pid} exited") from error
 
     specs = [
-        ("grand_tour", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .50, "fy": .437, "fx2": .66, "fy2": .56, "frames": 4}),
+        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
         ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("morph", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
@@ -236,7 +241,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         if name == "morph":
             s.call("state_set", {"id": "morph_alpha", "value": .35})
         required = {
-            "grand_tour": ["labels", "logits", "trajectory"],
+            "class_separation": ["labels", "logits", "trajectory"],
             "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
             "morph": ["bank", "meta", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
@@ -257,7 +262,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             expected = 23 * 23 if name == "digit_occlusion" else 512 * 9
             s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
                     ["states"][0]["value"] == expected, 180)
-        if name == "grand_tour":
+        if name == "class_separation":
             def final_accuracy_ready():
                 cursor = s.call("cursor_get", {})
                 try:
@@ -270,7 +275,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                                              "accuracy": accuracy, "live_shape": shape})
                 return any(source.get("last") == 400 for source in accuracy)
             try:
-                s.until("Grand Tour final accuracy flush", final_accuracy_ready, 45)
+                s.until("Class Separation final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
                 live = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
                 kept = s.call("catalog_sample", {"id": f"run:{rid}/accuracy", "start": [0], "count": [1]})
@@ -278,20 +283,20 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 raise Fail(f"{error}; live={json.dumps(live)[:1200]}; run={json.dumps(kept)[:1200]}; "
                            f"cursor={json.dumps(cursor)[:1800]}") from error
             finally:
-                (captures / "finished-grand-tour-flush.json").write_text(json.dumps({
+                (captures / "finished-class-separation-flush.json").write_text(json.dumps({
                     "trace": accuracy_flush_trace,
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Grand Tour held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
-                    (values_snapshot(s, "grand_tour")), 45)
+            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+                    (values_snapshot(s, "class_separation")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
-        if name == "grand_tour":
+        if name == "class_separation":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
             if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
-                raise Fail(f"Grand Tour final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
+                raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
         else:
             shape, flat = final_values["eval_result"]
             if len(shape) != 2 or shape[1] != 795:
@@ -335,9 +340,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 for p in s.call("blueprint_get")["json"]["panel"]), 45)
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
-            if name != "grand_tour":
+            if name != "class_separation":
                 check_recorded_values(s, name, early_values[name])
-            if name == "grand_tour":
+            if name == "class_separation":
                 actual = values_snapshot(s, name)
                 final_steps = final_values["accuracy_x"][1]
                 final_accuracy = final_values["accuracy_y"][1]
@@ -347,7 +352,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 shape, logits = actual["logits"]
                 old_shape, old_logits = early_values[name]["logits"]
                 if shape != old_shape:
-                    raise Fail("Grand Tour historical logits changed shape")
+                    raise Fail("Class Separation historical logits changed shape")
                 np.testing.assert_array_equal(logits, old_logits)
         if name == "digit_occlusion":
             check_occlusion_map(s)
@@ -448,7 +453,7 @@ def main(args) -> dict:
         "setup until offered 30", "setup skip cli", "setup install python", "setup until done 300",
         "setup install feature examples", "setup until done 600", "setup dismiss",
         f"patience {args.limit_s:g}", "click demo:mnist", "click demo-launch:mnist",
-        "page blueprint", "tab grand_tour", "cards 1", f"append {approvals} approve run.start ui",
+        "page blueprint", "tab class_separation", "cards 1", f"append {approvals} approve run.start ui",
         "key cmd+shift+r", f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
     ])
     env = dict(os.environ, CALIPER_AGENT_OFFLINE="1", CALIPER_HIDDEN="1", CALIPER_TEST_NO_WINDOW="1",
@@ -489,16 +494,16 @@ def main(args) -> dict:
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
         s.call("instrument_open", {"id": "draw"})
         s.call("state_set", {"id": "stamp_digit", "value": 7})
-        s.call("instrument_open", {"id": "grand_tour"})
+        s.call("instrument_open", {"id": "class_separation"})
         left_step = s.run_step(rid)
-        s.until("training after Grand Tour closed", lambda: s.run_step(rid) >= left_step + 12, 45)
+        s.until("training after Class Separation closed", lambda: s.run_step(rid) >= left_step + 12, 45)
         if s.runs()[rid]["state"] != "running":
             raise Fail("stock run finished before the instrument-switch pause")
         s.call("run_pause", {"op": "pause", "run": rid})
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("grand_tour", "draw", "morph", "digit_occlusion", "spatial_invariance"):
+        for instrument in ("class_separation", "draw", "morph", "digit_occlusion", "spatial_invariance"):
             s.call("instrument_open", {"id": instrument})
             if instrument == "draw":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
@@ -518,21 +523,21 @@ def main(args) -> dict:
             early_values[instrument] = values_snapshot(s, instrument)
             early_history = s.call("cursor_get", {})
             (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))
-        s.call("instrument_open", {"id": "grand_tour"})
+        s.call("instrument_open", {"id": "class_separation"})
         def reopened_history():
-            values = values_snapshot(s, "grand_tour")
+            values = values_snapshot(s, "class_separation")
             steps = values["accuracy_x"][1]
             return values if steps.size and int(steps[-1]) == history_step else None
         try:
-            early_values["grand_tour"] = s.until("reopened Grand Tour reaches the pause", reopened_history, 45)
+            early_values["class_separation"] = s.until("reopened Class Separation reaches the pause", reopened_history, 45)
         except Fail as error:
-            values = values_snapshot(s, "grand_tour")
+            values = values_snapshot(s, "class_separation")
             steps = values["accuracy_x"][1]
             cursor = s.call("cursor_get", {})
             raise Fail(f"{error}; wanted={history_step}; steps={steps[-10:]}; "
                        f"cursor={json.dumps(cursor)[:1800]}") from error
-        if early_values["grand_tour"]["accuracy_x"][1][-1] <= left_step:
-            raise Fail("reopened Grand Tour retained only the pre-switch step")
+        if early_values["class_separation"]["accuracy_x"][1][-1] <= left_step:
+            raise Fail("reopened Class Separation retained only the pre-switch step")
         s.call("run_pause", {"op": "resume", "run": rid})
         run = s.until("stock finished state", lambda: (lambda r: r if r["state"] in ("finished", "exited", "failed") else None)
                       (s.runs()[rid]), 180)

@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Morph, Digit Occlusion, and Spatial Invariance instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5804,7 +5804,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
     const fs::path repo_root = find_repo_root();
     const fs::path mnist_dir = repo_root / "examples" / "mnist";
     const fs::path pieces_root = mnist_dir / "pieces";
-    const fs::path grand_tour_dir = mnist_dir / "instruments" / "grand_tour";
+    const fs::path class_separation_dir = mnist_dir / "instruments" / "class_separation";
     const fs::path draw_dir = mnist_dir / "instruments" / "draw";
     const fs::path morph_dir = mnist_dir / "instruments" / "morph";
 
@@ -5817,10 +5817,10 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
     };
     const InstrumentCheck instruments[] = {
         {
-            "grand_tour",
-            grand_tour_dir / "grand_tour.caliper.toml",
-            grand_tour_dir / "grand_tour.blueprint.toml",
-            "grand_tour.blueprint.toml",
+            "class_separation",
+            class_separation_dir / "class_separation.caliper.toml",
+            class_separation_dir / "class_separation.blueprint.toml",
+            "class_separation.blueprint.toml",
             2u,
         },
         {
@@ -6290,7 +6290,7 @@ TEST_CASE("ui_piece: examples/mnist Grand Tour, Draw, and Morph instruments and 
     }
 }
 
-TEST_CASE("ui_lint: Grand Tour, Draw, and Morph pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+TEST_CASE("ui_lint: Class Separation, Draw, and Morph pieces pass with zero findings while mnist_dashboard pieces are flagged") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);

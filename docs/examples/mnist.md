@@ -32,17 +32,25 @@ Open **MNIST** under **Projects** on Home, then approve its run review card.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Grand Tour, Draw, Morph, Digit Occlusion, and Spatial Invariance.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Draw, Morph, Digit Occlusion, and Spatial Invariance.
 
-## Grand Tour
+## Class Separation
 
-Grand Tour is the first part of the built-in MNIST demo (`examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument runs on the unchanged MNIST script in Caliper App and Caliper Web.
+Class Separation is the first part of the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument runs on the unchanged MNIST script in Caliper App and Caliper Web.
 
 ### Projection Method
 
 The projection method comes from Mingwei Li, Zhenge Zhao, and Carlos Scheidegger, ["Visualizing Neural Networks with the Grand Tour"](https://distill.pub/2020/grand-tour/), Distill, 2020. A 10-by-10 orthonormal matrix `GT` projects each 10-D softmax vector `p` onto 2-D coordinates `sum_c p_c (GT_{c,1}, GT_{c,2})`. The view starts from a symmetric Fourier basis with all 10 class axes on the circle `r = sqrt(0.2)`.
 
 You can inspect any pair of classes in real time with direct manipulation. When you drag class-axis handle `i` to `(x, y)`, the script updates row `i` of `GT` and rescales columns `3..10`. It places row `i` first, applies Modified Gram-Schmidt to all 10 rows, and restores row `i` to index `i`. As a result, all 10 class axes stay orthonormal while the 512 points and active trail rotate smoothly.
+
+The **Grand Tour Rotation** option turns the reference motion on and off. The motion rotates the plane with the step size 0.02 of the reference code, and 0.2 times that step size while the pointer is on a class-axis handle. The reference draws the rotation angles at random. This piece draws them from a fixed sequence, so every run shows the same motion. A drag of a class-axis handle pauses the rotation while you hold the handle, and the rotation goes on when you release it. **Reset Axes** returns the plane to its start matrix and turns the rotation off.
+
+The start of the instrument differs from the reference in three small ways. The start matrix is the symmetric Fourier basis of the first version of this instrument, not the start matrix of the reference. The **Trail** option is off at the start. The **Grand Tour Rotation** option is a check box like **Trail** and **Centroids**. When a new frame arrives in a live or playing run, the points, the error rings and the class centroids move to their new places in 0.5 second.
+
+The view radius comes from the data. It is the largest distance from the origin of a projected point or a class-axis handle that the piece has seen in the projection space, and it never shrinks until you choose **Reset Axes**. A model with larger outputs draws points outside the unit circle, and the view radius grows to include them. The unit circle and its label `r=1.0` show only when the whole circle lies inside the plot. In the Probabilities space they appear after you drag a class-axis handle outward and the view grows.
+
+The Logits space divides the centered logits by the fixed number 14, kept from the first version of this instrument. It is a display scale and bounds nothing. On the stock demo (seed 1, 400 steps) the longest centered logit vector of the 512 probe digits is 20.20 at step 390, and the largest single component is 15.46. After the division the longest vector is 1.44, so points can lie outside the unit circle in late steps. With the start basis, the longest projected distance on the stock demo is 0.79, at step 206. A model with larger logits draws a larger picture in the same way.
 
 ### Data Pipeline and Step History
 
@@ -63,12 +71,12 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 | Panel or Control | Implementation | Role |
 |---|---|---|
-| `class_projection` | `mnist_class_axes@2` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@2` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
+| `class_projection` | `mnist_class_axes@3` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@3` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
 
-In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` (`points@1`) and the selected digit trail with `scene.lines` (`lines@1`). When you hover or drag a class-axis handle (`0..9`), the script sets `interactive = false` on `scene.begin`. Thus, the pan-zoom camera stays locked during axis rotation. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
+In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` (`points@1`) and the selected digit trail with `scene.lines` (`lines@1`). The scene sets `lock_view = true`, so the pan-zoom camera does not move the view, and a drag on a class-axis handle (`0..9`) rotates the axes. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
 
 In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts display 10-class outputs and a `10x10` confusion matrix at the cursor step. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples through the selected step.
 
@@ -91,11 +99,11 @@ At step `400`, three confident misclassifications sit deep inside wrong class co
 
 Other hard test digits stay on the decision boundary between two classes. Digit `#63` splits between `3` (`0.491`) and `2` (`0.494`), while digit `#508` splits between `6` (`0.422`) and `5` (`0.434`). Digit `#449` sits between `3` (`0.422`) and `5` (`0.569`). Drag the two relevant class handles outward to inspect how each outlier moves across the simplex.
 
-### Grand Tour Execution
+### Class Separation Execution
 
 Install `caliper[examples]` on [Installation](../introduction/installation.md), or run `caliper setup examples` in a packaged install.
 
-1. Open **MNIST** from the start screen of Caliper App, or pass `--workspace examples/mnist` and open `Grand Tour`:
+1. Open **MNIST** from the start screen of Caliper App, or pass `--workspace examples/mnist` and open `Class Separation`:
 
     ```sh
     caliper --workspace examples/mnist
@@ -116,7 +124,7 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
 6. Run the automated acceptance test to verify both UI pieces, step controls, and frame capture:
 
     ```sh
-    python tests/acceptance/grand_tour_instrument.py
+    python tests/acceptance/class_separation_instrument.py
     ```
 
 ## Digit Occlusion
@@ -233,7 +241,7 @@ After 80 training steps, the script pauses the run and captures the baseline ins
 
 ## Visual Signals
 
-Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Grand Tour, Draw, Morph, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
+Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Class Separation, Draw, Morph, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
 
 During the agent intervention, watch the confusion matrix diagonal and off-diagonal cells when `conv1#3` switches off. Digits that rely on the stroke direction of that filter lose recall on the diagonal. Off-diagonal confusion cells grow, and new wrong predictions appear in the `image_grid@1` panel. After the script clears `conv1#3`, diagonal values recover and those added errors disappear.
 
@@ -249,8 +257,8 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
-| `class_projection` | `mnist_class_axes@2` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@2` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
+| `class_projection` | `mnist_class_axes@3` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
+| `digit_inspector` | `mnist_digit_inspector@3` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Draw | `digit_draw_pad@3`, `conv_layer_maps@1`, `pool_and_channel_detail@1`, `dense_layer_response@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities live. |
 | Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@2`, `morph_boundary_stage@3` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks the exact `alpha` value where the predicted class flips. |
 
@@ -262,12 +270,12 @@ The complete script lives at `python/caliper/examples/mnist.py` (`python -m cali
 --8<-- "python/caliper/examples/mnist.py"
 ```
 
-## Grand Tour Blueprint Source
+## Class Separation Blueprint Source
 
-The complete Grand Tour blueprint lives at `examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml` and appears below.
+The complete Class Separation blueprint lives at `examples/mnist/instruments/class_separation/class_separation.blueprint.toml` and appears below.
 
 ```toml
---8<-- "examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml"
+--8<-- "examples/mnist/instruments/class_separation/class_separation.blueprint.toml"
 ```
 
 ## Agent Instrument Source
