@@ -112,7 +112,7 @@ Caliper App starts only the shipped MNIST demo, thus it starts no run of an inst
 Open **Word Attribution** from **Instruments** during or after that capture to inspect the retained steps.
 Both instruments share one capture in the workspace session.
 **Fine-Tune** attaches to the run of the script finetune.py, in the caliper_diffusion package of the demo repository, with the arguments `--steps 200 --sample-every 50`.
-Forking a run is not available in this version.
+Forking a run is not available in this version. The Training Debugger (M23) restores the scheduled fork at step 100.
 
 Installed instruments have the **Demo** tag in the Instruments list.
 Their runs use the demo's virtual environment, cache paths from `env.sh`, and license receipt from `demo.json`.
