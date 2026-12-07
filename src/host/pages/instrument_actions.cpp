@@ -86,7 +86,10 @@ void InstrumentActions::bind(LandingScreen::Context& ctx, AppSession& app, SaveP
 
 void InstrumentActions::act(Action action, const std::string& id, SavePrompt& prompt) {
     if (action == Action::open_copy) {
-        prompt.ask("open a copy of " + id, [this, id] { open_copy_ = id; });
+        prompt.ask("open a copy of " + id, [this, id, &prompt] {
+            copy_document_ = prompt.document_id();
+            open_copy_ = id;
+        });
     } else {
         begin(action, id);
     }
@@ -219,12 +222,13 @@ std::string InstrumentActions::validation() const {
 
 bool InstrumentActions::apply(AppSession& app) {
     const std::string target(target_.data());
-    auto run = [&](const char* name, nlohmann::json args, std::string title = {}) {
+    auto run = [&](const char* name, nlohmann::json args) {
         caliper_builder::CommandInvocation inv;
         inv.name = name;
         inv.args = std::move(args);
         inv.origin = caliper_builder::CommandOrigin::ui;
-        inv.instrument_save_title = std::move(title);
+        if (published_) inv.expected_document = copy_document_;
+        else if (*action_ == Action::save) inv.instrument_save_title = title_.data();
         request_ = app.session()->queue().submit(std::move(inv));
         return true;
     };
@@ -241,6 +245,7 @@ bool InstrumentActions::apply(AppSession& app) {
                 error_ = "The open instrument changed.";
                 return false;
             }
+            copy_document_ = open->document_id;
             return run("instrument.save", {{"id", target}, {"document_id", open->document_id}});
         }
         case Action::save: {
@@ -251,7 +256,7 @@ bool InstrumentActions::apply(AppSession& app) {
                 error_ = "The open instrument changed.";
                 return false;
             }
-            return run("instrument.save", {{"id", target}, {"document_id", open->document_id}}, title_.data());
+            return run("instrument.save", {{"id", target}, {"document_id", open->document_id}});
         }
     }
     return false;

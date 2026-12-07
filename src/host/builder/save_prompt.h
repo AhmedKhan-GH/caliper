@@ -145,6 +145,8 @@ public:
     bool waiting_for_worker() const { return state_ == State::checking && waited_ > kShowWaitFrames; }
     bool waiting() const { return state_ != State::idle; }
     const std::string& name() const { return name_; }
+    // The continuation can use this identity for work it queues.
+    std::uint64_t document_id() const { return document_id_; }
 
     // The answer, as a click on its button: "save", "dont-save" or "cancel".
     // False when no question is open, a save runs, or the answer is unknown.

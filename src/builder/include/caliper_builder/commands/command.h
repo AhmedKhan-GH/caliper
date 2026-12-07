@@ -133,6 +133,9 @@ struct CommandInvocation {
     // The app's Save Instrument dialog names the draft in the same write.
     // This context comes from the local dialog and is never serialized.
     std::string instrument_save_title;
+    // A local file action can open its copy only while the original document
+    // is still open. Zero expects an empty workspace. Never serialized.
+    std::optional<std::uint64_t> expected_document;
 };
 
 // Checks the id, the name, the group and the merge key, and that `args` is an

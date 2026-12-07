@@ -80,6 +80,7 @@ private:
     std::array<char, 4 * caliper_builder::blueprint::limits::kTitleChars + 1> title_{};
     std::function<void(bool)> done_;
     uint64_t save_documents_ = 0;   // AppSession::documents_opened() when the Save dialog opened
+    uint64_t copy_document_ = 0;    // the document a saved copy may replace
     std::function<void()> writable_save_;
 };
 

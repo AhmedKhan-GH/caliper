@@ -195,6 +195,9 @@ CommandOutput Session::Impl::blueprint_open(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::instrument_open(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
+    const auto expected = ctx.invocation.expected_document;
+    if (expected && *expected != (doc ? doc->id : 0))
+        return fail(caliper_codes::kHistoryConflict, "The open instrument changed.");
     const std::string id = str_arg(ctx.invocation.args, "id");
     caliper_load::Span span{"instrument.open", id};
     LoadedBlueprint loaded = load_instrument(id, resolver());

@@ -685,6 +685,33 @@ TEST_CASE("a save refuses a document that replaced the named draft") {
     CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/first"));
 }
 
+TEST_CASE("a queued open leaves a saved copy on disk when the open document changes") {
+    Fixture f("open-copy-document-identity");
+    ok(*f.s, "blueprint.new", {{"title", "Original"}});
+    ok(*f.s, "instrument.save", {{"id", "original"}});
+    const auto identity = f.s->open_blueprint()->document_id;
+    ok(*f.s, "instrument.copy", {{"from", "original"}, {"id", "copy"}});
+
+    CommandInvocation replacement;
+    replacement.name = "blueprint.new";
+    replacement.args = {{"title", "Replacement"}};
+    auto replaced = f.s->queue().submit(std::move(replacement));
+    CommandInvocation open;
+    open.name = "instrument.open";
+    open.args = {{"id", "copy"}};
+    open.expected_document = identity;
+    auto opened = f.s->queue().submit(open);
+    f.s->queue().drain();
+
+    REQUIRE(replaced.get().ok);
+    CHECK(opened.get().error.code == "history.conflict");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Replacement");
+    CHECK(fs::is_regular_file(fs::path(f.ws) / "instruments/copy/copy.blueprint.toml"));
+    open.expected_document = f.s->open_blueprint()->document_id;
+    REQUIRE(f.s->invoke(open).ok);
+    CHECK(f.s->open_blueprint()->id == "copy");
+}
+
 TEST_CASE("a bundled instrument stays read-only and its saved files can be copied with approval") {
     Fixture f("bundled-instrument");
     ok(*f.s, "blueprint.new", {{"title", "Tour"}});
