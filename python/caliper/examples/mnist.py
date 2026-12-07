@@ -22,6 +22,7 @@ documentation through pymdownx.snippets.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import sys
@@ -39,6 +40,8 @@ import caliper
 # --8<-- [end:imports]
 
 from caliper import _env_gen
+from caliper._dataview import LIMIT_MAX_EXTENT
+from caliper._intervention_protocol import internal_forward
 
 # Standard PyTorch MNIST normalization constants (pytorch/examples/mnist/main.py).
 MNIST_MEAN = (0.1307,)
@@ -182,9 +185,24 @@ def train(
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
-    caliper.update("probe.labels")
-    caliper.update("probe.images")
-    caliper.update("probe.logits")
+    # watch() can restore a checkpoint. Evaluate the weights that the run actually starts with.
+    model.eval()
+    with torch.no_grad(), internal_forward():
+        probe_logits.copy_(model(probe_x))
+    publish_tensor("probe.logits", probe_logits)
+
+    initial_step = caliper._CTL.n
+    ring = getattr(caliper._server, "ring", None)
+    probe_views = ("probe.labels", "probe.images", "probe.logits")
+    pending = set(probe_views) if ring is not None else set()
+
+    def publish_initial(names):
+        with ring.immediate_publish(step=initial_step) if ring is not None else nullcontext():
+            for name in names:
+                if caliper.update(name):
+                    pending.discard(name)
+
+    publish_initial(probe_views)
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -211,9 +229,12 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        probe_logits.copy_(probe_out)
-        publish_tensor("probe.logits", probe_logits)
-        caliper.update("probe.logits")
+        publish_tensor("probe.logits", probe_out.contiguous())
+        # Keep the initial buffer intact until its first subscriber can receive it.
+        # The live history interprets a lower stamp after a newer one as a new run.
+        if "probe.logits" not in pending:
+            probe_logits.copy_(probe_out)
+            caliper.update("probe.logits")
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -240,6 +261,10 @@ def train(
                 optimizer.step()
 
                 step += 1
+                if pending:
+                    joined = [name for name in probe_views if name in pending and ring.selects(name, name)]
+                    if joined:
+                        publish_initial(joined)
                 # --8<-- [start:views]
                 caliper.show(
                     model.conv1.weight.squeeze(1),
@@ -354,25 +379,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # --8<-- [start:setup]
     model = Net().to(device)
-    model.eval()
-    with torch.no_grad():
-        probe_logits = model(probe_x).contiguous()
-    model.train()
+    probe_logits = torch.empty((probe_x.size(0), 10), device=device)
 
     probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
     probe_labels = probe_y.to(torch.int32).contiguous()
     publish_tensor("probe.images", probe_images)
     publish_tensor("probe.labels", probe_labels)
-    publish_tensor("probe.logits", probe_logits)
-
-    # Keep every pixel when the source passes through the heatmap view.
-    pixels = probe_images.flatten(1)
+    # Limit the number of offered digits without pooling across their identities.
+    pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
     caliper.offer("probe.images", pixels, dims=("digit", "pixel"),
                   data_view={"budget": {"max_extent": max(pixels.shape)}})
-    caliper.offer("probe.labels", probe_labels.unsqueeze(0), dims=("row", "digit"),
-                  data_view={"budget": {"max_extent": probe_labels.numel()}})
-    caliper.offer("probe.logits", probe_logits, dims=("digit", "class"),
-                  data_view={"budget": {"max_extent": max(probe_logits.shape)}})
+    labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
+    caliper.offer("probe.labels", labels, dims=("row", "digit"),
+                  data_view={"budget": {"max_extent": max(labels.shape)}})
+    logits = probe_logits[:LIMIT_MAX_EXTENT]
+    caliper.offer("probe.logits", logits, dims=("digit", "class"),
+                  data_view={"budget": {"max_extent": max(logits.shape)}})
 
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
