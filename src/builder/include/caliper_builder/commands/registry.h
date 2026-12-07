@@ -168,6 +168,8 @@ public:
     // like a denial and answers command.approval_timeout.
     CommandResult expire_approval(const std::string& approval_id);
     bool cancel_approval(const std::string& approval_id);  // drops it unanswered, unjournaled
+    // Writes the invocation ID for a caller that completes the cancelled command.
+    bool cancel_approval(const std::string& approval_id, std::string* invocation_id);
     std::size_t cancel_pending();                          // drops them all
     std::vector<PendingApproval> pending_approvals() const;
 

@@ -233,9 +233,10 @@ public:
     // What the app gives the session. Every function runs on the frame thread
     // unless it says otherwise.
     struct Hooks {
-        // Runs fn once on a worker thread, under a label for the jobs tray.
-        // Without it, fn runs on a thread of its own.
-        std::function<void(const std::string& label, std::function<void()> fn)> run_job;
+        // Starts fn once on a worker thread, under a label for the jobs tray.
+        // An empty string means accepted. A refusal gives the reason and never calls fn.
+        // Without this hook, fn runs on a thread of its own.
+        std::function<std::string(const std::string& label, std::function<void()> fn)> run_job;
         std::function<std::string()> info_json;      // the body of GET /v0/info
         std::function<std::string()> instruments_json;   // the body of GET /v0/instruments
         // `origin` is the command origin of whoever asked ("ui", "api",

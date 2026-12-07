@@ -30,7 +30,7 @@
 // a worker with drain(1) while its frame thread leaves the queue alone, and
 // waits for a frame to be read back before it drains capture.frame
 // (src/host/builder/app_session.h). Only the draining side may rely on the
-// answer, since nothing but drain() and shutdown() removes an item.
+// answer, since only drain(), reject_next() and shutdown() remove an item.
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/commands/registry.h>
 
@@ -86,6 +86,10 @@ public:
 
     // The item drain() runs next, or nothing when none waits or the queue is shut down.
     std::optional<QueuedItem> peek() const;
+
+    // The draining side can fail the next item before it starts. A rejected
+    // approval also completes the call that waited for it.
+    void reject_next(Error error);
 
     void shutdown();
     bool is_shut_down() const;

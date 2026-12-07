@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
+#include <system_error>
 #include <utility>
 
 namespace caliper_host {
@@ -683,6 +684,20 @@ struct AppSession::Impl {
         activity_logs.push_back({std::move(event), std::move(object), std::move(detail)});
     }
 
+    struct InFlightGuard {
+        Impl* im;
+        bool owns_worker = false;
+        explicit InFlightGuard(Impl* im, bool owns_worker = false) : im(im), owns_worker(owns_worker) {}
+        InFlightGuard(const InFlightGuard&) = delete;
+        InFlightGuard& operator=(const InFlightGuard&) = delete;
+        ~InFlightGuard() {
+            std::lock_guard<std::mutex> lock(im->m);
+            if (owns_worker) im->worker.store(WorkerTask::none, std::memory_order_release);
+            --im->in_flight;
+            im->cv.notify_all();
+        }
+    };
+
     void on_memory_pressure(MemoryPressureLevel level) {
         if (level == MemoryPressureLevel::kNormal) return;
         cb::Session* s = nullptr;
@@ -692,14 +707,7 @@ struct AppSession::Impl {
             if (state == State::ready) s = session.get();
             ++in_flight;
         }
-        struct InFlightGuard {
-            Impl* im;
-            ~InFlightGuard() {
-                std::lock_guard<std::mutex> lock(im->m);
-                --im->in_flight;
-                im->cv.notify_all();
-            }
-        } guard{this};
+        InFlightGuard guard{this};
 
         if (s) s->history().shrink_for_pressure();
 #if defined(__APPLE__) && defined(CALIPER_HAVE_METAL)
@@ -748,9 +756,16 @@ struct AppSession::Impl {
         if (hooks.log) hooks.log(event, object, detail);
     }
 
-    void run(const std::string& label, std::function<void()> fn) {
-        if (hooks.run_job) hooks.run_job(label, std::move(fn));
-        else std::thread(std::move(fn)).detach();
+    std::string run(const std::string& label, std::function<void()> fn) {
+        if (hooks.run_job) return hooks.run_job(label, std::move(fn));
+        std::thread thread;
+        try {
+            thread = std::thread(std::move(fn));
+        } catch (const std::system_error&) {
+            return "The job could not start a worker thread.";
+        }
+        thread.detach();
+        return {};
     }
 
     // ---- opening ---------------------------------------------------------
@@ -762,7 +777,8 @@ struct AppSession::Impl {
             state = State::opening;
             ++in_flight;
         }
-        run("workspace", [this] {
+        std::string refusal = run("workspace", [this] {
+            InFlightGuard guard{this};
             const auto t0 = Clock::now();
             // Release the previous workspace lock before opening even the same folder again.
             if (previous) {
@@ -800,9 +816,15 @@ struct AppSession::Impl {
                 error = o.error.message.empty() ? o.error.code : o.error.message;
                 if (state == State::opening) state = State::failed;
             }
-            --in_flight;
-            cv.notify_all();
         });
+        if (!refusal.empty()) {
+            InFlightGuard guard{this};
+            std::lock_guard<std::mutex> lock(m);
+            if (state == State::opening) {
+                error = std::move(refusal);
+                state = State::failed;
+            }
+        }
     }
 
     // The frame thread takes the session the worker opened, or reports why
@@ -937,16 +959,18 @@ struct AppSession::Impl {
     void start_worker(cb::CommandQueue& q, const std::string& label, WorkerTask task) {
         {
             std::lock_guard<std::mutex> lock(m);
+            if (state != State::ready) return;
             ++in_flight;
+            worker.store(task, std::memory_order_release);
         }
-        worker.store(task, std::memory_order_release);
-        run(label, [this, &q] {
+        std::string refusal = run(label, [this, &q] {
+            InFlightGuard guard{this, true};
             q.drain(1);
-            worker.store(WorkerTask::none, std::memory_order_release);
-            std::lock_guard<std::mutex> lock(m);
-            --in_flight;
-            cv.notify_all();
         });
+        if (!refusal.empty()) {
+            InFlightGuard guard{this, true};
+            q.reject_next(cb::Error(caliper_codes::kCommandFailed, std::move(refusal), label));
+        }
     }
 
     void pump(cb::Session& s) {
