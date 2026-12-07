@@ -3580,8 +3580,6 @@ void BlueprintRuntime::clear_blueprint_preview() {
     ++ui_states_->blueprint_gen;
 }
 
-namespace {
-
 // The panels whose script program runs at a lower rate by its own limits.time_ms
 // (program.slow_pass), each with the largest median pass time of such programs: the panel of a
 // geometry output or of a piece instance, and a panel that shows the view program.<id> of a
@@ -3615,8 +3613,6 @@ std::map<std::string, double> slow_program_panels(const blueprint::Blueprint& bp
     }
     return out;
 }
-
-}  // namespace
 
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     slow_panels_.clear();

@@ -413,23 +413,26 @@ def _every_ok(p: _Program, step: int) -> bool:
 
 
 def _note_pass_time(p: _Program) -> bool:
-    """A pass of ``p`` took ``p.last_pass_ms``: its own rate follows the median of its last passes
-    (the cadence's window, ``COST_SAMPLES``) against its stated ``time_ms``. A program whose passes
-    take longer than it wishes runs one cadence pass in ``ceil(median / time_ms)`` and keeps running,
-    as a browser gives a page whose frame work runs long fewer frames; its rate comes back once the
-    median of its last passes is within its wish. Without a stated ``time_ms`` it has no wish of its
-    own. Returns whether its warning changed."""
+    """A pass of ``p`` took ``p.last_pass_ms``: its own rate follows the median of its last
+    ``PACED_SAMPLES`` passes, the smallest odd median that one slow pass cannot move, against its
+    stated ``time_ms``. From its ``PACED_SAMPLES``-th pass on, a program whose passes take longer than
+    it wishes runs one cadence pass in ``ceil(median / time_ms)`` and keeps running, as a browser gives
+    a page whose frame work runs long fewer frames; its rate comes back once the median of its last
+    passes is within its wish. Without a stated ``time_ms`` it has no wish of its own. It is warned
+    only when its own rate is below the rate that its ``every`` and the cadence give it. Returns
+    whether its warning changed."""
     from . import _programs as _mod
 
     if p.last_pass_ms is not None and p.last_pass_ms >= 0:
         p.pass_ms.append(p.last_pass_ms)
     every, median = 1, None
-    if p.time_ms and p.pass_ms:
+    if p.time_ms and len(p.pass_ms) >= _mod.PACED_SAMPLES:
         median = _median(p.pass_ms)
-        every = max(1, min(_mod.EVERY_MAX, math.ceil(median / p.time_ms)))
+        every = max(1, min(_mod.EVERY_MAX, _ceil_div(median, p.time_ms)))
     p.slow_every = every
     slow = p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS
-    if every > 1:
+    cad = _mod._CAD
+    if every > 1 and cad.period(_program_every(p)) > cad.period(p.every_min):
         message = (f"The program runs at a lower rate: one pass in {every}, because its median pass of "
                    f"{median:.2f} ms is above its limits.time_ms of {p.time_ms:g} ms. It continues to run, and "
                    "its rate comes back when its passes are faster.")

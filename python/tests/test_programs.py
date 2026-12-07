@@ -742,27 +742,112 @@ def test_the_declared_every_is_a_floor(run):
 
 @needs_device
 def test_a_program_over_its_time_limit_runs_at_a_lower_rate_and_training_continues(run):
-    """A program whose passes take longer than its stated time_ms is never stopped: it keeps running
-    at a lower rate, and its status says so in words (program.slow_pass), as a browser gives a page
-    whose frame work runs long fewer frames."""
-    net, opt, _, _ = run
+    """A program whose real passes take longer than its stated time_ms is not stopped by the time
+    limit: it keeps running and publishing at a lower rate, and its status says so in words
+    (program.slow_pass), as a browser gives a page whose frame work runs long fewer frames. The
+    case first measures the slow pass, then states a time_ms of a third of it, so that the lower rate
+    is about one pass in 3 and the case sees several passes at it."""
+    net, opt, calls, _ = run
     seen = []
     P.listeners.append(seen.append)
-    decl, src = _geometry(4, time_ms=0.01)           # the sandbox's least limit
     loop = "c < 8u; c++) { let v = w[row * 8u + c];"
+    decl, src = _geometry(4, time_ms=50)
     assert loop in src
-    src = src.replace(loop, "c < 200000u; c++) { let v = w[row * 8u + c % 8u];")   # every pass is over it
+    src = src.replace(loop, "c < 200000u; c++) { let v = w[row * 8u + c % 8u];")   # a long pass
     P.install("slow", decl, src, scene="s")
-    for i in range(10):
-        _train(net, opt, 1, first=i)
+    _train(net, opt, P.PACED_SAMPLES)
+    median = P.status()[0]["median_pass_ms"]
+    assert median is not None and median > 0
+    decl["limits"]["time_ms"] = max(P.TIME_MS_MIN, median / 3)
+    P.install("slow", decl, src, scene="s")          # the same program with a wish of a third of its pass
+    before = len(calls)
+    i, steps = _runs_until(net, opt, "slow", P.PACED_SAMPLES + 4, first=100, limit=400)
     st = P.status()[0]
-    assert st["state"] == "running" and st["error"] is None and P.ACTIVE
+    assert st["state"] == "running" and st["error"] is None and P.ACTIVE, st
     assert st["warning"]["code"] == "program.slow_pass"
     assert "runs at a lower rate" in st["warning"]["message"]
-    assert st["every"] > st["every_min"]
+    assert st["every"] > P._CAD.period(st["every_min"])
+    assert st["runs"] >= P.PACED_SAMPLES + 4          # it keeps running at the lower rate
+    assert len(calls) - before >= P.PACED_SAMPLES + 4  # and publishes its points at each pass
+    assert steps[-1] - steps[-2] > 1                 # passes further apart than every step
     assert not any(e.get("state") == "stopped" for e in seen)
-    _train(net, opt, 3, first=100)                   # training goes on, with no error
-    assert P.status()[0]["state"] == "running"
+
+
+@needs_device
+def test_one_cold_first_pass_does_not_lower_the_rate(run):
+    """The median of PACED_SAMPLES passes decides the rate: a first pass of 50 ms against a wish of
+    4 ms, then fast passes, never lowers it and never warns."""
+    net, opt, _, _ = run
+    decl, src = _geometry(4, time_ms=4)
+    P.install("p", decl, src, scene="s")
+    times = [50.0]
+    _pass_times(times)
+    i, _ = _runs_until(net, opt, "p", 1, first=0)
+    times[0] = 1.0
+    i, _ = _runs_until(net, opt, "p", P.PACED_SAMPLES + 1, first=i)
+    item = next(x for x in P.status() if x["id"] == "p")
+    assert item["warning"] is None and item["every"] == P._CAD.period(item["every_min"]), item
+
+
+@needs_device
+def test_a_slow_program_is_warned_only_when_its_rate_drops_below_its_every(run):
+    """With passes of 9 ms against a wish of 4 ms, one cadence pass in 3 is still more often than a
+    declared every of 50 steps: the rate does not drop, thus no warning and no badge."""
+    net, opt, _, _ = run
+    decl, src = _geometry(4, every=50, time_ms=4)
+    P.install("p", decl, src, scene="s")
+    _pass_times([9.0])
+    i, _ = _runs_until(net, opt, "p", P.PACED_SAMPLES + 1, first=0, limit=400)
+    item = next(x for x in P.status() if x["id"] == "p")
+    assert item["state"] == "running" and item["warning"] is None, item
+    assert item["every"] == P._CAD.period(50)
+
+
+def test_a_time_limit_below_the_apps_least_is_refused(monkeypatch):
+    monkeypatch.setitem(P._STATE, "model", Net())
+    decl, src = _geometry(4, time_ms=1e-320)
+    try:
+        item = P.install("tiny", decl, src, scene="s")
+        assert item["state"] == "refused" and item["error"]["code"] == "program.over_limits", item
+        assert item["error"]["message"] == f"limits.time_ms is from {P.TIME_MS_MIN:g} to {P.TIME_MS_MAX:g}."
+    finally:
+        if any(i["id"] == "tiny" for i in P.status()):
+            P.remove("tiny")
+
+
+def test_a_producer_module_of_another_abi_is_refused_with_both_versions(monkeypatch):
+    _producer = pytest.importorskip("caliper._producer")
+    monkeypatch.setattr(_producer, "ABI_VERSION", P.PRODUCER_ABI - 1)
+    monkeypatch.setitem(P._STATE, "rt", None)
+    monkeypatch.setitem(P._STATE, "mod", None)
+    with pytest.raises(P._Refused) as e:
+        P._runtime()
+    assert e.value.error["code"] == "program.unavailable"
+    assert f"has ABI {P.PRODUCER_ABI - 1}" in e.value.error["message"]
+    assert f"needs ABI {P.PRODUCER_ABI}" in e.value.error["message"]
+
+
+def test_a_held_step_run_keeps_the_slow_rate_in_the_status(sim, monkeypatch):
+    """After the held step's run at a pause, a slow program's every agrees with its warning."""
+    from types import SimpleNamespace
+
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    prog = P._PROGS["sim"]
+    prog.time_ms = 4.0
+    monkeypatch.setattr(P._STATE["rt"], "status", lambda h: {"state": "running", "last_pass_ms": 9.0})
+    loop.train(400)
+    item = P.status()[0]
+    assert item["warning"] is not None and item["warning"]["code"] == "program.slow_pass", item
+    adapter = SimpleNamespace(framework_fence=lambda: None)
+    controls = SimpleNamespace(wait_paused_fence=lambda event: True, can_run_paused=lambda: True)
+    monkeypatch.setattr(P, "_torch_adapter", lambda: adapter)
+    monkeypatch.setattr(P, "_publish_output", lambda p, outs: None)
+    held = P.PausedPrograms(10000)
+    held.service(controls)
+    held.service(controls)
+    item = P.status()[0]
+    assert item["warning"]["code"] == "program.slow_pass"
+    assert item["every"] == P._CAD.period(P._program_every(prog)) and item["every"] > 1, item
 
 
 class _Reported:
@@ -807,15 +892,15 @@ def _runs_until(net, opt, pid, runs, first, limit=2000):
 @needs_device
 def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
     """With passes of 9 ms against a stated time_ms of 4, the program runs one cadence pass in
-    ceil(9 / 4) = 3; once the median of its last passes (the cadence's window, COST_SAMPLES) is
-    within its wish again, its rate and its status come back."""
+    ceil(9 / 4) = 3; once the median of its last PACED_SAMPLES passes is within its wish again, its
+    rate and its status come back."""
     net, opt, _, _ = run
     decl, src = _geometry(4, time_ms=4)
     P.install("p", decl, src, scene="s")
     times = [9.0]
     _train(net, opt, 1)
     _pass_times(times)
-    i, _ = _runs_until(net, opt, "p", P.COST_SAMPLES, first=1)
+    i, _ = _runs_until(net, opt, "p", P.PACED_SAMPLES, first=1)
     item = next(x for x in P.status() if x["id"] == "p")
     n = P._CAD.n or P._CAD.n_min()
     assert item["state"] == "running" and item["warning"]["code"] == "program.slow_pass"
@@ -823,22 +908,24 @@ def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
     i, steps = _runs_until(net, opt, "p", 2, first=i)
     assert steps[-1] - steps[-2] >= 3 * n            # one pass in 3 of the cadence
     times[0] = 1.0
-    i, _ = _runs_until(net, opt, "p", P.COST_SAMPLES // 2 + 1, first=i)
+    i, _ = _runs_until(net, opt, "p", P.PACED_SAMPLES // 2 + 1, first=i)
     item = next(x for x in P.status() if x["id"] == "p")
     assert item["warning"] is None and item["every"] == P._CAD.period(item["every_min"])
 
 
 @needs_device
-def test_a_program_without_a_stated_time_is_never_stopped_or_slowed(run):
-    """A program with no stated time_ms has no wish of its own: passes of 500 ms do not stop it and
-    do not lower its rate; it follows the cadence share alone."""
+def test_a_program_without_a_stated_time_is_not_slowed_or_stopped_by_its_pass_times(run):
+    """A program with no stated time_ms has no wish of its own: pass times of 500 ms neither lower its
+    rate nor stop it by the time limit; it follows the cadence share alone. The pass times come from a
+    proxy: a real pass of 500 ms would still meet the runtime's wait of max(100 ms, 10 x the limits),
+    which the stacked change of fix/gpu-command-buffer-errors removes."""
     net, opt, _, _ = run
     decl, src = _geometry(4)
     assert "time_ms" not in decl["limits"]
     P.install("q", decl, src, scene="s")
     _train(net, opt, 1)
     _pass_times([500.0])
-    i, _ = _runs_until(net, opt, "q", P.COST_SAMPLES + 2, first=1)
+    i, _ = _runs_until(net, opt, "q", P.PACED_SAMPLES + 2, first=1)
     item = next(x for x in P.status() if x["id"] == "q")
     assert item["state"] == "running" and item["warning"] is None and item["error"] is None
     assert item["every"] == P._CAD.period(item["every_min"])

@@ -397,6 +397,8 @@ class PausedPrograms:
                     self.tried.add(p)
                     ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
                     self.ran.update(ran)
+                    for q in ran:        # a held step's run is one more pass, not a new rate of the program
+                        q.every = _mod._CAD.period(_mod._program_every(q))
                 elif p in self.ran and (p in replay or self._piece_needs_output(p)):
                     outputs = [(p, _mod._outputs(_mod._STATE["rt"], p))]
                 else:

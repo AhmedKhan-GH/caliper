@@ -195,7 +195,8 @@ RATE_PASSES = 8         # the last passes of a program over which its status giv
 FLOOR_S = 0.5           # the views take a pass at least this often while their own work is cheap
 VIEW_SAMPLES = 8        # passes in the median of the views' own time in a pass
 EVERY_MAX = 10000
-TIME_MS_MAX = 50.0      # a stated limits.time_ms: the program's wish for the GPU time of a pass
+TIME_MS_MIN, TIME_MS_MAX = 0.01, 50.0   # a stated limits.time_ms: the wish for the GPU time of a pass
+PRODUCER_ABI = 4        # the ABI of caliper._producer that this library needs (caliper_producer.h)
 MEMORY_MB_DEFAULT, MEMORY_MB_MAX = 64, 512
 INPUTS_MAX = 8
 PARAMS_MAX = 16
@@ -376,6 +377,12 @@ def _runtime():
             except ImportError as e:
                 raise _Refused(PROGRAM_UNAVAILABLE,
                                f"The producer runtime caliper._producer cannot load here: {e}") from e
+            have = getattr(_producer, "ABI_VERSION", None)
+            if have != PRODUCER_ABI:
+                raise _Refused(PROGRAM_UNAVAILABLE,
+                               f"The producer runtime caliper._producer has ABI {have}, and this caliper library "
+                               f"needs ABI {PRODUCER_ABI}: its native modules come from another build. Install "
+                               "caliper again, or build its native modules from this source.")
             _STATE["mod"] = _producer
         try:
             _STATE["rt"] = _STATE["mod"].Runtime()
@@ -447,8 +454,8 @@ def _check(p: _Program) -> None:
         raise _Refused(PROGRAM_OVER_LIMITS, f"A program has at most {INPUTS_MAX} inputs.")
     if not (1 <= p.every_min <= EVERY_MAX):
         raise _Refused(PROGRAM_OVER_LIMITS, f"limits.every is between 1 and {EVERY_MAX}.")
-    if p.time_ms is not None and not (0 < p.time_ms <= TIME_MS_MAX):
-        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.time_ms is above 0 and at most {TIME_MS_MAX:g}.")
+    if p.time_ms is not None and not (TIME_MS_MIN <= p.time_ms <= TIME_MS_MAX):
+        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.time_ms is from {TIME_MS_MIN:g} to {TIME_MS_MAX:g}.")
     if not (1 <= p.memory_mb <= MEMORY_MB_MAX):
         raise _Refused(PROGRAM_OVER_LIMITS, f"limits.memory_mb is between 1 and {MEMORY_MB_MAX}.")
     if p.kind == "geometry":

@@ -772,6 +772,42 @@ TEST_CASE("a measured frame back under the limit records no warning") {
     CHECK(frame(h, rt).size() == 1);
 }
 
+TEST_CASE("a draw half without frame_ms warns when it draws less often than its panel asks, and clears by the same median") {
+    Host h;
+    cd::DrawRuntime rt(h.gfx, true, checks());
+    cd::Instance a;
+    a.program = "arcs";
+    REQUIRE(rt.install(ex::ring_arcs(), a, 1).ok());
+    give_arcs(rt, ex::arc_resources(), 1);
+    cd::FrameInputs in;
+    in.dt_s = 1.0 / 60.0;                       // the panel asks for a frame every 16.7 ms
+    for (const double ms : {30.0, 30.0}) {      // two slow frames: the median waits for a third
+        REQUIRE(frame(h, rt, in).size() == 1);
+        rt.frame_done(ms);
+    }
+    CHECK(rt.status().warning.ok());
+    REQUIRE(frame(h, rt, in).size() == 1);
+    rt.frame_done(30.0);                        // the median of 3 frames, 30 ms, is over 16.7 ms
+    CHECK(rt.status().state == cd::DrawState::running);
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    CHECK(rt.status().warning.message ==
+          "arcs: its draw passes took a median of 30.0 ms of GPU time a frame, longer than the 16.7 ms between "
+          "the frames of its panel, thus it draws less often than its panel asks");
+    REQUIRE(frame(h, rt, in).size() == 1);
+    rt.frame_done(2.0);                         // one fast frame does not move the median of 3
+    CHECK(rt.status().warning.code == cp::kProgramDrawOverTime);
+    REQUIRE(frame(h, rt, in).size() == 1);
+    rt.frame_done(2.0);                         // two of the last three are in time: it clears
+    CHECK(rt.status().warning.ok());
+    // A slow panel (a frame every 100 ms) asks for less: 30 ms frames are in time for it.
+    in.dt_s = 0.1;
+    for (int i = 0; i < 5; ++i) {
+        REQUIRE(frame(h, rt, in).size() == 1);
+        rt.frame_done(30.0);
+    }
+    CHECK(rt.status().warning.ok());
+}
+
 TEST_CASE("a draw half without a stated frame_ms has no frame-time warning and measures no pass alone") {
     Host h;
     cd::DrawRuntime rt(h.gfx, true, checks());

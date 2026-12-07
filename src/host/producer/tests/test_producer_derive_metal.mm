@@ -728,6 +728,7 @@ fn last() { a[2] = a[1]; }
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
     CHECK(st.stop_code == nullptr);
     REQUIRE(st.last_pass_ms > 0.0);
+    CHECK(st.last_pass_ms > p.time_ms);   // the run was over its wish
 
     // The same piece with a pass of about 1.5 s by the measured pass, 30 times the timeout of
     // 50 ms, so that a slow runner that measured the pass wrong still runs it past the timeout.
