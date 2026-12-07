@@ -736,6 +736,14 @@ end }`;
     expect(retained.stateValues.has_evaluation).toBe(evaluationAtHeldCursor !== -1);
     expect(retained.heldMark).toBe(false);
 
+    panel.data.bound_sources[0] = { source: 'left', slot: 'left', state: 'ready', step: 30, no_history: true };
+    panel.data.bound_sources[1].step = 10;
+    panel.data.tensors.left.values = [30];
+    panel.version = 'newest-only-at-held-10';
+    const newestOnly = await waitGate('ready', 3, 10);
+    expect(newestOnly.stateValues.left_value).toBe(30);
+    expect(newestOnly.heldMark).toBe(false);
+
     panel.data.programs = [{ run_attached: true }];
     await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
     panel.version = 'run-can-evaluate';

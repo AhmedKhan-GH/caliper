@@ -486,6 +486,7 @@ bool WebUiPieceController::feed_data(const char* data_json) {
             if (value.contains("step") && value["step"].is_number_integer())
                 source.step = value["step"].get<std::int64_t>();
             source.on_demand = bool_field(value, "on_demand", false);
+            source.no_history = bool_field(value, "no_history", false);
             bound_sources_.push_back(std::move(source));
         }
     }
@@ -705,7 +706,7 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     if (!cursor_.live) {
         input.step = cursor_.step;
         for (auto& source : input.bound_sources) {
-            if (!source.step || *source.step <= cursor_.step) continue;
+            if (source.no_history || !source.step || *source.step <= cursor_.step) continue;
             input.series.erase(source.slot);
             input.tensors.erase(source.slot);
             input.raw_sources.erase(source.slot);

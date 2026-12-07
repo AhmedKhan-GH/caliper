@@ -5,13 +5,17 @@ title = "Class Separation"
 
 [[source]]
 id = "probe_logits"
-catalog = "live:program.probe_logits"
+catalog = "live:probe.logits"
 history = 1024
 
 [[source]]
 id = "probe_labels"
-catalog = "live:program.probe_labels"
+catalog = "live:probe.labels"
 history = 0
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  index = 0
 
 [[source]]
 id = "loss"
@@ -42,30 +46,35 @@ from = "probe_logits"
   index = { state = "selected_digit" }
 
 [[source]]
-id = "probe_img_top"
-catalog = "live:program.probe_img_top"
-history = 0
-
-[[source]]
-id = "probe_img_bot"
-catalog = "live:program.probe_img_bot"
+id = "probe_images"
+catalog = "live:probe.images"
 history = 0
 
 [[source]]
 id = "selected_img_top"
-from = "probe_img_top"
+from = "probe_images"
   [[source.transform]]
   op = "slice"
   axis = 0
   index = { state = "selected_digit" }
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 0
+  stop = 392
 
 [[source]]
 id = "selected_img_bot"
-from = "probe_img_bot"
+from = "probe_images"
   [[source.transform]]
   op = "slice"
   axis = 0
   index = { state = "selected_digit" }
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  start = 392
+  stop = 784
 
 [[state]]
 id = "selected_digit"
@@ -114,104 +123,16 @@ title = "Pause / Resume"
 bind = "run:pause"
 
 [[program]]
-id = "probe_logits"
-title = "Probe Logits Bridge"
-entry = "copy_logits"
-inputs = [{ source = "live:probe.logits", var = "src" }]
-output = { kind = "tensor", shape = [512, 10] }
-limits = { every = 1, memory_mb = 16, time_ms = 4.0 }
-workgroups = [80, 1, 1]
-wgsl = """
-@group(0) @binding(0) var<storage, read> src: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
-
-@compute @workgroup_size(64, 1, 1)
-fn copy_logits(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i < 5120u) {
-        out[i] = src[i];
-    }
-}
-"""
-
-[[program]]
-id = "probe_labels"
-title = "Probe Labels Bridge"
-entry = "copy_labels"
-inputs = [{ source = "live:probe.labels", var = "src" }]
-output = { kind = "tensor", shape = [512] }
-limits = { every = 10, memory_mb = 16, time_ms = 4.0 }
-workgroups = [8, 1, 1]
-wgsl = """
-@group(0) @binding(0) var<storage, read> src: array<u32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
-
-@compute @workgroup_size(64, 1, 1)
-fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i < 512u) {
-        out[i] = f32(src[i]);
-    }
-}
-"""
-
-[[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:f4e6c001f4593bf081f6e7c80719f71765167efca0d9af297552e19115481719", name = "mnist_class_axes", version = 3 }
+piece = { from = "workspace", hash = "sha256:6ec30da3392ee8ad6fd345a1454176c58549307a89eb80996f5c8854f969bc60", name = "mnist_class_axes", version = 4 }
 panel = "class_projection"
 
 [[program]]
 id = "digit_inspector_ui"
 title = "Test Digit Inspector UI"
-piece = { from = "workspace", hash = "sha256:0b76e7fa6c6ec58ce8fe343adcb082da97477fd19c09be0bb72cd5239e4517cf", name = "mnist_digit_inspector", version = 3 }
+piece = { from = "workspace", hash = "sha256:3c62fba4c57e0226d2769d1bb5303c06b5a1a6af4c97a5fe7dd24f9c541e6e13", name = "mnist_digit_inspector", version = 4 }
 panel = "digit_inspector"
-
-[[program]]
-id = "probe_img_top"
-title = "Probe Images Top Half"
-entry = "copy_top"
-inputs = [{ source = "live:probe.images", var = "src" }]
-output = { kind = "tensor", shape = [512, 392] }
-limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
-workgroups = [784, 1, 1]
-wgsl = """
-@group(0) @binding(0) var<storage, read> src: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
-
-@compute @workgroup_size(256, 1, 1)
-fn copy_top(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i < 200704u) {
-        let d = i / 392u;
-        let px = i % 392u;
-        out[i] = src[d * 784u + px];
-    }
-}
-"""
-
-[[program]]
-id = "probe_img_bot"
-title = "Probe Images Bottom Half"
-entry = "copy_bot"
-inputs = [{ source = "live:probe.images", var = "src" }]
-output = { kind = "tensor", shape = [512, 392] }
-limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
-workgroups = [784, 1, 1]
-wgsl = """
-@group(0) @binding(0) var<storage, read> src: array<f32>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
-
-@compute @workgroup_size(256, 1, 1)
-fn copy_bot(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i < 200704u) {
-        let d = i / 392u;
-        let px = i % 392u;
-        out[i] = src[d * 784u + 392u + px];
-    }
-}
-"""
 
 [layout]
 split = "vertical"

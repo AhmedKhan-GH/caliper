@@ -504,6 +504,16 @@ def drive(args) -> dict:
 
         check_ui_data(s, {"class_projection": ("logits", "labels"),
                           "digit_inspector": ("logits", "labels", "image_top", "image_bot")}, Fail)
+        live_catalog = {
+            entry["id"]: entry for entry in s.call("catalog_list", {"kind": "live"})["entries"]
+        }
+        for source, shape in {
+            "live:probe.logits": [512, 10],
+            "live:probe.labels": [1, 512],
+            "live:probe.images": [512, 784],
+        }.items():
+            if live_catalog.get(source, {}).get("shape") != shape:
+                raise Fail(f"expected {source} with shape {shape}, got {live_catalog.get(source)}")
         history_result = check_kept_steps(s, "probe_logits", Fail)
         cg_paused = s.call("cursor_get", {})
         cur_paused, paused_kept_steps = probe_history(cg_paused)
@@ -567,7 +577,9 @@ def drive(args) -> dict:
             raise Fail(f"unexpected review.status response: {rev}")
         prog_st = s.call("program_status", {})
         programs = prog_st.get("programs")
-        if not isinstance(programs, list) or len(programs) < 6:
+        expected_programs = {("class_axes_ui", "piece"), ("digit_inspector_ui", "piece")}
+        if (not isinstance(programs, list) or len(programs) != len(expected_programs)
+                or {(p.get("id"), p.get("kind")) for p in programs} != expected_programs):
             raise Fail(f"unexpected program.status response: {prog_st}")
         for prog in programs:
             pstate = prog.get("state")
@@ -575,8 +587,8 @@ def drive(args) -> dict:
             err = prog.get("error") or {}
             if pstate == "review" or dstate == "review" or err.get("code") == "program.needs_review":
                 raise Fail(f"program requires foreign review: {prog}")
-            if prog.get("kind") != "piece" and (pstate == "refused" or prog.get("error") is not None):
-                raise Fail(f"WGSL program failed: {prog}")
+            if pstate == "refused" or prog.get("error") is not None:
+                raise Fail(f"UI program failed: {prog}")
         alog_fh.flush()
         log_txt = app_log.read_text(errors="replace")
         if "program.needs_review" in log_txt:

@@ -2722,7 +2722,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         adjusted_input->source_resolver = {};
         adjusted_input->step = source_input->step;
         adjusted_input->source_revision = source_input->source_revision;
-        bound_sources = source_input->bound_sources;
+        adjusted_input->bound_sources = source_input->bound_sources;
+        bound_sources = adjusted_input->bound_sources;
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
