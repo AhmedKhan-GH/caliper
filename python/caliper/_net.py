@@ -1653,6 +1653,7 @@ def _add_route(s) -> None:
     sc = sys.modules.get("caliper._scene")      # 3.2 draft: list the scenes made before
     if sc is not None:
         sc.attach_ring(s.ring)
+    caliper._list_offered(s.ring, caliper._dataview.REGISTRY.fetchable())   # and the offered views
     _producer = s
 
 
