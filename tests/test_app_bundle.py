@@ -138,14 +138,16 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "fonts" / "COPYRIGHT-caliperdisplay.txt",
             contents / "Resources" / "examples" / "mnist" / "demo.toml",
             contents / "Resources" / "examples" / "mnist" / "mnist.py",
-            contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.caliper.toml",
-            contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
+            contents / "Resources" / "examples" / "mnist" / "instruments" / "class_separation" / "class_separation.caliper.toml",
+            contents / "Resources" / "examples" / "mnist" / "instruments" / "class_separation" / "class_separation.blueprint.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "ui.luau",
-            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "2" / "piece.toml",
-            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "2" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "3" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "3" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "ui.luau",
         ]
         for path in required_files:
             self.assertTrue(path.is_file(), f"missing bundle file: {path}")

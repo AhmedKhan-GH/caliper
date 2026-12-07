@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import tomllib
 
-from grand_tour_instrument import Fail
+from class_separation_instrument import Fail
 
 
 def aggregate_programs(blueprints):
