@@ -816,7 +816,7 @@ copies = [
 
 [limit.piece_ui_frame_ms_default]
 summary = "Default per-panel quality frame budget in milliseconds when a UI piece omits frame_ms."
-source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h. The copy piece.h kFrameMsDefault served both [draw].frame_ms and [ui].frame_ms (panel_data_viewer.cpp and blueprint_runtime.cpp for the UI piece, program_commands.cpp, blueprint_runtime.cpp and draw_runtime.cpp for the draw half); a draw half without frame_ms now has no default, thus it is the default of [ui].frame_ms only."
+source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h."
 status = "active"
 class = "wait"
 value = 4
@@ -1944,6 +1944,30 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_SIDE_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kPixelsSide = (?P<value>\d+);' },
     { file = "src/host/producer/producer.mm", pattern = 'kPixelsSide = (?P<value>\d+);' },
+]
+
+[limit.program_time_ms_min]
+summary = "Least stated per-pass GPU time in milliseconds of a GPU program or a derive half."
+source = "The bound that the app's sandbox and the command table's schema of limits.time_ms and derive.time_ms accept in src/builder/programs/sandbox.cpp."
+status = "active"
+class = "input_safety"
+value = 0.01
+copies = [
+    { file = "src/builder/programs/sandbox.cpp", pattern = '\*l\.time_ms >= (?P<value>[0-9.]+) &&' },
+    { file = "python/caliper/_programs.py", pattern = '^TIME_MS_MIN, TIME_MS_MAX = (?P<value>[0-9.]+),' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"time_ms": \{"type": "number", "minimum": (?P<value>[0-9.]+),' },
+]
+
+[limit.program_paced_samples]
+summary = "Passes or frames in the median that sets a program's own rate and the paced cadence's rise: the smallest odd median that one slow pass cannot move."
+source = "The rule stated beside PACED_SAMPLES in python/caliper/_programs.py: a median of 3 lets no single slow pass, such as a cold first pass, change the result."
+status = "active"
+class = "tuning"
+value = 3
+copies = [
+    { file = "python/caliper/_programs.py", pattern = '^PACED_SAMPLES = (?P<value>\d+)\b' },
+    { file = "cpp/src/program_rate.h", pattern = 'inline constexpr std::size_t kPacedSamples = (?P<value>\d+);' },
+    { file = "src/host/draw/draw_runtime.cpp", pattern = 'constexpr std::size_t kPacedSamples = (?P<value>\d+);' },
 ]
 
 [limit.program_time_ms_max]
@@ -6633,7 +6657,6 @@ copies = [
     { file = "python/caliper/_programs.py", pattern = '^COST_SAMPLES = (?P<value>\d+)\b' },
     { file = "python/caliper/_programs.py", pattern = '^RATE_PASSES = (?P<value>\d+)\b' },
     { file = "python/caliper/_programs.py", pattern = '^VIEW_SAMPLES = (?P<value>\d+)\b' },
-    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr std::size_t kCostSamples = (?P<value>\d+);' },
 ]
 
 [limit.py_cadence_change_band]

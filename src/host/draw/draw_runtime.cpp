@@ -42,6 +42,16 @@ constexpr std::uint32_t kWindowFrames = 30;      // frames in a row over draw.fr
 // the driver ended stops any piece.
 constexpr double kTimeoutMs = 1000.0;
 constexpr double kHeavyMs = 250.0;
+// The frames in the medians of a draw half without frame_ms: the smallest odd median that one slow
+// frame cannot move (python/caliper/_programs.py, PACED_SAMPLES).
+constexpr std::size_t kPacedSamples = 3;
+
+double median_of(const std::deque<double>& xs) {
+    std::vector<double> s(xs.begin(), xs.end());
+    std::sort(s.begin(), s.end());
+    const std::size_t n = s.size();
+    return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2.0;
+}
 constexpr std::uint32_t kLateFrames = 3;
 constexpr std::uint64_t kMiB = 1ull << 20;
 constexpr std::uint32_t kFallbackColormaps = 4;   // the rows of colormap@1: viridis, magma, rdbu, greys
@@ -1504,6 +1514,9 @@ void DrawRuntime::remove() {
     m.late_frames = 0;
     m.heavy_frames = 0;
     m.heavy_ms = 0;
+    m.recent_gpu_ms.clear();
+    m.interval_ms.clear();
+    m.slower_than_panel = false;
 }
 
 // ---- resources ---------------------------------------------------------------------------
@@ -1687,6 +1700,10 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
     m.status.instances = 0;
     if (!m.installed || frames == nullptr) return false;
     if (m.status.state != DrawState::compiled && m.status.state != DrawState::running) return false;
+    if (in.dt_s > 0) {          // the measured interval between the frames that the panel asks for
+        m.interval_ms.push_back(in.dt_s * 1000.0);
+        while (m.interval_ms.size() > kPacedSamples) m.interval_ms.pop_front();
+    }
     if (m.late) return false;   // nothing piles up behind a frame that is not done
     if (!target.color || target.width == 0 || target.height == 0) return false;
     for (const Impl::Slot& s : m.slots)
@@ -1993,11 +2010,28 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
         if (gpu_ms < 0) return;
         record_window(gpu_ms);
         if (limit <= 0) {
-            // A draw half without a stated frame_ms has no frame-time rule: only the heavy-frame rule
-            // above warns, and a frame under kHeavyMs clears that warning.
-            if (gpu_ms <= kHeavyMs) {
+            // A draw half without a stated frame_ms has no wish of its own. It warns when it draws less
+            // often than its panel asks: when the median GPU time of its last kPacedSamples frames is
+            // longer than the median measured interval between the panel's frames. The heavy-frame
+            // rule above stands beside it, and a light frame that is in time clears either warning.
+            m.recent_gpu_ms.push_back(gpu_ms);
+            while (m.recent_gpu_ms.size() > kPacedSamples) m.recent_gpu_ms.pop_front();
+            const bool measured = m.recent_gpu_ms.size() >= kPacedSamples && m.interval_ms.size() >= kPacedSamples;
+            const double draw_ms = measured ? median_of(m.recent_gpu_ms) : 0.0;
+            const double interval = measured ? median_of(m.interval_ms) : 0.0;
+            if (measured && draw_ms > interval) {
+                if (m.status.warning.ok()) {
+                    warn(m, cp::kProgramDrawOverTime,
+                         prefix + "its draw passes took a median of " + fmt_ms(draw_ms) +
+                             " ms of GPU time a frame, longer than the " + fmt_ms(interval) +
+                             " ms between the frames of its panel, thus it draws less often than its panel asks",
+                         -1);
+                    m.slower_than_panel = true;
+                }
+            } else if (gpu_ms <= kHeavyMs) {
                 m.over = 0;
                 if (!m.panel_warned) clear_warning(m);
+                m.slower_than_panel = false;
             }
             return;
         }

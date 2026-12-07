@@ -106,7 +106,7 @@ class _Program:
         # rate (_programs_cadence._note_pass_time); None: no wish. Never a stop.
         t = lim.get("time_ms")
         self.time_ms = None if t is None else float(t)
-        self.pass_ms = deque(maxlen=_mod.COST_SAMPLES)   # the GPU times of its last passes
+        self.pass_ms = deque(maxlen=_mod.PACED_SAMPLES)   # the GPU times of its last passes
         self.slow_every = 1     # its own rate: one cadence pass in slow_every
         self.memory_mb = int(lim.get("memory_mb") or _mod.MEMORY_MB_DEFAULT)
         self.handle = None

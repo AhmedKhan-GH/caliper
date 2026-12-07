@@ -219,8 +219,9 @@ def _check_piece(p: _Program, values) -> None:
         bad("A piece with a derive half needs the section derive.")
     p.every_min = whole(d.get("every", 1), 1, _mod.EVERY_MAX, "derive.every")
     t = d.get("time_ms")                     # the piece's wish for its GPU time; None: none
-    if t is not None and (isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= _mod.TIME_MS_MAX):
-        bad(f"derive.time_ms is above 0 and at most {_mod.TIME_MS_MAX:g}.", PROGRAM_OVER_LIMITS)
+    if t is not None and (isinstance(t, bool) or not isinstance(t, (int, float))
+                          or not _mod.TIME_MS_MIN <= t <= _mod.TIME_MS_MAX):
+        bad(f"derive.time_ms is from {_mod.TIME_MS_MIN:g} to {_mod.TIME_MS_MAX:g}.", PROGRAM_OVER_LIMITS)
     p.time_ms = None if t is None else float(t)
     p.memory_mb = whole(d.get("memory_mb", _mod.MEMORY_MB_DEFAULT), 1, _mod.MEMORY_MB_MAX, "derive.memory_mb")
 

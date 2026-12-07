@@ -1,6 +1,7 @@
 // program_runtime.cpp: lazy dlopen loader for libcaliper_producer.dylib and
 // GPU program manager for Caliper::Caliper.
 #include "program_runtime.h"
+#include "program_rate.h"
 
 #include "caliper_codes.gen.h"
 #include "net/net_sender.h"
@@ -39,9 +40,6 @@ namespace wire = caliper_net::wire;
 
 namespace {
 
-// The pass times in the median that sets a program's own rate: the window of the cadence
-// (python/caliper/_programs.py, COST_SAMPLES).
-constexpr std::size_t kCostSamples = 8;
 constexpr uint64_t kProgramDefaultMemoryMb = 64;
 constexpr int kReaperPollMs = 10;
 constexpr size_t kPieceMaxPasses = 8;
@@ -287,7 +285,7 @@ struct ProgramRecord {
     // Limits & runtime state
     uint32_t every_min = 1;
     double time_ms = 0.0;           // the stated limits.time_ms: the wish for a pass's GPU time; 0: none
-    std::deque<double> pass_ms;     // the GPU times of its last kCostSamples passes
+    std::deque<double> pass_ms;     // the GPU times of its last kPacedSamples passes (program_rate.h)
     uint32_t slow_every = 1;        // its own rate: one pass in slow_every, from pass_ms and time_ms
     Json warning;                   // program.slow_pass while slow_every is above 1
     uint64_t memory_mb = kProgramDefaultMemoryMb;
@@ -302,12 +300,7 @@ struct ProgramRecord {
     uint64_t memory_bytes = 0;
     std::chrono::steady_clock::time_point installed_at = std::chrono::steady_clock::now();
 
-    double median_pass_ms() const {
-        std::vector<double> sorted(pass_ms.begin(), pass_ms.end());
-        std::sort(sorted.begin(), sorted.end());
-        const std::size_t n = sorted.size();
-        return n % 2 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
-    }
+    double median_pass_ms() const { return median_of(pass_ms); }
 
     Json to_status_json() const {
         Json o = Json::object();
@@ -368,23 +361,19 @@ Json make_prog_error(const std::string& code, const std::string& message, uint32
     return e;
 }
 
-// A program whose median pass takes longer than its stated time_ms runs at a lower rate, one pass in
-// ceil(median / time_ms), as a browser gives a page whose frame work runs long fewer frames; it is
-// never stopped for it. Without a stated time_ms it has no wish and keeps its rate.
+// A program whose median pass takes longer than its stated time_ms runs at a lower rate (own_every,
+// program_rate.h), as a browser gives a page whose frame work runs long fewer frames; a slow pass
+// does not stop it here. It is warned only when that rate is below the one its every gives it.
+// Without a stated time_ms it has no wish and keeps its rate.
 void note_pass_time(ProgramRecord& p) {
     if (p.last_pass_ms >= 0.0) {
         p.pass_ms.push_back(p.last_pass_ms);
-        while (p.pass_ms.size() > kCostSamples) p.pass_ms.pop_front();
+        while (p.pass_ms.size() > kPacedSamples) p.pass_ms.pop_front();
     }
-    uint32_t every = 1;
-    double median = 0.0;
-    if (p.time_ms > 0.0 && !p.pass_ms.empty()) {
-        median = p.median_pass_ms();
-        every = static_cast<uint32_t>(std::min<double>(CALIPER_NET_PROGRAM_EVERY_MAX, std::ceil(median / p.time_ms)));
-        every = std::max<uint32_t>(every, 1);
-    }
+    const uint32_t every = own_every(p.pass_ms, p.time_ms, CALIPER_NET_PROGRAM_EVERY_MAX);
+    const double median = p.pass_ms.empty() ? 0.0 : p.median_pass_ms();
     p.slow_every = every;
-    if (every > 1) {
+    if (every > p.every_min) {
         char text[320];
         std::snprintf(text, sizeof text,
                       "The program runs at a lower rate: one pass in %u, because its median pass of %.2f ms is "

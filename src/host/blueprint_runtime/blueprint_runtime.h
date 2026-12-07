@@ -311,6 +311,13 @@ bool blueprint_scene_event(const char* type, const std::string& panel_id, const 
 // refusal). A control leaf binds no data and has no state.
 enum class BlueprintPanelPhase { loading, settled, held };
 
+// The panels whose script program runs at a lower rate by its own limits.time_ms (the warning
+// program.slow_pass), each with the largest median pass time of such programs, which the panel's
+// Slow badge shows: the panel of a geometry output or of a piece instance, and a panel that shows the
+// view program.<id> of a pixels or tensor output, bound directly or through a source.
+std::map<std::string, double> slow_program_panels(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                  const std::vector<caliper_builder::ProgramStatus>& statuses);
+
 class BlueprintRuntime {
 public:
     explicit BlueprintRuntime(BlueprintTextures& textures);

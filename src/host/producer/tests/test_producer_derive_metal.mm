@@ -723,6 +723,7 @@ fn last() { a[2] = a[1]; }
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
     CHECK(st.stop_code == nullptr);
     REQUIRE(st.last_pass_ms > 0.0);
+    CHECK(st.last_pass_ms > p.time_ms);   // the run was over its wish
 
     // The same piece with a run of about 400 ms by the measured run, longer than the old wait of
     // max(100 ms, 10 x 1 ms): the run returns when the GPU ends it, and the program keeps running.

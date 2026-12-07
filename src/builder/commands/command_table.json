@@ -17530,7 +17530,7 @@
                   ]
                 },
                 "median_pass_ms": {
-                  "description": "The median GPU time of the last 8 passes in milliseconds, or null.",
+                  "description": "The median GPU time of the last 3 passes in milliseconds, or null.",
                   "minimum": 0,
                   "type": [
                     "number",

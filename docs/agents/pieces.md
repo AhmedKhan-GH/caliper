@@ -122,7 +122,7 @@ The draw half runs in the viewer every frame, after the draws of the scene. The 
 | `passes` | 1 to 16 passes of one frame, in order |
 | `pick` | The item map, with `resource` and `fields` |
 | `text` | The text table, with `anchors`, `position`, `string`, `priority`, `strings` or `strings_from`, and `align` |
-| `frame_ms` | The most GPU time of one frame in milliseconds, at most 16. A draw half without it gets no frame-time warning |
+| `frame_ms` | The most GPU time of one frame in milliseconds, at most 16. Without it, the draw half warns when the median GPU time of its last three frames is longer than the measured interval between the frames of its panel |
 | `memory_mb` | The budget of the resources, buffer inputs, draw buffers and targets in the viewer, 64 when absent and at most 512 |
 
 A pass has these keys. A compute pass uses `entry`, `workgroups` and `writes`. A render pass uses the other keys.
@@ -445,7 +445,7 @@ Undo and Redo also protect the workspace versions they can restore.
 
 The `pinned_by` array lists program IDs in the open blueprint. After a pin edit, save the instrument to update its entry in `instruments`.
 
-For example, open a copy of Grand Tour and request `mnist_class_axes` version 2 with `piece.show`.
+For example, open a copy of Class Separation and request `mnist_class_axes` version 3 with `piece.show`.
 Edit the returned piece, omit its hash and version, and send it to `piece.update` with `base_version` set to 2.
 The command checks the new piece and its program bindings before it writes the version.
 All matching programs in the open copy take the new version and hash in one undo step.
