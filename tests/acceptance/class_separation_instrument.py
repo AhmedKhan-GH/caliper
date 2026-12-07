@@ -404,7 +404,11 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
 
     snapshots = {}
     with frame_log.open() as frames:
-        frames.seek(0, os.SEEK_END)
+        header = frames.readline().rstrip("\n").split("\t")
+        if header[0] != "frame" or "page" not in header or "sources" not in header:
+            raise Fail(f"unexpected native frame log header: {header}")
+        page_column = header.index("page")
+        sources_column = header.index("sources")
 
         def complete_native_frame(target, expected_steps):
             while True:
@@ -413,7 +417,19 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path) -> lis
                 if not line.endswith("\n"):
                     frames.seek(offset)
                     return False
-                panels = json.loads(line.rsplit("\t", 1)[-1])
+                if line.startswith("# the log stops after"):
+                    raise Fail(f"the native frame log ended before it recorded cursor {target}")
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) != len(header) or not fields[0].isdecimal():
+                    raise Fail(f"invalid complete native frame record while checking cursor {target}")
+                if fields[page_column] != "blueprint":
+                    continue
+                try:
+                    panels = json.loads(fields[sources_column])
+                except json.JSONDecodeError as error:
+                    raise Fail(f"invalid source diagnostics in native frame {fields[0]}: {error}") from error
+                if not isinstance(panels, dict):
+                    raise Fail(f"native frame {fields[0]} has no panel diagnostics")
                 if all(panel in panels and panels[panel]["cursor_step"] == target and
                        not panels[panel]["cursor_live"] and
                        not any(panels[panel][flag] for flag in ("loading", "empty", "partial", "held"))
