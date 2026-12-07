@@ -6059,7 +6059,6 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Digit Occlusion, and
         if (piece_name == "robustness_chart") {
             for (const char* name : {"natural", "random", "worst"})
                 in.series[name] = caliper_ui::UiSeriesData{{2.0, 4.0, 6.0}, {0.98, 0.97, 0.99}};
-            in.series["grid"] = caliper_ui::UiSeriesData{{6.0}, {0.4}};
         }
         if (piece_name == "spatial_robustness") {
             in.tensors["draws"] = make_tensor({512, 50}, std::vector<double>(512u * 50u, 0.0));
