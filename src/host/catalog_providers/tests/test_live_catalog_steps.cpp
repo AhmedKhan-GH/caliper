@@ -571,6 +571,15 @@ TEST_CASE("an evaluation source without history reads the newest reply of its ru
     CHECK_FALSE(panel.tag("eval_recorded").has_value());
     next.answer(7);
     CHECK(panel.tag("eval_reply") == 7.0f);
+    // An instrument switch sets the depth of each raw ring again (rule G3), and
+    // the view of the evaluation still keeps only its newest reply.
+    history.configure(other.blueprint, "grand_tour");
+    history.configure(bp, "robustness");
+    next.train(8);
+    next.answer(8);
+    next.train(9);
+    next.answer(9);
+    CHECK(history.window("live:eval.reply", 0, 1000).size() == 1);
 
     // Back to run-a, which the app restores from its kept views: its own
     // newest reply, not the one of run-b.
