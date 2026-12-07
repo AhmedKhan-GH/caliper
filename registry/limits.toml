@@ -816,12 +816,13 @@ copies = [
 
 [limit.piece_ui_frame_ms_default]
 summary = "Default per-panel quality frame budget in milliseconds when a UI piece omits frame_ms."
-source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h."
+source = "One quarter of the 16.0 ms 60 Hz display frame interval so four UI panels fit inside one 60 Hz frame in src/host/ui_piece/ui_limits.h. The copy piece.h kFrameMsDefault served both [draw].frame_ms and [ui].frame_ms (panel_data_viewer.cpp and blueprint_runtime.cpp for the UI piece, program_commands.cpp, blueprint_runtime.cpp and draw_runtime.cpp for the draw half); a draw half without frame_ms now has no default, thus it is the default of [ui].frame_ms only."
 status = "active"
 class = "wait"
 value = 4
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
+    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
 ]
 
 [limit.piece_ui_frame_ms_max]
@@ -1058,6 +1059,7 @@ value = 63
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_NAME_MAX\s+(?P<value>\d+)u' },
     { file = "python/caliper/_wire_frame.py", pattern = '^NAME_MAX = (?P<value>\d+)$' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^VIEW_NAME_MAX = (?P<value>\d+)$' },
     { file = "src/builder/include/caliper_builder/blueprint/control.h", pattern = 'kTargetNameBytes = (?P<value>\d+);' },
     { file = "src/host/scene/scene.h", pattern = 'kMaxLabelBytes = (?P<value>\d+);' },
 ]
@@ -2311,6 +2313,28 @@ class = "input_safety"
 value = 256
 copies = [
     { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_WAITERS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.live_interpretations_max]
+summary = "Maximum interpretation requests, run.eval included, whose replies RunControls retains; thus the most run.eval keys in flight, and the most keys that wait in the run."
+source = "The retained interpretation reply table of RunControls in src/host/live/live_controls.cpp, which live_eval_aliases_max matches; the run bounds its waiting run.eval keys by the same value so that the app and the run agree."
+status = "active"
+class = "input_safety"
+value = 64
+copies = [
+    { file = "src/host/live/live_controls.cpp", pattern = 'kMaxInterpretations = (?P<value>\d+);' },
+    { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_KEYS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_key_max]
+summary = "Maximum byte length of the key of a run.eval scores request, whose reply is the view eval.reply.<key>."
+source = "Derived from 63-byte wire_name_max minus the 11-byte eval.reply. view prefix."
+status = "active"
+class = "input_safety"
+value = 52
+copies = [
+    { file = "src/builder/commands/command_table.cpp", pattern = '"key": \{"type": "string", "maxLength": (?P<value>\d+),' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalKeyMax = (?P<value>\d+);' },
 ]
 
 [limit.live_eval_aliases_max]
@@ -4634,17 +4658,6 @@ class = "tuning"
 value = 0.04
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kRuntimeShare = (?P<value>\d+\.\d+);' },
-]
-
-[limit.ui_piece_frame_ms_default]
-summary = "Default GPU time in milliseconds of one frame of a UI piece, above which its panel shows the Slow badge."
-source = "4 ms, a quarter of a 60 Hz frame; no measurement."
-status = "active"
-class = "tuning"
-value = 4
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
-    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
 ]
 
 [limit.program_default_memory_mb]

@@ -1992,7 +1992,16 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     if (e.pass < 0) {
         if (gpu_ms < 0) return;
         record_window(gpu_ms);
-        if (limit <= 0 || gpu_ms <= limit) {       // a draw half without a stated frame_ms has no warning
+        if (limit <= 0) {
+            // A draw half without a stated frame_ms has no frame-time rule: only the heavy-frame rule
+            // above warns, and a frame under kHeavyMs clears that warning.
+            if (gpu_ms <= kHeavyMs) {
+                m.over = 0;
+                if (!m.panel_warned) clear_warning(m);
+            }
+            return;
+        }
+        if (gpu_ms <= limit) {
             m.over = 0;
             if (!m.panel_warned) clear_warning(m);
             return;
