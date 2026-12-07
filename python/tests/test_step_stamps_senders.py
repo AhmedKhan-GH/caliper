@@ -118,4 +118,3 @@ def test_series_points_carry_their_own_steps_under_slow_report_rate(server, ctl,
             assert len(controls_seen) <= 3, controls_seen
 
     run(go())
-

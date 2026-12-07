@@ -122,4 +122,3 @@ def test_series_history_stamps_and_fixture_layout():
     assert got == want
     decoded = _wire.decode(buf)
     assert decoded.stamps.array().tolist() == [[1200, 1300], [1201, 1301], [1202, 1302]]
-
