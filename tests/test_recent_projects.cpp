@@ -180,6 +180,13 @@ TEST_CASE("new project: Create makes <location>/<name> and refuses what would to
     CHECK_FALSE(caliper_host::create_project_folder("", t.str(""), &folder, &why));
     CHECK_FALSE(caliper_host::create_project_folder("Delta", t.str("nowhere"), &folder, &why));
     CHECK_FALSE(fs::exists(t.str("nowhere")));
+    // The checks alone, which New Project runs before "Save changes?": the path,
+    // and no folder yet.
+    REQUIRE(caliper_host::check_project_folder("Epsilon", t.str(""), &folder, &why));
+    CHECK(fs::path(folder).filename() == "Epsilon");
+    CHECK_FALSE(fs::exists(folder));
+    CHECK_FALSE(caliper_host::check_project_folder("Gamma", t.str(""), &folder, &why));
+    CHECK(why.find("already") != std::string::npos);
 }
 
 namespace {

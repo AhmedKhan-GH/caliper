@@ -789,6 +789,8 @@ TEST_CASE("builder app: Home from a new instrument shows its project open, and o
     CHECK(std::filesystem::is_regular_file(shots + "/home.png"));
 }
 
+// New Project asks "Save changes?" before it makes its folder, so Cancel
+// leaves nothing on disk.
 TEST_CASE("builder app: Open Project and New Project open their folder as the workspace and put it first in the recent "
           "projects" * doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
@@ -806,7 +808,11 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
         "landing recent beta:OPEN,ws; "
         "click button:new-project; click new-project:name; type gamma; click new-project:location; type " + root +
         "; click new-project:create; page blueprint; tabs none; key escape; page landing; "
-        "landing recent gamma:OPEN,beta,ws; quit");
+        "landing recent gamma:OPEN,beta,ws; "
+        // New Project over unsaved changes asks first, and Cancel makes no folder.
+        "key enter; page blueprint; key f3; hold empty:new-instrument until canvas; key escape; page landing; "
+        "click button:new-project; click new-project:name; type delta; click new-project:location; type " + root +
+        "; click new-project:create; save until; save cancel; wait 10; page landing; landing recent gamma:OPEN,beta,ws; quit");
     INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
     REQUIRE(run.error.ok());
     if (run.err.find("[renderer] metal") == std::string::npos) {
@@ -820,6 +826,8 @@ TEST_CASE("builder app: Open Project and New Project open their folder as the wo
     CHECK(run.err.find("[ui] Projects lists recent gamma:OPEN,beta,ws") != std::string::npos);
     CHECK(run.err.find("[ui] done") != std::string::npos);
     CHECK(std::filesystem::is_directory(root + "/gamma"));
+    CHECK(run.err.find("[save] Cancel: open delta is not done") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root + "/delta"));
     // The list's file in the app-data folder, newest first.
     std::ifstream in(root + "/data/recent-projects.json");
     std::stringstream text;

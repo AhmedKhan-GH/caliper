@@ -349,8 +349,8 @@ LaunchChoice launch_choice(bool chosen, const std::string& chosen_dir, const std
     return c;
 }
 
-bool create_project_folder(const std::string& name, const std::string& location, std::string* folder,
-                           std::string* why) {
+bool check_project_folder(const std::string& name, const std::string& location, std::string* folder,
+                          std::string* why) {
     auto fail = [why](std::string reason) {
         if (why) *why = std::move(reason);
         return false;
@@ -364,6 +364,20 @@ bool create_project_folder(const std::string& name, const std::string& location,
     if (!fs::is_directory(location, ec)) return fail("The location is not a folder.");
     const fs::path target = fs::path(project_folder(location)) / name;
     if (fs::exists(fs::symlink_status(target, ec))) return fail("A folder named " + name + " is already there.");
+    if (folder) *folder = target.string();
+    return true;
+}
+
+bool create_project_folder(const std::string& name, const std::string& location, std::string* folder,
+                           std::string* why) {
+    auto fail = [why](std::string reason) {
+        if (why) *why = std::move(reason);
+        return false;
+    };
+    std::string checked;
+    if (!check_project_folder(name, location, &checked, why)) return false;
+    const fs::path target = checked;
+    std::error_code ec;
     if (!fs::create_directory(target, ec) || ec)
         return fail(ec ? ec.message() : std::string("The folder was not made."));
     if (folder) *folder = target.string();

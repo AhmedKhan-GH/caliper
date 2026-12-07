@@ -88,5 +88,9 @@ LaunchChoice launch_choice(bool chosen, const std::string& chosen_dir, const std
 // new folder must not exist yet, so nothing that is already there is touched.
 bool create_project_folder(const std::string& name, const std::string& location, std::string* folder,
                            std::string* why);
+// The same checks without making the folder: true when create_project_folder
+// can make <location>/<name>, with its path in `folder`.
+bool check_project_folder(const std::string& name, const std::string& location, std::string* folder,
+                          std::string* why);
 
 }  // namespace caliper_host

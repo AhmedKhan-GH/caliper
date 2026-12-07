@@ -728,11 +728,22 @@ public:
                 ctx.recent_revision = recent_projects_.revision();
                 ctx.open_project = demo_workspace(workspace_dir_) ? std::string() : workspace_dir_;
                 ctx.open_project_folder = [this](const std::string& folder) { request_project(folder, "Open Project"); };
+                // New Project: the form's checks at Create, then "Save changes?"
+                // before anything is made, so Cancel leaves no folder; the
+                // folder is made when the open goes on.
                 ctx.new_project = [this](const std::string& name, const std::string& location, std::string* why) {
                     std::string folder;
-                    if (!caliper_host::create_project_folder(name, location, &folder, why)) return false;
-                    landing_.log("new project", home_relative(folder));
-                    request_project(folder, "New Project");
+                    if (!caliper_host::check_project_folder(name, location, &folder, why)) return false;
+                    save_prompt_.ask("open " + name, [this, name, location] {
+                        std::string made, why_not;
+                        if (!caliper_host::create_project_folder(name, location, &made, &why_not)) {
+                            landing_.log("project not made", name, why_not);
+                            return;
+                        }
+                        landing_.log("new project", home_relative(made));
+                        pending_project_ = made;
+                        pending_project_from_ = "New Project";
+                    });
                     return true;
                 };
                 ctx.remove_recent = [this](const std::string& folder) {
