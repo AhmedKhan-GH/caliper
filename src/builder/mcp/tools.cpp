@@ -297,6 +297,33 @@ json project_schema(const json& target, int depth) {
     return project_schema_node(target, depth);
 }
 
+std::string first_sentence_of(std::string_view text) {
+    std::string s;
+    for (char c : text) {
+        const char ch = (c == '\r' || c == '\n' || c == '\t') ? ' ' : c;
+        if (ch == ' ' && (s.empty() || s.back() == ' ')) continue;
+        s.push_back(ch);
+    }
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if ((s[i] == '.' || s[i] == '!' || s[i] == '?') && (i + 1 == s.size() || s[i + 1] == ' ')) {
+            s.resize(i + 1);
+            break;
+        }
+    }
+    if (!s.empty() && s.back() != '.' && s.back() != '!' && s.back() != '?') s.push_back('.');
+    return s;
+}
+
+std::string format_tool_schema_call(std::string_view tool_name, std::string_view schema_path) {
+    const std::string qname = json(std::string(tool_name)).dump(-1, ' ', false, json::error_handler_t::replace);
+    if (schema_path.empty()) {
+        return "Full schema: tool_schema {\"name\": " + qname + "}.";
+    }
+    const std::string qpath = json(std::string(schema_path)).dump(-1, ' ', false, json::error_handler_t::replace);
+    return "Full schema: tool_schema {\"name\": " + qname + ", \"path\": " + qpath + "}.";
+}
+
 }  // namespace
 
 bool is_valid_mcp_tool_name(std::string_view name) {
@@ -468,7 +495,9 @@ json call_tool_schema(const ToolTable& table, const json& sent) {
     const CommandDescriptor& self = tool_schema_descriptor();
     json args = sent;
     drop_null_optional_args(self.args, &args);
-    if (Error err = validate_command_value(self.args, args, "args")) return tool_error_result(err);
+    if (Error err = validate_command_value(self.args, args, "args")) {
+        return tool_error_result(enrich_invalid_args(kToolSchemaName, self.args, std::move(err)));
+    }
 
     const std::string& asked = args["name"].get_ref<const std::string&>();
     const CommandDescriptor* target = nullptr;
@@ -592,6 +621,114 @@ json tool_error_result(const Error& error, const std::string& approval) {
     if (!approval.empty()) e["approval"] = approval;
     return {{"content", json::array({{{"type", "text"}, {"text", dump(json{{"error", std::move(e)}})}}})},
             {"isError", true}};
+}
+
+Error enrich_invalid_args(std::string_view tool_name, const json& args_schema, Error err) {
+    if (err.code != caliper_codes::kCommandInvalidArgs) return err;
+    if (err.message.find("Full schema: tool_schema ") != std::string::npos) return err;
+    if (err.where != "args" && err.where.rfind("args.", 0) != 0 && err.where.rfind("args[", 0) != 0) {
+        err.message += " " + format_tool_schema_call(tool_name, "");
+        return err;
+    }
+
+    struct WhereToken {
+        bool is_index = false;
+        std::string key;
+    };
+    std::vector<WhereToken> tokens;
+    const std::string_view rest = std::string_view(err.where).substr(4);
+    std::size_t pos = 0;
+    while (pos < rest.size()) {
+        if (rest[pos] == '.') {
+            ++pos;
+            continue;
+        }
+        if (rest[pos] == '[') {
+            const std::size_t close = rest.find(']', pos + 1);
+            if (close == std::string_view::npos) break;
+            tokens.push_back({true, {}});
+            pos = close + 1;
+            continue;
+        }
+        std::size_t end = pos;
+        while (end < rest.size() && rest[end] != '.' && rest[end] != '[') ++end;
+        tokens.push_back({false, std::string(rest.substr(pos, end - pos))});
+        pos = end;
+    }
+
+    const json* cur = &args_schema;
+    std::string canonical_path;
+    auto append_seg = [&](std::string_view seg) {
+        if (!canonical_path.empty()) canonical_path.push_back('.');
+        canonical_path.append(seg);
+    };
+    bool unknown_property = false;
+    bool walked_all = true;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (!cur->is_object()) {
+            walked_all = false;
+            break;
+        }
+        if (tokens[i].is_index) {
+            const auto it = cur->find("items");
+            if (it != cur->end() && it->is_object()) {
+                cur = &*it;
+            } else {
+                walked_all = false;
+                break;
+            }
+            continue;
+        }
+        const std::string& key = tokens[i].key;
+        const auto props = cur->find("properties");
+        if (props != cur->end() && props->is_object() && props->contains(key)) {
+            cur = &(*props)[key];
+            append_seg(key);
+            continue;
+        }
+        const auto ap = cur->find("additionalProperties");
+        if (ap != cur->end() && ap->is_object()) {
+            cur = &*ap;
+            append_seg("additionalProperties");
+            continue;
+        }
+        if (i + 1 == tokens.size() &&
+            ((ap != cur->end() && ap->is_boolean() && !ap->get<bool>()) ||
+             err.message.find(" has no property named ") != std::string::npos)) {
+            unknown_property = true;
+            walked_all = false;
+            break;
+        }
+        walked_all = false;
+        break;
+    }
+
+    if (unknown_property && cur->is_object()) {
+        std::string allowed;
+        if (const auto props = cur->find("properties"); props != cur->end() && props->is_object() && !props->empty()) {
+            bool first = true;
+            for (const auto& item : props->items()) {
+                if (!first) allowed += ", ";
+                first = false;
+                allowed += item.key();
+            }
+        } else {
+            allowed = "none";
+        }
+        err.message += " Allowed: " + allowed + ". " + format_tool_schema_call(tool_name, canonical_path);
+        return err;
+    }
+
+    if (walked_all && !canonical_path.empty() && cur->is_object()) {
+        if (const auto desc = cur->find("description"); desc != cur->end() && desc->is_string()) {
+            const std::string sent = first_sentence_of(desc->get_ref<const std::string&>());
+            if (!sent.empty() && err.message.find(sent) == std::string::npos) {
+                err.message += " " + sent;
+            }
+        }
+    }
+    err.message += " " + format_tool_schema_call(tool_name, canonical_path);
+    return err;
 }
 
 json tool_result_from_command(const CommandDescriptor& d, const json& result) {

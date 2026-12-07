@@ -116,4 +116,9 @@ nlohmann::json tool_result_from_command(const CommandDescriptor& descriptor, con
 // holds {"error": {"code", "message", "where"}} (with "approval" when given).
 nlohmann::json tool_error_result(const Error& error, const std::string& approval = {});
 
+// Enriches a command.invalid_args error for an MCP caller with allowed property
+// names or the property's first-sentence description and the exact tool_schema
+// call, leaving error.code and error.where unchanged.
+Error enrich_invalid_args(std::string_view tool_name, const nlohmann::json& args_schema, Error error);
+
 }  // namespace caliper_builder::mcp
