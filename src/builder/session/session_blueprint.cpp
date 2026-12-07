@@ -355,7 +355,8 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     }
 
     auto is_correctness_ui_lint = [](std::string_view code) -> bool {
-        return code == caliper_codes::kPieceUiLintEmptyPanel || code == caliper_codes::kPieceUiLintBakedData;
+        return code == caliper_codes::kPieceUiLintEmptyPanel || code == caliper_codes::kPieceUiLintBakedData ||
+               code == caliper_codes::kPieceUiLintUnreadableText;
     };
     auto make_lint_item = [](const blueprint::Diagnostic& d, const char* severity) -> json {
         const Error e = d.to_error();

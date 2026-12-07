@@ -84,7 +84,8 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
         diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
         for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, doc->blueprint)) {
-            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
                 diagnostics.push_back(std::move(d));
         }
     } else if (replaces_document(inv.name)) {
@@ -105,7 +106,8 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
             next_label = loaded.path;
         }
         for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, next)) {
-            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
                 diagnostics.push_back(std::move(d));
         }
         before = blueprint::to_toml(doc->blueprint);

@@ -105,7 +105,7 @@ Avoid banks of sliders without a visual target. Place a handle on the quantity i
 
 Use Sternbild colors through `theme`, including `theme.series_color`, `theme.colormap`, and `theme.with_alpha`. Use `theme.pad`, `theme.gap`, `theme.space_1`, `theme.space_2`, `theme.space_3`, and `theme.row_height` for layout spacing. Numeric data coordinates and content dimensions remain valid.
 
-Measure labels with `canvas.text_size` and keep them inside their region. Prefer theme text sizes. Explicit sizes must remain between 9 and 72 logical pixels. The upper limit is an estimate. Give a heatmap a scale or colorbar, and keep control marks legible across the full color range.
+Measure labels with `canvas.text_size` and keep them inside their region. Prefer theme text sizes. Explicit sizes must stay at least 9 logical pixels. Give a heatmap a scale or colorbar, and keep control marks legible across the full color range.
 
 Draw a defined state for absent, empty, non-finite, constant, and truncated data. Name a missing source and the action that supplies it. Keep valid evaluation results visible during a later request.
 
@@ -157,7 +157,7 @@ Token checks resolve immutable aliases and numeric colors in any notation. They 
 | Code | Severity | Condition |
 |---|---|---|
 | `piece.ui_lint_empty_panel` | `error` | No visible output |
-| `piece.ui_lint_unreadable_text` | `warning` | Explicit text size outside 9–72 pixels |
+| `piece.ui_lint_unreadable_text` | `error` | Explicit text size below 9 pixels |
 | `piece.ui_lint_stock_chart_stack` | `warning` | More than two stock plots without custom geometry |
 | `piece.ui_lint_button_panel` | `warning` | Button deck or sliders without a geometric view |
 | `piece.ui_lint_discrete_filter_table` | `warning` | Discrete table selection without a continuous visual control |

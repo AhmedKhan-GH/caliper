@@ -23,8 +23,6 @@ namespace {
 
 constexpr const char* kSrcReadability = "docs/agents/instrument-design.md#layout-and-readability";
 constexpr const char* kSrcTextSizeMin = "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability";
-constexpr const char* kSrcTextSizeMax =
-    "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability";
 constexpr const char* kSrcChartStack =
     "Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
 constexpr const char* kSrcDirectManip =
@@ -857,15 +855,15 @@ struct LintVisitor : Luau::AstVisitor {
                 auto it = funcs.local_table_sizes.find(loc->local);
                 if (it != funcs.local_table_sizes.end()) sz = it->second;
             }
-            if (sz && (sz->size < limits::kLintTextSizeMinPx || sz->size > limits::kLintTextSizeMaxPx)) {
+            if (sz && sz->size < limits::kLintTextSizeMinPx) {
                 UiLintFinding f;
                 f.code = caliper_codes::kPieceUiLintUnreadableText;
-                f.source = (sz->size < limits::kLintTextSizeMinPx) ? kSrcTextSizeMin : kSrcTextSizeMax;
+                f.source = kSrcTextSizeMin;
                 f.line = static_cast<int>(sz->loc.begin.line) + 1;
                 f.column = static_cast<int>(sz->loc.begin.column) + 1;
                 f.message = "Text font size " + format_number(sz->size) +
-                            " px is outside the readable [9.0, 72.0] logical-pixel range; use theme.small_size, "
-                            "theme.ui_size, or theme.mono_size, or set size between 9 and 72 (source: " +
+                            " px is below the 9.0 px minimum; use theme.small_size, "
+                            "theme.ui_size, or theme.mono_size, or set size to at least 9 (source: " +
                             f.source + ").";
                 text_findings.push_back(std::move(f));
             }

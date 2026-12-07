@@ -261,7 +261,7 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.ui_type_error` | `kPieceUiTypeError` | UI static check | Luau strict static type-check error |
 | `piece.ui_check_timeout` | `kPieceUiCheckTimeout` | UI static check | Luau static type check exceeded its time limit |
 | `piece.ui_lint_empty_panel` | `kPieceUiLintEmptyPanel` | UI static check | UI script renders no widgets, plots, canvas primitives, or scene geometry |
-| `piece.ui_lint_unreadable_text` | `kPieceUiLintUnreadableText` | UI static check | explicit text font size outside the readable \[9.0, 72.0\] px range |
+| `piece.ui_lint_unreadable_text` | `kPieceUiLintUnreadableText` | UI static check | explicit text font size below the 9.0 px minimum |
 | `piece.ui_lint_stock_chart_stack` | `kPieceUiLintStockChartStack` | UI static check | more than 2 simultaneous stock ImPlot charts without custom geometry |
 | `piece.ui_lint_button_panel` | `kPieceUiLintButtonPanel` | UI static check | discrete run-control button deck, fader bank without a view, or looped button grid without geometry |
 | `piece.ui_lint_discrete_filter_table` | `kPieceUiLintDiscreteFilterTable` | UI static check | table paired with discrete selection without a geometric view or continuous control |

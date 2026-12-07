@@ -61,7 +61,8 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
         const std::string label = blueprint_label();
         std::vector<blueprint::Diagnostic> warnings = e.warnings;
         for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, e.blueprint)) {
-            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
                 warnings.push_back(std::move(d));
         }
         review = {{"diff", unified_line_diff(before, after, "a/" + label, "b/" + label)},
@@ -360,7 +361,8 @@ CommandOutput Session::Impl::preview_diff(const CommandContext& ctx) {
     const std::string label = blueprint_label();
     std::vector<blueprint::Diagnostic> diags = blueprint::validate(p->shadow, resolver()).diagnostics;
     for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, p->shadow)) {
-        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+            d.code != caliper_codes::kPieceUiLintUnreadableText)
             diags.push_back(std::move(d));
     }
     return CommandOutput::ok(
@@ -387,7 +389,8 @@ CommandOutput Session::Impl::preview_commit(const CommandContext& ctx) {
     const std::string label = blueprint_label();
     std::vector<blueprint::Diagnostic> diags = blueprint::validate(p->shadow, resolver()).diagnostics;
     for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, p->shadow)) {
-        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData)
+        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+            d.code != caliper_codes::kPieceUiLintUnreadableText)
             diags.push_back(std::move(d));
     }
     json result{

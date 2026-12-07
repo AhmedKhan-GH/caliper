@@ -43,7 +43,6 @@ inline constexpr std::size_t kGestureLassoVerticesMax = 32768;
 
 // Static UI lint thresholds (docs/agents/instrument-design.md).
 inline constexpr double kLintTextSizeMinPx = 9.0;
-inline constexpr double kLintTextSizeMaxPx = 72.0;
 inline constexpr std::size_t kLintUnconditionalPlotsMax = 2;
 inline constexpr std::size_t kLintRunMutationCmdsMax = 2;
 inline constexpr std::size_t kLintFadersWithoutViewMax = 2;

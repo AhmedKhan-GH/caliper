@@ -785,9 +785,11 @@ return {
         CHECK(msg.find(expected_source) != std::string::npos);
     };
 
-    check_single_warning(
-        "unreadable_text_small",
-        make_ui_bp("warn_tiny_text", R"luau(
+    // piece.ui_lint_unreadable_text stays a correctness error for size < 9.0 (including <= 0),
+    // while large display text (> 72 px) without clipping or overlap passes with no unreadable-text finding.
+    for (double bad_size : {7.0, 0.0}) {
+        CAPTURE(bad_size);
+        const std::string bp_toml = make_ui_bp("err_tiny_text", R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
@@ -795,18 +797,37 @@ return {
         local nx, _ny, drag = canvas.drag("h", 40, 40)
         if drag.changed then state.set("v", math.floor(nx)) end
         canvas.rect_filled(12, 12, 80, 50, theme.accent)
-        canvas.text(12, 80, "Small", theme.text, { size = 7 })
+        canvas.text(12, 80, "Small", theme.text, { size = )luau" + std::to_string(bad_size) +
+                                                                     R"luau( })
         canvas.finish()
     end,
 }
-)luau"),
-        "piece.ui_lint_unreadable_text",
-        "use theme.small_size, theme.ui_size, or theme.mono_size, or set size between 9 and 72",
-        "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability");
+)luau");
+        ok(s, "blueprint.set_text", {{"text", bp_toml}, {"staged", true}});
+        CHECK(s.open_blueprint_staged());
+        const json r = ok(s, "blueprint.check", {{"width", 1440}, {"height", 900}});
+        INFO("unreadable_text_small=", r.dump(2));
+        CHECK(r["ok"] == false);
+        CHECK(r["staged"] == true);
+        CHECK(r["revealed"] == false);
+        bool saw_unreadable = false;
+        for (const auto& item : r["lint"]) {
+            if (item["code"] == "piece.ui_lint_unreadable_text") {
+                saw_unreadable = true;
+                CHECK(item["severity"] == "error");
+                const std::string msg = item["message"].get<std::string>();
+                CHECK(msg.find("below the 9.0 px minimum") != std::string::npos);
+                CHECK(msg.find("use theme.small_size, theme.ui_size, or theme.mono_size, or set size to at least 9") !=
+                      std::string::npos);
+                CHECK(msg.find("ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability") !=
+                      std::string::npos);
+            }
+        }
+        CHECK(saw_unreadable);
+    }
 
-    check_single_warning(
-        "unreadable_text_large",
-        make_ui_bp("warn_huge_text", R"luau(
+    {
+        const std::string large_bp = make_ui_bp("ok_large_text", R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
@@ -818,10 +839,12 @@ return {
         canvas.finish()
     end,
 }
-)luau"),
-        "piece.ui_lint_unreadable_text",
-        "use theme.small_size, theme.ui_size, or theme.mono_size, or set size between 9 and 72",
-        "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability");
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", large_bp}, {"width", 1440}, {"height", 900}});
+        INFO("ok_large_text=", r.dump(2));
+        CHECK(r["ok"] == true);
+        CHECK(r["lint"].empty());
+    }
 
     check_single_warning(
         "stock_chart_stack",

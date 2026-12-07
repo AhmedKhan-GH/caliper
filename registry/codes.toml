@@ -3375,7 +3375,7 @@ copies = [
 ]
 
 [entries."piece.ui_lint_unreadable_text"]
-summary = "A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range."
+summary = "A ui.luau text call sets an explicit font size below the 9.0 logical-pixel minimum."
 source = "src/host/ui_piece/ui_lint.cpp"
 status = "active"
 copies = [
