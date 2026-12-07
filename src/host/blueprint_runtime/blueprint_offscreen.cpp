@@ -982,8 +982,11 @@ public:
     ReplayPanelSource(const std::map<std::string, const caliper_builder::PanelData*>& fallback,
                       const caliper_builder::BlueprintCheckOptions& opts,
                       caliper_builder::ValueStore* rv,
-                      caliper_builder::StepHistory* rh)
-        : fallback_(fallback), opts_(opts), rv_(rv), rh_(rh) {}
+                      caliper_builder::StepHistory* rh,
+                      caliper_builder::DataSources* sources)
+        : fallback_(fallback), opts_(opts), rv_(rv), rh_(rh), sources_(sources) {}
+
+    caliper_builder::DataSources* frame_sources() override { return sources_; }
 
     caliper_builder::PanelData resolve(const blueprint::Blueprint& bp, std::string_view panel_id) override {
         if (opts_.resolve_panel) {
@@ -1044,6 +1047,7 @@ private:
     const caliper_builder::BlueprintCheckOptions& opts_;
     caliper_builder::ValueStore* rv_ = nullptr;
     caliper_builder::StepHistory* rh_ = nullptr;
+    caliper_builder::DataSources* sources_ = nullptr;
 };
 
 }  // namespace
@@ -1792,7 +1796,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             rv->set_cursor(rh->cursor());
         }
 
-        ReplayPanelSource replay_src(data_by_panel, options, rv, rh);
+        ReplayPanelSource replay_src(data_by_panel, options, rv, rh, sources_);
         caliper_builder::EventRing replay_events;
         auto rt = std::make_unique<BlueprintRuntime>(canvas_->textures());
         rt->set_isolated(workspace_);

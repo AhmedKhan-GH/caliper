@@ -982,8 +982,11 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     // gives new data; for a scene panel, so do its programs and their
     // newest resources; for a ui panel, so do its UI piece, states and step.
     const ChainContext chain{in.values, in.history, cursor.step, cursor.live};
-    std::uint64_t generation = panel_generation(s, id, sources, &chain);
     const blueprint::Panel* panel = s.find_panel(id);
+    const bool is_bound_text = panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value();
+    std::optional<DataSources::Frame> frame;
+    if (is_bound_text) frame.emplace(sources);
+    std::uint64_t generation = panel_generation(s, id, sources, &chain);
     json programs;
     json ui_piece;
     json ui_states;
@@ -991,7 +994,6 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     json cursor_info;
     json text_fields;
     bool is_ui = false;
-    bool is_bound_text = false;
     std::string digest;
     if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
@@ -1035,8 +1037,7 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
         if (!programs_digest.empty()) ui_hash_input += "\n" + programs_digest;
         if (in.run_state) ui_hash_input += "\nrun_state=" + *in.run_state;
         generation ^= std::hash<std::string>{}(ui_hash_input);
-    } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
-        is_bound_text = true;
+    } else if (is_bound_text) {
         text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load(), &sources);
         generation ^= std::hash<std::string>{}(text_fields.dump());
     }
