@@ -48,6 +48,15 @@ LiveCatalog::ViewFrame frame(const std::string& name, std::uint64_t updates, con
     return f;
 }
 
+LiveCatalog::ViewFrame stamped_series(const std::string& name, std::uint64_t updates,
+                                      const std::vector<float>& values, std::vector<std::int64_t> steps) {
+    auto f = frame(name, updates, values, steps.back());
+    f.kind = CALIPER_LIVE_KIND_SERIES;
+    f.series_total = values.size();
+    f.series_steps = std::move(steps);
+    return f;
+}
+
 struct Fixture {
     StepHistory history;
     Recorder events;
@@ -589,4 +598,109 @@ TEST_CASE("an evaluation source without history reads the newest reply of its ru
     CHECK(panel.tag("eval_reply") == 5.0f);
     CHECK(panel.tag("eval_recorded") == 1.0f);
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("a series with per-value step stamps keeps each value at its own step across coalesced arrivals") {
+    Fixture f("history = 2048\n");
+    f.run_step = 100;   // one reported step across both updates
+
+    const std::vector<float> v1{1, 2, 3, 4, 5};
+    auto s1 = frame("act", 1, v1, 4);
+    s1.kind = CALIPER_LIVE_KIND_SERIES;
+    s1.series_total = 5;
+    s1.series_steps = {0, 1, 2, 3, 4};
+    f.catalog->apply(true, "s1", {s1});
+
+    const std::vector<float> v2{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    auto s2 = frame("act", 2, v2, 9);
+    s2.kind = CALIPER_LIVE_KIND_SERIES;
+    s2.series_total = 10;
+    s2.series_steps = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    f.catalog->apply(true, "s1", {s2});
+
+    const auto kept = f.history.window("act", 0, 100);
+    REQUIRE(kept.size() == 10);
+    for (int i = 0; i < 10; ++i) {
+        CHECK(kept[i].first == i);
+        CHECK(kept[i].second.element(0) == doctest::Approx(float(i + 1)));
+    }
+    CHECK(f.catalog->step("live:act") == 9);
+
+    // When the run finishes at step 10 (after optimizer.step()), the stamped series stays at 0..9.
+    f.run_step = 10;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {s2});
+    CHECK(f.history.window("act", 0, 100).size() == 10);
+    CHECK(f.history.window("act", 10, 10).empty());
+
+    // Two values stamped at the same step keep the last value.
+    const std::vector<float> v3{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 110, 120};
+    auto s3 = frame("act", 3, v3, 9);
+    s3.kind = CALIPER_LIVE_KIND_SERIES;
+    s3.series_total = 12;
+    s3.series_steps = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9};
+    f.catalog->apply(true, "s1", {s3});
+    REQUIRE(f.history.at("act", 9));
+    CHECK(f.history.at("act", 9)->second.element(0) == doctest::Approx(120.0f));
+}
+
+TEST_CASE("overlapping stamped series correct earlier values without rewinding other history") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> initial{10, 12, 22, 15}, quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 6});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 2, 2, 5}), quiet});
+
+    const std::vector<float> corrected{10, 12, 33, 15};
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, corrected, {0, 2, 3, 5}), quiet});
+    const auto same_total = f.history.window("act", 0, 6);
+    REQUIRE(same_total.size() == 4);
+    CHECK(same_total[1].first == 2);
+    CHECK(same_total[1].second.element(0) == 12);
+    CHECK(same_total[2].first == 3);
+    CHECK(same_total[2].second.element(0) == 33);
+
+    const std::vector<float> appended{10, 12, 44, 15, 16};
+    f.catalog->apply(true, "s1", {stamped_series("act", 3, appended, {0, 2, 4, 5, 6}), quiet});
+    CHECK(f.history.window("act", 3, 3).empty());
+    for (const auto& id : {"act", "live:act"}) {
+        const auto history = f.history.window(id, 4, 6);
+        REQUIRE(history.size() == 3);
+        CHECK(history[0].second.element(0) == 44);
+        CHECK(history[1].second.element(0) == 15);
+        CHECK(history[2].second.element(0) == 16);
+    }
+    CHECK(f.history.window("quiet", 6, 6).size() == 1);
+}
+
+TEST_CASE("an unchanged stamped series does not refill history after a run rewind") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> initial{10, 15}, quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 8});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 5}), quiet});
+    CHECK(f.history.window("quiet", 8, 8).size() == 1);
+
+    const std::vector<float> reset_values{10, 15, 31};
+    const auto reset = stamped_series("act", 2, reset_values, {0, 5, 1});
+    f.catalog->apply(true, "s1", {reset, quiet});
+    f.catalog->apply(true, "s1", {reset, quiet});
+    CHECK(f.history.window("quiet", 8, 8).empty());
+    CHECK(f.history.window("live:quiet", 8, 8).empty());
+    CHECK(f.history.window("act", 5, 5).empty());
+    const auto current = f.history.window("act", 1, 1);
+    REQUIRE(current.size() == 1);
+    CHECK(current.front().second.element(0) == 31);
+}
+
+TEST_CASE("an append after a correction to the final series stamp does not rewind the run") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> initial{10, 11, 12}, quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 6});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 1, 4}), quiet});
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, initial, {0, 1, 2}), quiet});
+
+    const std::vector<float> appended{10, 11, 12, 13};
+    f.catalog->apply(true, "s1", {stamped_series("act", 3, appended, {0, 1, 2, 3}), quiet});
+    REQUIRE(f.history.window("act", 0, 3).size() == 4);
+    CHECK(f.history.window("act", 4, 4).empty());
+    CHECK(f.history.window("quiet", 6, 6).size() == 1);
 }

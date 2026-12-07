@@ -22,6 +22,7 @@ documentation through pymdownx.snippets.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import sys
@@ -38,7 +39,9 @@ from torchvision import datasets, transforms
 import caliper
 # --8<-- [end:imports]
 
-from caliper import _env_gen
+from caliper import _env_gen, _managed
+from caliper._dataview import LIMIT_MAX_EXTENT
+from caliper._intervention_protocol import internal_forward
 
 # Standard PyTorch MNIST normalization constants (pytorch/examples/mnist/main.py).
 MNIST_MEAN = (0.1307,)
@@ -46,6 +49,12 @@ MNIST_STD = (0.3081,)
 DEFAULT_DATA_DIR = Path(
     os.environ.get(_env_gen.CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
+
+
+# The panel views carry displayed shapes. GPU programs import the original probe tensors.
+_CLASS_PROBE_LABELS_VIEW = "probe.class_separation.labels"
+_CLASS_PROBE_IMAGES_VIEW = "probe.class_separation.images"
+_CLASS_PROBE_LOGITS_VIEW = "probe.class_separation.logits"
 
 
 # --8<-- [start:model]
@@ -171,6 +180,7 @@ def train(
     epochs: int,
     max_steps: int | None,
     probe_every: int,
+    probe_logits: torch.Tensor,
     log_every: int = 0,
     print_lr: bool = False,
     probe_series: bool = False,
@@ -181,10 +191,18 @@ def train(
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
-    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
-    probe_labels = probe_y.to(torch.int32).contiguous()
-    publish_tensor("probe.images", probe_images)
-    publish_tensor("probe.labels", probe_labels)
+    initial_step = caliper._CTL.n
+    ring = getattr(caliper._server, "ring", None)
+    probe_views = (_CLASS_PROBE_LABELS_VIEW, _CLASS_PROBE_IMAGES_VIEW, _CLASS_PROBE_LOGITS_VIEW)
+    pending = set(probe_views) if ring is not None else set()
+
+    def publish_initial(names):
+        with ring.immediate_publish(step=initial_step) if ring is not None else nullcontext():
+            for name in names:
+                if caliper.update(name):
+                    pending.discard(name)
+
+    publish_initial(probe_views)
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -211,7 +229,12 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        publish_tensor("probe.logits", probe_out.detach().contiguous())
+        publish_tensor("probe.logits", probe_out.contiguous())
+        # Keep the initial buffer intact until its first subscriber can receive it.
+        # The live history interprets a lower stamp after a newer one as a new run.
+        if _CLASS_PROBE_LOGITS_VIEW not in pending:
+            probe_logits.copy_(probe_out)
+            caliper.update(_CLASS_PROBE_LOGITS_VIEW)
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -238,6 +261,10 @@ def train(
                 optimizer.step()
 
                 step += 1
+                if pending:
+                    joined = [name for name in probe_views if name in pending and ring.selects(name, name)]
+                    if joined:
+                        publish_initial(joined)
                 # --8<-- [start:views]
                 caliper.show(
                     model.conv1.weight.squeeze(1),
@@ -349,20 +376,37 @@ def main(argv: list[str] | None = None) -> int:
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
     from caliper._publish import publish as publish_tensor
-    publish_tensor(
-        "probe.images",
-        (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous(),
-    )
-    publish_tensor("probe.labels", probe_y.to(torch.int32).contiguous())
-    publish_tensor(
-        "probe.logits",
-        torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
-    )
 
     # --8<-- [start:setup]
     model = Net().to(device)
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
+    managed = _managed.current()
+    if managed is not None:
+        managed.restore_checkpoint(caliper, model, optimizer)
+
+    # The app can install programs as soon as the stream opens in watch().
+    model.eval()
+    with torch.no_grad(), internal_forward():
+        probe_logits = model(probe_x).contiguous()
+    model.train()
+
+    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
+    probe_labels = probe_y.to(torch.int32).contiguous()
+    publish_tensor("probe.images", probe_images)
+    publish_tensor("probe.labels", probe_labels)
+    publish_tensor("probe.logits", probe_logits)
+    # Limit the number of offered digits without pooling across their identities.
+    pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
+    caliper.offer(_CLASS_PROBE_IMAGES_VIEW, pixels, dims=("digit", "pixel"),
+                  data_view={"budget": {"max_extent": max(pixels.shape)}})
+    labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
+    caliper.offer(_CLASS_PROBE_LABELS_VIEW, labels, dims=("row", "digit"),
+                  data_view={"budget": {"max_extent": max(labels.shape)}})
+    logits = probe_logits[:LIMIT_MAX_EXTENT]
+    caliper.offer(_CLASS_PROBE_LOGITS_VIEW, logits, dims=("digit", "class"),
+                  data_view={"budget": {"max_extent": max(logits.shape)}})
+
     # --8<-- [start:watch]
     watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False,
                           pace=args.pace)
@@ -373,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         epochs=args.epochs,
         max_steps=args.steps,
         probe_every=max(1, args.probe_every),
+        probe_logits=probe_logits,
         log_every=max(0, args.log_every),
         print_lr=args.print_lr,
         probe_series=args.probe_series,

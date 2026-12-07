@@ -18,6 +18,9 @@ inline constexpr std::size_t kBundledFilesBytes = 2 * 1024 * 1024;
 // (a relative path and a digest) and older readers accept it. A saved session reads it to tell that deletion from
 // a person's own deletion outside Caliper.
 inline constexpr char kRemovedPrefix[] = ".caliper-removed/";
+// This entry stays under the reserved bundled list name. The path suffix is the previous canonical
+// TOML digest followed by the relative blueprint path. The value is the raw digest of the current file.
+inline constexpr char kRefreshedPrefix[] = ".caliper-bundled-files.json/refresh/";
 bool valid_bundled_file(const std::string& name, const std::string& digest);
 
 // Serializes workspace file changes across processes. The system releases

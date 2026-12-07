@@ -1505,6 +1505,7 @@ std::string BlueprintPage::source_frame_json() const {
             value["empty"] = frame->empty_state;
             value["partial"] = frame->partial_frame;
             value["held"] = frame->kept_last_good_frame;
+            value["error_card"] = frame->error_card;
             for (const auto& widget : frame->widgets) {
                 if (widget.kind != "scene") continue;
                 if (const auto* scene = impl_->runtime->ui_viewport_scene(panel.id, widget.label))

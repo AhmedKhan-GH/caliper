@@ -177,10 +177,7 @@ CommandOutput Session::Impl::open_loaded(LoadedBlueprint loaded, json result) {
     next.instrument_id = std::move(loaded.instrument_id);
     next.path = loaded.path;
     next.staged = false;
-    next.displayed_blueprint = next.blueprint;
-    next.displayed_instrument_id = next.instrument_id;
-    next.displayed_path = next.path;
-    next.displayed_saved_text = next.saved_text;
+    next.display_working();
     result["warnings"] = warnings_json(loaded.diagnostics);
     return CommandOutput::ok(std::move(result), replace_document(std::move(next)));
 }

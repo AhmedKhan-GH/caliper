@@ -76,9 +76,21 @@ def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
     return tuple(tensor["shape"]), decode_values(tensor["values"]).copy()
 
 
+def class_projection_values(s: Session, cursor_step: int | None = None) -> dict:
+    args = {"panel": "class_projection"}
+    if cursor_step is not None:
+        args["cursor_step"] = cursor_step
+    projection = s.call("panel_data", args)["data"]
+    steps = {source["slot"]: source["step"] for source in projection["bound_sources"]}
+    if steps.get("logits") is None or steps.get("trajectory") is None:
+        raise Fail(f"Class Separation did not report its retained probe steps: {steps}")
+    return {"logits": tensor_value(projection, "logits"), "logits_step": steps["logits"],
+            "trajectory_step": steps["trajectory"]}
+
+
 def values_snapshot(s: Session, name: str) -> dict:
     if name == "class_separation":
-        projection = s.call("panel_data", {"panel": "class_projection"})["data"]
+        projection = class_projection_values(s)
         inspector = s.call("panel_data", {"panel": "digit_inspector"})["data"]
         series = inspector["series"]["accuracy"]
         x = decode_values(series["x"]).copy()
@@ -86,7 +98,7 @@ def values_snapshot(s: Session, name: str) -> dict:
         return {
             "accuracy_x": ((x.size,), x),
             "accuracy_y": ((y.size,), y),
-            "logits": tensor_value(projection, "logits"),
+            **projection,
         }
     if name == "draw":
         pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
@@ -116,6 +128,26 @@ def check_recorded_values(s: Session, name: str, expected: dict) -> None:
             np.testing.assert_array_equal(values, old_values)
         except AssertionError as error:
             raise Fail(f"{name}/{key} historical values differ: {error}") from error
+
+
+def check_class_logits(s: Session, held_step: int, paused: dict, held: dict) -> None:
+    paused_stamp = paused["logits_step"]
+    # The trajectory window ends at the greatest retained probe step at or before the cursor.
+    latest_stamp = held["trajectory_step"]
+    if not 0 <= paused_stamp <= latest_stamp <= held_step or held["logits_step"] != latest_stamp:
+        raise Fail(f"Class Separation at cursor {held_step} showed probe {held['logits_step']}, "
+                   f"expected the latest retained probe {latest_stamp} after paused probe {paused_stamp}")
+    shape = paused["logits"][0]
+    if held["logits"][0] != shape:
+        raise Fail("Class Separation historical logits changed shape")
+
+    # The pause checkpoint precedes the optimizer update, which may add a probe at the same cursor after resume.
+    for stamp, expected in ((paused_stamp, paused), (latest_stamp, held)):
+        recorded = class_projection_values(s, cursor_step=stamp)
+        recorded_shape, logits = recorded["logits"]
+        if recorded["logits_step"] != stamp or recorded_shape != shape:
+            raise Fail(f"Class Separation did not retain the full probe at step {stamp}")
+        np.testing.assert_array_equal(logits.view(np.uint32), expected["logits"][1].view(np.uint32))
 
 
 def check_occlusion_map(s: Session) -> None:
@@ -257,7 +289,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
                                              "accuracy": accuracy, "live_shape": shape})
-                return any(source.get("last") == 400 for source in accuracy)
+                return any(source.get("last") == 399 for source in accuracy)
             try:
                 s.until("Class Separation final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -272,14 +304,14 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 399 else None)
                     (values_snapshot(s, "class_separation")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
+            if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
                 raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
         else:
             shape, flat = final_values["eval_result"]
@@ -345,11 +377,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 kept = final_steps <= held_step
                 np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
                 np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
-                shape, logits = actual["logits"]
-                old_shape, old_logits = early_values[name]["logits"]
-                if shape != old_shape:
-                    raise Fail("Class Separation historical logits changed shape")
-                np.testing.assert_array_equal(logits, old_logits)
+                check_class_logits(s, held_step, early_values[name], actual)
         if name == "digit_occlusion":
             check_occlusion_map(s)
         elif direct_input is not None:
@@ -525,7 +553,7 @@ def main(args) -> dict:
         def reopened_history():
             values = values_snapshot(s, "class_separation")
             steps = values["accuracy_x"][1]
-            return values if steps.size and int(steps[-1]) == history_step else None
+            return values if steps.size and int(steps[-1]) == history_step - 1 else None
         try:
             early_values["class_separation"] = s.until("reopened Class Separation reaches the pause", reopened_history, 45)
         except Fail as error:
