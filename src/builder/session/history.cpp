@@ -687,11 +687,18 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         Impl::Ring ring;
         const auto old = impl_->rings.find(source.id);
         const auto saved = restored.find(source.id);
-        if (old != impl_->rings.end() && old->second.plan.catalog == plan->catalog &&
-            old->second.plan.prefix == plan->prefix) {
+        const auto raw = next.find(plan->catalog);
+        const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
+        const bool series = raw != next.end() && raw->second.series;
+        // An implicit series reads the raw ring. A declared series rebuilds from it
+        // when the previous source did not keep its own samples.
+        const auto matches = [&](const Impl::Ring& existing) {
+            return existing.plan.catalog == plan->catalog && existing.plan.prefix == plan->prefix &&
+                   (!series || evaluation || existing.plan.declared == plan->declared);
+        };
+        if (old != impl_->rings.end() && matches(old->second)) {
             ring = std::move(old->second);   // the same chain keeps its steps
-        } else if (saved != restored.end() && saved->second.plan.catalog == plan->catalog &&
-                   saved->second.plan.prefix == plan->prefix) {
+        } else if (saved != restored.end() && matches(saved->second)) {
             ring = std::move(saved->second);
         } else {
             for (const json& record : plan->prefix) {
@@ -699,9 +706,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
                 if (transform_from_json(record, &t)) break;
                 ring.steps.push_back(t);
             }
-            const auto raw = next.find(plan->catalog);
-            const bool evaluation = caliper::is_on_demand_catalog(plan->catalog);
-            if (!evaluation && raw != next.end() && (!raw->second.series || plan->declared)) {
+            if (!evaluation && raw != next.end() && (!series || plan->declared)) {
                 for (const auto& [step, value] : raw->second.values) {
                     TensorData kept = value;
                     if (!ring.steps.empty()) {

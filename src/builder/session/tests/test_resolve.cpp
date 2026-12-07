@@ -353,6 +353,46 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     CHECK(panel_generation(s, "now", sources, &at_live) == panel_generation(s, "now", sources));
 }
 
+TEST_CASE("an implicit series reads recent raw steps after a declared source closes") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-series-switch"));
+    REQUIRE(opened.error.ok());
+    const blueprint::ParseResult parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    const auto& implicit = parsed.blueprint;
+    auto declared = implicit;
+    declared.sources.front().history = 4096;
+
+    DataSources sources;
+    sources.set(CatalogKind::live, std::make_shared<LiveFake>());
+    StepHistory history;
+    history.configure(declared, "declared");
+    history.append_view("live:act", std::vector<std::int64_t>{262}, row(262, 1), 0, 4);
+    REQUIRE(history.at("act", 262));
+
+    history.configure(implicit, "implicit");
+    history.append_view("live:act", {398, 399}, row(398), 0, 4);
+    const auto raw = history.at("live:act", 398);
+    REQUIRE(raw);
+    CHECK(raw->first == 398);
+    CHECK(raw->second.element(0) == 398);
+
+    const ChainContext held{nullptr, &history, 398, false};
+    const PanelData panel = resolve_panel(implicit, "now", *opened.store, {}, &sources, &held);
+    REQUIRE(panel.error.ok());
+    REQUIRE(panel.slots.size() == 1);
+    REQUIRE(panel.slots[0].snapshot_step);
+    CHECK(*panel.slots[0].snapshot_step == 398);
+    REQUIRE(panel.slots[0].tensor.numel() == 1);
+    CHECK(panel.slots[0].tensor.element(0) == 398);
+
+    history.configure(declared, "declared");
+    const auto restored = history.window("act", 0, 399);
+    REQUIRE(restored.size() == 3);
+    CHECK(restored.front().first == 262);
+    CHECK(restored[1].first == 398);
+    CHECK(restored.back().first == 399);
+}
+
 TEST_CASE("a window stacks the kept steps up to the cursor with the step of each row") {
     const std::string ws = fresh_dir("resolve-window");
     StoreOpen opened = LoaderStore::open(ws);
