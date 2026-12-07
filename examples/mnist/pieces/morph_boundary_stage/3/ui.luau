@@ -1414,7 +1414,7 @@ return {
 
         local _, rem_h = ui.avail_size()
         local bars_h = 104.0
-        local plot_h = math.clamp(rem_h - bars_h - 28.0, 92.0, 420.0)
+        local plot_h = math.clamp(rem_h - bars_h - 28.0, 72.0, 420.0)
 
         local x_lo = 0.0
         local x_hi = 1.0
