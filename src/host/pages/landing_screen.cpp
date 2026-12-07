@@ -2608,25 +2608,30 @@ void LandingScreen::draw_event_log(float room) {
     for (auto it = log_.rbegin(); it != log_.rend() && !newest; ++it)
         if (it->kind == LogKind::event) newest = &*it;
     status_event_.clear();
+    // With no entry to show, the place reads "Event Log", so the window always
+    // opens from the same place, also when the log holds only the person's own
+    // actions (JetBrains keeps its Event Log in the status bar with or without
+    // news).
+    std::string text = "Event Log";
     if (newest) {
-        std::string text = newest->event;
+        text = newest->event;
         if (!newest->object.empty()) text += "  " + newest->object;
         status_event_ = text;
-        ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float h = ImGui::GetFrameHeight();
-        const float w = std::max(1.0f, std::min(ImGui::CalcTextSize(text.c_str()).x, room));
-        if (ImGui::InvisibleButton("##newest_event", ImVec2(w, h))) event_log_open_ = !event_log_open_;
-        remember_rect("status:event");
-        const bool hovered = ImGui::IsItemHovered();
-        ImGui::SetItemTooltip("Event Log");
-        const float ty = at.y + ImGui::GetStyle().FramePadding.y;
-        ImGui::PushStyleColor(ImGuiCol_Text, hovered || event_log_open_ ? col::parchment : col::secondary);
-        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(at.x, ty), ImVec2(at.x + w, ty + h), at.x + w,
-                                  text.c_str(), nullptr, nullptr);
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
     }
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float h = ImGui::GetFrameHeight();
+    const float w = std::max(1.0f, std::min(ImGui::CalcTextSize(text.c_str()).x, room));
+    if (ImGui::InvisibleButton("##newest_event", ImVec2(w, h))) event_log_open_ = !event_log_open_;
+    remember_rect("status:event");
+    const bool hovered = ImGui::IsItemHovered();
+    if (newest) ImGui::SetItemTooltip("Event Log");
+    const float ty = at.y + ImGui::GetStyle().FramePadding.y;
+    ImGui::PushStyleColor(ImGuiCol_Text, hovered || event_log_open_ ? col::parchment : newest ? col::secondary : col::faint);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(at.x, ty), ImVec2(at.x + w, ty + h), at.x + w,
+                              text.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
     if (!event_log_open_) return;
 
     const ImRect area = caliper_host::work_area();
