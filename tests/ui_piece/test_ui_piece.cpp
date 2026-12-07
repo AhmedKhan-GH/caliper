@@ -6203,6 +6203,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Morph, Digit Occlusi
                 const caliper_ui::UiPanelDrawOutput submit_out = draw_host_frame(frame_in);
                 REQUIRE_FALSE(submit_out.error_card);
                 REQUIRE_MESSAGE(submit_out.error.ok(), submit_out.error.code << ": " << submit_out.error.message);
+                CHECK(submit_out.plot_points_drawn == 0u);
                 REQUIRE(submit_out.commands.size() == 1u);
                 REQUIRE(submit_out.commands[0].name == "run.eval");
                 const nlohmann::json& cmd_vals = submit_out.commands[0].args.at("values");
@@ -6272,6 +6273,26 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Draw, Morph, Digit Occlusi
             const caliper_ui::UiPanelDrawOutput pair_out = draw_host_frame(no_flip_in);
             CHECK_FALSE(pair_out.error_card);
             CHECK_MESSAGE(pair_out.error.ok(), pair_out.error.code << ": " << pair_out.error.message);
+            CHECK(pair_out.plot_points_drawn == 0u);
+            CHECK(pair_out.commands.empty());
+
+            // The refinement of the previous pair answers after the reset. The new sweep starts
+            // in that frame, and the retired reply must leave the plot empty.
+            REQUIRE(flip_out.commands.size() == 1u);
+            REQUIRE(flip_out.commands[0].name == "run.eval");
+            const auto& refinement = flip_out.commands[0].args.at("values");
+            constexpr std::size_t refinement_rows = 28;
+            REQUIRE(refinement.size() == refinement_rows * 784u);
+            std::vector<double> retired_reply(refinement_rows * 795u, 0.0);
+            for (std::size_t row = 0; row < refinement_rows; ++row) {
+                const std::size_t base = row * 795u;
+                retired_reply[base] = 100;
+                const auto first = refinement.begin() + row * 784u;
+                std::transform(first, first + 784u, retired_reply.begin() + base + 1u,
+                               [](const auto& value) { return value.template get<double>(); });
+                retired_reply[base + 785u + 4u] = 1.0;
+            }
+            no_flip_in.tensors["eval_result"] = make_tensor({refinement_rows, 795}, std::move(retired_reply));
 
             const caliper_ui::UiPanelDrawOutput no_flip_out = run_coarse_batch(no_flip_in, false);
             CHECK_FALSE(no_flip_out.error_card);
