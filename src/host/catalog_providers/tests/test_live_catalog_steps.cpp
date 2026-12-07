@@ -386,3 +386,47 @@ TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens
     CHECK(history.latest_views().empty());
     CHECK_FALSE(history.resource_at("words/maps", 1));
 }
+
+TEST_CASE("a series with per-value step stamps keeps each value at its own step across coalesced arrivals") {
+    Fixture f("history = 2048\n");
+    f.run_step = 100;   // one reported step across both updates
+
+    const std::vector<float> v1{1, 2, 3, 4, 5};
+    auto s1 = frame("act", 1, v1, 4);
+    s1.kind = CALIPER_LIVE_KIND_SERIES;
+    s1.series_total = 5;
+    s1.series_steps = {0, 1, 2, 3, 4};
+    f.catalog->apply(true, "s1", {s1});
+
+    const std::vector<float> v2{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    auto s2 = frame("act", 2, v2, 9);
+    s2.kind = CALIPER_LIVE_KIND_SERIES;
+    s2.series_total = 10;
+    s2.series_steps = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    f.catalog->apply(true, "s1", {s2});
+
+    const auto kept = f.history.window("act", 0, 100);
+    REQUIRE(kept.size() == 10);
+    for (int i = 0; i < 10; ++i) {
+        CHECK(kept[i].first == i);
+        CHECK(kept[i].second.element(0) == doctest::Approx(float(i + 1)));
+    }
+    CHECK(f.catalog->step("live:act") == 9);
+
+    // When the run finishes at step 10 (after optimizer.step()), the stamped series stays at 0..9.
+    f.run_step = 10;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {s2});
+    CHECK(f.history.window("act", 0, 100).size() == 10);
+    CHECK(f.history.window("act", 10, 10).empty());
+
+    // Two values stamped at the same step keep the last value.
+    const std::vector<float> v3{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 110, 120};
+    auto s3 = frame("act", 3, v3, 9);
+    s3.kind = CALIPER_LIVE_KIND_SERIES;
+    s3.series_total = 12;
+    s3.series_steps = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9};
+    f.catalog->apply(true, "s1", {s3});
+    REQUIRE(f.history.at("act", 9));
+    CHECK(f.history.at("act", 9)->second.element(0) == doctest::Approx(120.0f));
+}

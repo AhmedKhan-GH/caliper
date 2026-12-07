@@ -252,7 +252,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
                                              "accuracy": accuracy, "live_shape": shape})
-                return any(source.get("last") == 400 for source in accuracy)
+                return any(source.get("last") == 399 for source in accuracy)
             try:
                 s.until("Grand Tour final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -267,14 +267,14 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Grand Tour held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+            s.until("Grand Tour held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 399 else None)
                     (values_snapshot(s, "grand_tour")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "grand_tour":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
+            if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
                 raise Fail(f"Grand Tour final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
         else:
             shape, flat = final_values["eval_result"]
@@ -489,7 +489,7 @@ def main(args) -> dict:
         def reopened_history():
             values = values_snapshot(s, "grand_tour")
             steps = values["accuracy_x"][1]
-            return values if steps.size and int(steps[-1]) == history_step else None
+            return values if steps.size and int(steps[-1]) == history_step - 1 else None
         try:
             early_values["grand_tour"] = s.until("reopened Grand Tour reaches the pause", reopened_history, 45)
         except Fail as error:

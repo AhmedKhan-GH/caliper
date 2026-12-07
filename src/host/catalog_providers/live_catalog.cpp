@@ -212,6 +212,7 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
             f.shape = {static_cast<std::int64_t>(v.values.size())};
             f.data = reinterpret_cast<const std::uint8_t*>(v.values.data());
             f.payload_bytes = v.values.size() * 4u;
+            if (v.kind == CALIPER_LIVE_KIND_SERIES) f.series_total = v.first + v.values.size();
             return f;
         }
         default: return f;
@@ -339,6 +340,12 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
             for (auto& f : frames)
                 f.retained = f.step.has_value() && f.kind != CALIPER_LIVE_KIND_SERIES &&
                              f.kind != CALIPER_LIVE_KIND_HISTOGRAM;
+        for (auto& f : frames)
+            if (f.kind == CALIPER_LIVE_KIND_SERIES && f.has_payload && !f.shape.empty() && f.shape[0] > 0) {
+                const std::size_t count = static_cast<std::size_t>(f.shape[0]);
+                const std::uint64_t total = f.series_total >= count ? f.series_total : count;
+                src->series_steps(f.name, total - count, count, &f.series_steps);
+            }
         const std::map<std::string, std::string> cadences = src->view_cadences();
         if (!cadences.empty())
             for (ViewFrame& f : frames)
@@ -361,6 +368,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
     const std::uint64_t t = now();
     std::vector<const ViewFrame*> to_copy;
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
+    std::map<std::string, std::size_t> series_offsets;   // first new index in series_steps, by view
     bool new_attachment = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -424,8 +432,15 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                 if (f.has_payload) {
                     v.arrivals.push_back(t);
                     v.updated_at = catalog_detail::utc_text_ms(std::chrono::system_clock::now());
-                    // The snapshot's step stamp, else the run's step at arrival.
+                    // The snapshot's step stamp, else the newest series stamp, else the run's step at arrival.
                     v.step = f.step;
+                    if (!v.step && !f.series_steps.empty()) {
+                        for (auto it2 = f.series_steps.rbegin(); it2 != f.series_steps.rend(); ++it2)
+                            if (*it2 != INT64_MIN) {
+                                v.step = *it2;
+                                break;
+                            }
+                    }
                     if (!v.step && options_.run_step) v.step = options_.run_step();
                 }
             }
@@ -436,25 +451,49 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                                   static_cast<double>(v.arrivals.back() - v.arrivals.front());
                 if (hz > 0 && hz <= CatalogLimits::max_rate_hz) v.rate_hz = hz;
             }
-            const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
-            const bool held = options_.run_held ? options_.run_held() : publication_.ended;
-            const std::optional<std::int64_t> run_step = options_.run_step ? options_.run_step() : std::nullopt;
-            if (series && held && run_step && !f.step && v.step && *v.step + 1 == *run_step) v.step = run_step;
-            std::optional<std::int64_t> history_step = v.step;
-            // One value per optimizer step has series indices 0 through step-1. Its last value
-            // belongs at the held step even after a delayed snapshot, without changing copy_step.
-            if (f.kind == CALIPER_LIVE_KIND_SERIES && held && run_step && v.step && f.has_payload &&
-                f.shape.size() == 1 && f.shape[0] == *run_step &&
-                (!f.step || *v.step + 1 == *run_step) && *v.step <= *run_step) {
-                history_step = run_step;
+            const bool stamped_series = f.kind == CALIPER_LIVE_KIND_SERIES && !f.series_steps.empty();
+            bool keeps = false;
+            bool needs_history = false;
+            if (stamped_series) {
+                std::optional<std::int64_t> last_stamped;
+                for (auto it2 = f.series_steps.rbegin(); it2 != f.series_steps.rend(); ++it2)
+                    if (*it2 != INT64_MIN) {
+                        last_stamped = *it2;
+                        break;
+                    }
+                needs_history = options_.history && last_stamped && !f.retained &&
+                    options_.history->window(make_catalog_id(CatalogKind::live, f.name), *last_stamped, *last_stamped).empty();
+                if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
+                const std::size_t count = !f.shape.empty() && f.shape[0] > 0 ? static_cast<std::size_t>(f.shape[0]) : 0;
+                const std::uint64_t total = f.series_total >= count ? f.series_total : count;
+                const std::uint64_t first = total - count;
+                const std::uint64_t append_from =
+                    (total < v.kept_series_total || (total == v.kept_series_total && needs_history))
+                        ? first
+                        : std::max(first, v.kept_series_total);
+                if (options_.history && !f.retained && last_stamped && append_from < total) {
+                    series_offsets[f.name] = static_cast<std::size_t>(append_from - first);
+                    keeps = true;
+                }
+            } else {
+                const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
+                const bool held = options_.run_held ? options_.run_held() : publication_.ended;
+                const std::optional<std::int64_t> run_step = options_.run_step ? options_.run_step() : std::nullopt;
+                if (series && held && run_step && !f.step && v.step && *v.step + 1 == *run_step) v.step = run_step;
+                std::optional<std::int64_t> history_step = v.step;
+                // One value per optimizer step has series indices 0 through step-1. Its last value
+                // belongs at the held step even after a delayed snapshot, without changing copy_step.
+                if (f.kind == CALIPER_LIVE_KIND_SERIES && held && run_step && v.step && f.has_payload &&
+                    f.shape.size() == 1 && f.shape[0] == *run_step &&
+                    (!f.step || *v.step + 1 == *run_step) && *v.step <= *run_step) {
+                    history_step = run_step;
+                }
+                needs_history = series && options_.history && history_step && !f.retained &&
+                    options_.history->window(make_catalog_id(CatalogKind::live, f.name), *history_step, *history_step).empty();
+                if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
+                keeps = options_.history && history_step.has_value();
+                if (keeps && !f.retained) steps[f.name] = *history_step;
             }
-            const bool needs_history = series && options_.history && history_step && !f.retained &&
-                options_.history->window(make_catalog_id(CatalogKind::live, f.name), *history_step, *history_step).empty();
-            if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
-            // A view whose steps the history keeps is copied at each snapshot
-            // that has a step; of a series, the history keeps the newest value.
-            const bool keeps = options_.history && history_step.has_value();
-            if (keeps && !f.retained) steps[f.name] = *history_step;
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
             if (const bool too_large = v.bytes > options_.max_view_bytes; too_large != v.copy_too_large) {
@@ -474,7 +513,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         made.emplace_back(f, std::move(r.tensor));
     }
     if (made.empty()) return;
-    keep_steps(made, steps);
+    keep_steps(made, steps, series_offsets);
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& [f, tensor] : made) {
         const auto it = views_.find(f->name);
@@ -485,6 +524,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         v.generation = next_generation_++;
         ++served_version_;
         v.copied_updates = f->updates;
+        if (f->kind == CALIPER_LIVE_KIND_SERIES && !f->series_steps.empty()) {
+            const std::size_t count = !f->shape.empty() && f->shape[0] > 0 ? static_cast<std::size_t>(f->shape[0]) : 0;
+            v.kept_series_total = f->series_total >= count ? f->series_total : count;
+        }
         v.copied_at = t;
         ++copies_;
     }
@@ -718,13 +761,18 @@ std::shared_ptr<const LiveCatalog::ServedState> LiveCatalog::served_state() {
 std::unique_ptr<ServedSet> LiveCatalog::served_set() { return std::make_unique<Set>(*this, served_state()); }
 
 void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, TensorData>>& made,
-                             const std::map<std::string, std::int64_t>& steps) {
-    if (!options_.history || steps.empty()) return;
+                             const std::map<std::string, std::int64_t>& steps,
+                             const std::map<std::string, std::size_t>& series_offsets) {
+    if (!options_.history || (steps.empty() && series_offsets.empty())) return;
     const caliper_builder::CursorState before = options_.history->cursor();
     for (const auto& [f, tensor] : made) {
+        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
+        if (const auto off = series_offsets.find(f->name); off != series_offsets.end()) {
+            options_.history->append_view(id, f->series_steps, tensor, off->second, f->kind);
+            continue;
+        }
         const auto step = steps.find(f->name);
         if (step == steps.end()) continue;
-        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
         options_.history->append_view(id, step->second, tensor, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
     }
     // A held cursor that fell out of every source moved to the first kept

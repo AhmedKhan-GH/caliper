@@ -187,6 +187,10 @@ public:
         // The step stamp of the newest snapshot (the `step` timeline of wire
         // protocol 3.2); nullopt when the producer sent none.
         std::optional<std::int64_t> step;
+        // A series view's absolute count (first + values.size()) and per-value
+        // step stamps when the producer sent `stamps` (INT64_MIN where absent).
+        std::uint64_t series_total = 0;
+        std::vector<std::int64_t> series_steps;
         // Why the view updates less often than it asks: the script's shared
         // cadence of its snapshots thinned it (cadence_note()); empty otherwise.
         std::string note;
@@ -216,6 +220,7 @@ private:
         // frame thread only
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
+        std::uint64_t kept_series_total = 0;
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
@@ -238,7 +243,8 @@ private:
     // Appends the copies of the views whose steps the history keeps, at
     // their steps, outside the catalog's lock.
     void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
-                    const std::map<std::string, std::int64_t>& steps);
+                    const std::map<std::string, std::int64_t>& steps,
+                    const std::map<std::string, std::size_t>& series_offsets);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;

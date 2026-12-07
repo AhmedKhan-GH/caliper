@@ -803,6 +803,89 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
     append_to(catalog_id, step, one.tensor, true, true, kind, {});
 }
 
+void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
+                              const TensorData& value, std::size_t offset, std::uint32_t kind) {
+    if (!value.valid()) return;
+    const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
+    if (offset >= count) return;
+    constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
+    std::vector<std::pair<std::int64_t, TensorData>> entries;
+    entries.reserve(count - offset);
+    for (std::size_t i = offset; i < count; ++i) {
+        if (steps[i] == absent) continue;
+        TensorResult one = TensorData::allocate(DType::f32, {});
+        if (one.error) return;
+        *reinterpret_cast<float*>(one.tensor.mutable_data()) = static_cast<float>(value.element(i));
+        entries.emplace_back(steps[i], std::move(one.tensor));
+    }
+    if (entries.empty()) return;
+
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    bool resized = false;
+    if (catalog_id.rfind("live:", 0) == 0) {
+        auto raw = impl_->rings.find(catalog_id);
+        const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
+                                             [](const auto& entry) { return entry.second.raw_view; });
+        if (raw == impl_->rings.end() && raw_count < 256) {
+            Impl::Ring ring;
+            ring.raw_view = true;
+            ring.series = true;
+            ring.plan.catalog = catalog_id;
+            ring.plan.declared = true;
+            ring.plan.requested = kDefaultLiveDepth;
+            ring.depth = kDefaultLiveDepth;
+            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
+        }
+        if (raw != impl_->rings.end()) {
+            raw->second.series = true;
+            raw->second.kind = kind;
+            raw->second.dims.clear();
+            for (const auto& [id, ring] : impl_->rings)
+                if (!ring.raw_view && ring.plan.catalog == catalog_id &&
+                    ring.plan.requested > raw->second.plan.requested) {
+                    raw->second.plan.requested = std::max(raw->second.plan.requested, ring.plan.requested);
+                    resized = true;
+                }
+        }
+    }
+    std::vector<Impl::Ring*> targets;
+    for (auto& [id, r] : impl_->rings)
+        if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
+    if (targets.empty()) return;
+
+    for (auto& [step, scalar] : entries) {
+        const auto seen = impl_->newest.find(catalog_id);
+        if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
+        impl_->newest[catalog_id] = step;
+        for (Impl::Ring* rp : targets) {
+            TensorData kept = scalar;
+            if (!rp->steps.empty()) {
+                TensorResult t = apply_transforms(scalar, rp->steps);
+                if (t.error) continue;
+                kept = std::move(t.tensor);
+            }
+            rp->shape = kept.shape();
+            rp->dtype = kept.dtype();
+            if (kept.nbytes() > rp->step_bytes) {
+                rp->step_bytes = kept.nbytes();
+                resized = true;
+            }
+            const auto old = rp->values.find(step);
+            if (old != rp->values.end()) rp->bytes -= old->second.nbytes();
+            rp->bytes += kept.nbytes();
+            rp->values[step] = std::move(kept);
+            if (!resized) impl_->trim(*rp);
+        }
+        if (resized) {
+            impl_->apply_budget();
+            resized = false;
+        }
+        impl_->cursor.latest = std::max(impl_->cursor.latest, step);
+    }
+    impl_->fit_inactive();
+    impl_->bounds();
+}
+
 void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
                             bool declared_only, bool retain_view, std::uint32_t kind, std::vector<std::string> dims) {
     if (!value.valid()) return;

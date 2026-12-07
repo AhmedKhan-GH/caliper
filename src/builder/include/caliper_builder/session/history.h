@@ -209,6 +209,10 @@ public:
     void append_view(const std::string& catalog_id, std::int64_t step,
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
+    // Appends the new tail [offset, value.numel()) of a stamped live series,
+    // each value at its own step (INT64_MIN entries are skipped).
+    void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
+                     const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0);
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up
