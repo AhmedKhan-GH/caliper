@@ -10295,12 +10295,6 @@
             "default": false,
             "description": "Whether to replace a saved instrument of the same id; false when absent.",
             "type": "boolean"
-          },
-          "title": {
-            "description": "The title to save with the blueprint; requires id. When absent, keeps its title.",
-            "maxLength": 256,
-            "minLength": 1,
-            "type": "string"
           }
         },
         "required": [],
