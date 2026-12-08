@@ -1003,7 +1003,8 @@ def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl)
     probe = torch.zeros(4, 3)
     caliper.offer("probe", probe, dims=("row", "col"))
 
-    def body(i):
+    def first_update():
+        caliper.step()
         probe.fill_(float(ctl.n))
         caliper.update("probe")
 
@@ -1012,8 +1013,9 @@ def test_a_view_offered_before_the_server_keeps_the_first_step(make_server, ctl)
             await v.expect(w.Views, lambda m: "probe" in {x["name"] for x in m.views})
             await v.send(w.Subscribe(1, "probe", 1))
             await until(lambda: bool(server.ring.views["probe"].groups))
-            with Loop(body=body, delay=0.0005):
-                first = await v.expect(w.Snapshot, lambda m: m.view == "probe")
+            # A newer snapshot can replace an unsent one. Make only the first update.
+            await asyncio.to_thread(first_update)
+            first = await v.expect(w.Snapshot, lambda m: m.view == "probe")
             assert first.stamp.array().tolist()[0] == 1
             assert set(first.data.array().ravel().tolist()) == {1.0}
 

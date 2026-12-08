@@ -409,7 +409,7 @@ def _program_every(p: _Program) -> int:
 
 def _every_ok(p: _Program, step: int) -> bool:
     """Whether ``every`` and the program's own rate let program ``p`` run at ``step``."""
-    return p.last_step is None or step < p.last_step or step - p.last_step >= _program_every(p)
+    return p.last_attempt is None or step < p.last_attempt or step - p.last_attempt >= _program_every(p)
 
 
 def _note_pass_time(p: _Program) -> None:
@@ -503,8 +503,7 @@ def _update_over_budget() -> list:
     """Set or clear recoverable ``program.over_budget`` warnings in a training run.
 
     Built-in library pieces get no hard stop and no budget warning. Agent-written pieces and
-    other programs carry a warning while keeping running; a hard stop happens only on a real
-    hang (``program.timeout``).
+    other programs carry a warning while they keep running.
     """
     from . import _programs as _mod
 

@@ -213,10 +213,12 @@ bool status_item(const Json& v) {
         return false;
     if (!(state && one_of(*state, {"waiting", "review", "compiled", "running", "refused", "stopped"}))) return false;
     auto every = [](const Json& x) { return int_in(x, 1, CALIPER_NET_PROGRAM_EVERY_MAX); };
+    auto failure = [](const Json& x) { return program_error_ok(x) && opt_ok(x, "occurrence", is_safe_uint); };
     if (!opt_ok(v, "every", every) || !opt_ok(v, "every_min", every) || !opt_ok(v, "last_pass_ms", is_nonneg) ||
         !opt_ok(v, "median_pass_ms", is_nonneg) || !opt_ok(v, "last_cost_ms", is_nonneg) || !opt_ok(v, "step_ms", is_nonneg) ||
         !opt_ok(v, "overhead_share", is_nonneg) || !opt_ok(v, "passes_per_s", is_nonneg) ||
         !opt_ok(v, "last_step", is_safe_uint) || !opt_ok(v, "runs", is_safe_uint) ||
+        !opt_ok(v, "failed_passes", is_safe_uint) || !opt_ok(v, "last_failure", failure) ||
         !opt_ok(v, "memory_bytes", is_safe_uint) || !opt_ok(v, "memory_limit_bytes", is_safe_uint) ||
         !opt_ok(v, "error", program_error_ok) || !opt_ok(v, "warning", program_error_ok))
         return false;

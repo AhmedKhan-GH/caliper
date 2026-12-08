@@ -14,6 +14,7 @@ from ._codes_gen import (
     PROGRAM_BAD_PASS,
     PROGRAM_BAD_RESOURCE,
     PROGRAM_OVER_LIMITS,
+    PROGRAM_PASS_FAILED,
     PROGRAM_RESOURCE_TOO_LARGE,
     PROGRAM_UNKNOWN_RESOURCE,
 )
@@ -71,8 +72,6 @@ def install_piece(program_id: str, *, piece: dict, manifest: dict, bind: dict | 
     with _mod._LOCK:
         _mod._check_output_capacity(program_id)
         _mod._remove(program_id)
-        if _mod._ABANDONED:
-            _mod._reap()
         if not _mod.ACTIVE:
             _mod._CAD.reset()
             _mod._STATE.update(dense=True, drained=0, short=0, long=0, switches=0,
@@ -259,6 +258,7 @@ def _compile_piece(p: _Program) -> None:
     if old is not None:
         rt.remove(old)
     p.handle = h
+    p.output_valid = False
     p.bound = bound
     p.sent_static = False                            # new resources: the static ones go again
     _mod._drop_outbox(p)                             # and no part of an earlier install
@@ -268,7 +268,8 @@ def _compile_piece(p: _Program) -> None:
     p.memory_bytes = int(st.get("memory_bytes") or 0)
     if p.state != "running":
         p.state = "compiled"
-    p.error = None
+    if p.error is None or p.error.get("code") != PROGRAM_PASS_FAILED:
+        p.error = None
 
 
 def _resource_frames(rt, p: _Program) -> list:

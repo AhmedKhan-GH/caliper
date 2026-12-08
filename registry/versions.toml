@@ -171,7 +171,7 @@ copies = [
 
 [entries.producer_abi]
 title = "Producer Runtime ABI"
-value = 4
+value = 6
 summary = "Integer version of the C ABI of the producer runtime (caliper_producer.h), which the Python library and the C++ SDK check for equality before they use the runtime."
 source = "src/host/producer/caliper_producer.h defines CALIPER_PRODUCER_ABI_VERSION; its comment lists what each version changed."
 status = "active"

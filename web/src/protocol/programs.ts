@@ -140,11 +140,18 @@ const isProgramError = (v: unknown) => {
   return isName(o.code) && isText(o.message) && ['line', 'column'].every((k) => !present(o[k]) || isU32(o[k]));
 };
 
+const isProgramFailure = (v: unknown) => {
+  if (!isProgramError(v)) return false;
+  const occurrence = (v as Record<string, unknown>).occurrence;
+  return !present(occurrence) || isSafeUint(occurrence);
+};
+
 const STATUS_KEYS: [string, (v: unknown) => boolean][] = [
   ['every', intIn(1, PROGRAM_EVERY_MAX)], ['every_min', intIn(1, PROGRAM_EVERY_MAX)], ['last_pass_ms', isNonneg], ['median_pass_ms', isNonneg], ['last_cost_ms', isNonneg],
   ['step_ms', isNonneg], ['overhead_share', isNonneg], ['passes_per_s', isNonneg],
   ['last_step', isSafeUint], ['runs', isSafeUint], ['memory_bytes', isSafeUint], ['memory_limit_bytes', isSafeUint],
   ['error', isProgramError], ['warning', isProgramError],
+  ['failed_passes', isSafeUint], ['last_failure', isProgramFailure],
 ];
 
 /** A status item: id, kind and state, and the optional keys of STATUS_KEYS and sha256, null or absent when unknown. */

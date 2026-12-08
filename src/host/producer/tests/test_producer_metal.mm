@@ -19,6 +19,97 @@
 #include <thread>
 #include <vector>
 
+// A test double of a Metal device, at the device argument of caliper_producer_create(): its
+// command queue gives command buffers whose completion can report an error, as when a driver
+// ends a command buffer after a GPU fault. Every other message goes to the real object, and
+// nothing in the library knows the double.
+static int g_fail_next = 0;   // the next tracked command buffers whose completion reports an error
+static long g_fail_code = MTLCommandBufferErrorPageFault;   // the MTLCommandBufferError they report
+
+@interface CaliperFailedView : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperFailedView {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (MTLCommandBufferStatus)status { return MTLCommandBufferStatusError; }
+- (NSError*)error {
+    return [NSError errorWithDomain:MTLCommandBufferErrorDomain
+                               code:g_fail_code
+                           userInfo:@{NSLocalizedDescriptionKey : @"an injected page fault"}];
+}
+@end
+
+@interface CaliperCommandBufferDouble : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperCommandBufferDouble {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block {
+    const bool fail = g_fail_next > 0;
+    if (fail) --g_fail_next;
+    [(id<MTLCommandBuffer>)_target addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        block(fail ? (id<MTLCommandBuffer>)[[CaliperFailedView alloc] initWithTarget:done] : done);
+    }];
+}
+@end
+
+@interface CaliperQueueDouble : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperQueueDouble {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (id<MTLCommandBuffer>)commandBuffer {
+    return (id<MTLCommandBuffer>)[[CaliperCommandBufferDouble alloc] initWithTarget:[(id<MTLCommandQueue>)_target commandBuffer]];
+}
+- (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {
+    return (id<MTLCommandBuffer>)[[CaliperCommandBufferDouble alloc]
+        initWithTarget:[(id<MTLCommandQueue>)_target commandBufferWithUnretainedReferences]];
+}
+@end
+
+@interface CaliperDeviceDouble : NSProxy
+- (instancetype)initWithTarget:(id)target;
+@end
+@implementation CaliperDeviceDouble {
+    id _target;
+}
+- (instancetype)initWithTarget:(id)target {
+    _target = target;
+    return self;
+}
+- (id)forwardingTargetForSelector:(SEL)sel { return _target; }
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { return [_target methodSignatureForSelector:sel]; }
+- (void)forwardInvocation:(NSInvocation*)invocation { [invocation invokeWithTarget:_target]; }
+- (BOOL)conformsToProtocol:(Protocol*)protocol { return [_target conformsToProtocol:protocol]; }
+- (id<MTLCommandQueue>)newCommandQueue {
+    return (id<MTLCommandQueue>)[[CaliperQueueDouble alloc] initWithTarget:[(id<MTLDevice>)_target newCommandQueue]];
+}
+@end
+
 namespace {
 
 constexpr uint32_t kRows = 4, kCols = 8;
@@ -159,7 +250,7 @@ TEST_CASE("the runtime imports a tensor in place, runs a geometry pass and reads
 
     caliper_producer_frame frame{7, 0.5, 3};
     caliper_producer_pass pass{};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);
     CHECK(pass.stopped == 0);
     CHECK(pass.wall_ms >= 0);
@@ -189,7 +280,7 @@ TEST_CASE("the runtime imports a tensor in place, runs a geometry pass and reads
     // The script changes the tensor in place: the same import reads the new values.
     f.fill(2.0f);
     frame.step = 8;
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(caliper_producer_read_output(f.rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
     check_norms(2.0f, 8.0f);
 
@@ -219,7 +310,7 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     CHECK(prepared == CALIPER_PRODUCER_OK);
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
 
     // The gradient's new storage: rows of r + 5.
     id<MTLBuffer> moved = [f.device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
@@ -232,7 +323,7 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     REQUIRE(caliper_producer_import(f.rt, &t, &h, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(caliper_producer_rebind(f.rt, prog, f.w, h, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_release(f.rt, f.w);   // the old storage goes; the program no longer binds it
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
@@ -253,7 +344,7 @@ TEST_CASE("an input bound again to new storage of the same size runs without a c
     REQUIRE(e.code);
     CHECK(std::string(e.code) == "program.import_refused");
     caliper_producer_error_free(&e);
-    CHECK(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    CHECK(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_error_free(&e);
 }
 
@@ -275,7 +366,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_output out{};
     REQUIRE(caliper_producer_read_output(f.rt, prog, "pixels", &out, &e) == CALIPER_PRODUCER_OK);
     CHECK(out.count == 8);
@@ -358,7 +449,7 @@ TEST_CASE("a store far outside an output leaves a tensor after it and the rest o
     MESSAGE("the store aims ", delta, " bytes from the output's first element");
 
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     size_t changed = 0;
     for (size_t i = 0; i < 65536 / 4; ++i) changed += g[i] != kSentinel;
     CHECK(changed == 0);
@@ -400,7 +491,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_output out{};
     REQUIRE(caliper_producer_read_output(f.rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
     REQUIRE(out.count == 4);
@@ -493,6 +584,126 @@ TEST_CASE("an import that cannot be in place is refused, never copied") {
     caliper_producer_error_free(&e);
 }
 
+TEST_CASE("a pass whose command buffer ends with an error is not a run, and the program runs again at its next pass") {
+    Fixture f;
+    if (f.device == nil) { MESSAGE("no Metal device"); return; }
+    id<MTLDevice> device = (id<MTLDevice>)[[CaliperDeviceDouble alloc] initWithTarget:f.device];
+    caliper_producer* rt = nullptr;
+    caliper_producer_error e{};
+    REQUIRE(caliper_producer_create((__bridge void*)device, &rt, &e) == CALIPER_PRODUCER_OK);
+    caliper_producer_tensor t = f.desc_of(0, kRows * kCols * 4);
+    uint32_t w = 0;
+    REQUIRE(caliper_producer_import(rt, &t, &w, &e) == CALIPER_PRODUCER_OK);
+    Desc d(kRowNorms, w);
+    uint32_t prog = 0;
+    if (!compile_or_skip(rt, d.d, &prog, &e)) {
+        caliper_producer_error_free(&e);
+        caliper_producer_destroy(rt);
+        return;
+    }
+    caliper_producer_frame frame{1, 0.0, 1};
+    caliper_producer_pass pass{};
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
+    CHECK(pass.ran == 1);
+
+    g_fail_next = 1;   // the command buffer of the next pass ends with an error
+    frame.step = 2;
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
+    CHECK(g_fail_next == 0);
+    CHECK(pass.ran == 0);   // a failed pass is not a run
+    CHECK(pass.failed == 1);
+    CHECK(pass.stopped == 0);
+    caliper_producer_program_status st{};
+    REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.runs == 1);
+    CHECK(st.last_step == 1);
+    CHECK(st.last_pass_ms < 0);
+    CHECK(st.failed_passes == 1);
+    REQUIRE(st.last_failure);
+    const std::string failure = st.last_failure;
+    MESSAGE("the failed pass: ", failure);
+    CHECK(failure.find("norms") != std::string::npos);                        // the program
+    CHECK(failure.find("MTLCommandBufferErrorDomain") != std::string::npos);  // the domain
+    CHECK(failure.find(" " + std::to_string((long)MTLCommandBufferErrorPageFault) + ":") != std::string::npos);
+    CHECK(failure.find("an injected page fault") != std::string::npos);       // the driver's text
+    CHECK(failure.find("runs again at its next pass") != std::string::npos);
+
+    caliper_producer_output rejected{};
+    CHECK(caliper_producer_read_output(rt, prog, "positions", &rejected, &e) == CALIPER_PRODUCER_REFUSED);
+    REQUIRE(e.code);
+    CHECK(std::string(e.code) == "program.pass_failed");
+    CHECK(rejected.buffer == nullptr);
+    caliper_producer_error_free(&e);
+
+    frame.step = 3;   // the next pass runs
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
+    CHECK(pass.ran == 1);
+    CHECK(pass.failed == 0);
+    REQUIRE(caliper_producer_read_status(rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.runs == 2);
+    CHECK(st.last_step == 3);
+    CHECK(st.last_pass_ms >= 0);
+    CHECK(st.failed_passes == 1);
+    caliper_producer_output out{};
+    REQUIRE(caliper_producer_read_output(rt, prog, "positions", &out, &e) == CALIPER_PRODUCER_OK);
+    CHECK(out.count == kRows);   // the next pass's output is whole
+    caliper_producer_destroy(rt);
+}
+
+TEST_CASE("a command buffer that loses the device stops every program with program.device_lost") {
+    // The two MTLCommandBufferError codes of a lost device in Metal's headers: access revoked (4),
+    // and device removed (11), which cannot occur on Apple Silicon.
+    for (const long code : {long(MTLCommandBufferErrorAccessRevoked), 11L}) {
+        CAPTURE(code);
+        Fixture f;
+        if (f.device == nil) { MESSAGE("no Metal device"); return; }
+        id<MTLDevice> device = (id<MTLDevice>)[[CaliperDeviceDouble alloc] initWithTarget:f.device];
+        caliper_producer* rt = nullptr;
+        caliper_producer_error e{};
+        REQUIRE(caliper_producer_create((__bridge void*)device, &rt, &e) == CALIPER_PRODUCER_OK);
+        caliper_producer_tensor t = f.desc_of(0, kRows * kCols * 4);
+        uint32_t w = 0;
+        REQUIRE(caliper_producer_import(rt, &t, &w, &e) == CALIPER_PRODUCER_OK);
+        Desc d(kRowNorms, w);
+        uint32_t prog = 0;
+        if (!compile_or_skip(rt, d.d, &prog, &e)) {
+            caliper_producer_error_free(&e);
+            caliper_producer_destroy(rt);
+            return;
+        }
+        d.d.id = "norms2";
+        uint32_t other = 0;
+        REQUIRE(caliper_producer_compile(rt, &d.d, &other, &e) == CALIPER_PRODUCER_OK);
+        caliper_producer_frame frame{1, 0.0, 1};
+        caliper_producer_pass pass{};
+        g_fail_code = code;
+        g_fail_next = 1;
+        CHECK(caliper_producer_run(rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
+        g_fail_code = MTLCommandBufferErrorPageFault;
+        REQUIRE(e.code);
+        CHECK(std::string(e.code) == "program.device_lost");
+        REQUIRE(e.message);
+        const std::string text = e.message;
+        MESSAGE("the lost device: ", text);
+        CHECK(text.find("lost") != std::string::npos);
+        CHECK(text.find("MTLCommandBufferErrorDomain " + std::to_string(code) + ":") != std::string::npos);
+        caliper_producer_error_free(&e);
+        for (const uint32_t h : {prog, other}) {   // every program stopped
+            caliper_producer_program_status st{};
+            REQUIRE(caliper_producer_read_status(rt, h, &st) == CALIPER_PRODUCER_OK);
+            CHECK(st.state == CALIPER_PRODUCER_STOPPED);
+            REQUIRE(st.stop_code);
+            CHECK(std::string(st.stop_code) == "program.device_lost");
+        }
+        // The runtime is lost: a later call answers the same code, and a new runtime is needed.
+        CHECK(caliper_producer_run(rt, &other, 1, &frame, &pass, &e) == CALIPER_PRODUCER_DEVICE_LOST);
+        caliper_producer_error_free(&e);
+        caliper_producer_destroy(rt);
+    }
+}
+
 TEST_CASE("a program without a stated time limit compiles with 0 and is never stopped for slow passes") {
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
@@ -506,7 +717,7 @@ TEST_CASE("a program without a stated time limit compiles with 0 and is never st
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
     for (int i = 0; i < 5; ++i) {
-        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
         CHECK(pass.ran == 1);
     }
     caliper_producer_program_status st{};
@@ -516,7 +727,7 @@ TEST_CASE("a program without a stated time limit compiles with 0 and is never st
     CHECK(st.stop_code == nullptr);
 }
 
-TEST_CASE("a program over its time limit keeps running, and a timeout stops every program") {
+TEST_CASE("a program over its time limit keeps running") {
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
     // A long loop over the row, thus every pass is over the sandbox's least limit of 0.01 ms.
@@ -529,7 +740,7 @@ TEST_CASE("a program over its time limit keeps running, and a timeout stops ever
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
-    for (int i = 0; i < 3; ++i) REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    for (int i = 0; i < 3; ++i) REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.stopped == 0);   // over its time limit on 3 passes: it keeps running (the library lowers its rate)
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
@@ -537,33 +748,17 @@ TEST_CASE("a program over its time limit keeps running, and a timeout stops ever
     CHECK(st.runs == 3);
     CHECK(st.stop_code == nullptr);
     CHECK(st.last_pass_ms > d.d.time_limit_ms);
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
     CHECK(pass.ran == 1);       // a fourth pass runs
 
-    d.d.time_limit_ms = 50.0;
-    d.d.id = "norms2";
-    uint32_t again = 0;
-    REQUIRE(caliper_producer_compile(f.rt, &d.d, &again, &e) == CALIPER_PRODUCER_OK);
-    CHECK(caliper_producer_run(f.rt, &again, 1, &frame, 1e-9, &pass, &e) == CALIPER_PRODUCER_TIMEOUT);
-    CHECK(std::string(e.code) == "program.timeout");
-    caliper_producer_error_free(&e);
-    REQUIRE(caliper_producer_read_status(f.rt, again, &st) == CALIPER_PRODUCER_OK);
-    CHECK(st.state == CALIPER_PRODUCER_STOPPED);
-    uint32_t after = 0;
-    CHECK(caliper_producer_compile(f.rt, &d.d, &after, &e) == CALIPER_PRODUCER_TIMEOUT);
-    caliper_producer_error_free(&e);
 }
 
-TEST_CASE("after a timeout the runtime goes without a wait while its pass still runs on the GPU") {
+TEST_CASE("a long pass is waited for until the GPU ends it") {
     using clock = std::chrono::steady_clock;
-    const auto settle = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper of earlier cases
-    while (caliper_producer_reaping() != 0 && clock::now() < settle)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    REQUIRE(caliper_producer_reaping() == 0);
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
     // One invocation that loops w[1] times: the case sets the count so that the pass lasts
-    // about 400 ms, far past a timeout of 50 ms.
+    // about 400 ms, longer than the old wait of max(100 ms, 10 x 1 ms).
     Desc d(R"(@group(0) @binding(0) var<storage, read> w: array<f32>;
 @group(0) @binding(1) var<storage, read_write> positions: array<f32>;
 @group(0) @binding(2) var<storage, read_write> count: atomic<u32>;
@@ -579,6 +774,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 )", f.w);
     d.d.max_count = 1;
+    d.d.time_limit_ms = 1.0;
     d.d.workgroups[0] = d.d.workgroups[1] = d.d.workgroups[2] = 1;
     auto* w = static_cast<float*>([f.tensor contents]);
     w[1] = 100000.0f;
@@ -586,34 +782,27 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 5000.0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
     REQUIRE(st.last_pass_ms > 0.0);
     w[1] = float(std::min(1e9, 100000.0 * 400.0 / st.last_pass_ms));
     MESSAGE("100000 iterations took ", st.last_pass_ms, " ms; the long pass runs ", w[1], " of them");
 
+    caliper_producer_pass pass{};
     const auto t0 = clock::now();
-    CHECK(caliper_producer_run(f.rt, &prog, 1, &frame, 50.0, nullptr, &e) == CALIPER_PRODUCER_TIMEOUT);
-    REQUIRE(e.code);
-    CHECK(std::string(e.code) == "program.timeout");
-    CHECK(std::string(e.message).find("cannot be stopped") != std::string::npos);
-    caliper_producer_error_free(&e);
-    const auto t1 = clock::now();
-    caliper_producer_destroy(f.rt);   // no wait for the pass that still runs
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
+    const double waited_ms = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+    CHECK(pass.ran == 1);
+    REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+    MESSAGE("the long pass took ", st.last_pass_ms, " ms of GPU time; the run waited ", waited_ms, " ms");
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.stop_code == nullptr);
+    CHECK(st.last_pass_ms >= 300.0);
+    CHECK(pass.wall_ms >= st.last_pass_ms);
+    caliper_producer_destroy(f.rt);
     f.rt = nullptr;
-    const double destroy_ms = std::chrono::duration<double, std::milli>(clock::now() - t1).count();
-    const size_t reaping = caliper_producer_reaping();
-    MESSAGE("the timeout came after ", std::chrono::duration<double, std::milli>(t1 - t0).count(),
-            " ms; the destroy took ", destroy_ms, " ms");
-    // The destroy did not wait for the pass: the pass still ran when it
-    // returned, thus the reaper holds the runtime's objects.
-    CHECK(reaping == 1);
-    // The reaper lets the runtime's objects go when the GPU ends the pass.
-    const auto deadline = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper to finish
-    while (caliper_producer_reaping() != 0 && clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    CHECK(caliper_producer_reaping() == 0);
+    CHECK(caliper_producer_reaping() == 0);   // nothing of it still runs on the GPU
 }
 
 // ---- helpers for the operator cases (test_producer_operators.cpp), which are plain C++

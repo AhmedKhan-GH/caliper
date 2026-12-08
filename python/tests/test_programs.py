@@ -531,19 +531,20 @@ def test_control_work_in_step_does_not_inflate_pass_cost(sim):
     assert item["last_cost_ms"] < 5.0
 
 
-def test_timeout_hang_guard_still_stops_builtin_library_pieces(sim, monkeypatch):
+def test_a_lost_device_stops_builtin_library_pieces_when_no_new_runtime_can_be_made(sim, monkeypatch):
     s = sim(cpu=0.30e-3, gpu=0.42e-3, pass_s=0.10e-3)
     lib = P._PROGS["sim"]
     lib.kind = "piece"
     lib.piece = {"name": "attribution_graph", "version": 1, "hash": "sha256:" + "0" * 64, "from": "library"}
 
-    def hang(*args):
-        raise RuntimeError("program.timeout", "The pass timed out on the GPU.", 0, 0)
+    def lost(*args):
+        raise RuntimeError("program.device_lost", "The GPU device was lost during a pass of sim.", 0, 0)
 
-    monkeypatch.setattr(P._STATE["rt"], "run", hang)
+    monkeypatch.setattr(P._STATE["rt"], "run", lost)
+    monkeypatch.setitem(P._STATE, "mod", _NoRuntime())
     s.train(5)
     item = P.status()[0]
-    assert item["state"] == "stopped" and item["error"]["code"] == "program.timeout"
+    assert item["state"] == "stopped" and item["error"]["code"] == "program.device_lost"
     assert item["warning"] is None and not P.ACTIVE
 
 
@@ -876,6 +877,7 @@ def test_a_program_rate_and_warning_follow_cadence_changes_between_passes(sim):
     p = P._PROGS["sim"]
     p.state = "running"
     p.last_step = 0
+    p.last_attempt = 0
     p.every_min = 50
     p.time_ms = 4.0
     p.pass_ms.extend([9.0] * P.PACED_SAMPLES)
@@ -1006,9 +1008,7 @@ def test_a_slow_program_lowers_its_rate_and_gets_it_back_when_it_is_fast(run):
 @needs_device
 def test_a_program_without_a_stated_time_is_not_slowed_or_stopped_by_its_pass_times(run):
     """A program with no stated time_ms has no wish of its own: pass times of 500 ms neither lower its
-    rate nor stop it by the time limit; it follows the cadence share alone. The pass times come from a
-    proxy: a real pass of 500 ms would still meet the runtime's wait of max(100 ms, 10 x the limits),
-    which the stacked change of fix/gpu-command-buffer-errors removes."""
+    rate nor stop it by the time limit; it follows the cadence share alone."""
     net, opt, _, _ = run
     decl, src = _geometry(4)
     assert "time_ms" not in decl["limits"]
@@ -1095,31 +1095,176 @@ def test_programs_that_share_a_moving_gradient_both_keep_running(run):
     assert P.stats()["imports"] == 1                 # the older imports were released
 
 
-class _TimesOut:
-    """The real runtime, whose passes time out as a pass that never ends does."""
+class _FailsAPass:
+    """The real runtime, whose next pass the driver ends with an error, as a Metal command buffer
+    that ends with a GPU page fault."""
+
+    TEXT = ("The GPU ended a pass of p with an error: status error, error MTLCommandBufferErrorDomain 3: "
+            "an injected page fault. The program runs again at its next pass.")
 
     def __init__(self, rt):
-        self._rt = rt
+        self._rt, self.failed = rt, False
 
     def run(self, *args, **kw):
-        raise RuntimeError("program.timeout", "The pass did not finish in time.", 0, 0, 3)
+        if not self.failed:
+            self.failed = True
+            return {"wall_ms": 0.1, "gpu_ms": None, "ran": 0, "stopped": 0, "failed": 1}
+        return self._rt.run(*args, **kw)
+
+    def status(self, handle):
+        st = dict(self._rt.status(handle))
+        st["failed_passes"] = 1
+        st["last_failure"] = self.TEXT
+        return st
 
     def __getattr__(self, name):
         return getattr(self._rt, name)
 
 
 @needs_device
-def test_activation_hooks_leave_the_model_when_the_last_program_stops(run):
+def test_a_failed_pass_is_an_error_of_that_pass_and_the_program_runs_again(run):
+    net, opt, _, _ = run
+    seen = []
+    P.listeners.append(seen.append)
+    decl, src = _geometry(4)
+    P.install("p", decl, src, scene="s")
+    _train(net, opt, 2)
+    runs = P.status()[0]["runs"]
+    P._STATE["rt"] = _FailsAPass(P._STATE["rt"])
+    _train(net, opt, 1, first=10)                    # the driver ends this pass with an error
+    st = P.status()[0]
+    assert st["state"] == "running" and st["runs"] == runs and st["last_step"] == 1, st
+    assert st["error"]["code"] == "program.pass_failed"
+    assert st["failed_passes"] == 1 and st["last_failure"] == dict(st["error"], occurrence=1)
+    assert "MTLCommandBufferErrorDomain 3" in st["error"]["message"]
+    assert any((e.get("error") or {}).get("code") == "program.pass_failed" for e in seen)
+    _train(net, opt, 1, first=11)                    # the next pass runs and clears the error
+    st = P.status()[0]
+    assert st["state"] == "running" and st["error"] is None and st["runs"] == runs + 1, st
+    assert st["last_step"] == 11
+    assert st["failed_passes"] == 1 and st["last_failure"]["code"] == "program.pass_failed"
+
+
+class _LosesDevice:
+    """The real runtime, whose next pass loses the device, as a Metal command buffer that ends
+    with an access-revoked error does."""
+
+    def __init__(self, rt):
+        self._rt, self.lost = rt, False
+
+    def run(self, *args, **kw):
+        if not self.lost:
+            self.lost = True
+            raise RuntimeError("program.device_lost", "The GPU device was lost during a pass of p.", 0, 0, 7)
+        return self._rt.run(*args, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._rt, name)
+
+
+def test_a_first_pass_failure_retries_at_the_next_scheduled_pass(sim):
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    p = P._PROGS["sim"]
+    p.every_min = 50
+    P._STATE["rt"] = _FailsAPass(P._STATE["rt"])
+
+    loop.train(1)
+    assert p.state == "running" and p.failed_passes == 1
+    assert p.last_step is None and p.error["code"] == "program.pass_failed"
+    loop.train(49, first=1)
+    assert loop.ran == 0
+    assert p.error["code"] == "program.pass_failed"
+
+    loop.train(100, first=50)
+    assert p.runs >= 1 and p.last_step >= 50
+    assert p.error is None
+
+
+def test_a_program_waits_for_the_previous_output_to_drain_before_reusing_its_buffers(sim, monkeypatch):
+    loop = sim(cpu=0.0003, gpu=0.0004, pass_s=0.002)
+    with monkeypatch.context() as drain:
+        drain.setattr(P, "_OUTPUT_DRAINING", True)
+        loop.train(1)
+        assert loop.ran == 0
+    loop.train(1, first=1)
+    assert loop.ran == 1
+
+
+class _NoRuntime:
+    """A producer module whose runtimes cannot be made, as on a machine that lost its only GPU."""
+
+    def Runtime(self):                               # noqa: N802 - the module's class name
+        raise RuntimeError("program.unavailable", "This machine has no Metal device.", 0, 0, 5)
+
+    def reaping(self):
+        return 0
+
+
+@needs_device
+def test_a_lost_device_gives_a_new_runtime_and_the_programs_run_again(run):
+    net, opt, calls, _ = run
+    seen = []
+    P.listeners.append(seen.append)
+    interval = P.EVERY_MAX
+    decl, src = _geometry(4, every=interval)
+    P.install("p", decl, src, scene="s")
+    _train(net, opt, 1)
+    st = P.status()[0]
+    assert st["state"] == "running" and st["last_step"] == 0 and st["runs"] == 1, st
+    assert len(calls) == 1
+
+    old_runtime = P._STATE["rt"]
+    P._STATE["rt"] = _LosesDevice(old_runtime)
+    _train(net, opt, 2, first=interval - 1)          # place the pass, then lose the device
+    st = P.status()[0]
+    assert st["state"] == "waiting" and st["error"]["code"] == "program.device_lost", st
+    assert st["last_step"] == 0 and st["runs"] == 1 and len(calls) == 1, st
+    failure = dict(st["error"], occurrence=1)
+    assert st["failed_passes"] == 1 and st["last_failure"] == failure, st
+    new_runtime = P._STATE["rt"]
+    assert new_runtime is not None and new_runtime is not old_runtime
+    assert not isinstance(new_runtime, _LosesDevice)
+    assert any((e.get("error") or {}).get("code") == "program.device_lost" for e in seen)
+
+    recovery_step = 2 * interval
+    _train(net, opt, 2, first=recovery_step - 1)     # place the pass, then run on the new runtime
+    st = P.status()[0]
+    assert P._STATE["rt"] is new_runtime
+    assert st["state"] == "running" and st["error"] is None and st["last_step"] == recovery_step, st
+    assert st["failed_passes"] == 1 and st["last_failure"] == failure and st["runs"] == 2, st
+    assert len(calls) == 2
+    kind, path, positions, _ = calls[-1]
+    assert (kind, path) == ("points", "programs/p")
+    assert positions.shape == (4, 3) and torch.all(positions[:, 2] == recovery_step)
+
+
+@needs_device
+def test_a_lost_device_stops_every_program_when_no_new_runtime_can_be_made(run, monkeypatch):
+    net, opt, _, _ = run
+    decl, src = _geometry(4)
+    P.install("p", decl, src, scene="s")
+    _train(net, opt, 2)
+    P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
+    monkeypatch.setitem(P._STATE, "mod", _NoRuntime())
+    _train(net, opt, 1, first=10)
+    st = P.status()[0]
+    assert st["state"] == "stopped" and st["error"]["code"] == "program.device_lost", st
+    assert not P.ACTIVE
+
+
+@needs_device
+def test_activation_hooks_leave_the_model_when_the_last_program_stops(run, monkeypatch):
     net, opt, _, _ = run
     decl, src = _geometry(4, source="live:fc.act")
     P.install("acts", decl, src, scene="s")
     assert set(P._ACT_HOOKS) == {"fc"} and len(net.fc._forward_hooks) == 1
     _train(net, opt, 2)
     assert P.status()[0]["state"] == "running"
-    P._STATE["rt"] = _TimesOut(P._STATE["rt"])
+    P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
+    monkeypatch.setitem(P._STATE, "mod", _NoRuntime())   # no new runtime: every program stops
     _train(net, opt, 1, first=50)
     st = P.status()[0]
-    assert st["state"] == "stopped" and st["error"]["code"] == "program.timeout"
+    assert st["state"] == "stopped" and st["error"]["code"] == "program.device_lost"
     # The program stays installed, stopped; nothing reads the module's output any more.
     assert not P._ACT_HOOKS and not P._ACTS and not net.fc._forward_hooks
 
@@ -1169,13 +1314,13 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
 
 
 @needs_device
-def test_training_keeps_its_step_rate_after_a_pass_times_out(run):
-    """A pass that runs far longer than the timeout: the step with the timeout returns after the
-    timeout while the GPU still runs the pass, and the next steps keep the rate of the steps
+def test_a_long_pass_holds_its_step_until_the_gpu_ends_it_and_the_program_keeps_running(run):
+    """Caliper has no clock of its own for a pass: the step with a pass of about 1 s returns when
+    the GPU ends it, the program keeps running, and the next steps keep the rate of the steps
     before it."""
     import time
     from caliper import _producer
-    net, opt, _, _ = run
+    net, opt, calls, _ = run
 
     def timed(first, steps):
         out = []
@@ -1187,37 +1332,34 @@ def test_training_keeps_its_step_rate_after_a_pass_times_out(run):
 
     timed(0, 3)                                      # MPS warms up
     baseline = timed(3, 5)                           # steps without a program
-    net.register_buffer("spin", torch.tensor([1e5, 0.0, 0.0, 0.0], device="mps"))
+    # Use a probe long enough that first dispatch costs do not dominate the measurement.
+    probe_iterations = 10_000_000
+    net.register_buffer("spin", torch.tensor([probe_iterations, 0.0, 0.0, 0.0], device="mps"))
     decl = {"inputs": [{"var": "w", "source": "live:fc.weight"}, {"var": "spin", "source": "live:spin"}],
             "output": {"kind": "geometry", "panel": "p", "part": "points", "max_count": 1,
                        "arrays": ["positions"]},
-            "limits": {"time_ms": 50}, "workgroups": [1, 1, 1]}
+            "limits": {"every": 10000}, "workgroups": [1, 1, 1]}
     assert P.install("spin", decl, SPIN, scene="s")["state"] == "compiled"
-    _train(net, opt, 1, first=10)   # one pass of 100,000 iterations
+    _train(net, opt, 1, first=10)
     st = P.status()[0]
     assert st["state"] == "running" and st["last_pass_ms"]
-    target_ms = 10000.0                              # 20 times the timeout of max(100, 10 x 50) ms
-    net.spin[0] = min(2e9, 1e5 * target_ms / st["last_pass_ms"])
-    # The long pass's length in seconds, from the spin actually set (a float32, capped at 2e9) and
-    # the measured pass of 100,000 iterations (last_pass_ms, in milliseconds).
-    pass_s = net.spin[0].item() / 1e5 * st["last_pass_ms"] / 1e3
+    assert len(calls) == 1
+    target_ms = 1000.0
+    net.spin[0] = min(2e9, probe_iterations * target_ms / st["last_pass_ms"])
+    # Use the stored float32 count and the measured probe time to predict the long pass.
+    pass_s = net.spin[0].item() / probe_iterations * st["last_pass_ms"] / 1e3
     torch.mps.synchronize()
 
-    before = timed(20, 1)                            # the long pass, with the timeout
-    reaping = _producer.reaping()
+    _train(net, opt, 1, first=19999)                  # place the pass at the next checkpoint
+    before = timed(20000, 1)                         # the long pass, every 10000 steps: its step waits for it
     st = P.status()[0]
-    after = timed(21, 10)
-    assert st["state"] == "stopped" and st["error"]["code"] == "program.timeout", st
-    assert "cannot be stopped" in st["error"]["message"]
-    assert reaping == 1, "the step returned only after the GPU ended the pass"
-    assert before[0] < pass_s, (before, pass_s)      # a step that waited would last the whole pass
+    after = timed(20001, 10)                         # every 10000: no pass in these steps
+    assert st["state"] == "running" and st["error"] is None, st
+    assert st["last_step"] == 20000 and st["last_pass_ms"] >= 800, st
+    assert before[0] >= 0.8 * pass_s, (before, pass_s)
     assert sorted(after)[5] < 10 * sorted(baseline)[2] + 0.1, (after, baseline)
-    deadline = time.monotonic() + 30                 # hang guard: 3x the 10 s spin pass
-    while _producer.reaping() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert len(calls) == 2
     assert _producer.reaping() == 0
-    P._reap()
-    assert not P._ABANDONED
 
 
 class _Counting:

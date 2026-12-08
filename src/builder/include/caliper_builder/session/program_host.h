@@ -32,6 +32,7 @@ struct ProgramError {
     std::string message;
     std::uint32_t line = 0;
     std::uint32_t column = 0;
+    std::optional<std::uint64_t> occurrence{};
 };
 
 // The draw half of an instance of a piece in the viewer
@@ -71,7 +72,9 @@ struct ProgramStatus {
     std::optional<double> overhead_share;         // D / (N b): the share of the training time
     std::optional<double> passes_per_s;           // passes a second over the program's last passes
     std::optional<std::int64_t> last_step;        // the script's step of the last pass
-    std::uint64_t runs = 0;                       // passes
+    std::uint64_t runs = 0;                       // successful passes
+    std::uint64_t failed_passes = 0;              // passes that the driver ended with an error
+    std::optional<ProgramError> last_failure;      // the last GPU failure, including after recovery
     std::uint64_t memory_bytes = 0;               // output buffers and bound tensors
     std::uint64_t memory_limit_bytes = 0;         // from limits.memory_mb
     std::optional<ProgramError> error;            // the last error
@@ -89,7 +92,7 @@ struct ProgramStatus {
 // The status item in the command table's form (program_status).
 nlohmann::json program_status_json(const ProgramStatus& status);
 
-// Pushes one `program` event: change "compiled", "warned", "refused" or "stopped",
+// Pushes one `program` event: change "compiled", "warned", "failed", "refused" or "stopped",
 // with the item's id, host, panel and, when it has one, its error or warning.
 void push_program_event(EventSink& sink, const ProgramStatus& status, std::string_view change);
 
