@@ -132,6 +132,8 @@ Digit Occlusion shows how a grey square changes the network output. Drag the squ
 
 The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf). The square uses the MNIST training mean, `0.1307`, and moves one pixel per map cell. Cover sizes are the model receptive fields: 3 pixels for `conv1`, 5 for `conv2`, 6 for pooling, and 28 for `fc1`. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
 
+Each complete probability map uses its own lowest and highest probability. The color bar labels both values. A uniform map uses one color and shows the same value at both ends. **Colormap** changes only the colors. Point at a cell to see its probability and predicted class. The **Top Class** map keeps one color per class across scans.
+
 Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
 
 ## Spatial Robustness
