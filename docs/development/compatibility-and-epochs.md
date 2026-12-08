@@ -97,6 +97,7 @@ The file `registry/versions.toml` records each active contract epoch, package ve
 | LibTorch | `2.5.1` | Active | Pinned prebuilt LibTorch version that C++ instruments and torch adapter tests link. |
 | Luau | `0.748` | Active | Pinned upstream Luau release that backs the sandboxed UI piece type checker, compiler, and VM. |
 | Apache Arrow C++ | `19.0.1` | Active | Apache Arrow C++ release for IPC streams between the app and an instrument process. |
+| Producer Runtime ABI | `6` | Active | Integer version of the C ABI of the producer runtime (caliper_producer.h), which the Python library and the C++ SDK check for equality before they use the runtime. |
 <!-- END generated versions -->
 
 ### Instrument ABI Epoch and Service Revisions

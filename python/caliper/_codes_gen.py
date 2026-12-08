@@ -411,16 +411,16 @@ CODES: dict[str, str] = {
     "program.not_found": "program.not_found",
     "program.output_mismatch": "program.output_mismatch",
     "program.over_budget": "program.over_budget",
+    "program.slow_pass": "program.slow_pass",
     "program.over_limits": "program.over_limits",
     "program.over_memory": "program.over_memory",
-    "program.over_time": "program.over_time",
     "program.over_web_limits": "program.over_web_limits",
     "program.params_mismatch": "program.params_mismatch",
+    "program.pass_failed": "program.pass_failed",
     "program.reserved_name": "program.reserved_name",
     "program.resource_too_large": "program.resource_too_large",
     "program.resources_unavailable": "program.resources_unavailable",
     "program.target_cycle": "program.target_cycle",
-    "program.timeout": "program.timeout",
     "program.too_large": "program.too_large",
     "program.ui_error": "program.ui_error",
     "program.ui_over_limits": "program.ui_over_limits",
@@ -981,16 +981,16 @@ PROGRAM_NOT_CHECKED = "program.not_checked"
 PROGRAM_NOT_FOUND = "program.not_found"
 PROGRAM_OUTPUT_MISMATCH = "program.output_mismatch"
 PROGRAM_OVER_BUDGET = "program.over_budget"
+PROGRAM_SLOW_PASS = "program.slow_pass"
 PROGRAM_OVER_LIMITS = "program.over_limits"
 PROGRAM_OVER_MEMORY = "program.over_memory"
-PROGRAM_OVER_TIME = "program.over_time"
 PROGRAM_OVER_WEB_LIMITS = "program.over_web_limits"
 PROGRAM_PARAMS_MISMATCH = "program.params_mismatch"
+PROGRAM_PASS_FAILED = "program.pass_failed"
 PROGRAM_RESERVED_NAME = "program.reserved_name"
 PROGRAM_RESOURCE_TOO_LARGE = "program.resource_too_large"
 PROGRAM_RESOURCES_UNAVAILABLE = "program.resources_unavailable"
 PROGRAM_TARGET_CYCLE = "program.target_cycle"
-PROGRAM_TIMEOUT = "program.timeout"
 PROGRAM_TOO_LARGE = "program.too_large"
 PROGRAM_UI_ERROR = "program.ui_error"
 PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits"

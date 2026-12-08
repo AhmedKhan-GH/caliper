@@ -1,4 +1,4 @@
-// Pixels program whose loop runs far over its time limit. The runtime stops it with program.over_time.
+// Pixels program whose loop runs far over its time_ms. It keeps running at a lower rate (program.slow_pass).
 @group(0) @binding(0) var<storage, read> w: array<f32>;
 @group(0) @binding(1) var<storage, read_write> pixels: array<u32>;
 @compute @workgroup_size(8, 8) fn spin(@builtin(global_invocation_id) id: vec3<u32>) {

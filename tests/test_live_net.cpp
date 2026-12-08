@@ -3168,6 +3168,104 @@ const std::string kShaA(64, 'a'), kShaB(64, 'b');
 
 }  // namespace
 
+TEST_CASE("live/programs: a failed pass and a lost device each give the change failed once") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);   // compiled
+
+    // A failed pass: the program keeps running with the error of that pass.
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    auto ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].id == "img");
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).state == "running");
+    CHECK(sync.records().at(0).error_code == "program.pass_failed");
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // the same error again: no new event
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // a good pass clears it without an event
+
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.params_mismatch")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());
+
+    // A lost device: the program waits to compile again on a new runtime, then compiles.
+    link.answers.push_back(state(std::nullopt, {item("img", "waiting", kShaA, "program.device_lost")}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).error_code == "program.device_lost");
+    link.answers.push_back(state(std::nullopt, {item("img", "compiled", kShaA)}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "compiled");
+}
+
+TEST_CASE("live/programs: a recovered GPU pass still reports its failure and repeat failures stay distinct") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t count : {1, 2}) {
+        auto failed = item("img", "running", kShaA, "program.pass_failed");
+        const auto diagnostic = *failed.find("error");
+        failed.set("failed_passes", count);
+        failed.set("last_failure", diagnostic);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("failed_passes", count);
+        recovered.set("last_failure", diagnostic);
+        if (count == 1) link.answers.push_back(state(std::nullopt, {failed}));
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("message"));
+        CHECK(changes[0].failure.find("message")->as_string() == "why");
+        CHECK(sync.records().at(0).error_code.empty());
+    }
+}
+
+TEST_CASE("live/programs: a second device loss reports a peer failure after recovery") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t occurrence : {1, 2}) {
+        auto lost = item("img", "waiting", kShaA, "program.device_lost");
+        auto failure = *lost.find("error");
+        failure.set("occurrence", occurrence);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("last_failure", failure);
+        recovered.set("failed_passes", uint64_t{0});
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("code"));
+        CHECK(changes[0].failure.find("code")->as_string() == "program.device_lost");
+    }
+}
+
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {
     caliper_live::ProgramSync sync;
     FakeProgramLink link;
@@ -3217,7 +3315,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     sync.poll(link);
     CHECK(link.sent.size() == 2);
     link.ep = 2;                          // a new connection: the script told nothing yet
-    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.over_time"),
+    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.device_lost"),
                                                 item("zombie", "running", kShaA)}));
     sync.poll(link);
     // a still runs (stopped) with the same source: not sent again; b goes again; the
@@ -3227,7 +3325,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     CHECK((link.sent[3].id == "zombie" && link.sent[3].op == CALIPER_NET_PROGRAM_REMOVE));
     auto r = sync.records();
     CHECK(r.at(0).state == "stopped");
-    CHECK(r.at(0).error_code == "program.over_time");
+    CHECK(r.at(0).error_code == "program.device_lost");
     CHECK(r.at(0).line == 3);
     auto ch = sync.take_changes();
     REQUIRE(ch.size() == 1);

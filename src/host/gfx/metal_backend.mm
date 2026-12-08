@@ -837,9 +837,17 @@ protected:
             // driver ended it. The queue can be the renderer's, where such an error can also end
             // the window's frame, so the reason goes to the log: once for each failed buffer, here
             // on Metal's completion thread, from this handler's own arguments only.
+            std::string why = metal_command_buffer_failure((__bridge void*)done);
             std::fprintf(stderr, "[metal] the graphics submit %llu ended with %s\n", (unsigned long long)s,
-                         metal_command_buffer_failure((__bridge void*)done).c_str());
-            sink->ended(s);
+                         why.c_str());
+            // The process lost its access to the GPU (MTLCommandBufferErrorAccessRevoked, "for too
+            // many timeouts or hangs" in Metal's headers), or the device was removed (code 11,
+            // MTLCommandBufferErrorDeviceRemoved, which the headers deprecate because it cannot
+            // occur on Apple Silicon): every later command buffer fails too.
+            NSError* e = done.error;
+            const bool lost = e != nil && [e.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+                              (e.code == MTLCommandBufferErrorAccessRevoked || e.code == 11);
+            sink->ended(s, std::move(why), lost);
         }];
         prune_inflight();
         inflight_.push_back({s, cb});

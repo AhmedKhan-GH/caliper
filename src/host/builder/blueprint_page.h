@@ -62,6 +62,7 @@
 struct BlueprintInstrumentFacts;   // ui/landing_screen.h
 namespace caliper_builder {
 class Session;
+struct ProgramStatus;
 }
 struct CaliperCore;       // embed/embed_core.h: the core whose live views hold an attached script's scenes
 
@@ -228,6 +229,9 @@ public:
     // core), asked at each frame. Without it every scene panel shows that
     // its source is offline.
     void set_live_core(std::function<CaliperCore*()> core);
+    // The statuses of the attached script's programs, asked at each frame: a panel whose program
+    // runs at a lower rate by its own limits.time_ms shows the Slow badge.
+    void set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses);
     // The app's test seam for a pick in a scene panel: a click at (u, v),
     // each from 0 to 1 across the panel's content, at the next frame. Its
     // result is a pick event with the panel's id (design/instruments.md).

@@ -144,7 +144,7 @@ bool compile(caliper_producer* rt, const caliper_producer_program_desc& d, uint3
 std::vector<float> pass(caliper_producer* rt, uint32_t prog, int64_t step) {
     caliper_producer_error e{};
     caliper_producer_frame frame{step, 0.0, 1};
-    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, 0, nullptr, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_run(rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_output out{};
     REQUIRE(caliper_producer_read_output(rt, prog, "out", &out, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_error_free(&e);
