@@ -10,6 +10,7 @@
 #include "net/wire.h"
 #include "net/ws.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -446,6 +447,7 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
 
     bool prod_open = false, prod_welcomed = false;
     bool view_open = false, view_attached = false, view_got_snap = false;
+    bool heat_subscribed = false;
     uint32_t up_heat_sub = 0;
     uint32_t up_loss_sub = 0;
 
@@ -535,14 +537,19 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
                 const auto r = wire::decode(e.data.data(), e.data.size(), &m);
                 if (!r.ok()) continue;
                 if (auto* v = std::get_if<wire::Views>(&m)) {
-                    if (v->session && !v->session->empty() && !view_attached) {
-                        view_attached = true;
+                    if (!v->session || v->session->empty()) continue;
+                    view_attached = true;
+                    const bool has_heat = std::any_of(v->list.begin(), v->list.end(), [](const wire::ViewInfo& view) {
+                        return view.name == "heat";
+                    });
+                    if (!heat_subscribed && has_heat) {
                         wire::Subscribe sub;
                         sub.sub = 1;
                         sub.view = "heat";
                         sub.request_id = 1;
                         sub.data_view = Json::object();
                         send_msg(viewer, sub);
+                        heat_subscribed = true;
                     }
                 } else if (std::holds_alternative<wire::Snapshot>(m)) {
                     view_got_snap = true;
