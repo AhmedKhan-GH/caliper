@@ -1,0 +1,7 @@
+name = "mnist_transform_probe"
+version = 5
+description = "Direct occlusion probe with per-map probability contrast"
+hash = "sha256:98de8fdf752010b5d5dab6e066adfcaf3958e517a5424b50c96ae16e166a6f24"
+
+[ui]
+frame_ms = 16
