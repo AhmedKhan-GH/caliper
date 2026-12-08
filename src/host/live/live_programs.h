@@ -920,6 +920,7 @@ public:
         s.every = u32("every");
         s.every_min = u32("every_min");
         s.last_pass_ms = num("last_pass_ms");
+        s.median_pass_ms = num("median_pass_ms");
         s.last_cost_ms = num("last_cost_ms");
         s.step_ms = num("step_ms");
         s.overhead_share = num("overhead_share");

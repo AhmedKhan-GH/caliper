@@ -468,7 +468,6 @@ public:
         out["runs"] = st.runs;
         out["last_step"] = st.last_step < 0 ? nb::none() : nb::cast(st.last_step);
         out["last_pass_ms"] = st.last_pass_ms < 0 ? nb::none() : nb::cast(st.last_pass_ms);
-        out["over_time_passes"] = st.over_time_passes;
         out["memory_bytes"] = st.memory_bytes;
         out["stop_code"] = st.stop_code ? nb::cast(std::string(st.stop_code)) : nb::none();
         return out;

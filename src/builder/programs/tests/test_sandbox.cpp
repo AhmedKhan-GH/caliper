@@ -95,7 +95,7 @@ TEST_CASE("the program value types name their kinds and fixed bindings") {
     CHECK(cs::default_entity("rows") == "programs/rows");
     CHECK(cs::program_view_name("rows") == "program.rows");
     cs::ProgramLimits limits;
-    CHECK(limits.time_ms_or_default() == cs::program_limits::kTimeMsDefault);
+    CHECK_FALSE(limits.time_ms);   // no stated time_ms: no wish, thus no default
     CHECK(limits.memory_bytes_or_default() == (std::uint64_t(64) << 20));
     CHECK(cs::Provenance{}.empty());
 }

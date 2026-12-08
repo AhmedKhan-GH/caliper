@@ -69,7 +69,6 @@ inline constexpr const char* kProgramUnknownInput = caliper_codes::kProgramUnkno
 inline constexpr const char* kProgramImportRefused = caliper_codes::kProgramImportRefused;
 inline constexpr const char* kProgramOverMemory = caliper_codes::kProgramOverMemory;
 inline constexpr const char* kProgramLayerRefused = caliper_codes::kProgramLayerRefused;
-inline constexpr const char* kProgramOverTime = caliper_codes::kProgramOverTime;
 inline constexpr const char* kProgramOverBudget = caliper_codes::kProgramOverBudget;   // warning: passes exceed the training-time budget at the ceiling
 inline constexpr const char* kProgramTimeout = caliper_codes::kProgramTimeout;
 inline constexpr const char* kProgramDeviceLost = caliper_codes::kProgramDeviceLost;

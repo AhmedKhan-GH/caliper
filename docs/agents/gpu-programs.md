@@ -41,7 +41,7 @@ A program can also declare one uniform buffer with the name `caliper`. The runti
 
 | Limit | Default | Maximum |
 |---|---|---|
-| `time_ms`, the GPU time of one pass | 4 | 50 |
+| `time_ms`, the wish for the GPU time of one pass | None | 50 |
 | `memory_mb`, the output buffers and the bound tensors | 64 | 512 |
 | `every`, the fewest steps between two passes | 1 | 10000 |
 
@@ -58,7 +58,7 @@ The sandbox is always on. The same checks run in the editor before an edit, and 
 7. The output buffers and the bound tensors are inside `memory_mb`.
 8. The frame validation of the graphics layer checks the bind groups and the dispatch.
 
-A program has no file access, no network access and no access to a tensor that it does not declare. The time watchdog measures the GPU time of each pass. A program over `time_ms` on three passes in a row stops with `program.over_time`, and training goes on. A wait of a pass that lasts longer than ten times the sum of the limits of the due programs, and at least 100 ms, stops every program with `program.timeout`.
+A program has no file access, no network access and no access to a tensor that it does not declare. The runtime measures the GPU time of each pass. A pass over `time_ms` does not stop a program. A browser does the same with a page whose frame work is long: `requestAnimationFrame` calls the page at a lower rate, and the browser does not stop the page. A stated `time_ms` is the wish of the program for its GPU time in each pass interval of the cadence. When the median of the last three passes is above `time_ms`, the program runs in one pass interval of `ceil(median / time_ms)`. A median of three is the smallest odd median that one slow pass, such as a cold first pass, cannot move, thus the program has its first three passes before its rate can change. For example, with a cadence N of 4 steps, a `time_ms` of 4 and a median pass of 9 ms, the program runs in one pass interval of 3, that is every 12 steps. Its average GPU time in each pass interval is then 3 ms. It continues to run with the warning `program.slow_pass` when that rate is below the rate that its `every` and the cadence give it, and its rate comes back when its passes are faster. A program without `time_ms` has no wish of its own and follows the cadence alone. A wait of a pass that lasts longer than ten times the sum of the limits of the due programs, and at least 100 ms, stops every program with `program.timeout`.
 
 ## Errors
 
@@ -76,7 +76,7 @@ Each error has a code and one plain sentence. A message that comes from the comp
 | `program.writes_input` | An input is not `var<storage, read>` |
 | `program.compiler_unavailable` | The build has no WGSL compiler library |
 
-Without the compiler library, `program.create` applies the edit with the warning `program.not_checked`, and no program runs. A host reports these codes in the status item and in a `program` event: `program.unknown_input`, `program.import_refused`, `program.over_memory`, `program.layer_refused`, `program.over_time`, `program.over_budget`, `program.timeout`, `program.device_lost` and `program.unavailable`.
+Without the compiler library, `program.create` applies the edit with the warning `program.not_checked`, and no program runs. A host reports these codes in the status item and in a `program` event: `program.unknown_input`, `program.import_refused`, `program.over_memory`, `program.layer_refused`, `program.over_budget`, `program.slow_pass`, `program.timeout`, `program.device_lost` and `program.unavailable`.
 
 ## Program Status
 
@@ -85,8 +85,9 @@ Without the compiler library, `program.create` applies the edit with the warning
 | Key | Value |
 |---|---|
 | `id`, `kind`, `host`, `state` | The id, the kind (`geometry`, `pixels`, `tensor`, `operator` or `piece`), the `host` role and the state (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`) |
-| `every`, `every_min` | The steps between two passes of the program, which is the shared cadence N or a multiple of N for a larger declared `every`, and the `every` of the declaration |
+| `every`, `every_min` | The steps between two passes of the program, which is the shared cadence N or a multiple of N for a larger declared `every` or for a lower rate after slow passes, and the `every` of the declaration |
 | `last_pass_ms`, `last_cost_ms`, `step_ms` | The GPU time of the last pass, the pass cost `D` (in training runs, the overhead added to the wall clock, and in interpretability runs, the program work time), and the base training step time `b` (null in interpretability runs) |
+| `median_pass_ms` | The median GPU time of the last three passes, which a stated `time_ms` compares to set the rate of the program, or null |
 | `overhead_share`, `passes_per_s` | The measured share `D / (N * b)` of training time (null in interpretability runs or before measurement), and the passes a second over the last 8 passes |
 | `last_step`, `runs` | The step of the last pass, and the count of passes |
 | `memory_bytes`, `memory_limit_bytes` | The memory in use and its budget |
@@ -96,7 +97,7 @@ The state `review` belongs to a blueprint from someone else. The object `provena
 
 ## Program Events
 
-The tool `events_wait` takes the kind `program`. The keys of the event are `program` (the id of the status item), `change`, `host`, `code`, `message`, `line` and `column`, and the common key `panel` holds the target panel. The change `compiled` means that a host compiled the program. The change `warned` means that a program went over a budget such as `program.over_budget` or `program.draw_over_time` while it keeps running. The change `refused` means that a check refused it, and the change `stopped` means that a timeout, the memory budget, `limits.time_ms` or a lost device stopped it. An agent waits for the event instead of a fixed time.
+The tool `events_wait` takes the kind `program`. The keys of the event are `program` (the id of the status item), `change`, `host`, `code`, `message`, `line` and `column`, and the common key `panel` holds the target panel. The change `compiled` means that a host compiled the program. The change `warned` means that a program went over a budget such as `program.over_budget`, `program.slow_pass` or `program.draw_over_time` while it keeps running. The change `refused` means that a check refused it, and the change `stopped` means that a timeout, the memory budget or a lost device stopped it. An agent waits for the event instead of a fixed time.
 
 ## Cadence
 

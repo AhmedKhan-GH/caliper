@@ -3217,7 +3217,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     sync.poll(link);
     CHECK(link.sent.size() == 2);
     link.ep = 2;                          // a new connection: the script told nothing yet
-    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.over_time"),
+    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.device_lost"),
                                                 item("zombie", "running", kShaA)}));
     sync.poll(link);
     // a still runs (stopped) with the same source: not sent again; b goes again; the
@@ -3227,7 +3227,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     CHECK((link.sent[3].id == "zombie" && link.sent[3].op == CALIPER_NET_PROGRAM_REMOVE));
     auto r = sync.records();
     CHECK(r.at(0).state == "stopped");
-    CHECK(r.at(0).error_code == "program.over_time");
+    CHECK(r.at(0).error_code == "program.device_lost");
     CHECK(r.at(0).line == 3);
     auto ch = sync.take_changes();
     REQUIRE(ch.size() == 1);

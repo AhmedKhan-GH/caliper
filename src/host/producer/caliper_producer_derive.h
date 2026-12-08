@@ -104,7 +104,7 @@ typedef struct caliper_producer_derive_desc {
     const caliper_producer_param* params;
     const char* const* param_types;   /* "f32", "i32" or "u32" for each param, in order       */
     size_t param_count;               /* at most 16                                           */
-    double time_limit_ms;             /* all passes of one run                                */
+    double time_limit_ms;             /* all passes of one run; 0 when the piece states none  */
     uint64_t memory_limit_bytes;      /* resources and bound tensors                          */
     const uint8_t* input_unbound;     /* NULL, or a flag for each input: 1 for an optional    */
                                       /* tensor input that the program leaves unbound, with   */

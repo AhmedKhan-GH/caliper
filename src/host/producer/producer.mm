@@ -59,7 +59,6 @@ constexpr const char* kUnknownInput = caliper_codes::kProgramUnknownInput;
 constexpr const char* kImportRefused = caliper_codes::kProgramImportRefused;
 constexpr const char* kOverMemory = caliper_codes::kProgramOverMemory;
 constexpr const char* kLayerRefused = caliper_codes::kProgramLayerRefused;
-constexpr const char* kOverTime = caliper_codes::kProgramOverTime;
 constexpr const char* kTimeout = caliper_codes::kProgramTimeout;
 constexpr const char* kDeviceLost = caliper_codes::kProgramDeviceLost;
 constexpr const char* kUnavailable = caliper_codes::kProgramUnavailable;
@@ -102,7 +101,6 @@ constexpr uint64_t kPublishedResourceBytesMax = uint64_t(128) << 20;  // bluepri
 constexpr uint64_t kPublishedTextureBytesMax = uint64_t(256) << 20;   // blueprint/piece.h, kPublishedTextureBytesMax
 constexpr size_t kCommonBytes = 9 * kSourceBytes;
 [[maybe_unused]] constexpr size_t kComposedBytes = 16 * kSourceBytes;   // used only with the sandbox and the compiler
-constexpr uint32_t kOverTimePasses = 3;
 constexpr double kTimeoutFloorMs = 100.0;
 constexpr double kTimeoutFactor = 10.0;
 
@@ -110,7 +108,7 @@ constexpr double kTimeoutFactor = 10.0;
 namespace pl = caliper_builder::blueprint::program_limits;
 static_assert(kSourceBytes == pl::kProgramSourceBytes && kInputs == pl::kInputs && kMaxCount == pl::kMaxCount &&
                   kPixelsSide == pl::kPixelsSide && kWorkgroupInvocations == pl::kWorkgroupInvocations &&
-                  kFrameBytes == pl::kFrameUniformBytes && kOverTimePasses == pl::kOverTimePasses,
+                  kFrameBytes == pl::kFrameUniformBytes,
               "the runtime's limits are those of blueprint/program.h");
 #endif
 
@@ -149,7 +147,7 @@ caliper_producer_status fail(caliper_producer_error* e, caliper_producer_status 
 [[maybe_unused]] const char* static_code(const std::string& code) {
     static const char* const kKnown[] = {
         kTooLarge, kCompileFailed, kNoEntry, kBindingUndeclared, kWritesInput, kOutputMismatch, kOverLimits,
-        kCompilerUnavailable, kUnknownInput, kImportRefused, kOverMemory, kLayerRefused, kOverTime, kTimeout,
+        kCompilerUnavailable, kUnknownInput, kImportRefused, kOverMemory, kLayerRefused, kTimeout,
         kDeviceLost, kUnavailable, kParamsMismatch, caliper_codes::kProgramDirectiveNotAllowed,
         caliper_codes::kProgramNeedsReview, kBadManifest, kBadBinding, kBadResource, kBadLayout, kBadPass,
         kUnknownResource, kEntryStage, kBindingNotAllowed, caliper_codes::kProgramReservedName,
@@ -280,13 +278,13 @@ struct Prog {
     std::vector<std::string> typed;    // derive: the typed inputs (u8, u16 or several types), in order, whose
                                        // element count follows the shapes of all tensor inputs in `shapes`
     Buffer placeholder;                // derive: the 16 zero bytes that an unbound input binds
-    double time_limit_ms = 4.0;
+    double time_limit_ms = 0.0;        // the stated limits.time_ms, 0 without one: a wish for the
+                                       // program's rate, which the library keeps (never a stop)
     uint64_t memory_bytes = 0;
     uint32_t state = CALIPER_PRODUCER_COMPILED;
     uint64_t runs = 0;
     int64_t last_step = -1;
     double last_pass_ms = -1.0;
-    uint32_t over_time = 0;
     uint32_t valid = 0;                // min(count, max_count) after the last pass
     const char* stop_code = nullptr;
 };
@@ -559,8 +557,9 @@ caliper_producer_status check_desc(const caliper_producer_program_desc* d, calip
     for (size_t i = 0; i < d->param_count; ++i)
         if (!d->params[i].name || !*d->params[i].name || !std::isfinite(d->params[i].value))
             return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "Each param has a name and a finite value.");
-    if (!(d->time_limit_ms > 0) || d->time_limit_ms > kTimeMsMax)
-        return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "limits.time_ms is above 0 and at most 50.");
+    if (!(d->time_limit_ms >= 0) || d->time_limit_ms > kTimeMsMax)
+        return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits,
+                    "limits.time_ms is above 0 and at most 50, or 0 when the program states none.");
     if (d->memory_limit_bytes == 0 || d->memory_limit_bytes > kMemoryMax)
         return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "limits.memory_mb is between 1 and 512.");
     for (uint32_t w : d->workgroups)
@@ -600,7 +599,7 @@ sp::Program to_blueprint(const caliper_producer_program_desc* d, const std::vect
         p.output.panel = "script";   // the sandbox's declaration check wants a panel; a pixels output has none
     }
     for (size_t i = 0; i < d->param_count; ++i) p.params[d->params[i].name] = d->params[i].value;
-    p.limits.time_ms = d->time_limit_ms;
+    if (d->time_limit_ms > 0) p.limits.time_ms = d->time_limit_ms;   // 0: the program states none
     p.limits.memory_mb = uint32_t(std::max<uint64_t>(1, d->memory_limit_bytes >> 20));
     if (d->workgroups[0] || d->workgroups[1] || d->workgroups[2])
         p.workgroups = std::array<uint32_t, 3>{d->workgroups[0], d->workgroups[1], d->workgroups[2]};
@@ -791,8 +790,8 @@ caliper_producer_status check_derive_desc(const caliper_producer_derive_desc* d,
         return refuse(kBadPass, "A derive half has 1 to 8 passes.");
     if (d->param_count > kParamsMax || (d->param_count && (!d->params || !d->param_types)))
         return refuse(kBadManifest, "A piece has at most 16 params, each with its type.");
-    if (!(d->time_limit_ms > 0) || d->time_limit_ms > kTimeMsMax)
-        return refuse(kOverLimits, "derive.time_ms must be above 0 and at most 50.");
+    if (!(d->time_limit_ms >= 0) || d->time_limit_ms > kTimeMsMax)
+        return refuse(kOverLimits, "derive.time_ms must be above 0 and at most 50, or 0 when the piece states none.");
     if (d->memory_limit_bytes == 0 || d->memory_limit_bytes > kMemoryMax)
         return refuse(kOverLimits, "derive.memory_mb must be from 1 to 512.");
     for (size_t i = 0; i < d->input_count; ++i) {
@@ -1012,7 +1011,7 @@ sp::Piece piece_of(const caliper_producer_derive_desc* d) {
         for (size_t k = 0; k < d->passes[i].write_count; ++k) ps.writes.push_back(d->passes[i].writes[k]);
         dv.passes.push_back(std::move(ps));
     }
-    dv.time_ms = d->time_limit_ms;
+    if (d->time_limit_ms > 0) dv.time_ms = d->time_limit_ms;   // 0: the piece states none
     pc.derive = std::move(dv);
     return pc;
 }
@@ -1655,15 +1654,9 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                 p->valid = p->width * p->height;
             }
             if (pass) pass->ran++;
-            // The time watchdog: over time_ms on 3 passes in a row stops the program.
-            if (p->last_pass_ms > p->time_limit_ms) {
-                if (++p->over_time >= kOverTimePasses) {
-                    stop(*p, kOverTime);
-                    if (pass) pass->stopped++;
-                }
-            } else if (p->last_pass_ms >= 0) {
-                p->over_time = 0;
-            }
+            // A pass over the program's time_ms does not stop it: the library runs the program at a
+            // lower rate (python/caliper/_programs_step.py), as a browser gives a page whose frame
+            // work runs long fewer frames.
         }
     }
     if (pass) {
@@ -1725,7 +1718,6 @@ caliper_producer_status caliper_producer_read_status(caliper_producer* rt, uint3
     out->runs = p->runs;
     out->last_step = p->last_step;
     out->last_pass_ms = p->last_pass_ms;
-    out->over_time_passes = p->over_time;
     out->memory_bytes = p->memory_bytes;
     out->stop_code = p->stop_code;
     return CALIPER_PRODUCER_OK;

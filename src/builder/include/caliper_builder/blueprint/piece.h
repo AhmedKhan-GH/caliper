@@ -71,7 +71,7 @@ inline constexpr std::size_t kSampleBytes = 1u << 20;            // all sample f
 inline constexpr std::uint32_t kInstancesMax = 4'194'304;
 inline constexpr std::uint32_t kVerticesMax = 65'536;            // vertices of one instance
 inline constexpr std::uint32_t kWorkgroupsMax = 65'535;          // each of three dispatch counts
-inline constexpr double kFrameMsDefault = 4.0;                   // GPU time of the draw half in one frame
+inline constexpr double kFrameMsDefault = 4.0;                   // [ui].frame_ms when absent; [draw] has none
 inline constexpr double kFrameMsMax = 16.0;
 inline constexpr std::uint32_t kDrawMemoryMbDefault = 64;        // resources, draw buffers and targets in the viewer
 inline constexpr std::uint32_t kDrawMemoryMbMax = 512;
@@ -500,7 +500,7 @@ struct Draw {
     std::vector<DrawPass> passes;            // 1 to kDrawPasses
     std::optional<PickMap> pick;
     std::optional<TextTable> text;
-    std::optional<double> frame_ms;          // kFrameMsDefault when absent
+    std::optional<double> frame_ms;          // no wish when absent: no draw_over_time warning
     std::optional<std::uint32_t> memory_mb;  // kDrawMemoryMbDefault when absent
 };
 inline bool operator==(const Draw& a, const Draw& b) {

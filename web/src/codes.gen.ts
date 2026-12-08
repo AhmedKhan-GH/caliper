@@ -409,9 +409,9 @@ export const CODES = {
   "program.not_found": "program.not_found",
   "program.output_mismatch": "program.output_mismatch",
   "program.over_budget": "program.over_budget",
+  "program.slow_pass": "program.slow_pass",
   "program.over_limits": "program.over_limits",
   "program.over_memory": "program.over_memory",
-  "program.over_time": "program.over_time",
   "program.over_web_limits": "program.over_web_limits",
   "program.params_mismatch": "program.params_mismatch",
   "program.reserved_name": "program.reserved_name",
@@ -979,9 +979,9 @@ export const PROGRAM_NOT_CHECKED = "program.not_checked";
 export const PROGRAM_NOT_FOUND = "program.not_found";
 export const PROGRAM_OUTPUT_MISMATCH = "program.output_mismatch";
 export const PROGRAM_OVER_BUDGET = "program.over_budget";
+export const PROGRAM_SLOW_PASS = "program.slow_pass";
 export const PROGRAM_OVER_LIMITS = "program.over_limits";
 export const PROGRAM_OVER_MEMORY = "program.over_memory";
-export const PROGRAM_OVER_TIME = "program.over_time";
 export const PROGRAM_OVER_WEB_LIMITS = "program.over_web_limits";
 export const PROGRAM_PARAMS_MISMATCH = "program.params_mismatch";
 export const PROGRAM_RESERVED_NAME = "program.reserved_name";

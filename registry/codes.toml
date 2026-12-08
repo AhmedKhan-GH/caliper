@@ -3899,6 +3899,15 @@ copies = [
     { file = "python/caliper/_programs_cadence.py", pattern = '\bPROGRAM_OVER_BUDGET\b' },
 ]
 
+[entries."program.slow_pass"]
+summary = "A program's median pass takes longer than its stated `time_ms`, thus it runs at a lower rate and keeps running."
+source = "python/caliper/_programs_cadence.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_programs_cadence.py", pattern = '\bPROGRAM_SLOW_PASS\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramSlowPass\b' },
+]
+
 [entries."program.over_limits"]
 summary = "A GPU program exceeds count, workgroup, parameter, time, or memory declaration limits."
 source = "src/builder/include/caliper_builder/programs/sandbox.h"
@@ -3917,16 +3926,6 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramOverMemory\b' },
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverMemory\b' },
-]
-
-[entries."program.over_time"]
-summary = "A producer compute pass exceeds the `time_ms` budget and stops."
-source = "src/builder/include/caliper_builder/programs/sandbox.h"
-status = "active"
-copies = [
-    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramOverTime\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverTime\b' },
-    { file = "python/caliper/_programs_step.py", pattern = '\bPROGRAM_OVER_TIME\b' },
 ]
 
 [entries."program.over_web_limits"]

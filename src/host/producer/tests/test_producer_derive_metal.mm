@@ -688,7 +688,7 @@ TEST_CASE("sizes, layouts, passes and the memory budget are refused before alloc
     CHECK(refused(f.rt, p) == "program.over_limits");
 }
 
-TEST_CASE("the watchdog stops a derive program over its time, and a timeout goes without a wait") {
+TEST_CASE("a derive program over its time keeps running, and a timeout goes without a wait") {
     using clock = std::chrono::steady_clock;
     const auto settle = clock::now() + std::chrono::seconds(20);   // hang guard: waits for the reaper of earlier cases
     while (caliper_producer_reaping() != 0 && clock::now() < settle)
@@ -722,13 +722,13 @@ fn last() { a[2] = a[1]; }
     caliper_producer_frame frame{1, 0.0, 3};
     caliper_producer_pass pass{};
     for (int i = 0; i < 3; ++i) REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK);
-    CHECK(pass.stopped == 1);
+    CHECK(pass.stopped == 0);   // over its time limit on 3 passes: it keeps running (the library lowers its rate)
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
-    CHECK(st.state == CALIPER_PRODUCER_STOPPED);
-    REQUIRE(st.stop_code);
-    CHECK(std::string(st.stop_code) == "program.over_time");
+    CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.stop_code == nullptr);
     REQUIRE(st.last_pass_ms > 0.0);
+    CHECK(st.last_pass_ms > p.time_ms);   // the run was over its wish
 
     // The same piece with a pass of about 1.5 s by the measured pass, 30 times the timeout of
     // 50 ms, so that a slow runner that measured the pass wrong still runs it past the timeout.

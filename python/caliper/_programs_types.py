@@ -3,11 +3,10 @@ from __future__ import annotations
 
 from collections import deque
 
-from ._codes_gen import PROGRAM_IMPORT_REFUSED, PROGRAM_LAYER_REFUSED, PROGRAM_OVER_TIME
+from ._codes_gen import PROGRAM_IMPORT_REFUSED, PROGRAM_LAYER_REFUSED
 
 _ARRAYS = ("positions", "colors", "values", "radii")
 _STOP_TEXT = {
-    PROGRAM_OVER_TIME: "The program went over limits.time_ms on 3 passes in a row.",
     PROGRAM_IMPORT_REFUSED: "An input of the program was released.",
     PROGRAM_LAYER_REFUSED: "The graphics layer refused the pass.",
 }
@@ -68,10 +67,19 @@ class _LinkSet:
         self._refs = [r for r in self._refs if r() is not None and r() is not link]
 
 
+def _median_or_none(xs):
+    """The median of ``xs``, or None when it is empty."""
+    if not xs:
+        return None
+    s = sorted(xs)
+    n = len(s)
+    return s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
+
+
 class _Program:
     __slots__ = ("id", "decl", "wgsl", "sha256", "scene", "kind", "inputs", "output", "every_min",
                  "time_ms", "memory_mb", "handle", "state", "error", "warning", "runs", "last_step",
-                 "last_pass_ms", "memory_bytes", "every", "t0", "bound", "pass_times",
+                 "last_pass_ms", "pass_ms", "slow_every", "memory_bytes", "every", "t0", "bound", "pass_times",
                  "params", "builtin", "shape", "piece", "manifest", "bind", "panel", "segments",
                  "common", "draw", "types", "resources", "passes", "param_types", "written",
                  "sent_static", "static_frames", "static_relayed", "relayed", "skipped", "behind",
@@ -94,7 +102,12 @@ class _Program:
         self.inputs = [(str(i.get("var", "")), str(i.get("source", ""))) for i in decl.get("inputs") or []]
         lim = decl.get("limits") or {}
         self.every_min = int(lim.get("every") or 1)
-        self.time_ms = float(lim.get("time_ms") or _mod.TIME_MS_DEFAULT)
+        # The stated limits.time_ms: the wish for the GPU time of a pass, which sets the program's own
+        # rate (_programs_cadence._note_pass_time); None: no wish. Never a stop.
+        t = lim.get("time_ms")
+        self.time_ms = None if t is None else float(t)
+        self.pass_ms = deque(maxlen=_mod.PACED_SAMPLES)   # the GPU times of its last passes
+        self.slow_every = 1     # its own rate: one cadence pass in slow_every
         self.memory_mb = int(lim.get("memory_mb") or _mod.MEMORY_MB_DEFAULT)
         self.handle = None
         self.state = "waiting"
@@ -148,6 +161,7 @@ class _Program:
             **({"piece": dict(self.piece)} if self.piece else {}),
             "every": self.every,
             "every_min": self.every_min, "last_pass_ms": self.last_pass_ms,
+            "median_pass_ms": _median_or_none(self.pass_ms),
             "last_cost_ms": None if d is None else d * 1e3,
             "step_ms": None if b is None else b * 1e3,
             "overhead_share": None if share is None else share,

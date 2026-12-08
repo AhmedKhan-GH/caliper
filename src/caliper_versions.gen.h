@@ -43,6 +43,8 @@
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_MAJOR 19
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_MINOR 0
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_PATCH 1
+#define CALIPER_VERSION_PRODUCER_ABI 4
+#define CALIPER_VERSION_PRODUCER_ABI_STR "4"
 
 namespace caliper_versions {
 
@@ -81,5 +83,6 @@ inline constexpr char kArrowIpcLibrary[] = "19.0.1";
 inline constexpr int kArrowIpcLibraryMajor = 19;
 inline constexpr int kArrowIpcLibraryMinor = 0;
 inline constexpr int kArrowIpcLibraryPatch = 1;
+inline constexpr std::int64_t kProducerAbi = 4;
 
 }  // namespace caliper_versions

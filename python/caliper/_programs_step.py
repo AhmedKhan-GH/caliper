@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from time import perf_counter
 
 from . import _controls
-from ._codes_gen import PROGRAM_OVER_TIME, PROGRAM_UNKNOWN_INPUT
+from ._codes_gen import PROGRAM_TIMEOUT, PROGRAM_UNKNOWN_INPUT
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
@@ -236,9 +236,13 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
             if not paced:                            # a paced run times its passes, not cycles
                 for k, _lo, hi in done:
                     cad.completed(k, hi)
-            changed.extend(_mod._update_over_budget())
-        else:
+        for p in _mod._PROGS.values():
+            if p.state == "running" and _mod._update_program_rate(p, capture=capture):
+                changed.append(p)
+        if interp:
             changed.extend(_mod._clear_over_budget_warnings())
+        else:
+            changed.extend(_mod._update_over_budget())
         _mod._set_active()
         if _mod._load_log.enabled:
             _mod._load_log.checkpoint(_mod._PROGS, step)
@@ -269,7 +273,7 @@ def _run_programs(due, step, now, immediate, changed):
                 changed.append(p)
             if p.last_step is None and _mod._load_log.enabled:
                 _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
-            every = 1 if immediate else _mod._CAD.period(p.every_min)
+            every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
             res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
             if res.get("ran"):
                 p.runs += 1                  # a compile again starts a new native count
@@ -284,9 +288,9 @@ def _run_programs(due, step, now, immediate, changed):
         st = rt.status(p.handle)
         p.last_step = int(step)
         p.last_pass_ms = st.get("last_pass_ms")
-        p.every = 1 if immediate else _mod._CAD.period(p.every_min)
+        _mod._note_pass_time(p)
         if st.get("state") == "stopped":
-            code = st.get("stop_code") or PROGRAM_OVER_TIME
+            code = st.get("stop_code") or PROGRAM_TIMEOUT
             p.state = "stopped"
             p.error = {"code": code, "message": _STOP_TEXT.get(code, code), "line": None,
                        "column": None}
@@ -395,6 +399,9 @@ class PausedPrograms:
                     self.tried.add(p)
                     ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
                     self.ran.update(ran)
+                    for q in ran:
+                        if _mod._update_program_rate(q):
+                            changed.append(q)
                 elif p in self.ran and (p in replay or self._piece_needs_output(p)):
                     outputs = [(p, _mod._outputs(_mod._STATE["rt"], p))]
                 else:
