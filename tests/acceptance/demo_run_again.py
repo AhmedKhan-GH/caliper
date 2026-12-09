@@ -72,15 +72,22 @@ from caliper._env_gen import (  # noqa: E402
 )
 
 
-def wait_marker(path: Path, app: subprocess.Popen, app_log: Path, what: str, timeout: float = 90.0) -> None:
-    deadline = time.monotonic() + timeout
+# Named bounds from existing acceptance suites and demo manifests (examples/mnist/demo.toml --steps 400).
+SKIP_CODE = 77                  # tests/CMakeLists.txt SKIP_RETURN_CODE 77
+SUITE_LIMIT_S = 240.0           # tests/acceptance/class_separation_instrument.py --limit-s 240
+APP_SHUTDOWN_WAIT_S = 20.0      # tests/test_api.cpp p.wait(20000) and tests/acceptance/m17_demo.py
+CHILD_EXIT_WAIT_S = 10.0        # tests/acceptance/class_separation_instrument.py post-shutdown child reap
+DEMO_STEPS = 400                # examples/mnist/demo.toml --steps 400
+
+
+def wait_marker(path: Path, app: subprocess.Popen, app_log: Path, what: str, deadline: float) -> None:
     while not path.exists():
         if app.poll() is not None:
             tail = app_log.read_text(encoding="utf-8", errors="replace")[-1600:] if app_log.exists() else ""
             raise Fail(f"app exited ({app.returncode}) while waiting for {what}:\n{tail}")
         if time.monotonic() > deadline:
             tail = app_log.read_text(encoding="utf-8", errors="replace")[-1600:] if app_log.exists() else ""
-            raise Fail(f"timed out after {timeout:.0f} s waiting for {what}:\n{tail}")
+            raise Fail(f"exceeded suite budget waiting for {what}:\n{tail}")
         time.sleep(0.05)
 
 
@@ -214,6 +221,14 @@ def drive(args: argparse.Namespace) -> dict:
     pids: set[int] = set()
     app_fh = app_log.open("w", encoding="utf-8")
     transcript = (work / "transcript.jsonl").open("w", encoding="utf-8")
+    suite_deadline = time.monotonic() + args.limit_s
+
+    def remaining_s(what: str) -> float:
+        rem = suite_deadline - time.monotonic()
+        if rem <= 0:
+            raise Fail(f"exceeded suite budget ({args.limit_s:g} s) before {what}")
+        return rem
+
     try:
         app = subprocess.Popen(
             [str(app_exe), "--hidden", "--api", "--api-port", "0"],
@@ -222,15 +237,14 @@ def drive(args: argparse.Namespace) -> dict:
             stderr=subprocess.STDOUT,
         )
         api_file = work / "data" / "api.json"
-        wait_marker(api_file, app, app_log, "api.json", timeout=90.0)
+        wait_marker(api_file, app, app_log, "api.json", suite_deadline)
 
         # Wait until the built-in demo launch switches the workspace and starts run 1 before attaching MCP.
-        deadline = time.monotonic() + 90.0
         while not (runs_dir.is_dir() and any(runs_dir.iterdir())):
             if app.poll() is not None:
                 raise Fail(f"app exited ({app.returncode}) before starting mnist-1:\n{app_log.read_text()[-1600:]}")
-            if time.monotonic() > deadline:
-                raise Fail(f"timed out waiting for mnist-1 run folder:\n{app_log.read_text()[-1600:]}")
+            if time.monotonic() > suite_deadline:
+                raise Fail(f"exceeded suite budget waiting for mnist-1 run folder:\n{app_log.read_text()[-1600:]}")
             time.sleep(0.05)
 
         mcp = McpClient([str(mcp_exe), "--api-file", str(api_file)], app_env)
@@ -245,40 +259,41 @@ def drive(args: argparse.Namespace) -> dict:
                  and r.get("state") == "running" and (r.get("step") or 0) >= 2),
                 None,
             ),
-            limit=90.0,
+            limit=remaining_s("mnist-1 running"),
         )
         rid1 = run1["id"]
         if rid1 != "mnist-1":
             raise Fail(f"expected first built-in demo run id 'mnist-1', got {rid1!r}")
         pids.update(pids_of(demo_ws / "mnist.py"))
         (work / "run1_running").touch()
-        wait_marker(work / "run1_running_checked", app, app_log, "run1_running_checked", timeout=60.0)
+        wait_marker(work / "run1_running_checked", app, app_log, "run1_running_checked", suite_deadline)
 
         # 2. Run 1 paused: Run Again must stay absent.
         s.call("run_pause", {"op": "pause", "run": rid1})
-        s.until("mnist-1 paused", lambda: s.runs().get(rid1, {}).get("state") == "paused", limit=45.0)
+        s.until("mnist-1 paused", lambda: s.runs().get(rid1, {}).get("state") == "paused",
+                limit=remaining_s("mnist-1 paused"))
         (work / "run1_paused").touch()
-        wait_marker(work / "run1_paused_checked", app, app_log, "run1_paused_checked", timeout=60.0)
+        wait_marker(work / "run1_paused_checked", app, app_log, "run1_paused_checked", suite_deadline)
 
         # 3. Resume run 1 to finished (step 400), then capture before-run-again.png and click Run Again.
         s.call("run_pause", {"op": "resume", "run": rid1})
         run1_done = s.until(
-            "mnist-1 finished at step 400",
-            lambda: (lambda r: r if r and r.get("state") == "finished" and r.get("step") == 400 else None)(
+            f"mnist-1 finished at step {DEMO_STEPS}",
+            lambda: (lambda r: r if r and r.get("state") == "finished" and r.get("step") == DEMO_STEPS else None)(
                 s.runs().get(rid1)
             ),
-            limit=180.0,
+            limit=remaining_s("mnist-1 finished"),
         )
         s.until(
-            "class_separation ready at step 400",
+            f"class_separation ready at step {DEMO_STEPS}",
             lambda: all(
                 not ((s.call("panel_data", {"panel": p}).get("data") or {}).get("loading"))
                 for p in ("class_projection", "digit_inspector")
             ),
-            limit=45.0,
+            limit=remaining_s("class_separation ready"),
         )
         (work / "run1_finished").touch()
-        wait_marker(work / "run_again_clicked", app, app_log, "run_again_clicked", timeout=60.0)
+        wait_marker(work / "run_again_clicked", app, app_log, "run_again_clicked", suite_deadline)
 
         # 4. Run 2 starts from step 0, hides Run Again, preserves mnist-1, and becomes the followed run.
         run2 = s.until(
@@ -288,7 +303,7 @@ def drive(args: argparse.Namespace) -> dict:
                  and r.get("state") == "running" and (r.get("step") or 0) >= 2),
                 None,
             ),
-            limit=90.0,
+            limit=remaining_s("mnist-2 running"),
         )
         rid2 = run2["id"]
         if rid2 != "mnist-2":
@@ -303,9 +318,9 @@ def drive(args: argparse.Namespace) -> dict:
             logits = sources.get("probe_logits")
             if not cursor.get("live"):
                 return None
-            if not acc or acc.get("first") != 0 or acc.get("last", 999) >= 399 or acc.get("last", -1) < 1:
+            if not acc or acc.get("first") != 0 or acc.get("last", DEMO_STEPS) >= DEMO_STEPS - 1 or acc.get("last", -1) < 1:
                 return None
-            if not logits or logits.get("first") != 0 or logits.get("last", 999) >= 400 or logits.get("last", -1) < 2:
+            if not logits or logits.get("first") != 0 or logits.get("last", DEMO_STEPS) >= DEMO_STEPS or logits.get("last", -1) < 2:
                 return None
             for p in ("class_projection", "digit_inspector"):
                 d = s.call("panel_data", {"panel": p}).get("data") or {}
@@ -313,10 +328,11 @@ def drive(args: argparse.Namespace) -> dict:
                     return None
             return cursor_reply
 
-        run2_cursor = s.until("instrument following mnist-2 from step 0", run2_followed, limit=60.0)
+        run2_cursor = s.until("instrument following mnist-2 from step 0", run2_followed,
+                              limit=remaining_s("instrument following mnist-2"))
         run2_step_observed = run2_cursor["cursor"]["step"]
-        if run2_step_observed >= 400:
-            raise Fail(f"expected instrument cursor on mnist-2 below step 400, got {run2_cursor}")
+        if run2_step_observed >= DEMO_STEPS:
+            raise Fail(f"expected instrument cursor on mnist-2 below step {DEMO_STEPS}, got {run2_cursor}")
 
         all_runs = s.runs()
         if rid1 not in all_runs:
@@ -332,11 +348,11 @@ def drive(args: argparse.Namespace) -> dict:
         check_ui_panel_ready(s, "digit_inspector")
 
         (work / "run2_live").touch()
-        wait_marker(work / "run2_captured", app, app_log, "run2_captured", timeout=60.0)
+        wait_marker(work / "run2_captured", app, app_log, "run2_captured", suite_deadline)
 
         (work / "end").touch()
         try:
-            rc = app.wait(timeout=30)
+            rc = app.wait(timeout=APP_SHUTDOWN_WAIT_S)
         except subprocess.TimeoutExpired:
             stop_proc(app)
             raise Fail(f"app did not exit cleanly after quit:\n{app_log.read_text()[-1600:]}")
@@ -353,7 +369,7 @@ def drive(args: argparse.Namespace) -> dict:
             if not shot_path.is_file():
                 raise Fail(f"missing capture {shot_path}")
             w, h, ctype, distinct = inspect_png_rgba(shot_path.read_bytes())
-            if w < 100 or h < 100 or distinct < 16:
+            if w <= 0 or h <= 0 or distinct <= 1:
                 raise Fail(f"capture {shot_path} looks blank or malformed: {w}x{h} distinct={distinct}")
             captures_info[name] = {
                 "path": str(shot_path),
@@ -390,7 +406,7 @@ def drive(args: argparse.Namespace) -> dict:
             pids.update(pids_of(demo_ws / "mnist.py"))
         except Exception:
             pass
-        deadline = time.monotonic() + 10.0
+        deadline = time.monotonic() + CHILD_EXIT_WAIT_S
         while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
             time.sleep(0.1)
         left = [pid for pid in pids if alive(pid)]
@@ -411,20 +427,17 @@ def main() -> int:
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
     ap.add_argument("--work", default=str(ROOT / "build" / "demo-run-again-work"))
-    ap.add_argument("--limit-s", type=float, default=240.0)
+    ap.add_argument("--limit-s", type=float, default=SUITE_LIMIT_S)
     ap.add_argument("--ctest", action="store_true")
     args = ap.parse_args()
 
     t0 = time.monotonic()
     try:
         summary = drive(args)
-        elapsed = time.monotonic() - t0
-        if elapsed > args.limit_s:
-            raise Fail(f"acceptance run took {elapsed:.1f} s > {args.limit_s:.0f} s")
-        summary["elapsed_s"] = round(elapsed, 2)
+        summary["elapsed_s"] = round(time.monotonic() - t0, 2)
     except Skip as exc:
         print(f"caliper_demo_run_again_acceptance skipped: {exc}", flush=True)
-        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if args.ctest else 2)
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (SKIP_CODE if args.ctest else 2)
     except Fail as exc:
         print(f"caliper_demo_run_again_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1

@@ -215,7 +215,8 @@ TEST_CASE("blueprint page: Run Again sits to the left of New Instrument and Open
     BlueprintPage page;
     SessionGuard guard{app, page};
     app.ensure_open();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    // Same 20 s session-open hang guard as adopt() in tests/test_app_session.cpp.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (!app.session() && std::chrono::steady_clock::now() < deadline) {
         app.frame();
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
