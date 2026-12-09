@@ -41,7 +41,7 @@ A program can also declare one uniform buffer with the name `caliper`. The runti
 
 | Limit | Default | Maximum |
 |---|---|---|
-| `time_ms`, the GPU time of one pass | 4 | 50 |
+| `time_ms`, the wish for the GPU time of one pass | None | 50 |
 | `memory_mb`, the output buffers and the bound tensors | 64 | 512 |
 | `every`, the fewest steps between two passes | 1 | 10000 |
 
@@ -58,7 +58,7 @@ The sandbox is always on. The same checks run in the editor before an edit, and 
 7. The output buffers and the bound tensors are inside `memory_mb`.
 8. The frame validation of the graphics layer checks the bind groups and the dispatch.
 
-A program has no file access, no network access and no access to a tensor that it does not declare. The time watchdog measures the GPU time of each pass. A program over `time_ms` on three passes in a row stops with `program.over_time`, and training goes on. A wait of a pass that lasts longer than ten times the sum of the limits of the due programs, and at least 100 ms, stops every program with `program.timeout`.
+A program has no file access, no network access and no access to a tensor that it does not declare. The runtime measures the GPU time of each pass. A pass over `time_ms` does not stop a program. A browser does the same with a page whose frame work is long: `requestAnimationFrame` calls the page at a lower rate, and the browser does not stop the page. A stated `time_ms` is the wish of the program for its GPU time in each pass interval of the cadence. When the median of the last three passes is above `time_ms`, the program runs in one pass interval of `ceil(median / time_ms)`. A median of three is the smallest odd median that one slow pass, such as a cold first pass, cannot move, thus the program has its first three passes before its rate can change. For example, with a cadence N of 4 steps, a `time_ms` of 4 and a median pass of 9 ms, the program runs in one pass interval of 3, that is every 12 steps. Its average GPU time in each pass interval is then 3 ms. It continues to run with the warning `program.slow_pass` when that rate is below the rate that its `every` and the cadence give it, and its rate comes back when its passes are faster. A program without `time_ms` has no wish of its own and follows the cadence alone. Caliper waits for each pass until the GPU ends it, with no clock of its own. Thus a long pass holds its training step. A hung device stalls the training's own GPU work in the same way, because PyTorch blocks on that work too. A producer that does not block the training thread is a post-beta follow-up. When the driver ends the command buffer of a pass with an error, such as a GPU fault, the pass does not count as a run, and its outputs keep the last run. The status gets the error `program.pass_failed` with the text of the driver (the error domain and code, and the state of each encoder), and the program runs again at its next pass. When the error says that the process lost the device (Metal's access revoked or device removed), every program stops on that runtime. The library then makes a new runtime and compiles the programs again at their next pass, and until then each one waits with the error `program.device_lost` and the change `failed`. When no new runtime can be made, every program stops with `program.device_lost`.
 
 ## Errors
 
@@ -76,7 +76,7 @@ Each error has a code and one plain sentence. A message that comes from the comp
 | `program.writes_input` | An input is not `var<storage, read>` |
 | `program.compiler_unavailable` | The build has no WGSL compiler library |
 
-Without the compiler library, `program.create` applies the edit with the warning `program.not_checked`, and no program runs. A host reports these codes in the status item and in a `program` event: `program.unknown_input`, `program.import_refused`, `program.over_memory`, `program.layer_refused`, `program.over_time`, `program.over_budget`, `program.timeout`, `program.device_lost` and `program.unavailable`.
+Without the compiler library, `program.create` applies the edit with the warning `program.not_checked`, and no program runs. A host reports these codes in the status item and in a `program` event: `program.unknown_input`, `program.import_refused`, `program.over_memory`, `program.layer_refused`, `program.over_budget`, `program.slow_pass`, `program.pass_failed`, `program.device_lost` and `program.unavailable`.
 
 ## Program Status
 
@@ -85,8 +85,9 @@ Without the compiler library, `program.create` applies the edit with the warning
 | Key | Value |
 |---|---|
 | `id`, `kind`, `host`, `state` | The id, the kind (`geometry`, `pixels`, `tensor`, `operator` or `piece`), the `host` role and the state (`waiting`, `review`, `compiled`, `running`, `refused` or `stopped`) |
-| `every`, `every_min` | The steps between two passes of the program, which is the shared cadence N or a multiple of N for a larger declared `every`, and the `every` of the declaration |
+| `every`, `every_min` | The steps between two passes of the program, which is the shared cadence N or a multiple of N for a larger declared `every` or for a lower rate after slow passes, and the `every` of the declaration |
 | `last_pass_ms`, `last_cost_ms`, `step_ms` | The GPU time of the last pass, the pass cost `D` (in training runs, the overhead added to the wall clock, and in interpretability runs, the program work time), and the base training step time `b` (null in interpretability runs) |
+| `median_pass_ms` | The median GPU time of the last three passes, which a stated `time_ms` compares to set the rate of the program, or null |
 | `overhead_share`, `passes_per_s` | The measured share `D / (N * b)` of training time (null in interpretability runs or before measurement), and the passes a second over the last 8 passes |
 | `last_step`, `runs` | The step of the last pass, and the count of passes |
 | `memory_bytes`, `memory_limit_bytes` | The memory in use and its budget |
@@ -96,7 +97,7 @@ The state `review` belongs to a blueprint from someone else. The object `provena
 
 ## Program Events
 
-The tool `events_wait` takes the kind `program`. The keys of the event are `program` (the id of the status item), `change`, `host`, `code`, `message`, `line` and `column`, and the common key `panel` holds the target panel. The change `compiled` means that a host compiled the program. The change `warned` means that a program went over a budget such as `program.over_budget` or `program.draw_over_time` while it keeps running. The change `refused` means that a check refused it, and the change `stopped` means that a timeout, the memory budget, `limits.time_ms` or a lost device stopped it. An agent waits for the event instead of a fixed time.
+The tool `events_wait` takes the kind `program`. The keys of the event are `program` (the id of the status item), `change`, `host`, `code`, `message`, `line` and `column`, and the common key `panel` holds the target panel. The change `compiled` means that a host compiled the program. The change `warned` means that a program went over a budget such as `program.over_budget`, `program.slow_pass` or `program.draw_over_time` while it keeps running. The change `failed` means that the GPU ended a pass of the program with an error. The program continues to run, and its status has the error `program.pass_failed` until its next good pass. The change `refused` means that a check refused it, and the change `stopped` means that the memory budget or a lost device stopped it. An agent waits for the event instead of a fixed time.
 
 ## Cadence
 
@@ -122,7 +123,7 @@ At a pause, the producer runs each ready program once, including programs that a
 
 A viewer that subscribes during a pause receives the current tensor or pixel output. If the resource queue is full, the producer keeps the output in the program buffer and retries when space is available.
 
-All programs share the pass steps, and one pass runs every due program. A declared `every` asks for a slower cadence and never for a faster one. When `N_want` stays above `N_max` for 3 updates in a row, and the smallest declared `every` is below `N_want` too, programs other than built-in library pieces get a recoverable `program.over_budget` warning and keep running. Built-in library pieces get no hard stop and no `program.over_budget` warning. A real GPU hang still stops every program with `program.timeout`. A loop that already waits for the GPU at each step, for example with `loss.item()`, gets a mark only every 8 steps, before a pass and at the pass.
+All programs share the pass steps, and one pass runs every due program. A declared `every` asks for a slower cadence and never for a faster one. When `N_want` stays above `N_max` for 3 updates in a row, and the smallest declared `every` is below `N_want` too, programs other than built-in library pieces get a recoverable `program.over_budget` warning and keep running. Built-in library pieces get no hard stop and no `program.over_budget` warning. A loop that already waits for the GPU at each step, for example with `loss.item()`, gets a mark only every 8 steps, before a pass and at the pass.
 
 The draw half of a piece in a viewer follows the same rule. A built-in library piece gets no time-based stop of its draw, and a late frame of it draws late. A workspace or inline piece gets the recoverable warning `program.draw_over_time` first. Only a frame of its draw that is not done after 30 s stops it with `program.draw_timeout`. A late frame that the driver ended stops every piece with `program.draw_timeout`. [Draw Budget and Removal](pieces.md#draw-budget-and-removal) gives the rules of the draw half.
 

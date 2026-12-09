@@ -454,13 +454,22 @@ export class BlueprintPage {
       };
       return;
     }
+    const previousStep = this.localCursor.step;
+    const first = Number.isFinite(incoming.first) ? incoming.first : (incomingSteps[0] ?? previousStep);
+    const step = hasHistory ? Math.max(first, previousStep) : previousStep;
     this.localCursor = {
       ...this.localCursor,
-      first: incoming.first,
+      step,
+      first,
       latest: latest ?? this.localCursor.latest,
       has_history: hasHistory,
       steps: incomingSteps,
     };
+    if (step !== previousStep) {
+      this.programs.setCursor(step, false);
+      this.uiPieces.clampHeldCursor(first);
+      this.uiPieces.setCursor(step, false);
+    }
   }
 
   /** The data of one leaf, a panel or a control; `redraw` false when the caller draws after a round. */
@@ -500,6 +509,8 @@ export class BlueprintPage {
       } else {
         const r = env.result as PanelDataResult;
         if (!r.unchanged) {
+          this.applyIncomingCursor((r.data as SceneData | UiPiecePayload | null)?.cursor_info);
+          if (requestedStep() !== cursorStep) return;
           if (cursorStep != null && panel!.primitive !== 'ui' && r.source_gate?.step != null && r.source_gate.step > cursorStep) {
             e.prepared = null;
             e.version = '';
@@ -511,13 +522,10 @@ export class BlueprintPage {
           if (this.notOpen && e.prepared.state?.label === 'Source offline') e.prepared.state = { ...NOT_OPEN_STATE };
           e.version = r.version;
           if (e.prepared.programs) {
-            const rawScene = r.data as SceneData | null;
-            this.applyIncomingCursor(rawScene?.cursor_info);
             this.programs.update(panel!, e.prepared.programs);
           }
           if (e.prepared.uiPiece) {
             const rawUi = r.data as UiPiecePayload | null;
-            this.applyIncomingCursor(rawUi?.cursor_info);
             const uiPayload: UiPiecePayload = {
               ...e.prepared.uiPiece,
               raw_sources: rawUi?.raw_sources ?? {},

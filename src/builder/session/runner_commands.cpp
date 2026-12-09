@@ -255,6 +255,12 @@ Error not_approved(const std::string& name) {
                 name + " runs a Python script, so it runs only after the person approves it on its card.", name);
 }
 
+Error fork_unavailable() {
+    return fail(kRunForkUnavailable,
+                "Forking a run arrives with the Training Debugger. This version cannot fork a run.",
+                "run.fork");
+}
+
 // The script argument as a canonical file in the workspace. The argument
 // must be that file's path relative to the workspace, with '/' and no '.',
 // '..' or link in it, so that the card, which shows the argument, names the
@@ -465,6 +471,8 @@ CommandOutput logs(const json& args, ModelRunner& runner) {
 }  // namespace
 
 Error runner_precheck(const CommandInvocation& inv, ModelRunner* runner, const std::string& workspace) {
+    // Run forking arrives with the Training Debugger; refuse before any card is raised while keeping the fork path intact.
+    if (inv.name == "run.fork") return fork_unavailable();
     if (!runner) return fail(caliper_codes::kCommandNotAvailable, "This session has no model runner.", inv.name);
     try {
         const json& args = inv.args;
@@ -609,6 +617,8 @@ json run_entry_json(const RunEntry& e) {
 CommandOutput runner_command(const CommandContext& context, ModelRunner* runner, const std::string& workspace,
                              bool approved) {
     const std::string& name = context.invocation.name;
+    // Run forking arrives with the Training Debugger; refuse at the entry point while keeping the fork path intact.
+    if (name == "run.fork") return CommandOutput::fail(fork_unavailable());
     if (!runner)
         return CommandOutput::fail(fail(caliper_codes::kCommandNotAvailable,
                                         "Managed runs need " + std::string(caliper_names::kProductAppTitle) +

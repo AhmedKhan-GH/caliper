@@ -134,6 +134,7 @@ public:
     void disabled_begin(bool disabled) override;
     void disabled_end() override;
     void set_cursor_pos(float x, float y) override;
+    std::pair<float, float> cursor_pos() override;
     void set_next_width(float w) override;
     float text_width(std::string_view text, bool mono) const override;
     float frame_height() const override;

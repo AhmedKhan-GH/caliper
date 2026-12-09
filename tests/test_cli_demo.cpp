@@ -391,10 +391,15 @@ TEST_CASE("cli demo: installed instrument launch metadata comes from the registr
     CHECK(sd->runs[0].instruments == std::vector<std::string>{"unet", "word_attribution"});
     CHECK(sd->runs[0].script == "scripts/capture.py");
     CHECK(sd->runs[0].args == std::vector<std::string>{"--with-daam", "--no-export"});
+    CHECK(sd->runs[1].id == "finetune-1");
     CHECK(sd->runs[1].args == std::vector<std::string>{"--steps", "200", "--sample-every", "50"});
-    CHECK(sd->runs[1].fork_id == "finetune-2");
-    CHECK(sd->runs[1].fork_step == 100);
-    CHECK(sd->runs[1].fork_params_json == "{\"lr\":0.001}");
+    for (const auto& demo : catalog) {
+        for (const auto& run : demo.runs) {
+            CHECK(run.fork_id.empty());
+            CHECK(run.fork_step == 0);
+            CHECK(run.fork_params_json == "{}");
+        }
+    }
     const auto* circuit = caliper_host::find_demo_by_id(catalog, "circuit-trace");
     REQUIRE(circuit);
     CHECK(circuit->runs.empty());

@@ -57,7 +57,7 @@ json pair_field_or_value(const json& v, const std::optional<std::string>& field)
 }
 
 json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::BoundText& bt, const ViewerInputs& in,
-                               RunControl* run) {
+                               RunControl* run, DataSources* sources) {
     json fields = json::object();
     std::optional<RunState> run_state;
     for (const auto& [field_name, field_spec] : bt.fields) {
@@ -108,7 +108,7 @@ json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::B
             json v = nullptr;
             if (in.history) {
                 const CursorState cursor = in.cursor();
-                if (auto kept = in.history->at(source, cursor.step)) {
+                if (auto kept = kept_value_at(*in.history, &s, source, cursor.step, sources)) {
                     const TensorData& t = kept->second;
                     if (t.valid()) {
                         if (t.numel() == 1) {
@@ -177,10 +177,7 @@ CommandOutput Session::Impl::open_loaded(LoadedBlueprint loaded, json result) {
     next.instrument_id = std::move(loaded.instrument_id);
     next.path = loaded.path;
     next.staged = false;
-    next.displayed_blueprint = next.blueprint;
-    next.displayed_instrument_id = next.instrument_id;
-    next.displayed_path = next.path;
-    next.displayed_saved_text = next.saved_text;
+    next.display_working();
     result["warnings"] = warnings_json(loaded.diagnostics);
     return CommandOutput::ok(std::move(result), replace_document(std::move(next)));
 }
@@ -211,7 +208,7 @@ Error Session::Impl::view_blueprint(const std::string& instrument, const std::st
     if (!instrument.empty()) {
         LoadedBlueprint loaded = load_instrument(instrument, {});
         if (loaded.error) return Error(loaded.error.code, loaded.error.message, "args.instrument");
-        *out = std::move(loaded.blueprint);
+        *out = evaluation_blueprint(std::move(loaded.blueprint), instrument, 0);
         return {};
     }
     std::lock_guard<std::mutex> lock(doc_mutex);
@@ -222,6 +219,7 @@ Error Session::Impl::view_blueprint(const std::string& instrument, const std::st
         if (Error e = use_preview(preview, "preview", &p)) return e;
         *out = p->shadow;
     }
+    *out = evaluation_blueprint(std::move(*out), doc->instrument_id, doc->id);
     return {};
 }
 
@@ -340,6 +338,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             checked_doc_id = doc->id;
             checked_toml = blueprint::to_toml(s);
         }
+        s = evaluation_blueprint(std::move(s), doc->instrument_id, doc->id);
         static_diags = blueprint::validate(s, resolver()).diagnostics;
         for (const auto& d : static_diags) {
             if (d.is_error()) schema_valid = false;
@@ -982,8 +981,12 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     // gives new data; for a scene panel, so do its programs and their
     // newest resources; for a ui panel, so do its UI piece, states and step.
     const ChainContext chain{in.values, in.history, cursor.step, cursor.live};
-    std::uint64_t generation = panel_generation(s, id, sources, &chain);
     const blueprint::Panel* panel = s.find_panel(id);
+    const bool is_bound_text = panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value();
+    std::optional<DataSources::Frame> frame;
+    // A UI response can read several roles of one held evaluation.
+    if (is_bound_text || panel->primitive == blueprint::Primitive::ui) frame.emplace(sources);
+    std::uint64_t generation = panel_generation(s, id, sources, &chain);
     json programs;
     json ui_piece;
     json ui_states;
@@ -991,7 +994,6 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     json cursor_info;
     json text_fields;
     bool is_ui = false;
-    bool is_bound_text = false;
     std::string digest;
     if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
@@ -1035,9 +1037,8 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
         if (!programs_digest.empty()) ui_hash_input += "\n" + programs_digest;
         if (in.run_state) ui_hash_input += "\nrun_state=" + *in.run_state;
         generation ^= std::hash<std::string>{}(ui_hash_input);
-    } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
-        is_bound_text = true;
-        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load());
+    } else if (is_bound_text) {
+        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load(), &sources);
         generation ^= std::hash<std::string>{}(text_fields.dump());
     }
     const std::string version = panel_data_version(s, id, revision, generation);

@@ -1540,6 +1540,21 @@ def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
         handle.remove()
 
 
+def test_a_watch_that_fails_to_serve_leaves_no_pace(eval_env, monkeypatch):
+    # caliper.watch(pace=) gives the cadence its pace only once the watch stands: a stream server that
+    # does not start leaves the cadence without a pace.
+    model = _RecordingClassifier(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+
+    def no_server(*args, **kwargs):
+        raise RuntimeError("no port")
+
+    monkeypatch.setattr(caliper, "serve", no_server)
+    with pytest.raises(RuntimeError, match="no port"):
+        caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=0.5)
+    assert _programs._CAD.pace == 0.0
+
+
 def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
     model = _RecordingClassifier(4, 2)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
@@ -1549,6 +1564,7 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         caliper.watch(model, activations=False, groups=False, pace=1.0)
     # The hold outlasts every wait of this test; removing the watch ends it.
     handle = caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=3600.0)
+    assert _programs._CAD.pace == 3600.0               # the cadence's base step time
     stepped = threading.Event()
     weight = model.head.weight.detach().clone()
 
@@ -1580,6 +1596,7 @@ def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
         handle.remove()
         thread.join(30)
     assert stepped.is_set()
+    assert _programs._CAD.pace == 0.0
     assert optimizer.param_groups[0]["lr"] == 0.1
 
 
@@ -1720,6 +1737,140 @@ def test_newer_request_replaces_the_waiting_request_of_its_own_key_only(eval_env
         assert torch.all(_publish._TENSORS["eval.reply.b"][:, 0] == 2)
     finally:
         handle.remove()
+
+
+def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        ink = torch.tensor([[0.0, -1.0, 0.5, 2.0]])
+        old_id, new_id, morph_id = ("0" * 31 + digit for digit in ("1", "2", "3"))
+        replies = {}
+        for label, key, identity in (("old", "stroke", old_id), ("morph", "morph", morph_id),
+                                     ("new", "stroke", new_id)):
+            request = _scores_request(ink, reply="full", key=key, eval_id=identity)
+            svc.submit(request, lambda *value, label=label: replies.setdefault(label, []).append(value))
+
+        assert len(replies["old"]) == 1
+        assert replies["old"][0][0] == "error"
+        assert replies["old"][0][1] is None
+        assert svc.step(20) == 2
+        # Equal input and step leave the two ownership lanes and IDs distinct.
+        assert all(torch.equal(batch, ink) for batch in model.batches)
+        for label, key, identity in (("new", "stroke", new_id), ("morph", "morph", morph_id)):
+            (status, result, error), = replies[label]
+            view = f"eval.owned.{key}"
+            single = f"eval.own1.{key}"
+            assert (status, error, result["eval_id"], result["sources"]) == ("ok", None, identity, [view, single])
+            frame = _publish._TENSORS[view].flatten()
+            assert torch.equal(frame, _publish._TENSORS[single].flatten())
+            length = int(frame[0])
+            header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+            assert header["id"] == identity and header["step"] == 20
+            offset = 1 + length
+            views = {}
+            for name, shape in header["views"]:
+                end = offset + math.prod(shape)
+                views[name] = frame[offset:end].reshape(shape)
+                offset = end
+            assert torch.equal(views["input"], ink)
+            assert torch.equal(views["classification"][0, 1:5], ink[0])
+            assert torch.equal(views["head.act"], views["output"])
+        assert not any(name.startswith("eval.single.") or name == "eval.classification"
+                       for name in _publish._TENSORS)
+
+        evidence_id = "0" * 31 + "4"
+        evidence = _serve(svc, _scores_request(ink, reply="scores", key="evidence", tag=15,
+                                              eval_id=evidence_id, parent_eval_id=new_id), 20)
+        assert evidence["sources"] == ["eval.owned.evidence"]
+        frame = _publish._TENSORS["eval.owned.evidence"].flatten()
+        length = int(frame[0])
+        header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+        assert (header["id"], header["parent"], header["single"]) == (evidence_id, new_id, False)
+        assert header["views"] == [["reply", [1, 5]]]
+        assert frame[1 + length:3 + length].tolist() == [15.0, 20.0]
+
+        single = _publish._TENSORS["eval.own1.stroke"].clone()
+        batch_id = "0" * 31 + "5"
+        batch = _serve(svc, _scores_request(ink.repeat(2, 1), reply="full", key="stroke", eval_id=batch_id), 20)
+        assert batch["sources"] == ["eval.owned.stroke"]
+        assert torch.equal(single, _publish._TENSORS["eval.own1.stroke"])
+        assert not torch.equal(single, _publish._TENSORS["eval.owned.stroke"])
+    finally:
+        handle.remove()
+
+
+def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
+    from caliper import _programs
+
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        ink = torch.zeros((1, 4))
+        first = _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32)
+        _serve(svc, first, 20)
+        retained = _publish._TENSORS["eval.owned.stroke"]
+        monkeypatch.setattr(_programs, "PUBLISHED_BYTES_MAX", retained.numel() * retained.element_size())
+
+        # The two aliases of one reply share its allocation.
+        _serve(svc, _scores_request(ink, reply="full", key="stroke", eval_id="b" * 32), 20)
+        replies = []
+        svc.submit(_scores_request(ink, reply="full", key="morph", eval_id="c" * 32),
+                   lambda *reply: replies.append(reply))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert status == "error" and result is None
+        assert error["code"] == "interpret.result_limit"
+        assert "eval.owned.morph" not in _publish._TENSORS
+        assert "eval.own1.morph" not in _publish._TENSORS
+    finally:
+        handle.remove()
+
+
+def test_owned_reply_storage_follows_watch_replacement(eval_env, monkeypatch):
+    from caliper import _programs
+    from caliper.interp import publish
+
+    model = _RecordingClassifier(4, 3)
+    handles = [caliper.watch(model, activations=False, groups=False)]
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        ink = torch.zeros((1, 4))
+        old = _serve(eval_env.eval_service, _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32), 20)
+        full, single = old["sources"]
+        retained = _publish._TENSORS[full]
+        limit = retained.numel() * retained.element_size()
+        monkeypatch.setattr(_programs, "PUBLISHED_BYTES_MAX", limit)
+
+        # A newer user publication may reuse the name of an old evaluation.
+        custom = torch.tensor([1.0, 2.0])
+        publish(full, custom)
+        publish("user.samples", custom)
+        handles.append(caliper.watch(model, activations=False, groups=False))
+        assert single not in _publish._TENSORS
+        assert torch.equal(_publish._TENSORS[full], custom)
+        assert torch.equal(_publish._TENSORS["user.samples"], custom)
+        replacement = _serve(eval_env.eval_service,
+                             _scores_request(ink, reply="full", key="morph", eval_id="b" * 32), 20)
+        assert all(name in _publish._TENSORS for name in replacement["sources"])
+
+        other_model = _RecordingClassifier(4, 3)
+        handles.append(caliper.watch(other_model, activations=False, groups=False))
+        assert all(name not in _publish._TENSORS for name in replacement["sources"])
+        new = _serve(eval_env.eval_service,
+                     _scores_request(ink, reply="full", key="morph", eval_id="c" * 32), 20)
+        assert new["eval_id"] != replacement["eval_id"]
+        assert all(name in _publish._TENSORS for name in new["sources"])
+    finally:
+        for handle in reversed(handles):
+            handle.remove()
 
 
 def test_unkeyed_and_keyed_requests_do_not_replace_each_other(eval_env):

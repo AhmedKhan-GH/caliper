@@ -311,7 +311,7 @@ void RunControls::end_eval_lanes(const std::string& code, const std::string& mes
     // The request in flight of each key already holds the error, and the waiting request of the key resolves
     // to it. Thus no failure takes a retained request of its own, which would evict the failure of another key.
     for (auto& [key, lane] : eval_lanes_) {
-        if (lane.pending && lane.in_flight != 0) {
+        if (lane.pending && lane.in_flight != 0 && !lane.pending->params.find("eval_id")) {
             record_eval_alias(lane.pending->alias_id, lane.in_flight);
             lane.pending.reset();
         } else {
@@ -674,7 +674,9 @@ caliper_net::Json RunControls::interpret(
         if (!caliper_net::wire::validate(outbound, &reason)) return error(caliper_codes::kCommandInvalidArgs, reason);
         // The key of a run.eval (its view name grammar is checked above); "" for a request without a key.
         const Json* key = method == "run.eval" ? params.find("key") : nullptr;
-        const std::string eval_key = key && key->is_string() ? key->as_string() : std::string();
+        const bool owned_eval = method == "run.eval" && params.find("eval_id");
+        std::string eval_key = key && key->is_string() ? key->as_string() : std::string();
+        if (owned_eval) eval_key.insert(0, "owned:");
         if (!src_->supports_interpretation())
             return error(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
         // Each key of run.eval is one requester with one request on the wire. A newer request of a key in
@@ -685,7 +687,12 @@ caliper_net::Json RunControls::interpret(
             const auto lane = eval_lanes_.find(eval_key);
             if (lane != eval_lanes_.end() && lane->second.in_flight != 0) {
                 const uint32_t alias_id = alloc_eval_alias_id();
-                if (lane->second.pending) record_eval_alias(lane->second.pending->alias_id, alias_id);
+                if (owned_eval) {
+                    fail_pending_eval(lane->second, caliper_codes::kInterpretRefused,
+                                      "A newer evaluation replaced this request.");
+                } else if (lane->second.pending) {
+                    record_eval_alias(lane->second.pending->alias_id, alias_id);
+                }
                 lane->second.pending = PendingEval{params, section_shape, section_bytes, alias_id};
                 Json out = Json::object();
                 out.set("request_id", alias_id);

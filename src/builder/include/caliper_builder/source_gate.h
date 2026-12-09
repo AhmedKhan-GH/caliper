@@ -20,6 +20,11 @@ struct BoundSource {
     SourceState state = SourceState::ready;
     std::optional<std::int64_t> step;
     bool on_demand = false;
+    // The source keeps no history (history 0): it has no older copy to show at a held cursor, so
+    // its newest copy is in range at any cursor (rule G1).
+    bool no_history = false;
+    std::string evaluation_id;
+    std::string parent_evaluation;
 };
 
 // The catalog prefix of an evaluation source, which answers the present model on demand: live:eval.reply,
@@ -68,8 +73,9 @@ inline SourceGate source_gate(const std::vector<BoundSource>& sources, std::opti
     for (const auto& s : sources) {
         const std::string& key = s.source.empty() ? s.slot : s.source;
         auto& state = out.sources[key];
-        // An on-demand evaluation answers the present model, thus its reply is in range at any cursor.
-        const bool in_range = s.on_demand || !cursor || !s.step || *s.step <= *cursor;
+        // An on-demand evaluation answers the present model, and a source that keeps no history has no
+        // older copy, thus each is in range at any cursor (rules H1 and G1).
+        const bool in_range = s.on_demand || s.no_history || !cursor || !s.step || *s.step <= *cursor;
         if (!s.on_demand && s.state == SourceState::unavailable) state = SourceState::unavailable;
         else if (state == SourceState::ready && !s.on_demand && (!in_range || s.state != SourceState::ready))
             state = SourceState::pending;

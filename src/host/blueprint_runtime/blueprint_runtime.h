@@ -41,6 +41,7 @@
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/session/program_host.h>
 
 #include <imgui.h>
 #include "ui/sternbild_fonts.h"
@@ -310,6 +311,13 @@ bool blueprint_scene_event(const char* type, const std::string& panel_id, const 
 // refusal). A control leaf binds no data and has no state.
 enum class BlueprintPanelPhase { loading, settled, held };
 
+// The panels whose script program runs at a lower rate by its own limits.time_ms (the warning
+// program.slow_pass), each with the largest median pass time of such programs, which the panel's
+// Slow badge shows: the panel of a geometry output or of a piece instance, and a panel that shows the
+// view program.<id> of a pixels or tensor output, bound directly or through a source.
+std::map<std::string, double> slow_program_panels(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                  const std::vector<caliper_builder::ProgramStatus>& statuses);
+
 class BlueprintRuntime {
 public:
     explicit BlueprintRuntime(BlueprintTextures& textures);
@@ -387,6 +395,12 @@ public:
     // attached script, asked at each draw; null or no getter shows every
     // scene panel as "Source offline".
     void set_live_core(std::function<CaliperCore*()> core) { core_ = std::move(core); }
+    // The statuses of the attached script's programs, asked once a frame. A panel whose program
+    // runs at a lower rate by its own limits.time_ms (program.slow_pass) shows the Slow badge of a
+    // UI piece with the program's median pass time.
+    void set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses) {
+        script_statuses_ = std::move(statuses);
+    }
     // The app's test seam: a pick at (u, v), each from 0 to 1 across the
     // content of the scene panel `panel_id`, at its next draw, as if the
     // person clicked there. False when the blueprint has no such scene panel.
@@ -588,6 +602,8 @@ private:
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
+    std::function<std::vector<caliper_builder::ProgramStatus>()> script_statuses_;
+    std::map<std::string, double> slow_panels_;   // panel id to the median pass time of its slow program
     bool shared_scene_layer(caliper_gfx::Backend** backend, const caliper_gfx::ProgramDesc** programs,
                             std::string* why);
     SceneLayer scene_layer_;

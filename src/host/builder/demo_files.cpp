@@ -4,10 +4,15 @@
 #include "net/json.h"
 #include "sha256.h"
 
+#if CALIPER_HOST_BLUEPRINT_RUNTIME
+#include <caliper_builder/blueprint/format.h>
+#endif
+
 #include <algorithm>
 #include <iterator>
 #include <map>
 #include <set>
+#include <string_view>
 #include <vector>
 
 namespace caliper_host {
@@ -19,6 +24,7 @@ namespace {
 constexpr std::size_t kMaxCheckedEntries = 4096;
 // An unchanged instrument that left the bundle moves here, out of the instrument scan, before it is deleted.
 constexpr char kRemovalPrefix[] = "caliper-removing-";
+using BlueprintRefreshes = std::map<std::string, std::map<std::string, std::string>>;
 
 // Files that Finder and Windows Explorer write into a folder that a person only looked at.
 bool system_file(const fs::path& name) {
@@ -44,7 +50,8 @@ std::string relative_name(const fs::path& path) {
 fs::path utf8_path(const std::string& name) { return fs::path(std::u8string(name.begin(), name.end())); }
 
 std::error_code previous_digests(const fs::path& root, const fs::path& workspace,
-                                 std::map<std::string, std::string>& digests, std::set<std::string>& removed) {
+                                 std::map<std::string, std::string>& digests, std::set<std::string>& removed,
+                                 BlueprintRefreshes* refreshed = nullptr) {
     std::string text;
     auto ec = caliper_workspace::read_regular(root, workspace / caliper_workspace::kBundledFiles,
                                               caliper_workspace::kBundledFilesBytes, text);
@@ -52,13 +59,25 @@ std::error_code previous_digests(const fs::path& root, const fs::path& workspace
     caliper_net::Json list;
     if (!caliper_net::Json::parse(text.data(), text.size(), &list, nullptr) || !list.is_object())
         return std::make_error_code(std::errc::invalid_argument);
+    const std::string_view removed_prefix = caliper_workspace::kRemovedPrefix;
+    const std::string_view refresh_prefix = caliper_workspace::kRefreshedPrefix;
     for (const auto& [name, value] : list.members()) {
         const auto& digest = value.as_string();
         if (!value.is_string() || !caliper_workspace::valid_bundled_file(name, digest))
             return std::make_error_code(std::errc::invalid_argument);
-        const std::string prefix = caliper_workspace::kRemovedPrefix;
-        if (name.compare(0, prefix.size(), prefix) == 0) {
-            removed.insert(name.substr(prefix.size()));
+        if (name.compare(0, removed_prefix.size(), removed_prefix) == 0) {
+            removed.insert(name.substr(removed_prefix.size()));
+            continue;
+        }
+        if (name.compare(0, refresh_prefix.size(), refresh_prefix) == 0) {
+            const auto separator = refresh_prefix.size() + 64;
+            if (name.size() <= separator || name[separator] != '/')
+                return std::make_error_code(std::errc::invalid_argument);
+            const auto path = name.substr(separator + 1);
+            const auto canonical_digest = name.substr(refresh_prefix.size(), 64);
+            if (!caliper_workspace::valid_bundled_file(path, canonical_digest))
+                return std::make_error_code(std::errc::invalid_argument);
+            if (refreshed) (*refreshed)[path].emplace(canonical_digest, digest);
             continue;
         }
         digests.emplace(name, digest);
@@ -132,6 +151,12 @@ Leftover check_leftover(const fs::path& root, const fs::path& workspace, const f
             return Leftover::changed;
     }
     return Leftover::unchanged;
+}
+
+// Removes instruments/.staging when nothing waits in it, so that an update never leaves the folder behind. A folder that
+// is not empty, a link, or a missing folder stays as it is.
+void drop_empty_staging(const fs::path& root, const fs::path& workspace) {
+    caliper_workspace::remove_empty_directory(root, workspace / "instruments" / ".staging");
 }
 
 fs::path waiting_folder(const std::string& id) { return fs::path("instruments") / ".staging" / (kRemovalPrefix + id); }
@@ -282,6 +307,11 @@ void resolve_demo_removals(const fs::path& root, const fs::path& workspace, cons
     std::error_code ec;
     caliper_workspace::WorkspaceLock lock(root, ec, workspace, false);
     if (ec) return;
+    struct StagingGuard {
+        const fs::path& root;
+        const fs::path& workspace;
+        ~StagingGuard() { drop_empty_staging(root, workspace); }
+    } staging_guard{root, workspace};
     std::map<std::string, std::string> previous;
     std::set<std::string> removed;
     if (previous_digests(root, workspace, previous, removed)) previous.clear();
@@ -312,9 +342,16 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     std::error_code ec;
     WorkspaceLock lock(demos_root, ec, workspace);
     if (ec) return fail(workspace, ec);
+    // Whatever way this update ends, no empty staging folder stays behind in instruments/.
+    struct StagingGuard {
+        const fs::path& root;
+        const fs::path& workspace;
+        ~StagingGuard() { drop_empty_staging(root, workspace); }
+    } staging_guard{demos_root, workspace};
     std::map<std::string, std::string> previous;
     std::set<std::string> removed;
-    const auto list_error = previous_digests(demos_root, workspace, previous, removed);
+    BlueprintRefreshes refreshed;
+    const auto list_error = previous_digests(demos_root, workspace, previous, removed, &refreshed);
     const bool missing_list = list_error == std::errc::no_such_file_or_directory;
     if (list_error && !missing_list) return fail(kBundledFiles, list_error);
     // Folders that wait in staging from an update that stopped are resolved first, at every publish, before
@@ -346,14 +383,37 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     }
     std::vector<caliper_net::Json::Member> entries;
     for (const auto& rel : files) {
-        if (skipped.count(ownership_path(rel))) continue;
+        const auto group = ownership_path(rel);
+        if (skipped.count(group)) continue;
+        const auto name = relative_name(rel);
+#if CALIPER_HOST_BLUEPRINT_RUNTIME
+        namespace bp = caliper_builder::blueprint;
+        std::string old_text;
+        const auto old = previous.find(name);
+        const bool checked_old = old != previous.end() && rel.parent_path() == group && !instrument_id(group).empty() &&
+                                 !read_regular(demos_root, workspace / rel, bp::limits::kTextBytes, old_text) &&
+                                 sha256_hex(old_text.data(), old_text.size()) == old->second;
+#endif
         std::string digest;
         ec = copy_regular(source, rel, demos_root, workspace / rel, [&](FILE* in, FILE* out, std::uintmax_t size) {
             digest = copy_and_hash_file(in, out, size);
             return !digest.empty();
         });
         if (ec) return fail(rel, ec);
-        entries.emplace_back(relative_name(rel), std::move(digest));
+#if CALIPER_HOST_BLUEPRINT_RUNTIME
+        if (checked_old && digest != old->second) {
+            const auto parsed = bp::parse_toml(old_text);
+            if (parsed.ok()) {
+                const auto canonical = bp::to_toml(parsed.blueprint);
+                auto& versions = refreshed[name];
+                // Keep proof for a checkpoint that skips a bundle revision. Each link requires the prior raw bytes.
+                for (auto& version : versions)
+                    if (version.second == old->second) version.second = digest;
+                versions[sha256_hex(canonical.data(), canonical.size())] = digest;
+            }
+        }
+#endif
+        entries.emplace_back(name, std::move(digest));
     }
     // A skipped group keeps the digests it was published with, so that a later update can still tell its
     // unchanged files from the person's changes.
@@ -378,7 +438,20 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     }
     auto write_list = [&](std::vector<caliper_net::Json::Member> members) {
         for (const auto& id : removed) members.emplace_back(kRemovedPrefix + id, sha256_hex(id.data(), id.size()));
-        const auto text = caliper_net::Json::object_of(std::move(members)).dump() + "\n";
+        const auto stock_count = members.size();
+        for (std::size_t i = 0; i < stock_count; ++i) {
+            const auto name = members[i].first;
+            const auto versions = refreshed.find(name);
+            if (versions == refreshed.end()) continue;
+            const auto digest = members[i].second.as_string();
+            for (const auto& [saved, current] : versions->second)
+                if (current == digest) members.emplace_back(kRefreshedPrefix + saved + "/" + name, current);
+        }
+        auto text = caliper_net::Json::object_of(members).dump() + "\n";
+        if (text.size() > kBundledFilesBytes && members.size() > stock_count) {
+            members.resize(stock_count);
+            text = caliper_net::Json::object_of(std::move(members)).dump() + "\n";
+        }
         if (text.size() > kBundledFilesBytes) return std::make_error_code(std::errc::file_too_large);
         return write_regular(demos_root, workspace / kBundledFiles, text);
     };

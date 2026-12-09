@@ -74,7 +74,7 @@ Include each dependent area in gesture replay, and check browser behavior separa
 
 ### Complete Source Frames
 
-Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
+Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A `live:eval.*` source is timed only when `history` is positive. If `history` is absent or zero, the source supplies its newest reply at any cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
 
 The loading gate waits for all required sources and GPU uploads before it shows the first complete frame. On later requests, the last complete frame and its controls stay visible until the next frame is ready. If a required source is unavailable, the empty state shows its name.
 
@@ -88,12 +88,13 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 
 | Exemplar | Question | Geometry and Control |
 |---|---|---|
-| Grand Tour | When do the ten classes separate? | Handles on a class projection |
-| Draw | Which features respond to a stroke? | Input image as a freehand control |
+| Class Separation | When do the ten classes separate? | Handles on a class projection |
+| Stroke Evidence | Which features respond to a stroke? | Input image as a freehand control |
+| Morph | Where between two digits does the class flip? | Blend control with an interpolated crossing mark |
 | Digit Occlusion | Which region changes the predicted class? | Movable occlusion square with linked scores |
-| Spatial Invariance | Which translations preserve the prediction? | Image translation handle with a consistency map |
+| Spatial Robustness | Which rotations and shifts keep the prediction? | Image translation handle with a consistency map and a loss landscape |
 
-The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Grand Tour uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
+The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Class Separation uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
 
 ## Dashboard Patterns to Avoid
 

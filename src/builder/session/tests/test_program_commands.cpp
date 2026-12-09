@@ -51,12 +51,12 @@ TEST_CASE("programs: a status item has exactly the keys of the table's program_s
     ProgramStatus st;
     st.id = "rows";
     st.kind = "geometry";
-    st.error = ProgramError{"program.over_time", "The program went over its time limit on 3 passes in a row.", 0, 0};
+    st.error = ProgramError{"program.device_lost", "The GPU device was lost.", 0, 0};
     const json j = program_status_json(st);
     std::set<std::string> have;
     for (const auto& kv : j.items()) have.insert(kv.key());
     CHECK(have == want);
-    CHECK(j["error"]["code"] == "program.over_time");
+    CHECK(j["error"]["code"] == "program.device_lost");
     CHECK(j["warning"].is_null());
 }
 

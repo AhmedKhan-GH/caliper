@@ -42,6 +42,7 @@
 // resolve.timeout and the transform.* and loader.* codes of the libraries
 // below. Nothing here throws.
 #include <caliper_builder/source_gate.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/query.h>
@@ -94,8 +95,12 @@ struct SlotData {
     std::optional<std::int64_t> step;
     // The source snapshot stamp, also present in live mode.
     std::optional<std::int64_t> snapshot_step;
-    // The cursor is held but the source keeps no step at or before it, so the
-    // slot shows the newest value; the panel's info line says "Live only".
+    std::string evaluation_id;
+    std::string parent_evaluation;
+    // The cursor is held but the slot shows the newest value: the source keeps
+    // no step at or before the cursor, or it reads the newest evaluation
+    // (reads_newest_evaluation). Set at a held cursor only; panel.data gives it
+    // as data.cursor.live_only.
     bool live_only = false;
     // After an operator (`surface`, `path`): its named geometry arrays;
     // empty otherwise (design/instrument-interface.md, Operators).
@@ -235,10 +240,14 @@ public:
         Frame* previous_;                                  // the frame open on this thread before
         std::map<CatalogKind, Set> sets_;
         std::map<Key, ServedData> kept_;                   // by id and request bounds
+        std::map<std::tuple<const StepHistorySource*, std::string, std::int64_t>,
+                 std::optional<RetainedEvaluation>> evaluations_;
         std::map<std::string, std::uint64_t> kept_generations_;   // by id: of its first kept read
     };
     // A served source's data: through the frame of this thread when one is open.
     ServedData read(const std::string& catalog_id, const ServedRequest& request);
+    std::optional<RetainedEvaluation> read_evaluation(const StepHistorySource& history, const std::string& catalog,
+                                                      std::int64_t step);
     // Whether a frame of this thread keeps each read of `catalog_id` (its
     // source gives no set of copies), so that a chain reads it before it asks
     // the cache: the cache's generation is then the generation of that read.
@@ -259,15 +268,19 @@ public:
     // tensor larger than max_cache_bytes is not kept; the least recently used
     // entries go first.
     bool find_cached(const std::string& key, std::uint64_t generation, TensorData* out,
-                     std::optional<std::int64_t>* step = nullptr);
+                     std::optional<std::int64_t>* step = nullptr, std::string* evaluation_id = nullptr,
+                     std::string* parent_evaluation = nullptr);
     void store_cached(const std::string& key, std::uint64_t generation, const TensorData& tensor,
-                      std::optional<std::int64_t> step = std::nullopt);
+                      std::optional<std::int64_t> step = std::nullopt, std::string evaluation_id = {},
+                      std::string parent_evaluation = {});
 
 private:
     // The innermost frame of this thread over these sources, or null.
     Frame* frame() const;
     struct Cached {
         std::optional<std::int64_t> step;
+        std::string evaluation_id;
+        std::string parent_evaluation;
         std::uint64_t generation = 0;
         TensorData tensor;
         std::list<std::string>::iterator use;
@@ -333,14 +346,41 @@ blueprint::Panel panel_with_values(const blueprint::Panel& panel, const ChainCon
 // (design/instrument-interface.md, Step History): its `history`, else 64
 // (kDefaultLiveDepth) for a source whose root is a live tensor and that has
 // no `from`, else 0. A chain that holds a window keeps none, and nor does a
-// live root whose first step is an operator. Defined in history.cpp.
+// live root whose first step is an operator or an on-demand evaluation
+// (live:eval.*) that states no `history`. Defined in history.cpp.
 std::int64_t history_depth(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// Whether `source` reads the newest reply of an on-demand evaluation at any
+// cursor: its root is a live:eval.* view, and no source of its chain keeps
+// steps or holds a window, so the reply has no time axis for a reader
+// (docs/builder/time-cursor.md). Defined in history.cpp.
+bool reads_newest_evaluation(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// The kept value that a reader of the step history without the resolver,
+// such as a bound text, shows for `source` at `step`, by the rule of the
+// resolver: for a source that reads the newest evaluation
+// (reads_newest_evaluation), the newest reply from the live provider, or
+// the raw history when no live provider exists, through the kept steps;
+// else the newest kept value of the source at
+// or before `step`. Empty when the history keeps none. Without a blueprint,
+// the source's kept value. Defined in history.cpp.
+std::optional<std::pair<std::int64_t, TensorData>> kept_value_at(const StepHistorySource& history,
+                                                                  const blueprint::Blueprint* blueprint,
+                                                                  const std::string& source, std::int64_t step,
+                                                                  DataSources* sources = nullptr);
 
 // The history point of `source`: how many steps of its chain, counted from
 // the root's first step down to the source's last, the kept value has
 // applied. It is the longest run of shipped steps (slice, reduce, normalise)
 // from the start that read no reference. Defined in history.cpp.
 std::size_t history_point(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
+
+// Whether `source` keeps no history: its root is a live tensor and no source
+// of its chain keeps steps or holds a window, so a held cursor reads its
+// root's newest copy, or a raw copy at or before the cursor when the history
+// still holds one. That newest copy is in range at any cursor (rule G1).
+// Defined in history.cpp.
+bool keeps_no_history(const blueprint::Blueprint& blueprint, const blueprint::Source& source);
 
 // The catalog ids of the live views whose values `history` keeps for the
 // blueprint it was last configured with, so that the live catalog copies each of

@@ -100,11 +100,11 @@ The two halves share one manifest and the file `common.wgsl`. They run in differ
 
 ### Derive Half
 
-The derive half runs at a pass of the shared cadence, inside the budget of the run. The table `derive` holds `passes` (1 to 8), `time_ms` (4 by default, at most 50), `memory_mb` (64 by default, at most 512) and `every` (1 to 10,000). A pass has `entry`, a compute entry point of `derive.wgsl` that is never named `main`, `workgroups` (`[1, 1, 1]` when absent) and `writes`, the resources that the pass changes.
+The derive half runs at a pass of the shared cadence, inside the budget of the run. The table `derive` holds `passes` (1 to 8), `time_ms` (no default, at most 50), `memory_mb` (64 by default, at most 512) and `every` (1 to 10,000). A stated `time_ms` is the wish of the piece for the GPU time of one run of its passes. When its runs take longer, the derive half runs at a lower rate with the warning `program.slow_pass` and continues to run, as [GPU Programs](gpu-programs.md) describes. A pass has `entry`, a compute entry point of `derive.wgsl` that is never named `main`, `workgroups` (`[1, 1, 1]` when absent) and `writes`, the resources that the pass changes.
 
 The passes run in their order in one submit, with a barrier between two passes. After a run, the runtime publishes each published resource that a pass names in `writes`. A published resource that no pass names is static, and the runtime publishes it after the first run only. A resource keeps its contents from one run to the next, thus the derive half can keep state such as a running mean. A counter returns to zero before each run.
 
-The derive half reads tensors read-only and without a copy. A pass that writes a tensor input is refused. The watchdog, the timeout and the budget of the shared cadence apply to one run of all passes.
+The derive half reads tensors read-only and without a copy. A pass that writes a tensor input is refused. The budget of the shared cadence and any stated `time_ms` apply to one run of all passes. The producer waits until the GPU ends the pass, thus a long pass holds its training step. A hung device stalls the training's own GPU work in the same way, because PyTorch blocks on that work too. A producer that does not block the training thread is a post-beta follow-up.
 
 Each derive pass is a program of its entry point alone. It binds only the tensor inputs, resources and counters that its entry point uses, and one pass binds at most 8 storage buffers, the default of WebGPU. A piece can thus hold more storage buffers than one pass, such as a mesh with a texture, when it gives the work to several passes. A pass over 8 gives `program.over_web_limits`, which names the pass.
 
@@ -122,7 +122,7 @@ The draw half runs in the viewer every frame, after the draws of the scene. The 
 | `passes` | 1 to 16 passes of one frame, in order |
 | `pick` | The item map, with `resource` and `fields` |
 | `text` | The text table, with `anchors`, `position`, `string`, `priority`, `strings` or `strings_from`, and `align` |
-| `frame_ms` | The most GPU time of one frame in milliseconds, 4 when absent and at most 16 |
+| `frame_ms` | The most GPU time of one frame in milliseconds, at most 16. Without it, the draw half warns when the median GPU time of its last three frames is longer than the measured interval between the frames of its panel |
 | `memory_mb` | The budget of the resources, buffer inputs, draw buffers and targets in the viewer, 64 when absent and at most 512 |
 
 A pass has these keys. A compute pass uses `entry`, `workgroups` and `writes`. A render pass uses the other keys.
@@ -445,7 +445,7 @@ Undo and Redo also protect the workspace versions they can restore.
 
 The `pinned_by` array lists program IDs in the open blueprint. After a pin edit, save the instrument to update its entry in `instruments`.
 
-For example, open a copy of Grand Tour and request `mnist_class_axes` version 2 with `piece.show`.
+For example, open a copy of Class Separation and request `mnist_class_axes` version 3 with `piece.show`.
 Edit the returned piece, omit its hash and version, and send it to `piece.update` with `base_version` set to 2.
 The command checks the new piece and its program bindings before it writes the version.
 All matching programs in the open copy take the new version and hash in one undo step.
@@ -653,7 +653,7 @@ The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp`
 
 The workspace pieces live in `tests/programmable_graphics/pieces/`. The piece `digit_ring` computes per-digit probe accuracy, error counts, and confidence in its derive half. Its draw half renders ten 3-D columns on a ring with picks and digit labels. The piece `confusion_grid` computes the 10x10 row-normalized confusion matrix and draws it with a fragment-only pass and row labels. Its parameters follow the `digit` state and the last pick in `digits`.
 
-The agent writes both pieces with `piece_check` and `piece_update`, and places them with `program_create`. After training improves probe accuracy, `cursor_set` scrubs between the first kept step and the live step. A pick with `selection_set` returns the digit fields, updates the `digit` state, and highlights the selected row in `confusion_grid`. An ablation on `fc1` drops probe accuracy, a clear restores it, and a fork from an early step with `fc1` ablated stays unlearned.
+The agent writes both pieces with `piece_check` and `piece_update`, and places them with `program_create`. After training improves probe accuracy, `cursor_set` scrubs between the first kept step and the live step. A pick with `selection_set` returns the digit fields, updates the `digit` state, and highlights the selected row in `confusion_grid`. An ablation on `fc1` drops probe accuracy, and a clear restores it. The Training Debugger adds run forks. Until then, `run_fork` refuses.
 
 ## Limits
 

@@ -8,8 +8,7 @@
 // Scenarios:
 //   table      four runs (a run, its fork, an evaluation that ended and a
 //              start that failed) and the form of a start
-//   fork-card  the same runs, with Fork on train-1, lr changed to 0.02 and
-//              the card open
+//   start-card the same runs, with a start review card open
 // Options:
 //   --size WxH   the canvas (1440x900)
 //   --frames N   frames drawn (4)
@@ -48,7 +47,7 @@ namespace {
 int usage(const char* why) {
     std::fprintf(stderr,
                  "caliper-runs-panel-shot: %s\n"
-                 "usage: caliper-runs-panel-shot --scenario table|fork-card --out FILE --workspace DIR\n"
+                 "usage: caliper-runs-panel-shot --scenario table|start-card --out FILE --workspace DIR\n"
                  "                               [--size WxH] [--frames N]\n",
                  why);
     return 2;
@@ -78,7 +77,7 @@ int main(int argc, char** argv) {
             return usage(("unknown option " + a).c_str());
         }
     }
-    if (scenario != "table" && scenario != "fork-card") return usage("--scenario must be table or fork-card");
+    if (scenario != "table" && scenario != "start-card") return usage("--scenario must be table or start-card");
     if (out.empty() || workspace.empty()) return usage("--out and --workspace are required");
     if (width < 64 || height < 64 || width > 8192 || height > 8192) return usage("--size must be from 64x64 to 8192x8192");
     if (frames < 1 || frames > 120) return usage("--frames must be from 1 to 120");
@@ -101,11 +100,9 @@ int main(int argc, char** argv) {
     panel.set_script("scripts/train.py");
     panel.set_args("2000");
     panel.set_params("lr=0.05");
-    if (scenario == "fork-card") {
-        panel.begin_fork("train-1");
-        panel.set_params("lr=0.02");
-        if (!panel.review()) return fail("the fork was not sent: " + panel.problem());
-        session.queue().drain();   // the session parks the fork on its card
+    if (scenario == "start-card") {
+        if (!panel.review()) return fail("the start was not sent: " + panel.problem());
+        session.queue().drain();   // the session parks the start on its card
         panel.frame(&session, &runner);
         if (panel.card().empty()) return fail("the session's card did not show: " + panel.problem());
     }

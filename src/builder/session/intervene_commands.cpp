@@ -11,6 +11,7 @@
 // built, the point is one the script listed (when it listed any), and the
 // step range is not empty or past. The script checks again.
 #include "caliper_codes.gen.h"
+#include <caliper_builder/session/evaluation_scope.h>
 
 #include <caliper_builder/session/intervene_commands.h>
 
@@ -616,6 +617,13 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
                                            "args.expand"));
         for (const char* key : {"reply", "tag", "expand", "key"}) {
             if (const auto it = params.find(key); it != params.end()) reply_options[key] = *it;
+        }
+        if (!context.invocation.evaluation_owner.empty()) {
+            reply_options["key"] = evaluation_lane(
+                context.invocation.evaluation_owner, params.value("key", std::string()), scores);
+            reply_options["eval_id"] = context.invocation.evaluation_id;
+            if (!context.invocation.parent_evaluation.empty())
+                reply_options["parent_eval_id"] = context.invocation.parent_evaluation;
         }
         for (const auto& [bkey, _] : context.invocation.buffers) {
             if (bkey != "buffer" && bkey != "values") {
