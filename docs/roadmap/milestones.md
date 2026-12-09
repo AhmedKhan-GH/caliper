@@ -120,7 +120,7 @@ M12 delivered read-only model evaluation on custom inputs and a 2-D vector surfa
 
 Fresh agents created the **Stroke Evidence** part (originally named Draw) in `examples/mnist/` from user questions alone ([MNIST](../examples/mnist.md#stroke-evidence)). **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`) lets a person sketch a `28x28` digit and inspect live layer activations and occlusion evidence. It lives in `examples/mnist/instruments/` with versioned pieces under `examples/mnist/pieces/` and verifies M12 end to end.
 
-**Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) verifies the same milestone. It blends two probe digits in linear, aligned, or sharp mode. It marks each class crossing with an interpolated estimate of `alpha`. [MNIST](../examples/mnist.md#morph)
+**Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`) verifies the same milestone. It blends two probe digits in linear, aligned, or sharp mode. It marks each class crossing with an interpolated estimate of `alpha`. [MNIST](../examples/mnist.md#decision-boundary)
 
 ## Later Milestones
 
@@ -195,7 +195,7 @@ The table maps each feature to its place in a demo. A row with the status Gap ma
 | Feature | Demo | Part | Milestone | Status |
 |---|---|---|---|---|
 | Live linked views | MNIST | Class Separation | M11 | Done |
-| Free-form drawing and model input | MNIST | Stroke Evidence and Morph | M12 | Done |
+| Free-form drawing and model input | MNIST | Stroke Evidence and Decision Boundary | M12 | Done |
 | Caliper C++ | MNIST | The same run from C++ | M13 | Done |
 | Demo Manager | Stable Diffusion | Demo Manager | M16 | Done |
 | The U-Net in 3D | Stable Diffusion | U-Net | M16 | Done |
