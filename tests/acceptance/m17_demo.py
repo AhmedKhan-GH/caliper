@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """The M17 demo script: saved instruments, undo history, session recovery and the instrument process.
 
-It runs without a person in the hidden app, on the built-in MNIST demo installed by Caliper App:
+It runs in the hidden app on one hallmark instrument from the built-in MNIST demo:
 
 1. It launches the built-in MNIST demo through the UI driver so Caliper App installs the demo
    workspace with .caliper-bundled-files.json and remembers it as the last demo workspace. It
-   verifies that Class Separation is a read-only bundled original that instrument.save cannot
+   verifies that the selected instrument is a read-only bundled original that instrument.save cannot
    overwrite.
 2. It restarts the app with no explicit workspace so Caliper App automatically reopens the last
-   demo workspace. It copies Class Separation, opens the copy, applies one hand edit (origin ui,
-   through the command script), runs real MNIST training until live probe data and both UI panels
-   are ready, and applies one agent turn of three edits (origin mcp, one turn id).
+   demo workspace. It copies the instrument, opens the copy, applies one hand edit (origin ui,
+   through the command script), waits for live MNIST data in the copy, and applies one agent turn
+   of three edits (origin mcp, one turn id).
 3. It stops the app with SIGTERM, starts it again with no explicit workspace, and verifies
-   automatic recovery of the demo workspace, the unsaved copy, and all undo steps.
+   automatic recovery of the demo workspace, the unsaved copy in the app, and all undo steps.
 4. It runs undo and redo to both ends, asserting exact panel and control titles by ID at every
    boundary, then saves, renames, and removes the copy, verifying both disk files and occupied IDs.
 5. It launches the C++ MNIST instrument in its own host process, waits for that process to produce
@@ -24,13 +24,14 @@ It waits on files, results and app state, never for a fixed time. Exit code 0 pa
 
 usage: m17_demo.py --app <caliper> --mcp <caliper-mcp> --work <dir> [--python <python>]
                    [--instruments <dir>] [--data-dir <mnist cache>] [--root <repository>]
-                   [--limit-s <seconds>]
+                   [--instrument <id>] [--limit-s <seconds>]
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -40,9 +41,10 @@ import sys
 import time
 import tomllib
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
-from mnist_history import HISTORY_STEPS, check_ui_data
+from mnist_history import HISTORY_STEPS, check_ui_data, kept_source
 
 # Named bounds and parameters from production limits, demo manifests, and existing tests.
 SKIP = 77                                 # tests/CMakeLists.txt SKIP_RETURN_CODE 77
@@ -51,7 +53,7 @@ PACKAGED_SUITE_BUDGET_S = 600.0           # tests/CMakeLists.txt caliper_finishe
 SETUP_OFFER_LIMIT_S = 30                  # tests/acceptance/finished_stock.py "setup until offered 30"
 SETUP_PYTHON_LIMIT_S = 300                # tests/acceptance/finished_stock.py "setup until done 300"
 SETUP_FEATURES_LIMIT_S = 600              # tests/acceptance/finished_stock.py "setup until done 600"
-HTTP_TIMEOUT_S = 30.0                     # registry/limits.toml mcp_silence_watchdog default_ms = 30000
+RPC_TIMEOUT_S = 30.0                      # registry/limits.toml mcp_silence_watchdog default_ms = 30000
 APP_SHUTDOWN_WAIT_S = 20.0                # tests/test_api.cpp p.wait(20000) and finished_stock.py app.wait(20)
 KILL_REAP_WAIT_S = 5.0                    # registry/limits.toml job_shutdown_deadline_ms = 5000
 POLL_FAST_S = 0.05                        # tests/acceptance/class_separation_instrument.py startup poll
@@ -68,40 +70,45 @@ PROBE_SHAPES = {                          # tests/acceptance/class_separation_in
     f"{DIRECT_PROBE_PREFIX}labels": [1, 512],
     f"{DIRECT_PROBE_PREFIX}images": [512, 784],
 }
-UI_DATA_SLOTS = {                         # tests/acceptance/class_separation_instrument.py drive()
-    "class_projection": ("logits", "labels"),
-    "digit_inspector": ("logits", "labels", "image_top", "image_bot"),
+UI_DATA_SLOTS = {
+    "class_separation": {
+        "class_projection": ("logits", "labels"),
+        "digit_inspector": ("logits", "labels", "image_top", "image_bot"),
+    },
+    "stroke_evidence": {"pool_inspector": ("conv1_filters",)},
+    "spatial_robustness": {
+        "landscape": ("labels", "images_0", "eval_reply"),
+        "probe_scores": ("eval_reply",),
+    },
 }
 
-ORIGINAL_ID = "class_separation"
-COPY_ID = "class_separation_demo"
-RENAMED_ID = "class_separation_demo_renamed"
+DEFAULT_INSTRUMENT = "class_separation"  # examples/mnist/demo.toml default_instrument
 MNIST_ID = "ai.caliperapp.mnist"
 TURN_ID = "m17-demo-turn-1"
 
-ORIGINAL_TITLES = {                       # examples/mnist/instruments/class_separation/class_separation.blueprint.toml
-    "class_projection": "Class-Axis Projection",
-    "digit_inspector": "Test Digit Inspector",
-    "step_transport": "Training Steps",
-}
-HAND_TITLE = "Class Projection by Hand"
-HAND_TITLES = dict(ORIGINAL_TITLES, class_projection=HAND_TITLE)
-AGENT_EDITS = [
-    ("panel_patch", {"id": "digit_inspector", "patch": {"title": "Digit Inspector by Agent"}}),
-    ("control_patch", {"id": "step_transport", "patch": {"title": "Step by Agent"}}),
-    ("panel_patch", {"id": "class_projection", "patch": {"title": "Class Projection by Agent"}}),
-]
-AGENT_TITLES = {
-    "class_projection": "Class Projection by Agent",
-    "digit_inspector": "Digit Inspector by Agent",
-    "step_transport": "Step by Agent",
+TITLE_EDITS = {                           # examples/mnist/instruments/<id>/<id>.blueprint.toml
+    "class_separation": (
+        ("panel", "class_projection", "Class-Axis Projection"),
+        ("panel", "digit_inspector", "Test Digit Inspector"),
+        ("control", "step_transport", "Training Steps"),
+    ),
+    "stroke_evidence": (
+        ("panel", "draw_pad", "Digit Canvas"),
+        ("panel", "conv_layers", "Convolutional Layers"),
+        ("panel", "pool_inspector", "MaxPool & Channel Detail"),
+    ),
+    "spatial_robustness": (
+        ("panel", "landscape", "Spatial Robustness"),
+        ("panel", "probe_scores", "Scores And Measures"),
+        ("control", "step_transport", "Training Steps"),
+    ),
 }
 EXPECTED_UNDO_STEPS = [
     ("panel.patch", 3, "mcp"),            # one agent turn of three edits
     ("panel.patch", 1, "ui"),             # one hand edit
-    ("instrument.open", 1, "ui"),         # opening class_separation_demo
-    ("instrument.copy", 1, "ui"),         # copying class_separation to class_separation_demo
-    ("instrument.open", 1, "ui"),         # opening class_separation on MNIST demo launch
+    ("instrument.open", 1, "ui"),         # opening the copy
+    ("instrument.copy", 1, "ui"),         # copying the original
+    ("instrument.open", 1, "ui"),         # opening the selected original
 ]
 EXPECTED_SIGKILL_REASON = f"Instrument process exited ({-int(signal.SIGKILL)})."  # src/host/instrument_process/session.mm
 
@@ -126,21 +133,42 @@ class Budget:
 
     def __init__(self, limit_s: float):
         self.limit_s = limit_s
-        self.deadline = time.monotonic() + limit_s
+        # Leave one state poll before CTest's cap and a separate interval to kill and reap.
+        self.cleanup_deadline = time.monotonic() + limit_s - POLL_STATE_S
+        self.deadline = self.cleanup_deadline - KILL_REAP_WAIT_S
 
-    def remaining(self) -> float:
-        return max(0.0, self.deadline - time.monotonic())
+    def remaining(self, *, cleanup: bool = False) -> float:
+        deadline = self.cleanup_deadline if cleanup else self.deadline
+        return max(0.0, deadline - time.monotonic())
 
-    def capped(self, cap_s: float, *, floor_s: float = 0.0) -> float:
-        return max(floor_s, min(cap_s, self.remaining()))
+    def timeout(self, what: str, cap_s: float = math.inf) -> float:
+        remaining = self.remaining()
+        if remaining <= 0:
+            raise Fail(f"{what}: exceeded suite budget ({self.limit_s:g} s, including cleanup)")
+        return min(cap_s, remaining)
+
+    @contextmanager
+    def rpc_timeout(self, what: str):
+        # Socket timeouts cover silence only. Also bound a whole HTTP or stdio exchange.
+        timeout = self.timeout(what, RPC_TIMEOUT_S)
+
+        def expired(_signum, _frame):
+            raise Fail(f"{what}: did not reply within {timeout:g} s")
+
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, timeout)
+            yield timeout
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
     def until(self, what: str, pred, step: float = POLL_STATE_S):
         while True:
+            self.timeout(what)
             val = pred()
             if val:
                 return val
-            if time.monotonic() >= self.deadline:
-                raise Fail(f"{what}: exceeded suite budget ({self.limit_s:.0f} s)")
             time.sleep(min(step, self.remaining()))
 
 
@@ -154,8 +182,8 @@ def alive(pid: int) -> bool:
         return True
 
 
-def children(ppid: int, *needles: str) -> list[int]:
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+def children(ppid: int, *needles: str, timeout: float) -> list[int]:
+    out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,command="], text=True, timeout=timeout)
     found = []
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -164,9 +192,15 @@ def children(ppid: int, *needles: str) -> list[int]:
     return found
 
 
-def script_pids(script: Path) -> set[int]:
-    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
-    return {int(l.split(None, 1)[0]) for l in out.splitlines() if str(script) in l and l.strip()[:1].isdigit()}
+def stop_demo_runs(script: Path, timeout: float) -> None:
+    out = subprocess.check_output(["ps", "-axo", "pid=,command="], text=True, timeout=timeout)
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and str(script) in parts[1]:
+            try:
+                os.kill(int(parts[0]), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def is_packaged_app(app_path: Path) -> bool:
@@ -185,6 +219,7 @@ def sha256_file(path: Path) -> str:
 class Mcp:
     def __init__(self, argv: list[str], env: dict[str, str], budget: Budget):
         self.budget = budget
+        budget.timeout("launch caliper-mcp")
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, env=env)
         self.n = 0
@@ -193,15 +228,16 @@ class Mcp:
         self.n += 1
         body = dict(params, _meta=dict(META, **(meta or {})))
         assert self.p.stdin is not None and self.p.stdout is not None
-        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": body}) + "\n")
-        self.p.stdin.flush()
-        while True:
-            line = self.p.stdout.readline()
-            if not line:
-                raise Fail("caliper-mcp closed its output")
-            msg = json.loads(line)
-            if msg.get("id") == self.n and "method" not in msg:
-                return msg
+        with self.budget.rpc_timeout(f"caliper-mcp {params.get('name', method)}"):
+            self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": body}) + "\n")
+            self.p.stdin.flush()
+            while True:
+                line = self.p.stdout.readline()
+                if not line:
+                    raise Fail("caliper-mcp closed its output")
+                msg = json.loads(line)
+                if msg.get("id") == self.n and "method" not in msg:
+                    return msg
 
     def call_raw(self, tool: str, arguments: dict, meta: dict | None = None) -> dict:
         r = self.request("tools/call", {"name": tool, "arguments": arguments}, meta)
@@ -227,27 +263,26 @@ class Mcp:
         return -1 if state.get("isError") else int(state.get("step") or 0)
 
     def close(self) -> None:
+        stop(self.p, self.budget, KILL_REAP_WAIT_S)
+        self.close_pipes()
+
+    def close_pipes(self) -> None:
         for f in (self.p.stdin, self.p.stdout):
             if f is not None:
                 try:
                     f.close()
-                except Exception:
+                except BrokenPipeError:
                     pass
-        stop(self.p, wait_s=self.budget.capped(KILL_REAP_WAIT_S, floor_s=KILL_REAP_WAIT_S))
 
 
-def stop(p: subprocess.Popen | None, sig: int = signal.SIGTERM, wait_s: float = APP_SHUTDOWN_WAIT_S) -> int | None:
-    """Stops a child by its pid: the signal, then SIGKILL after the wait. Returns its exit code."""
-    if p is None:
-        return None
+def stop(p: subprocess.Popen, budget: Budget, cap_s: float) -> int:
     if p.poll() is None:
-        p.send_signal(sig)
+        p.terminate()
+        timeout = budget.timeout(f"stop pid {p.pid}", cap_s)
         try:
-            p.wait(timeout=wait_s)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait(timeout=KILL_REAP_WAIT_S)
-            raise Fail(f"pid {p.pid} did not end within {wait_s:.0f} s of signal {int(sig)}")
+            p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise Fail(f"pid {p.pid} did not exit within {timeout:g} s of SIGTERM") from e
     return p.returncode
 
 
@@ -255,36 +290,47 @@ class App:
     """One hidden app instance, with its log, api.json and session token."""
 
     def __init__(self, a, work: Path, env: dict[str, str], extra_args: list[str], label: str, budget: Budget):
-        self.work = work
+        self.label = label
         self.budget = budget
         self.log_path = work / f"app-{label}.log"
         self.api_file = work / "data" / "api.json"
+        budget.timeout(f"launch caliper ({label})")
         self.api_file.unlink(missing_ok=True)
-        self.log = open(self.log_path, "w", encoding="utf-8")
-        self.p = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0", *extra_args],
-                                  env=env, stdout=self.log, stderr=subprocess.STDOUT, text=True)
+        with self.log_path.open("w", encoding="utf-8") as log:
+            self.p = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0", *extra_args],
+                                      env=env, stdout=log, stderr=subprocess.STDOUT, text=True)
 
+    def wait_ready(self) -> None:
         def ready():
             if self.p.poll() is not None:
                 text = self.log_path.read_text(errors="replace")
                 if "no Metal device" in text or "renderer could not start" in text:
                     raise Skip("this machine has no Metal device")
-                raise Fail(f"caliper ({label}) exited early ({self.p.returncode}): {text[-1200:]}")
+                raise Fail(f"caliper ({self.label}) exited early ({self.p.returncode}): {text[-1200:]}")
             return self.api_file.exists() and API_LINE.search(self.log_path.read_text(errors="replace"))
 
-        m = budget.until(f"api.json and session token ({label})", ready, POLL_FAST_S)
+        m = self.budget.until(f"api.json and session token ({self.label})", ready, POLL_FAST_S)
         renderer = re.search(r"\[renderer\] (\S+)", self.log_path.read_text(errors="replace"))
         if renderer and renderer.group(1).lower() != "metal":
             raise Skip(f"renderer is {renderer.group(1)}, not Metal")
         self.base, self.token = m.group(1), m.group(2)
+
+    def wait_for_ui(self, marker: Path, what: str) -> None:
+        def reached():
+            log = self.log_path.read_text(errors="replace")
+            if self.p.poll() is not None or "[ui] stopped:" in log:
+                raise Fail(f"{what} failed in caliper ({self.label}): {log[-1200:]}")
+            return marker.is_file()
+
+        self.budget.until(what, reached, POLL_FAST_S)
 
     def http_raw(self, method: str, path: str, body=None) -> bytes:
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method=method,
                                      headers={"Authorization": f"Bearer {self.token}",
                                               "Content-Type": "application/json"})
-        timeout = self.budget.capped(HTTP_TIMEOUT_S, floor_s=1.0)
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with (self.budget.rpc_timeout(f"caliper ({self.label}) {method} {path}") as timeout,
+              urllib.request.urlopen(req, timeout=timeout) as r):
             return r.read()
 
     def http(self, method: str, path: str, body=None) -> dict:
@@ -300,10 +346,8 @@ class App:
     def instruments(self) -> dict[str, dict]:
         return {i["id"]: i for i in self.http("GET", "/instruments").get("instruments", [])}
 
-    def close(self) -> int | None:
-        code = stop(self.p, wait_s=self.budget.capped(APP_SHUTDOWN_WAIT_S, floor_s=KILL_REAP_WAIT_S))
-        self.log.close()
-        return code
+    def close(self) -> int:
+        return stop(self.p, self.budget, APP_SHUTDOWN_WAIT_S)
 
 
 def approve(approvals: Path, *lines: str) -> None:
@@ -336,12 +380,12 @@ def history_move(app: App, approvals: Path, name: str, budget: Budget) -> None:
              lambda: len(undo_steps(app.command("history.list", {}))) != before, budget)
 
 
-def check_steps(history: dict, where: str) -> list[tuple]:
+def check_steps(history: dict, expected: list[tuple], where: str) -> list[tuple]:
     """The two edit steps on top of the copy, open, and demo-launch steps."""
     steps = undo_steps(history)
     summary = [(s.get("label"), s.get("count"), s.get("origin")) for s in steps]
-    if summary != EXPECTED_UNDO_STEPS:
-        raise Fail(f"{where}: expected the steps {EXPECTED_UNDO_STEPS}, found {summary}")
+    if summary != expected:
+        raise Fail(f"{where}: expected the steps {expected}, found {summary}")
     return summary
 
 
@@ -358,6 +402,10 @@ def titles_from_doc(doc: dict) -> dict[str, str]:
     return found
 
 
+def piece_pins(doc: dict) -> dict:
+    return {p["id"]: p["piece"] for p in doc.get("program", []) if p.get("piece")}
+
+
 def check_blueprint_state(blueprint: dict, expected_id: str, expected_titles: dict[str, str], where: str) -> None:
     if not blueprint.get("open"):
         raise Fail(f"{where}: expected open blueprint {expected_id}, got closed: {blueprint}")
@@ -369,7 +417,7 @@ def check_blueprint_state(blueprint: dict, expected_id: str, expected_titles: di
         raise Fail(f"{where}: expected titles {expected_titles}, got {actual}")
 
 
-def check_blueprint_file(path: Path, expected_titles: dict[str, str], where: str) -> None:
+def check_blueprint_file(path: Path, expected_titles: dict[str, str], expected_pins: dict, where: str) -> None:
     if not path.is_file():
         raise Fail(f"{where}: missing blueprint file on disk: {path}")
     parsed = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -377,19 +425,8 @@ def check_blueprint_file(path: Path, expected_titles: dict[str, str], where: str
     actual = {k: found.get(k) for k in expected_titles}
     if actual != expected_titles:
         raise Fail(f"{where}: disk blueprint {path} expected titles {expected_titles}, got {actual}")
-
-
-def probe_history(cg: dict) -> tuple[dict, int]:
-    """Exact probe_logits StepHistory helper from tests/acceptance/class_separation_instrument.py."""
-    cur = cg.get("cursor") or {}
-    srcs = cg.get("sources") or []
-    p_steps = 0
-    for src in srcs:
-        if src.get("id") == "probe_logits":
-            p_steps = int(src.get("steps") or 0)
-    if p_steps == 0 and srcs:
-        p_steps = max(int(src.get("steps") or 0) for src in srcs)
-    return cur, p_steps
+    if piece_pins(parsed) != expected_pins:
+        raise Fail(f"{where}: disk blueprint {path} did not keep the original piece references")
 
 
 def check_ui_panel_ready(mcp: Mcp, panel_id: str) -> dict:
@@ -435,6 +472,19 @@ def drive(a) -> dict:
     runner_python = "" if packaged else (a.python or sys.executable)
     limit_s = a.limit_s if a.limit_s is not None else (PACKAGED_SUITE_BUDGET_S if packaged else SUITE_BUDGET_S)
     budget = Budget(limit_s)
+    original_id = a.instrument
+    copy_id = f"{original_id}_demo"
+    renamed_id = f"{copy_id}_renamed"
+    edits = TITLE_EDITS[original_id]
+    _, hand_panel, original_title = edits[0]
+    original_titles = {id_: title for _, id_, title in edits}
+    hand_title = f"{original_title} by Hand"
+    hand_titles = dict(original_titles, **{hand_panel: hand_title})
+    agent_titles = {id_: f"{title} by Agent" for _, id_, title in edits}
+    panel_slots = UI_DATA_SLOTS[original_id]
+    expected_steps = EXPECTED_UNDO_STEPS.copy()
+    if original_id != DEFAULT_INSTRUMENT:
+        expected_steps.append(("instrument.open", 1, "ui"))  # the default tab before the selected original
 
     base_env = {
         k: v for k, v in os.environ.items()
@@ -448,7 +498,8 @@ def drive(a) -> dict:
     else:
         base_env["PYTHONPATH"] = str(root / "python") + os.pathsep + base_env.get("PYTHONPATH", "")
         pre = subprocess.run([runner_python, "-c", "import torch, torchvision, caliper, caliper._netio, caliper._producer"],
-                             env=base_env, capture_output=True, text=True)
+                             check=False, env=base_env, capture_output=True, text=True,
+                             timeout=budget.timeout("Python preflight"))
         if pre.returncode != 0:
             raise Skip(f"Python runtime module missing: {pre.stderr.strip()[-300:]}")
 
@@ -482,48 +533,43 @@ def drive(a) -> dict:
         env["CALIPER_RUN_PYTHON"] = runner_python
 
     ws = work / "data" / "demos" / "mnist" / "workspace"
-    report: dict = {"packaged": packaged}
-    apps: list[App] = []
+    report: dict = {"packaged": packaged, "instrument": original_id}
+    app: App | None = None
     mcp: Mcp | None = None
     try:
         # 1. Install the real built-in MNIST demo workspace through Caliper App's demo launcher
-        #    so .caliper-bundled-files.json protects class_separation as a read-only original.
+        #    so .caliper-bundled-files.json protects the read-only originals.
         installed_marker = work / "demo-installed"
         ui_steps: list[str] = []
         if packaged:
             ui_steps += [
-                f"setup until offered {int(budget.capped(SETUP_OFFER_LIMIT_S, floor_s=1.0))}",
+                f"setup until offered {budget.timeout('setup offer', SETUP_OFFER_LIMIT_S):g}",
                 "setup skip cli",
                 "setup install python",
-                f"setup until done {int(budget.capped(SETUP_PYTHON_LIMIT_S, floor_s=1.0))}",
+                f"setup until done {budget.timeout('setup Python', SETUP_PYTHON_LIMIT_S):g}",
                 "setup install feature examples",
-                f"setup until done {int(budget.capped(SETUP_FEATURES_LIMIT_S, floor_s=1.0))}",
+                f"setup until done {budget.timeout('setup examples', SETUP_FEATURES_LIMIT_S):g}",
             ]
         ui_steps += [
             "setup dismiss",
-            f"patience {max(1, int(budget.remaining()))}",
+            f"patience {budget.timeout('launch built-in MNIST demo'):g}",
             "click section:demos",
             "click demo:mnist",
             "click demo-launch:mnist",
             "page blueprint",
-            f"tab {ORIGINAL_ID}",
-            f"touch {installed_marker}",
+            f"tab {DEFAULT_INSTRUMENT}",
         ]
-        install_app = App(a, work, dict(env, CALIPER_TEST_BLUEPRINT_UI="; ".join(ui_steps)), [], "install", budget)
-        apps.append(install_app)
-
-        def demo_installed():
-            if install_app.p.poll() is not None:
-                text = install_app.log_path.read_text(errors="replace")
-                raise Fail(f"caliper (install) exited before demo install finished ({install_app.p.returncode}): {text[-1200:]}")
-            return installed_marker.exists()
-
-        budget.until("built-in MNIST demo workspace installed", demo_installed, POLL_FAST_S)
+        if original_id != DEFAULT_INSTRUMENT:
+            ui_steps += [f"tab ready {original_id}", f"click tab:{original_id}", f"tab {original_id}"]
+        ui_steps.append(f"touch {installed_marker}")
+        app = install_app = App(a, work, dict(env, CALIPER_TEST_BLUEPRINT_UI="; ".join(ui_steps)), [], "install", budget)
+        install_app.wait_ready()
+        install_app.wait_for_ui(installed_marker, "built-in MNIST demo workspace installed and original displayed")
         bundled_manifest = ws / ".caliper-bundled-files.json"
         if not bundled_manifest.is_file():
             raise Fail(f"demo installer did not write {bundled_manifest}")
         bundled_files = json.loads(bundled_manifest.read_text(encoding="utf-8"))
-        bp_rel = f"instruments/{ORIGINAL_ID}/{ORIGINAL_ID}.blueprint.toml"
+        bp_rel = f"instruments/{original_id}/{original_id}.blueprint.toml"
         if bp_rel not in bundled_files:
             raise Fail(f"{bp_rel} missing from {bundled_manifest}: {sorted(bundled_files)[:10]}")
         last_demo = (work / "data" / "demos" / "last-demo")
@@ -532,23 +578,28 @@ def drive(a) -> dict:
 
         def original_row():
             rows = {i["id"]: i for i in install_app.command("instrument.list", {}).get("instruments", [])}
-            return rows.get(ORIGINAL_ID)
+            return rows.get(original_id)
 
-        orig = budget.until("class_separation listed in installed demo workspace", original_row, POLL_STATE_S)
+        orig = budget.until(f"{original_id} listed in installed demo workspace", original_row, POLL_STATE_S)
         if orig.get("origin") != "bundled" or orig.get("read_only") is not True:
-            raise Fail(f"expected bundled read-only original for {ORIGINAL_ID}, got: {orig}")
+            raise Fail(f"expected bundled read-only original for {original_id}, got: {orig}")
         report["original_before_copy"] = {"origin": orig.get("origin"), "read_only": orig.get("read_only")}
+        original_blueprint = install_app.command("blueprint.get")
+        check_blueprint_state(original_blueprint, original_id, original_titles, "bundled original")
+        original_pins = piece_pins(original_blueprint["json"])
+        if not original_pins or any(not ref.get("hash") for ref in original_pins.values()):
+            raise Fail(f"bundled original {original_id} has missing piece pins: {original_pins}")
 
         # Confirm that saving directly over the bundled original is refused with instrument.read_only.
         mcp = Mcp([str(mcp_path), "--api-file", str(install_app.api_file)], base_env, budget)
         mcp.request("server/discover", {})
         approve(approvals, "approve instrument.save mcp")
-        refused = mcp.call("instrument_save", {"id": ORIGINAL_ID, "overwrite": True}, allow_error=True)
+        refused = mcp.call("instrument_save", {"id": original_id, "overwrite": True}, allow_error=True)
         if not refused.get("isError"):
-            raise Fail(f"instrument.save unexpectedly overwrote bundled original {ORIGINAL_ID}: {refused}")
+            raise Fail(f"instrument.save unexpectedly overwrote bundled original {original_id}: {refused}")
         refused_code = mcp_error_code(refused)
         if refused_code != "instrument.read_only":
-            raise Fail(f"expected instrument.read_only refusing overwrite of {ORIGINAL_ID}, got {refused_code!r}: {refused}")
+            raise Fail(f"expected instrument.read_only refusing overwrite of {original_id}, got {refused_code!r}: {refused}")
         if sha256_file(ws / bp_rel) != bundled_files[bp_rel]:
             raise Fail(f"bundled original {bp_rel} changed on disk after refused overwrite")
         report["original_overwrite_refused"] = refused_code
@@ -561,26 +612,22 @@ def drive(a) -> dict:
         mcp.close()
         mcp = None
         report["install_exit"] = install_app.close()
-        for pid in script_pids(ws / "mnist.py"):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        stop_demo_runs(ws / "mnist.py", budget.timeout("clean up install run", KILL_REAP_WAIT_S))
         if not (ws / "session" / "state.json").is_file():
             raise Fail("no session checkpoint after demo install launch")
 
         # 2. Restart with no CALIPER_WORKSPACE: Caliper App automatically opens the last demo workspace,
-        #    copies Class Separation, applies one hand edit, trains MNIST until live probe data and both
-        #    UI panels are ready, and applies one agent turn of three edits.
+        #    copies the original, applies one hand edit, waits for live data in the copy,
+        #    and applies one agent turn of three edits.
         script, results = work / "script-1.jsonl", work / "results-1.jsonl"
         script.write_text("\n".join(json.dumps(line) for line in [
-            {"name": "instrument.copy", "args": {"from": ORIGINAL_ID, "id": COPY_ID, "title": "Class Separation Demo"}},
-            {"name": "instrument.open", "args": {"id": COPY_ID}},
-            {"name": "panel.patch", "args": {"id": "class_projection", "patch": {"title": HAND_TITLE}}},
+            {"name": "instrument.copy", "args": {"from": original_id, "id": copy_id, "title": f"{orig['title']} Demo"}},
+            {"name": "instrument.open", "args": {"id": copy_id}},
+            {"name": "panel.patch", "args": {"id": hand_panel, "patch": {"title": hand_title}}},
         ]) + "\n", encoding="utf-8")
-        first = App(a, work, dict(env, CALIPER_COMMAND_SCRIPT=str(script), CALIPER_COMMAND_RESULTS=str(results)),
-                    [], "first", budget)
-        apps.append(first)
+        app = first = App(a, work, dict(env, CALIPER_COMMAND_SCRIPT=str(script), CALIPER_COMMAND_RESULTS=str(results)),
+                          [], "first", budget)
+        first.wait_ready()
 
         def script_done():
             if first.p.poll() is not None:
@@ -594,7 +641,10 @@ def drive(a) -> dict:
         lines = budget.until("the command script", script_done, POLL_FAST_S)
         if lines[-1].get("failed"):
             raise Fail(f"command script failed: {lines}")
-        check_blueprint_state(first.command("blueprint.get", {}), COPY_ID, HAND_TITLES, "after hand edit")
+        copied_blueprint = first.command("blueprint.get")
+        check_blueprint_state(copied_blueprint, copy_id, hand_titles, "after hand edit")
+        if piece_pins(copied_blueprint["json"]) != original_pins:
+            raise Fail(f"copy {copy_id} did not keep the original piece references")
 
         mcp = Mcp([str(mcp_path), "--api-file", str(first.api_file)], base_env, budget)
         mcp.request("server/discover", {})
@@ -611,74 +661,98 @@ def drive(a) -> dict:
             POLL_STATE_S,
         )
 
-        # Reuse exact readiness predicates from tests/acceptance/class_separation_instrument.py.
         def panels_ready_now() -> bool:
-            for pid in ("class_projection", "digit_inspector"):
+            for pid, slots in panel_slots.items():
                 pd = mcp.call("panel_data", {"panel": pid}, allow_error=True)
-                uip = ((pd.get("data") or {}).get("ui_piece")) if not pd.get("isError") else None
+                data = pd.get("data") or {}
+                uip = data.get("ui_piece")
                 if not isinstance(uip, dict) or uip.get("state") != "ready" or uip.get("error") is not None:
+                    return False
+                tensors = data.get("tensors") or {}
+                if any(not (tensors.get(slot) or {}).get("values") for slot in slots):
                     return False
             return True
 
-        def history_and_panels_ready():
-            cg = mcp.call("cursor_get", {})
-            cur, p_steps = probe_history(cg)
-            if p_steps >= HISTORY_STEPS and panels_ready_now():
-                return (cur, p_steps)
-            return None
+        if original_id == DEFAULT_INSTRUMENT:
+            probe_steps = 0
 
-        _, initial_probe_steps = budget.until(
-            "probe_logits populates StepHistory and both Class Separation panels are ready",
-            history_and_panels_ready,
-            POLL_STATE_S,
-        )
-        check_ui_data(mcp, UI_DATA_SLOTS, Fail)
-        for pid in ("class_projection", "digit_inspector"):
+            def probe_ready():
+                nonlocal probe_steps
+                probe_steps = kept_source(mcp, "probe_logits").get("steps", 0)
+                return probe_steps >= HISTORY_STEPS
+
+            try:
+                budget.until("probe_logits populates StepHistory", probe_ready)
+            except Fail as e:
+                raise Fail(f"{e}; probe_logits retained {probe_steps} steps, expected at least {HISTORY_STEPS}") from e
+            report["probe_steps_before_edits"] = probe_steps
+            live_catalog = {entry["id"]: entry for entry in mcp.call("catalog_list", {"kind": "live"})["entries"]}
+            for source, shape in PROBE_SHAPES.items():
+                if live_catalog.get(source, {}).get("shape") != shape:
+                    raise Fail(f"expected live probe source {source} with shape {shape}, got {live_catalog.get(source)}")
+        else:
+            # The evaluation pieces use a fixed checkpoint, as in finished_stock.py.
+            approve(approvals, "approve run.pause mcp")
+            mcp.call("run_pause", {"op": "pause", "run": run_id})
+            budget.until("MNIST run paused for evaluation", lambda: mcp.runs()[run_id]["state"] == "paused")
+
+        if original_id == "stroke_evidence":
+            from finished_stock import stroke_evidence_complete
+
+            approve(approvals, "approve state.set mcp")
+            mcp.call("state_set", {"id": "stamp_digit", "value": 7})  # same stamp as finished_stock.py
+            budget.until("Stroke Evidence copy receives the ink evaluation and its evidence",
+                         lambda: stroke_evidence_complete(mcp))
+
+        budget.until(f"{original_id} panels ready with live MNIST data", panels_ready_now)
+        check_ui_data(mcp, panel_slots, Fail)
+        for pid in panel_slots:
             check_ui_panel_ready(mcp, pid)
-        live_catalog = {entry["id"]: entry for entry in mcp.call("catalog_list", {"kind": "live"})["entries"]}
-        for source, shape in PROBE_SHAPES.items():
-            if live_catalog.get(source, {}).get("shape") != shape:
-                raise Fail(f"expected live probe source {source} with shape {shape}, got {live_catalog.get(source)}")
         report["live_panels_ready"] = True
-        report["probe_steps_before_edits"] = initial_probe_steps
 
-        for tool, args in AGENT_EDITS:
-            approve(approvals, f"approve {tool.replace('_', '.', 1)} mcp")
-            mcp.call(tool, args, {"x-codex-turn-metadata": {"turn_id": TURN_ID}})
-        for pid in ("class_projection", "digit_inspector"):
+        # Patch the hand-edited panel last. The first patch sets the undo step label.
+        for kind, id_, _ in (*edits[1:], edits[0]):
+            approve(approvals, f"approve {kind}.patch mcp")
+            mcp.call(f"{kind}_patch", {"id": id_, "patch": {"title": agent_titles[id_]}},
+                     {"x-codex-turn-metadata": {"turn_id": TURN_ID}})
+        for pid in panel_slots:
             check_ui_panel_ready(mcp, pid)
-        check_blueprint_state(first.command("blueprint.get", {}), COPY_ID, AGENT_TITLES, "after agent turn")
-        report["before_restart"] = check_steps(mcp.call("history_list", {}), "before the restart")
+        check_blueprint_state(first.command("blueprint.get", {}), copy_id, agent_titles, "after agent turn")
+        report["before_restart"] = check_steps(mcp.call("history_list", {}), expected_steps, "before the restart")
         listed_before = {i["id"]: i for i in mcp.call("instrument_list", {}).get("instruments", [])}
-        if not listed_before.get(COPY_ID, {}).get("dirty"):
-            raise Fail(f"the copy is not unsaved before the restart: {listed_before.get(COPY_ID)}")
+        if not listed_before.get(copy_id, {}).get("dirty"):
+            raise Fail(f"the copy is not unsaved before the restart: {listed_before.get(copy_id)}")
         report["run_step_before_restart"] = mcp.run_step(run_id)
         mcp.close()
         mcp = None
         report["first_exit"] = first.close()
-        for pid in script_pids(ws / "mnist.py"):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        stop_demo_runs(ws / "mnist.py", budget.timeout("clean up training run", KILL_REAP_WAIT_S))
         if not (ws / "session" / "state.json").is_file():
             raise Fail("no session checkpoint after SIGTERM")
 
         # 3. Restart again with no CALIPER_WORKSPACE: Caliper App automatically recovers the last demo
         #    workspace, its unsaved copy, and all undo steps. Pass --instruments for C++ MNIST host check.
         extra = ["--instruments", a.instruments] if a.instruments else []
-        second = App(a, work, env, extra, "second", budget)
-        apps.append(second)
+        recovered_marker = work / "copy-recovered"
+        recovery_ui = "; ".join([
+            f"patience {budget.timeout('recover the unsaved copy'):g}",
+            "page blueprint", f"tab {copy_id}", f"tab marks {copy_id} unsaved", f"touch {recovered_marker}",
+        ])
+        app = second = App(a, work, dict(env, CALIPER_TEST_BLUEPRINT_UI=recovery_ui), extra, "second", budget)
+        second.wait_ready()
+        second.wait_for_ui(recovered_marker, "recovered blueprint page, selected copy tab and unsaved mark")
+        report["recovered_ui"] = True
         history = budget.until(
             "the restored history",
             lambda: (lambda h: h if undo_steps(h) else None)(second.command("history.list", {})),
             POLL_STATE_S,
         )
-        report["after_restart"] = check_steps(history, "after the restart")
+        report["after_restart"] = check_steps(history, expected_steps, "after the restart")
         listed_after = {i["id"]: i for i in second.command("instrument.list", {})["instruments"]}
-        if listed_after.get(ORIGINAL_ID, {}).get("origin") != "bundled" or not listed_after.get(ORIGINAL_ID, {}).get("read_only"):
-            raise Fail(f"bundled original metadata lost after restart: {listed_after.get(ORIGINAL_ID)}")
-        copy = listed_after.get(COPY_ID)
+        original = listed_after.get(original_id, {})
+        if original.get("origin") != "bundled" or original.get("read_only") is not True:
+            raise Fail(f"bundled original metadata lost after restart: {original}")
+        copy = listed_after.get(copy_id)
         if copy is None:
             raise Fail(f"the copy is missing after the restart: {sorted(listed_after)}")
         report["dirty_after_restart_before_open"] = bool(copy.get("dirty"))
@@ -686,41 +760,44 @@ def drive(a) -> dict:
             raise Fail(f"the restored copy is not unsaved after restart: {copy}")
 
         # 4. Undo and redo through every boundary, asserting exact panel and control titles by ID.
-        check_blueprint_state(second.command("blueprint.get", {}), COPY_ID, AGENT_TITLES, "recovered before undo")
+        recovered_blueprint = second.command("blueprint.get")
+        check_blueprint_state(recovered_blueprint, copy_id, agent_titles, "recovered before undo")
+        if piece_pins(recovered_blueprint["json"]) != original_pins:
+            raise Fail(f"recovered copy {copy_id} did not keep the original piece references")
 
         history_move(second, approvals, "history.undo", budget)
-        check_blueprint_state(second.command("blueprint.get", {}), COPY_ID, HAND_TITLES, "after 1st undo (agent turn)")
+        check_blueprint_state(second.command("blueprint.get", {}), copy_id, hand_titles, "after 1st undo (agent turn)")
 
         history_move(second, approvals, "history.undo", budget)
-        check_blueprint_state(second.command("blueprint.get", {}), COPY_ID, ORIGINAL_TITLES, "after 2nd undo (hand edit)")
+        check_blueprint_state(second.command("blueprint.get", {}), copy_id, original_titles, "after 2nd undo (hand edit)")
 
         undone = 2
         while second.command("history.list", {}).get("can_undo"):
             history_move(second, approvals, "history.undo", budget)
             undone += 1
-            if undone > len(EXPECTED_UNDO_STEPS):
-                raise Fail(f"undo exceeded expected {len(EXPECTED_UNDO_STEPS)} steps")
+            if undone > len(expected_steps):
+                raise Fail(f"undo exceeded expected {len(expected_steps)} steps")
         at_start = second.command("blueprint.get", {})
-        if undone != len(EXPECTED_UNDO_STEPS) or at_start.get("open"):
+        if undone != len(expected_steps) or at_start.get("open"):
             raise Fail(f"undo reached {undone} steps with blueprint state {at_start}")
 
         redone = 0
         while second.command("history.list", {}).get("can_redo"):
             history_move(second, approvals, "history.redo", budget)
             redone += 1
-            if redone > len(EXPECTED_UNDO_STEPS):
-                raise Fail(f"redo exceeded expected {len(EXPECTED_UNDO_STEPS)} steps")
-            if redone == len(EXPECTED_UNDO_STEPS) - 2:
-                check_blueprint_state(second.command("blueprint.get", {}), COPY_ID, ORIGINAL_TITLES,
+            if redone > len(expected_steps):
+                raise Fail(f"redo exceeded expected {len(expected_steps)} steps")
+            if redone == len(expected_steps) - 2:
+                check_blueprint_state(second.command("blueprint.get", {}), copy_id, original_titles,
                                       "after redo to opened copy")
-            elif redone == len(EXPECTED_UNDO_STEPS) - 1:
-                check_blueprint_state(second.command("blueprint.get", {}), COPY_ID, HAND_TITLES,
+            elif redone == len(expected_steps) - 1:
+                check_blueprint_state(second.command("blueprint.get", {}), copy_id, hand_titles,
                                       "after redo to hand edit")
-            elif redone == len(EXPECTED_UNDO_STEPS):
-                check_blueprint_state(second.command("blueprint.get", {}), COPY_ID, AGENT_TITLES,
+            elif redone == len(expected_steps):
+                check_blueprint_state(second.command("blueprint.get", {}), copy_id, agent_titles,
                                       "after redo to agent turn")
-        if redone != len(EXPECTED_UNDO_STEPS):
-            raise Fail(f"expected {len(EXPECTED_UNDO_STEPS)} redo steps, got {redone}")
+        if redone != len(expected_steps):
+            raise Fail(f"expected {len(expected_steps)} redo steps, got {redone}")
         report["undo_redo"] = [undone, redone]
 
         def catalog_state() -> tuple[dict[str, dict], set[str]]:
@@ -731,40 +808,43 @@ def drive(a) -> dict:
 
         # Save, rename, and remove: check catalog rows, occupied_ids, and blueprint files on disk.
         approved(
-            second, approvals, "instrument.save", {"id": COPY_ID, "overwrite": True},
-            lambda: (lambda rows: COPY_ID in rows and not rows[COPY_ID].get("dirty"))(catalog_state()[0]),
+            second, approvals, "instrument.save", {"id": copy_id, "overwrite": True},
+            lambda: (lambda rows: copy_id in rows and not rows[copy_id].get("dirty"))(catalog_state()[0]),
             budget,
         )
-        copy_dir = ws / "instruments" / COPY_ID
-        copy_bp = copy_dir / f"{COPY_ID}.blueprint.toml"
-        check_blueprint_file(copy_bp, AGENT_TITLES, "after instrument.save")
+        copy_dir = ws / "instruments" / copy_id
+        copy_bp = copy_dir / f"{copy_id}.blueprint.toml"
+        check_blueprint_file(copy_bp, agent_titles, original_pins, "after instrument.save")
 
         approved(
-            second, approvals, "instrument.rename", {"id": COPY_ID, "to": RENAMED_ID},
-            lambda: (lambda s: RENAMED_ID in s[0] and COPY_ID not in s[0]
-                     and RENAMED_ID in s[1] and COPY_ID not in s[1])(catalog_state()),
+            second, approvals, "instrument.rename", {"id": copy_id, "to": renamed_id},
+            lambda: (lambda s: renamed_id in s[0] and copy_id not in s[0]
+                     and renamed_id in s[1] and copy_id not in s[1])(catalog_state()),
             budget,
         )
-        renamed_dir = ws / "instruments" / RENAMED_ID
-        renamed_bp = renamed_dir / f"{RENAMED_ID}.blueprint.toml"
-        check_blueprint_file(renamed_bp, AGENT_TITLES, "after instrument.rename")
+        renamed_dir = ws / "instruments" / renamed_id
+        renamed_bp = renamed_dir / f"{renamed_id}.blueprint.toml"
+        check_blueprint_file(renamed_bp, agent_titles, original_pins, "after instrument.rename")
         if copy_dir.exists():
             raise Fail(f"old instrument folder still exists after rename: {copy_dir}")
 
         approved(
-            second, approvals, "instrument.remove", {"id": RENAMED_ID},
-            lambda: (lambda s: not ({COPY_ID, RENAMED_ID} & set(s[0]))
-                     and not ({COPY_ID, RENAMED_ID} & s[1]))(catalog_state()),
+            second, approvals, "instrument.remove", {"id": renamed_id},
+            lambda: (lambda s: not ({copy_id, renamed_id} & set(s[0]))
+                     and not ({copy_id, renamed_id} & s[1]))(catalog_state()),
             budget,
         )
         if copy_dir.exists() or renamed_dir.exists():
             raise Fail(f"removed instrument files still exist on disk: copy={copy_dir.exists()} renamed={renamed_dir.exists()}")
         rows_final, occupied_final = catalog_state()
-        if ORIGINAL_ID not in rows_final or rows_final[ORIGINAL_ID].get("origin") != "bundled":
-            raise Fail(f"bundled original missing after copy removal: {rows_final.get(ORIGINAL_ID)}")
-        if {COPY_ID, RENAMED_ID} & occupied_final:
+        if original_id not in rows_final or rows_final[original_id].get("origin") != "bundled":
+            raise Fail(f"bundled original missing after copy removal: {rows_final.get(original_id)}")
+        if sha256_file(ws / bp_rel) != bundled_files[bp_rel]:
+            raise Fail(f"bundled original {bp_rel} changed on disk after the copy was saved, renamed and removed")
+        if {copy_id, renamed_id} & occupied_final:
             raise Fail(f"removed IDs still occupied: {sorted(occupied_final)}")
         report["disk_and_occupied_verified"] = True
+        report["piece_pins_verified"] = True
 
         # 5. The C++ MNIST instrument in its own host process: wait for its first real frame
         #    (!entry.process->waiting(), confirmed via launch reply and capture.png) before SIGKILL,
@@ -774,7 +854,8 @@ def drive(a) -> dict:
         launch_reply = second.http("POST", f"/instruments/{MNIST_ID}/launch")
         hosts = budget.until(
             "the C++ MNIST instrument host process",
-            lambda: children(second.p.pid, "caliper-instrument-host", MNIST_ID),
+            lambda: children(second.p.pid, "caliper-instrument-host", MNIST_ID,
+                             timeout=budget.timeout("list instrument host processes")),
             POLL_FAST_S,
         )
         if len(hosts) != 1:
@@ -818,17 +899,22 @@ def drive(a) -> dict:
         report["second_exit"] = second.close()
         return report
     finally:
-        if mcp is not None:
-            mcp.close()
-        for app in apps:
-            if app.p.poll() is None:
-                app.p.kill()
-            app.log.close()
-        for pid in script_pids(ws / "mnist.py"):
+        pending_error = sys.exception()
+        children_to_reap = [child.p for child in (mcp, app) if child is not None]
+        for process in children_to_reap:
+            process.kill()
+        try:
             try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+                stop_demo_runs(ws / "mnist.py", budget.remaining(cleanup=True))
+            finally:
+                if mcp is not None:
+                    mcp.close_pipes()
+                for process in children_to_reap:
+                    process.wait(timeout=budget.remaining(cleanup=True))
+        except (OSError, subprocess.SubprocessError) as e:
+            if pending_error is None:
+                raise Fail(f"child cleanup failed: {e}") from e
+            print(f"Child cleanup failed: {e}", file=sys.stderr)
 
 
 def main() -> int:
@@ -842,14 +928,17 @@ def main() -> int:
     ap.add_argument("--data-dir", default=os.environ.get("CALIPER_MNIST_DATA_DIR",
                                                          str(Path.home() / ".cache" / "caliper" / "mnist")))
     ap.add_argument("--root", default=str(here.parents[1]))
+    ap.add_argument("--instrument", choices=TITLE_EDITS, default=DEFAULT_INSTRUMENT)
     ap.add_argument("--limit-s", type=float, default=None)
     a = ap.parse_args()
+    if a.limit_s is not None and (not math.isfinite(a.limit_s) or a.limit_s <= KILL_REAP_WAIT_S + POLL_STATE_S):
+        ap.error(f"--limit-s must exceed the {KILL_REAP_WAIT_S + POLL_STATE_S:g} s cleanup reserve")
     try:
         report = drive(a)
     except Skip as e:
         print(f"SKIP: {e}")
         return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else SKIP
-    except Fail as e:
+    except (Fail, subprocess.TimeoutExpired) as e:
         print(f"FAIL: {e}")
         return 1
     print("PASS " + json.dumps(report))
