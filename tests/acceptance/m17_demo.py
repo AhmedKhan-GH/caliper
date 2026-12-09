@@ -20,6 +20,8 @@ It runs in the hidden app on one hallmark instrument from the built-in MNIST dem
 
 It waits on files, results and app state, never for a fixed time. Exit code 0 passes, 77 skips
 (no app, no torch, no Metal, no MNIST cache), 1 fails. With CALIPER_REQUIRE_GPU=1 a skip fails.
+The script reports its output directory. If --work already exists, it keeps the new receipts in
+a unique sibling directory.
 
 usage: m17_demo.py --app <caliper> --mcp <caliper-mcp> --work <dir> [--python <python>]
                    [--instruments <dir>] [--data-dir <mnist cache>] [--root <repository>]
@@ -37,6 +39,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.request
@@ -471,16 +474,49 @@ def mcp_error_code(res: dict) -> str:
     return ""
 
 
+def check_work_path(work: Path, root: Path, inputs: list[tuple[str, Path]]) -> None:
+    for candidate in (work.absolute(), work.resolve()):
+        # CTest can put its output below the repository, outside the source inputs.
+        if root.is_relative_to(candidate):
+            raise Fail(f"--work {work} contains --root {root}")
+        for option, path in inputs:
+            for protected in (path.absolute(), path.resolve()):
+                if candidate.is_relative_to(protected) or protected.is_relative_to(candidate):
+                    raise Fail(f"--work {work} overlaps {option} {protected}")
+
+
 def drive(a) -> dict:
     root = Path(a.root).resolve()
     app_path = Path(a.app).resolve()
     mcp_path = Path(a.mcp).resolve()
+    packaged = is_packaged_app(app_path) and not a.python
+    runner_python = "" if packaged else (a.python or sys.executable)
+    data_path = Path(a.data_dir).expanduser()
+    data_dir = data_path.resolve()
+    inputs = [
+        ("--data-dir", data_path),
+        ("--app", Path(a.app)),
+        ("--app instrument host", app_path.parent / "caliper-instrument-host"),
+        ("--mcp", Path(a.mcp)),
+        ("--root Python source", Path(a.root) / "python"),
+    ]
+    bundle = next((path for path in app_path.parents if path.suffix == ".app"), None)
+    if bundle is not None:
+        inputs.append(("--app bundle", bundle))
+    if runner_python:
+        inputs.append(("--python", Path(shutil.which(runner_python) or runner_python)))
+    if a.instruments:
+        inputs.append(("--instruments", Path(a.instruments)))
+
+    work = Path(a.work).expanduser()
+    check_work_path(work, root, inputs)
+    # Keep a final symlink in place and allocate beside it if the target is safe.
+    work = work.parent.resolve() / work.name if work.is_symlink() else work.resolve()
+
     for exe in (app_path, mcp_path):
         if not exe.is_file():
             raise Skip(f"{exe} is not built")
 
-    packaged = is_packaged_app(app_path) and not a.python
-    runner_python = "" if packaged else (a.python or sys.executable)
     limit_s = a.limit_s if a.limit_s is not None else (PACKAGED_SUITE_BUDGET_S if packaged else SUITE_BUDGET_S)
     budget = Budget(limit_s)
     original_id = a.instrument
@@ -515,13 +551,14 @@ def drive(a) -> dict:
         if pre.returncode != 0:
             raise Skip(f"Python runtime module missing: {pre.stderr.strip()[-300:]}")
 
-    data_dir = Path(a.data_dir).expanduser().resolve()
     if not (data_dir / "MNIST" / "raw").exists():
         raise Skip(f"cached MNIST dataset not found under {data_dir}")
 
-    work = Path(a.work).resolve()
-    if work.exists():
-        shutil.rmtree(work)
+    try:
+        work.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        work = Path(tempfile.mkdtemp(prefix=f"{work.name}-", dir=work.parent))
+    print(f"Output directory: {work}", flush=True)
     for d in (work / "data", work / "user"):
         d.mkdir(parents=True)
     approvals = work / "approvals.txt"
@@ -545,7 +582,7 @@ def drive(a) -> dict:
         env["CALIPER_RUN_PYTHON"] = runner_python
 
     ws = work / "data" / "demos" / "mnist" / "workspace"
-    report: dict = {"packaged": packaged, "instrument": original_id}
+    report: dict = {"packaged": packaged, "instrument": original_id, "work": str(work)}
     app: App | None = None
     mcp: Mcp | None = None
     try:
