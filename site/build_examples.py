@@ -185,7 +185,7 @@ MNIST_SHOTS: tuple[dict[str, str], ...] = (
     {
         "poster": "site/assets/examples/mnist-spatial-robustness.jpg",
         "instrument": "Spatial Robustness",
-        "caption": "+22\u00b0 and +1.5 px.",
+        "caption": "+22\u00b0, +1.5 px.",
         "alt": (
             "Spatial Robustness in Caliper App at step 400 of MNIST training, with the rotation "
             "ring handle dragged to +22 degrees and a +1.5 pixel horizontal shift selected on "
