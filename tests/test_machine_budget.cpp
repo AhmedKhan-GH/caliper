@@ -10,6 +10,7 @@
 #include "net/wire.h"
 #include "net/ws.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -368,13 +369,22 @@ TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs 
     };
     const uint64_t refused_id = js.submit("new-work", mark_fn, &refused_ran);
     const uint64_t refused_guarded = js.submit_guarded("new-guarded", mark_fn, &refused_ran);
+    auto owned_state = std::make_shared<int>(0);
+    const std::weak_ptr<int> state_lifetime(owned_state);
+    const auto owned = js.submit("new-owned", [state = std::move(owned_state), &refused_ran] {
+        refused_ran.store(++*state != 0);
+    });
     REQUIRE(refused_id != 0);
     REQUIRE(refused_guarded != 0);
+    REQUIRE(owned.id != 0);
+    CHECK_FALSE(owned.refusal.empty());
+    CHECK(state_lifetime.expired());
     CHECK_FALSE(refused_ran.load());
     CHECK_FALSE(js.is_running(refused_id));
     CHECK_FALSE(js.is_running(refused_guarded));
     CHECK(js.failed(refused_id));
     CHECK(js.failed(refused_guarded));
+    CHECK(js.failed(owned.id));
     bool found_refused = false;
     for (const auto& v : js.views()) {
         if (v.id == refused_id) {
@@ -386,12 +396,13 @@ TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs 
 
     // Once pressure subsides to normal, new jobs run normally again.
     js.on_memory_pressure(MemoryPressureLevel::kNormal);
-    std::atomic<bool> resumed_ran{false};
-    const uint64_t resumed_id = js.submit("resumed-work", mark_fn, &resumed_ran);
-    REQUIRE(resumed_id != 0);
-    REQUIRE(wait_until([&] { return !js.is_running(resumed_id); }, milliseconds(2000)));
-    CHECK(resumed_ran.load());
-    CHECK_FALSE(js.failed(resumed_id));
+    std::atomic<int> resumed_count{0};
+    const auto resumed = js.submit("resumed-work", [&] { ++resumed_count; });
+    REQUIRE(resumed.id != 0);
+    CHECK(resumed.refusal.empty());
+    REQUIRE(wait_until([&] { return !js.is_running(resumed.id); }, milliseconds(2000)));
+    CHECK(resumed_count.load() == 1);
+    CHECK_FALSE(js.failed(resumed.id));
 }
 
 #ifndef _WIN32
@@ -436,6 +447,7 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
 
     bool prod_open = false, prod_welcomed = false;
     bool view_open = false, view_attached = false, view_got_snap = false;
+    bool heat_subscribed = false;
     uint32_t up_heat_sub = 0;
     uint32_t up_loss_sub = 0;
 
@@ -525,14 +537,19 @@ TEST_CASE("memory_pressure: notify_for_test(kWarning) triggers Hub::shrink_for_p
                 const auto r = wire::decode(e.data.data(), e.data.size(), &m);
                 if (!r.ok()) continue;
                 if (auto* v = std::get_if<wire::Views>(&m)) {
-                    if (v->session && !v->session->empty() && !view_attached) {
-                        view_attached = true;
+                    if (!v->session || v->session->empty()) continue;
+                    view_attached = true;
+                    const bool has_heat = std::any_of(v->list.begin(), v->list.end(), [](const wire::ViewInfo& view) {
+                        return view.name == "heat";
+                    });
+                    if (!heat_subscribed && has_heat) {
                         wire::Subscribe sub;
                         sub.sub = 1;
                         sub.view = "heat";
                         sub.request_id = 1;
                         sub.data_view = Json::object();
                         send_msg(viewer, sub);
+                        heat_subscribed = true;
                     }
                 } else if (std::holds_alternative<wire::Snapshot>(m)) {
                     view_got_snap = true;

@@ -216,7 +216,7 @@ def main(args) -> dict:
     ui = "; ".join([
         "setup until offered 30", "setup skip cli", "setup install python", "setup until done 300",
         "setup install feature examples", "setup until done 600", "setup dismiss",
-        f"patience {args.limit_s:g}", "click demo:mnist", "click demo-launch:mnist",
+        f"patience {args.limit_s:g}", "click section:demos", "click demo:mnist", "click demo-launch:mnist",
         "page blueprint", "tab class_separation", f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
     ])
     env = dict(os.environ, CALIPER_AGENT_OFFLINE="1", CALIPER_HIDDEN="1", CALIPER_TEST_NO_WINDOW="1",

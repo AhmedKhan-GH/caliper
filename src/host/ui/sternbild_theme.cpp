@@ -21,7 +21,9 @@
 
 #include <imgui_internal.h>   // ItemSize/ItemAdd/ButtonBehavior, ImGuiTable
 
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 #include <cstring>
 
 namespace sternbild {
@@ -79,6 +81,9 @@ StatusLine g_status_line;
 // Colour through the style alpha, as ImGui's own widgets do, so BeginDisabled
 // (DisabledAlpha) and window fades apply to the house widgets too.
 ImU32 styled(ImU32 c) { return ImGui::GetColorU32(c); }
+
+// The accent roles in force (AccentScope); frame thread, as every control here.
+const AccentRoles* g_accent = &kHouseAccent;
 
 void set(ImGuiStyle& st, ImGuiCol idx, ImU32 c) { st.Colors[idx] = to_vec4(c); }
 
@@ -313,7 +318,7 @@ void apply_style() {
 
     // Workstation density: default widgets land on metric::row and the
     // docked tab bar on metric::pane_header.
-    st.WindowPadding = ImVec2(metric::pad, kTightGap);
+    st.WindowPadding = menu_padding();
     st.FramePadding = kFramePadding;
     st.CellPadding = kCellPadding;
     st.ItemSpacing = ImVec2(tokens::space::s2, tokens::space::s1);
@@ -665,7 +670,7 @@ bool key_button(const char* key, const char* action, bool enabled,
             action_ink = key_ink;
         } else if (hovered) {
             fill = styled(col::plate_hover);
-            key_ink = styled(col::bronze);
+            key_ink = styled(accent().key);
         }
         ImDrawList* dl = window->DrawList;
         if (fill != 0)
@@ -676,7 +681,7 @@ bool key_button(const char* key, const char* action, bool enabled,
         if (!disabled && g.NavId == id && g.NavCursorVisible) {
             const ImVec2 d(kFocusOffset, kFocusOffset);
             box(dl, ImRect(ImVec2(bb.Min.x - d.x, bb.Min.y - d.y), ImVec2(bb.Max.x + d.x, bb.Max.y + d.y)),
-                styled(col::focus));
+                styled(accent().focus));
         }
         const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f),
                               pos.y + text_y);
@@ -810,11 +815,11 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
 
     // States (SPEC §6.7). Disabled uses its own tokens rather than the style
     // alpha, so the honest disabled plate is exactly rule over faint. The
-    // primary's key is bronze, the accent for the one main action.
+    // primary's key is in the key role (bronze in the house roles).
     ImU32 outline = styled(col::parchment);
     ImU32 fill = 0;
     ImU32 ink = styled(col::parchment);
-    ImU32 key_ink = styled(col::bronze);
+    ImU32 key_ink = styled(accent().key);
     if (disabled) {
         outline = col::rule;
         ink = col::faint;
@@ -837,13 +842,77 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
     if (!disabled && g.NavId == id && g.NavCursorVisible) {
         const ImVec2 d(kFocusOffset, kFocusOffset);
         dl->AddRect(ImVec2(pmin.x - d.x, pmin.y - d.y), ImVec2(pmax.x + d.x, pmax.y + d.y),
-                    styled(col::focus), 0.0f, 0, tokens::rule::width);
+                    styled(accent().focus), 0.0f, 0, tokens::rule::width);
     }
 
     const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f), pos.y + text_y);
     draw_key_run(dl, text_pos, run, key, label, label_end, font_size::ui, key_ink, ink);
     ImGui::PopFont();
     return pressed;
+}
+
+ImVec2 solid_button_size(const char* label) {
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    ImGui::PopFont();
+    return ImVec2(std::ceil(text.x + 2.0f * tokens::space::s3), metric::key_button);
+}
+
+bool solid_button(const char* label) {
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    if (window->SkipItems) return false;
+    ImGuiContext& g = *GImGui;
+    ImFont* ui = sternbild::fonts().ui;
+    ImGui::PushFont(ui, font_size::ui);
+    const ImGuiID id = window->GetID(label);
+    const ImVec2 text = ImGui::CalcTextSize(label);
+    const ImVec2 size = solid_button_size(label);
+    const float text_y = std::floor((size.y - text.y) * 0.5f);
+    const float drop = std::max(0.0f, window->DC.CurrLineTextBaseOffset - text_y);
+    const ImVec2 pos(std::floor(window->DC.CursorPos.x), std::floor(window->DC.CursorPos.y + drop));
+    const ImRect bb(pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    ImGui::ItemSize(ImVec2(size.x, size.y + drop), text_y + drop);
+    bool pressed = false;
+    if (ImGui::ItemAdd(bb, id)) {
+        bool hovered = false, held = false;
+        pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
+        const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
+        ImU32 fill = col::bronze;
+        ImU32 ink = col::deep;
+        if (disabled) {
+            fill = col::rule_faint;
+            ink = col::faint;
+        } else if (held && hovered) {
+            fill = col::parchment;
+        } else if (hovered) {
+            fill = tokens::role::accent_hover.imu32;
+        }
+        ImDrawList* dl = window->DrawList;
+        dl->AddRectFilled(bb.Min, bb.Max, fill);
+        if (!disabled && g.NavId == id && g.NavCursorVisible) {
+            const float d = tokens::app::focus_offset;
+            dl->AddRect(ImVec2(bb.Min.x - d, bb.Min.y - d), ImVec2(bb.Max.x + d, bb.Max.y + d), accent().focus, 0.0f,
+                        0, tokens::rule::width);
+        }
+        dl->AddText(ImVec2(pos.x + std::floor((size.x - text.x) * 0.5f), pos.y + text_y), ink, label);
+    }
+    ImGui::PopFont();
+    return pressed;
+}
+
+ImVec2 menu_padding() { return ImVec2(metric::pad, kTightGap); }
+
+void menu_end() {
+    ImFontBaked* font = ImGui::GetFontBaked();
+    const ImFontGlyph* cap = font->FindGlyph('H');
+    const ImFontGlyph* descender = font->FindGlyph('p');
+    if (!cap || !descender) return;
+    const float above = cap->Y0;                                 // line top to the capitals' top
+    const float below = ImGui::GetFontSize() - descender->Y1;    // descenders' bottom to the line bottom
+    const float lacking = above - below;
+    if (lacking <= 0.0f) return;
+    // A Dummy comes after the item spacing, which already adds that much.
+    ImGui::Dummy(ImVec2(0.0f, std::max(0.0f, std::round(lacking - ImGui::GetStyle().ItemSpacing.y))));
 }
 
 bool word_button(const char* label) {
@@ -886,7 +955,7 @@ bool word_button(const char* label) {
     if (hovered || focused) {
         const float base = baseline_of(nullptr, font_size::ui);
         rule_h(dl, text_pos.x, text_pos.x + text.x, text_pos.y + base + 2.0f,
-               styled(focused && !hovered ? col::focus : col::parchment));
+               styled(focused && !hovered ? accent().focus : col::parchment));
     }
     ImGui::PopFont();
     return pressed;
@@ -948,7 +1017,7 @@ void end_table() {
                col::faint);
 }
 
-void table_header_row() {
+void table_header_row(bool top_rule) {
     ImGuiTable* table = ImGui::GetCurrentTable();
     IM_ASSERT(table != nullptr && "table_header_row() outside begin_table()");
     if (!table)
@@ -1022,7 +1091,7 @@ void table_header_row() {
                                             : label_x + width + kChevronGap;
             sort_chevron(dl, chevron_x, pos.y + (ink_top + ink_bottom) * 0.5f,
                          column->SortDirection == ImGuiSortDirection_Ascending,
-                         styled(col::bronze));
+                         styled(accent().mark));
         }
         // TableHeader("") reported no label width: feed the tracked label to
         // auto-fit, and its ink extent to the clip test so an overflowing label
@@ -1042,7 +1111,7 @@ void table_header_row() {
     // on its last, across the data width. They go in the table's background
     // channel, which spans every column and sits above the cell fills.
     ImGui::TablePushBackgroundChannel();
-    rule_h(dl, table->BorderX1, table->BorderX2, row_y1, col::faint);
+    if (top_rule) rule_h(dl, table->BorderX1, table->BorderX2, row_y1, col::faint);
     rule_h(dl, table->BorderX1, table->BorderX2, row_y2 - 1.0f, col::rule);
     ImGui::TablePopBackgroundChannel();
 }
@@ -1188,5 +1257,28 @@ void masthead() {
     ImGui::Dummy(ImVec2(word_x + width - cursor.x, ImGui::GetTextLineHeight()));
     ImGui::SameLine(0.0f, metric::gap);
 }
+
+float wordmark_centred(ImDrawList* dl, ImVec2 pos, ImU32 c) {
+    ImFont* face = fonts().display;
+    const bool use_display = face != nullptr;
+    const float base = use_display ? font_size::display : font_size::ui;
+    ImGui::PushFont(use_display ? face : fonts().ui, base);
+    ImFont* font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    const float tracking = use_display ? 0.0f : kWordmarkTrack * font_size::display;
+    const char* word = "CALIPER";
+    const float width = text_kerned_width(font, size, word, tracking, use_display);
+    const float line = ImGui::GetTextLineHeight();
+    text_kerned(dl, font, size, ImVec2(ImFloor(pos.x - width * 0.5f), ImFloor(pos.y)), styled(c), word, tracking,
+                use_display);
+    ImGui::PopFont();
+    return line;
+}
+
+const AccentRoles& accent() { return *g_accent; }
+
+AccentScope::AccentScope(const AccentRoles& roles) : previous_(g_accent) { g_accent = &roles; }
+
+AccentScope::~AccentScope() { g_accent = previous_; }
 
 }  // namespace sternbild

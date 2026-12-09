@@ -28,7 +28,7 @@ Large host translation units split along clear functional seams so builds stay m
 | `src/host/renderer/` | `caliper_metal_backend`, `caliper_vulkan_backend`, `caliper_view_layer` | Metal, Vulkan, CUDA driver, WebGPU renderers |
 | `src/host/runner/` | `caliper_runner` | `ModelRunner`, `RunConnection`, POSIX/Win32 child processes |
 | `src/host/scene/` | `caliper_scene` | `SceneTree`, cameras, `label_layout.cpp`, picking |
-| `src/host/blueprint_runtime/` | `caliper_blueprint_runtime`, `caliper-blueprint-shot` | Native ImGui and ImPlot dashboard runtime |
+| `src/host/blueprint_runtime/` | `caliper_blueprint_runtime`, `caliper-blueprint-shot` | Native ImGui and ImPlot instrument runtime |
 | `src/host/ui/` | `caliper_sternbild_ui` | Sternbild theme tokens, fonts, dock layout |
 
 ## Headless Builder Modules
@@ -77,7 +77,7 @@ Utilities and Rust shader crates live under `tools/`. `tools/interp/` holds thre
 
 ## Caliper JS and WebAssembly Targets
 
-Caliper JS in `web/` compiles TypeScript sources with `esbuild` (`web/build.mjs`) into five distributable bundles. `scripts/build_web.py` copies all five bundles into `python/caliper/_web/`, where both the Python server and the native executable read them. `caliper-view.js` exports `<caliper-view>` and `<caliper-controls>`, while `caliper-widget.js` and `caliper-controls-widget.js` provide Jupyter anywidgets. `index.html` packages the standalone browser page with inlined fonts and script. `blueprint.html` packages the `/v0/blueprint` dashboard page that the native `caliper` executable embeds at build time.
+Caliper JS in `web/` compiles TypeScript sources with `esbuild` (`web/build.mjs`) into five distributable bundles. `scripts/build_web.py` copies all five bundles into `python/caliper/_web/`, where both the Python server and the native executable read them. `caliper-view.js` exports `<caliper-view>` and `<caliper-controls>`, while `caliper-widget.js` and `caliper-controls-widget.js` provide Jupyter anywidgets. `index.html` packages the standalone browser page with inlined fonts and script. `blueprint.html` packages the `/v0/blueprint` instrument page that the native `caliper` executable embeds at build time.
 
 Source folders under `web/src/` mirror the native protocol and blueprint runtime boundaries beside top-level entries (`index.ts`, `element.ts`, `controls.ts`, `widget.ts`, `controls-widget.ts`, `wasm.ts`). `web/src/protocol/` splits wire protocol (version 3.2) support across `codec.ts`, `frame.ts`, `messages.ts`, `controls.ts`, `scenes.ts`, `programs.ts`, `timelines.ts`, and `param-text.ts`. `web/src/render/` holds `palette.gen.ts` (generated from Sternbild v2 tokens `design-v2.1.0`), `colormaps.gen.ts` (all 16 colormaps), `colormap.ts`, and `heatmap-2d.ts`.
 

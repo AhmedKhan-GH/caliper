@@ -168,8 +168,8 @@ Caliper Net wire protocol 3.2 handles backpressure locally through socket drain 
 
 | Symptom | Cause | Remedy |
 |---|---|---|
-| Activity refuses, nothing listens | No server binds that port | Verify the port in the printed link |
-| Activity refuses, HTTP 403 | Token mismatch | Copy the current link from the script or hub |
+| The Event Log says refused, nothing listens | No server binds that port | Verify the port in the printed link |
+| The Event Log says refused, HTTP 403 | Token mismatch | Copy the current link from the script or hub |
 | `caliper-viewer` exits with status 2 | Connection or session attach failed | Verify URL, token, and `&session=` value |
 | Link rejected | Host is not `127.0.0.1` or `localhost` | Use a loopback address |
 | `caliper.connect()` raises `RuntimeError` | Missing hub file or missing `caliper._netio` | Start `caliper serve` and check [Setup and Build](../development/setup-and-build.md) |

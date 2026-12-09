@@ -677,14 +677,15 @@ const Row kRows[] = {
      "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it "
      "offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing.",
      kNoArgs,
-     R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack", "version"],
       "properties": {
         "abi_epoch": {"type": "integer", "description": "The Instrument ABI epoch that instrument libraries must be built for."},
-        "host": {"type": "string", "description": "The app's version."},
+        "host": {"type": "string", "description": "The app's host compatibility version, which min_host checks."},
         "libtorch": {"type": ["string", "null"], "description": "The libtorch version, or null when the app has none."},
         "sdk": {"type": ["string", "null"], "description": "The Caliper SDK version, or null when it is not known."},
         "services": {"type": "array", "items": {"type": "string"}, "description": "The service ids the app offers to instruments, such as caliper.data.v1."},
-        "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."}}})json",
+        "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."},
+        "version": {"type": "string", "description": "The Caliper version."}}})json",
      "{}"},
     {"app.instruments", false, false, true,
      "Lists discovered instruments with their manifest IDs, versions, kinds, and statuses.",
@@ -1646,17 +1647,18 @@ const Row kRows[] = {
      R"json({"id": "widget-1"})json"},
 
     // instrument
-    {"instrument.save", true, true, true,
+    {"instrument.save", true, true, false,
      "Writes or overwrites instrument files without undo and waits for approval unless allowed.",
      "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest "
      "<id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's "
-     "id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The "
+     "id if already saved or opened, or derives one from the blueprint's title (the id dashboard when untitled). The "
      "manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a "
      "new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set "
      "to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
-        "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled)."},
+        "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled)."},
+        "document_id": {"type": "integer", "minimum": 1, "description": "The open document identity to save; refuses the save if another document is open."},
         "manifest_id": {"type": "string", "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$", "minLength": 1, "maxLength": 128,
                         "description": "The manifest id to write, lowercase reverse-DNS such as ai.caliperapp.circuit-trace; when absent, the saved manifest's id for an overwrite and local.<id> otherwise."},
         "overwrite": {"type": "boolean", "default": false, "description": "Whether to replace a saved instrument of the same id; false when absent."}}})json",
@@ -1666,7 +1668,7 @@ const Row kRows[] = {
         "manifest": {"type": "string", "description": "The manifest's path, relative to the workspace."},
         "blueprint": {"type": "string", "description": "The blueprint's path, relative to the workspace."}}})json",
      R"json({"id": "attention-entropy"})json"},
-    {"instrument.copy", true, true, true,
+    {"instrument.copy", true, true, false,
      "Copies a saved or bundled instrument to a new ID and waits for approval unless allowed.",
      "Copies a saved blueprint instrument to a new workspace id. An optional title names the copy in its blueprint and manifest. The copy shares the workspace pieces. "
      "The source can be a bundled original. An agent needs approval. Undo removes the copy.",
@@ -1674,7 +1676,7 @@ const Row kRows[] = {
        "properties":{"from":{"$use":"id","description":"The saved source id."},"id":{"$use":"id","description":"The new workspace id."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The display name of the copy. When absent, the copy keeps the source title."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"from":"dashboard","id":"my_tour"})json"},
-    {"instrument.rename", true, true, true,
+    {"instrument.rename", true, true, false,
      "Renames the workspace ID of a saved instrument and waits for approval unless allowed.",
      "Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. "
      "An agent needs approval. Undo restores the old folder and files.",
@@ -1682,7 +1684,7 @@ const Row kRows[] = {
        "properties":{"id":{"$use":"id","description":"The saved source id."},"to":{"$use":"id","description":"The new workspace id."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"id":"my_tour","to":"digit_view"})json"},
-    {"instrument.remove", true, true, true,
+    {"instrument.remove", true, true, false,
      "Deletes a saved workspace blueprint instrument and waits for approval unless allowed.",
      "Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",

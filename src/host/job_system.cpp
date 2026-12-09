@@ -5,6 +5,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <exception>
+#include <system_error>
 
 namespace caliper_host {
 
@@ -55,6 +56,7 @@ struct JobSystem::Job {
     ControlBlock block;
     std::atomic<bool> running{true};
     std::atomic<bool> failed{false};
+    std::function<void(const CaliperJobControl*)> fn;
     std::thread thread;
 };
 
@@ -85,20 +87,28 @@ void ctl_progress(const CaliperJobControl* ctl, float frac, const char* msg) {
 } // namespace
 
 uint64_t JobSystem::submit(std::string label, CaliperJobFn fn, void* user) {
-    return start(std::move(label), fn, user, /*guarded=*/false, nullptr);
+    if (!fn) return 0;
+    return start(std::move(label), [fn, user](const CaliperJobControl* ctl) { fn(user, ctl); },
+                 /*guarded=*/false, nullptr).id;
+}
+
+JobSystem::Submission JobSystem::submit(std::string label, std::function<void()> fn) {
+    if (!fn) return {0, "The job has no function."};
+    return start(std::move(label), [fn = std::move(fn)](const CaliperJobControl*) { fn(); },
+                 /*guarded=*/false, nullptr);
 }
 
 uint64_t JobSystem::submit_guarded(std::string label, CaliperJobFn fn,
                                    void* user) {
-    return start(std::move(label), fn, user, /*guarded=*/true,
-                 JobOwnerScope::current());
+    if (!fn) return 0;
+    return start(std::move(label), [fn, user](const CaliperJobControl* ctl) { fn(user, ctl); },
+                 /*guarded=*/true, JobOwnerScope::current()).id;
 }
 
-uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
-                          bool guarded, std::shared_ptr<JobOwner> owner) {
-    if (!fn) return 0;
+JobSystem::Submission JobSystem::start(std::string label, std::function<void(const CaliperJobControl*)> fn,
+                                      bool guarded, std::shared_ptr<JobOwner> owner) {
     std::lock_guard<std::mutex> lk(mutex_);
-    if (stopped_) return 0;
+    if (stopped_) return {0, "The job system is closed."};
     reap_finished_locked();
     auto job = std::make_unique<Job>();
     job->id = next_id_++;
@@ -106,20 +116,24 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
     job->block.ctl.struct_size = sizeof(CaliperJobControl);
     job->block.ctl.cancelled = &ctl_cancelled;
     job->block.ctl.progress = &ctl_progress;
+    Job* raw = job.get();
+    jobs_.push_back(std::move(job));
+    auto refuse = [raw](const char* status, const char* reason) {
+        raw->block.message = status;
+        raw->failed.store(true);
+        raw->running.store(false);
+        std::fprintf(stderr, "[jobs] job #%" PRIu64 " \"%s\" %s\n",
+                     raw->id, raw->label.c_str(), status);
+        return Submission{raw->id, reason};
+    };
     if (critical_pressure_.load(std::memory_order_acquire) ||
         current_memory_pressure_level() == MemoryPressureLevel::kCritical) {
-        job->block.message = "refused: critical system memory pressure";
-        job->failed.store(true);
-        job->running.store(false);
-        const uint64_t id = job->id;
-        std::fprintf(stderr,
-                     "[jobs] job #%" PRIu64 " \"%s\" refused: critical system memory pressure\n",
-                     id, job->label.c_str());
-        jobs_.push_back(std::move(job));
-        return id;
+        return refuse("refused: critical system memory pressure",
+                      "The job was refused due to critical system memory pressure.");
     }
-    Job* raw = job.get();
-    job->thread = std::thread([raw, fn, user, guarded, owner = std::move(owner)] {
+    raw->fn = std::move(fn);
+    auto perform = [raw, guarded, owner = std::move(owner)] {
+        auto callback = std::move(raw->fn);
         // A fn that threw or faulted: flag it, put the reason where the Jobs
         // panel already looks (the message), and say so once on stderr.
         auto fail = [raw](const char* what) {
@@ -140,7 +154,7 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
             // no lock. Jobs this fn submits inherit its owner.
             JobOwnerScope scope(owner);
             const GuardResult r =
-                guarded_call([&] { fn(user, &raw->block.ctl); });
+                guarded_call([&] { callback(&raw->block.ctl); });
             if (!r.ok) {
                 fail(r.fault.c_str());
                 if (owner) owner->record_fault(raw->label, r.fault);
@@ -150,7 +164,7 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
             // escaping a std::thread is std::terminate for the whole host, so
             // that much is contained here: the job fails, the host lives.
             try {
-                fn(user, &raw->block.ctl);
+                callback(&raw->block.ctl);
             } catch (const std::exception& e) {
                 fail(e.what());
             } catch (...) {
@@ -164,10 +178,17 @@ uint64_t JobSystem::start(std::string label, CaliperJobFn fn, void* user,
             }
             raw->failed.store(true);
         }
+        callback = nullptr;
         raw->running.store(false);
-    });
-    jobs_.push_back(std::move(job));
-    return raw->id;
+    };
+    try {
+        raw->thread = std::thread(std::move(perform));
+    } catch (const std::system_error&) {
+        // Release the refused function after the scheduler mutex is released.
+        fn = std::move(raw->fn);
+        return refuse("refused: worker thread unavailable", "The job could not start a worker thread.");
+    }
+    return {raw->id, {}};
 }
 
 JobSystem::Job* JobSystem::find(uint64_t id) const {

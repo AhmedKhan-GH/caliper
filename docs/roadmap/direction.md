@@ -16,7 +16,7 @@ The engineer then works with the instrument. A click, a selection, a step throug
 
 ## Distinction
 
-An instrument is live, so it shows the model while it runs, not a log after the run. It reads tensors on the GPU, so training keeps its speed. It works in two directions, so the engineer steers the model as well as watches it. An agent builds it on demand, so nobody writes a dashboard by hand. It runs in Caliper App and Caliper Web.
+An instrument is live, so it shows the model while it runs, not a log after the run. It reads tensors on the GPU, so training keeps its speed. It works in two directions, so the engineer steers the model as well as watches it. An agent builds it on demand, so nobody writes an instrument by hand. It runs in Caliper App and Caliper Web.
 
 Caliper is not an experiment tracker, a plotting library, a game engine or a training framework.
 

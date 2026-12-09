@@ -56,7 +56,7 @@ Negotiation negotiate(const InstrumentManifest& m, const HostCaps& caps,
         return n;
     }
     if (!m.min_host.empty() && semver_cmp(caps.version, m.min_host) < 0) {
-        n.reason = "Requires host " + m.min_host + " or newer; this host is " +
+        n.reason = "Requires host compatibility version " + m.min_host + " or newer; this Caliper App has " +
                    caps.version + ".";
         return n;
     }

@@ -25,7 +25,7 @@
             "type": "integer"
           },
           "host": {
-            "description": "The app's version.",
+            "description": "The app's host compatibility version, which min_host checks.",
             "type": "string"
           },
           "libtorch": {
@@ -55,6 +55,10 @@
               "string",
               "null"
             ]
+          },
+          "version": {
+            "description": "The Caliper version.",
+            "type": "string"
           }
         },
         "required": [
@@ -63,7 +67,8 @@
           "libtorch",
           "sdk",
           "services",
-          "ui_stack"
+          "ui_stack",
+          "version"
         ],
         "type": "object"
       },
@@ -10285,8 +10290,13 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "document_id": {
+            "description": "The open document identity to save; refuses the save if another document is open.",
+            "minimum": 1,
+            "type": "integer"
+          },
           "id": {
-            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled).",
+            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled).",
             "maxLength": 64,
             "minLength": 1,
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -10316,7 +10326,7 @@
           "id": "attention-entropy"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.save",
       "result": {
@@ -10342,7 +10352,7 @@
         ],
         "type": "object"
       },
-      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
+      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (the id dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
     },
     {
       "agents": true,
@@ -10385,7 +10395,7 @@
           "id": "my_tour"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.copy",
       "result": {
@@ -10441,7 +10451,7 @@
           "to": "digit_view"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.rename",
       "result": {
@@ -10488,7 +10498,7 @@
           "id": "digit_view"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.remove",
       "result": {

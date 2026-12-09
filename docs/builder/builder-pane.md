@@ -8,15 +8,19 @@ The pane is not on the live page, and Caliper Web shows a blueprint without it.
 
 There are three ways to the pane:
 
-- **A new instrument.** On the landing screen, F3 New dashboard makes a new blueprint and opens it in build mode. Type `new <title>` in the command line and press Enter to set the title. F3 also takes the command line's text as the title. A blueprint without a title is called Untitled. When you save an unsaved blueprint, `instrument.save` derives its workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or `dashboard` when untitled. For example, "Run 42" gives `run-42`.
-- **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled dashboard opens when no blueprint is open. On the live page, a new Untitled dashboard opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
+- **A new instrument.** In a project's workspace, F3 New Instrument in the page bar, **+** at the end of the tabs, or **New Instrument** in a project without instruments makes a new blueprint and opens it in build mode. The new blueprint is called Untitled. Give it a name in Properties, or when you first save it. When `instrument.save` gets no id, it derives the workspace id from the title: its letters and digits in lower case, with one `-` for every other run of characters, or the id `dashboard` when untitled. For example, "Run 42" gives `run-42`.
+- **Files dropped on the window.** A drop imports the files into the workspace. On the blueprint page, the pane opens in build mode with the new sources selected. On the landing screen, the open blueprint opens in build mode, or a new Untitled instrument opens when no blueprint is open. On the live page, a new Untitled instrument opens, and Sources lists the files beside the live sources. If the open blueprint has unsaved changes, the files go into it, so nothing unsaved is replaced. A library instrument's page says in Activity that a blueprint must be open.
 - **An open blueprint.** ⌘B Build in the page bar (Ctrl+B Build elsewhere) turns build mode on and off. An instrument written as a blueprint found outside the workspace is drawn from its file and has no Build.
 
-⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then appears under Projects on the landing screen. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
+⌘S Save saves an instrument written as a blueprint in `instruments/<id>/`. The instrument then has a tab in the project's workspace.
 
-The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before F3 New dashboard, before you open another dashboard from the landing screen, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
+The first save of an instrument that was never saved opens the **Save Instrument** dialog. **Name** shows the title, and **ID** shows the id that the name gives, as `instrument.save` derives it. When the first proposal is in use, it gets `-2`, `-3`, and so on. The ID follows the name until you edit the ID. Press Return or choose **Save**. The dialog sets the title and saves the instrument under the id. Esc or **Cancel** saves nothing.
 
-While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own dashboard on the landing screen do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
+The Save of "Save changes to <name>?" opens the same dialog for an instrument that was never saved. Its Cancel also cancels the action that waited. ⌘O Open in browser opens a saved instrument in a browser ([Browser Preview](#browser-preview)).
+
+The open blueprint stays open, with its unsaved changes, when you go Home. If the blueprint has unsaved changes, the app asks "Save changes to <name>?" before New Instrument, before you open another instrument or another project, and before you close the window or quit with ⌘Q. The name is the blueprint's title. ⏎ Save (Enter) saves and goes on, Don't Save goes on without a save, and esc Cancel (Esc) leaves everything as it was.
+
+While a long command runs on the app's worker, such as an agent's query or import, the app cannot read the open blueprint. The action waits and shows "Waiting for the running command" with esc Cancel. Then the app asks if the blueprint has unsaved changes. A drop, the launches of Caliper API and `app.launch`, and the open blueprint's own instrument do not ask. An agent that replaces the open blueprint is reviewed on an approval card instead. After any replacement, ⌘Z brings the previous blueprint back with its unsaved changes.
 
 ## Session Recovery
 
@@ -77,7 +81,7 @@ One Undo restores all its previous pins. Save the instrument to keep its new pin
 
 When a demo workspace has no list of bundled files, Caliper replaces the files at all bundled paths and writes the list.
 If a later update includes a piece version you created, Caliper keeps your version and its files.
-Activity lists the path that the update skipped.
+The Event Log lists the path that the update skipped.
 
 **Remove** deletes one workspace version. If a saved instrument pins that version, the refusal names the instrument.
 The `instruments` field in `piece.list` lists the saved instrument IDs for each workspace version.
@@ -100,7 +104,7 @@ The canvas draws the blueprint as the page does outside build mode. While the bl
 | Dragging the rule between two panels | Changes their split's share, in hundredths, shown beside the pointer. A split of more than two panels shares its space equally and does not move. |
 | ⌫ | Removes the focused panel. |
 
-You can remove a panel in build mode and on the dashboard page in three ways: the × at the right end of the panel's title strip (at the top right corner for a panel in tabs), Remove panel in the right-click menu, or ⌫ or Delete on the focused panel. The keys do not work while a text field, the command input or the inline prompt has the keyboard. Each way is one undo step, and ⌘Z brings the panel back where it was. No way is offered while the inline prompt is open or a ⌘K preview is shown. Accept or Reject the preview first. A dashboard drawn from a file outside the workspace offers none of them.
+You can remove a panel in build mode and on the blueprint page in three ways: the × at the right end of the panel's title strip (at the top right corner for a panel in tabs), Remove panel in the right-click menu, or ⌫ or Delete on the focused panel. The keys do not work while a text field, the command input or the inline prompt has the keyboard. Each way is one undo step, and ⌘Z brings the panel back where it was. No way is offered while the inline prompt is open or a ⌘K preview is shown. Accept or Reject the preview first. An instrument drawn from a file outside the workspace offers none of them.
 
 A panel with `closable = false` hides its × button, hides Remove panel and ignores ⌫ and Delete. Click Lock Layout in the page bar, or toggle Lock layout in Properties, to lock the whole instrument. While the layout stays locked, every panel hides its close controls and title strips do not drag. Dividers do not move, and layout commands fail with `layout.locked`. Click Lock Layout again to unlock the instrument.
 
@@ -128,11 +132,11 @@ With nothing focused, Properties shows the blueprint's title, description, Lock 
 
 ## Browser Preview
 
-⌘O Open in browser opens the saved dashboard that the page shows in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the dashboard as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
+⌘O Open in browser opens the saved instrument that the page shows in your default browser. Caliper Web loads the page through [Caliper API](../agents/http-api.md#get-v0blueprint) and draws the instrument as the app does: its layout, its programs, the names and colors of its series, and its controls. The controls are disabled, because the browser page only reads. A pick of a program works in the browser, and the page keeps the pick and its selection to itself. The button works in build mode and outside it.
 
-The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved dashboard". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
+The browser shows the instrument as it was last saved, so save first to show a change. While the blueprint has unsaved changes, the button's tooltip says "the browser shows the saved instrument". The button is disabled, with the reason in its tooltip, for a blueprint that was never saved and for an instrument written as a blueprint found outside the workspace.
 
-The link carries a single-use launch code, which the page exchanges for a browser session that acts as you do in the app. A new link ends the browser session of the last one. If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the dashboard data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
+The link carries a single-use launch code, which the page exchanges for a browser session that acts as you do in the app. A new link ends the browser session of the last one. If you started the app without `--api`, the button starts Caliper API as the side chat does. It uses a free port of 127.0.0.1 only, with new tokens, and the status bar shows `api 127.0.0.1:<port>`. The HTTP interface stays on until the app quits, because the browser page continues to read the instrument's data. [Caliper API](../agents/http-api.md#app-startup) describes what the link carries and who can use it.
 
 ## Keys
 
@@ -141,11 +145,11 @@ The link carries a single-use launch code, which the page exchanges for a browse
 | ⌘B | Build mode on or off |
 | ⌘T | The blueprint text |
 | ⌘E, Esc | Edit the text, and back |
-| ⌘Z, ⇧⌘Z | Undo and redo, unless a text field has the keyboard; on the dashboard page too |
+| ⌘Z, ⇧⌘Z | Undo and redo, unless a text field has the keyboard; on the blueprint page too |
 | ⌘S | Save |
-| ⌘O | Open the saved dashboard in a browser |
+| ⌘O | Open the saved instrument in a browser |
 | ⏎ | Add the selection, in Sources |
-| ⌫, Delete | Remove the focused panel; on the dashboard page too |
+| ⌫, Delete | Remove the focused panel; on the blueprint page too |
 | ⌘K | The inline prompt in the focused panel ([Caliper AI](../agents/widget-agent.md)) |
 | ⌘L | The side chat ([Side chat](../agents/side-chat.md)) |
 | Esc | Cancels a drag, leaves the editor, gives up a source's focus, then a panel's, then goes Home |
@@ -154,7 +158,7 @@ Off macOS, each ⌘ is Ctrl.
 
 ## Undo and Journal
 
-The pane changes the workspace only through commands of the builder session, from the `builder` origin. The import of files you drop is from the `ui` origin. A panel removed on the dashboard page is from the `ui` origin too. The commands of one gesture share a group, so a gesture is one undo step and one group of journal lines.
+The pane changes the workspace only through commands of the builder session, from the `builder` origin. The import of files you drop is from the `ui` origin. A panel removed on the blueprint page is from the `ui` origin too. The commands of one gesture share a group, so a gesture is one undo step and one group of journal lines.
 
 Undo and Redo use the workspace's one history, so they take back whatever came last. This can be a change made by hand, an agent's change approved on the approval cards, or an accepted ⌘K proposal. The pane refuses a change that the blueprint would refuse before it sends anything, and it gives the validator's reason.
 
