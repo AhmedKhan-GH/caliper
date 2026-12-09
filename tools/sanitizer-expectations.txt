@@ -9,7 +9,6 @@
 #
 # Six pipe-delimited fields:
 #   sanitizers | ctest_test | file:line | test_case | diagnostic | reason
-tsan | caliper_cli_app_hidden | tests/test_api.cpp:1915 | api: the hidden app serves every endpoint through its window and stops on SIGTERM | 409 == 200 | The restart of a rebuilt instrument returns 409 instead of 200 under TSan, with no TSan report. Local TSan runs of the CPU suites on main since 2026-12-05 show this failure.
 asan,tsan | caliper_tests | tests/test_net_hub.cpp:2562 | net/hub: a slow viewer under a tight send queue backpressures and coalesces without 1008 | h.stats().queued_bytes >= 32 * 1024 | The hub send queue must reach 32 KiB within 10 s of 1 ms paced snapshots, a time bound that a loaded machine misses (local sanitizer gate, 2026-12-06).
 asan,tsan | caliper_tests | tests/test_net_ws.cpp:1049 | net/ws: the read after a failed write takes no more than one poll's read budget | REQUIRE( reset ) | The reset of the peer socket must arrive within 10 s, a time bound that a loaded machine misses (local ASan run on main, 2026-12-06).
 tsan | caliper_side_chat_app | src/host/builder/tests/test_chat_app.cpp:349 | chat app: plot attention entropy per layer while it trains, from the in-app chat (the agent is a script) | cmds["source.add"] == 9 | The chat script runs on a frame count, and the slow run ends it after 1 of 9 sources. Test debt: a test waits on events, not on frame counts or sleeps (CI run 47692586346).

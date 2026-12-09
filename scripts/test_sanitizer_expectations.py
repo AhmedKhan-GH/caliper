@@ -238,6 +238,7 @@ EXTRA_LINE
         all_tests = {e.test for e in all_entries}
         self.assertNotIn("caliper_app_session_hidden", all_tests)
         self.assertNotIn("caliper_blueprint_instrument_session", all_tests)
+        self.assertNotIn("caliper_cli_app_hidden", all_tests)
         for entry in all_entries:
             rel_file, _, line_str = entry.location.rpartition(":")
             target = REPO_ROOT / rel_file
