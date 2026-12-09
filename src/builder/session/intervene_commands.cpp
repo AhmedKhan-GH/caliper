@@ -11,6 +11,7 @@
 // built, the point is one the script listed (when it listed any), and the
 // step range is not empty or past. The script checks again.
 #include "caliper_codes.gen.h"
+#include <caliper_builder/session/evaluation_scope.h>
 
 #include <caliper_builder/session/intervene_commands.h>
 
@@ -42,6 +43,20 @@ constexpr std::size_t kEvalInputRankMax = 8;
 constexpr std::int64_t kEvalReplyTagMax = 16777215;
 // A scores reply keeps every row in its view only up to the largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT.
 constexpr std::uint64_t kEvalReplyRowsMax = 4096;
+// The key of a scores request: eval.reply.<key> fits the 63-byte view name limit (CALIPER_NET_NAME_MAX).
+constexpr std::size_t kEvalKeyMax = 52;
+static_assert(kEvalKeyMax == CALIPER_NET_NAME_MAX - sizeof("eval.reply.") + 1, "eval.reply.<key> is a view name");
+
+// True for a key of a scores request: a view name as caliper.show names it, [A-Za-z0-9_][A-Za-z0-9_.-]*.
+bool eval_key_ok(const std::string& key) {
+    if (key.empty() || key.size() > kEvalKeyMax) return false;
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        const char c = key[i];
+        const bool word = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!word && (i == 0 || (c != '.' && c != '-'))) return false;
+    }
+    return true;
+}
 
 // A count with a comma between each group of three digits, as people read it: 4,096.
 std::string grouped(std::uint64_t n) {
@@ -567,7 +582,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
     if (!request && name == "run.eval") {
         for (auto it = params.begin(); it != params.end(); ++it) {
             if (it.key() != "values" && it.key() != "shape" && it.key() != "source" && it.key() != "reply" &&
-                it.key() != "tag" && it.key() != "expand")
+                it.key() != "tag" && it.key() != "expand" && it.key() != "key")
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs, "Unknown argument for run.eval.", "args." + it.key()));
         }
@@ -577,7 +592,8 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
         if (reply_it != params.end() && !scores && !(reply_it->is_string() && *reply_it == "full"))
             return fail_with_recorded(
                 fail(caliper_codes::kCommandInvalidArgs, "reply must be \"full\" or \"scores\".", "args.reply"));
-        for (const char* key : {"tag", "expand"}) {
+        // The key names the requester of a scores request.
+        for (const char* key : {"tag", "expand", "key"}) {
             if (params.contains(key) && !scores)
                 return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                                std::string(key) + " needs reply \"scores\".", std::string("args.") + key));
@@ -587,14 +603,27 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                            "tag must be an integer from 0 to " + std::to_string(kEvalReplyTagMax) + ".",
                                            "args.tag"));
+        if (const auto key_it = params.find("key"); key_it != params.end() &&
+            (!key_it->is_string() || !eval_key_ok(key_it->get_ref<const std::string&>())))
+            return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                           "key must be a view name of 1 to " + std::to_string(kEvalKeyMax) +
+                                               " bytes: letters, digits and _, then also . and -.",
+                                           "args.key"));
         if (const auto expand_it = params.find("expand"); expand_it != params.end() &&
             (!expand_it->is_object() || expand_it->size() != 1 ||
              (!expand_it->contains("occlude") && !expand_it->contains("affine"))))
             return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                            "expand must be {\"occlude\": {...}} or {\"affine\": {...}}.",
                                            "args.expand"));
-        for (const char* key : {"reply", "tag", "expand"}) {
+        for (const char* key : {"reply", "tag", "expand", "key"}) {
             if (const auto it = params.find(key); it != params.end()) reply_options[key] = *it;
+        }
+        if (!context.invocation.evaluation_owner.empty()) {
+            reply_options["key"] = evaluation_lane(
+                context.invocation.evaluation_owner, params.value("key", std::string()), scores);
+            reply_options["eval_id"] = context.invocation.evaluation_id;
+            if (!context.invocation.parent_evaluation.empty())
+                reply_options["parent_eval_id"] = context.invocation.parent_evaluation;
         }
         for (const auto& [bkey, _] : context.invocation.buffers) {
             if (bkey != "buffer" && bkey != "values") {

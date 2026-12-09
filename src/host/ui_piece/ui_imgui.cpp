@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -261,6 +262,120 @@ RetirementOwner texture_retirement() {
     return state;
 }
 }  // namespace
+
+// The font atlas textures that cached draw lists sample (CachedDrawList). When the atlas replaces its texture it
+// asks to destroy the old one: ImFontAtlasTextureAdd sets WantDestroyNextFrame (imgui_draw.cpp:4113), which a grow
+// or repack (ImFontAtlasTextureRepack), ImFontAtlasBuildClear and ImFontAtlasBuildInit reach, and a failed repack
+// sets it on its own new texture (imgui_draw.cpp:4173). The next NewFrame of the context that owns the atlas turns
+// the request into ImTextureStatus_WantDestroy (imgui.cpp:9609-9613, imgui_draw.cpp:2862), the backend destroys the
+// texture, and Dear ImGui then frees it. A cached list draws its commands again later, with that texture and its
+// UVs, so while a list holds the texture its destroy request waits: at the start of each frame of the owning
+// context, before Dear ImGui acts on requests, the request of a held texture is taken back, and it is made again
+// when the last hold goes.
+struct AtlasTextureHolds {
+    struct Entry {
+        ImTextureData* texture = nullptr;
+        int unique_id = 0;       // with the address: a new texture at a reused address is another texture
+        int holds = 0;
+        bool deferred = false;   // the atlas asked to destroy the texture while it was held
+    };
+    ImGuiContext* context = nullptr;   // the context that owns the atlas
+    ImFontAtlas* atlas = nullptr;
+    std::vector<Entry> textures;
+
+    Entry* find(const ImTextureData* texture, int unique_id) {
+        for (Entry& e : textures)
+            if (e.texture == texture && e.unique_id == unique_id) return &e;
+        return nullptr;
+    }
+    void defer() {
+        for (auto it = textures.begin(); it != textures.end();) {
+            ImTextureData* t = it->texture;
+            // A texture that the atlas no longer lists is not this hold's: its holds release nothing.
+            if (!atlas || !atlas->TexList.contains(t) || t->UniqueID != it->unique_id) {
+                it = textures.erase(it);
+                continue;
+            }
+            // Only a request that the library has not acted on yet is taken back: after WantDestroy it would
+            // recreate the texture.
+            if (t->WantDestroyNextFrame && (t->Status == ImTextureStatus_OK || t->Status == ImTextureStatus_WantCreate ||
+                                            t->Status == ImTextureStatus_WantUpdates)) {
+                t->WantDestroyNextFrame = false;
+                it->deferred = true;
+            }
+            ++it;
+        }
+    }
+    void release(ImTextureData* texture, int unique_id) {
+        for (auto it = textures.begin(); it != textures.end(); ++it) {
+            if (it->texture != texture || it->unique_id != unique_id || --it->holds > 0) continue;
+            // ImGui unregisters and can free the atlas before it runs the shutdown hooks.
+            if (it->deferred && context && context->FontAtlases.contains(atlas) &&
+                atlas->TexList.contains(texture) && texture->UniqueID == unique_id)
+                texture->WantDestroyNextFrame = true;
+            textures.erase(it);
+            return;
+        }
+    }
+};
+
+namespace {
+using AtlasHoldsOwner = std::shared_ptr<AtlasTextureHolds>;
+void defer_held_atlas_textures(ImGuiContext*, ImGuiContextHook* hook) {
+    auto* owner = static_cast<AtlasHoldsOwner*>(hook->UserData);
+    if (hook->Type == ImGuiContextHookType_Shutdown) {
+        (*owner)->context = nullptr;
+        (*owner)->atlas = nullptr;
+        delete owner;
+        return;
+    }
+    (*owner)->defer();
+}
+
+// The holds of the atlas that the current context draws with, kept by the context that owns the atlas: only its
+// NewFrame acts on the atlas's requests (imgui.cpp:9609-9613), also when another context, such as an offscreen
+// canvas, shares the atlas.
+AtlasHoldsOwner atlas_texture_holds() {
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    ImGuiContext* context = atlas && atlas->OwnerContext ? atlas->OwnerContext : ImGui::GetCurrentContext();
+    for (const auto& hook : context->Hooks)
+        if (hook.Type == ImGuiContextHookType_NewFramePre && hook.Callback == defer_held_atlas_textures)
+            return *static_cast<AtlasHoldsOwner*>(hook.UserData);
+    auto state = std::make_shared<AtlasTextureHolds>();
+    state->context = context;
+    state->atlas = atlas;
+    auto* owner = new AtlasHoldsOwner(state);
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_NewFramePre;
+    hook.Callback = defer_held_atlas_textures;
+    hook.UserData = owner;
+    ImGui::AddContextHook(context, &hook);
+    hook.Type = ImGuiContextHookType_Shutdown;
+    ImGui::AddContextHook(context, &hook);
+    return state;
+}
+}  // namespace
+
+// One cached list's hold on one font atlas texture; the last hold to go makes the destroy request again.
+struct AtlasTextureHold {
+    std::weak_ptr<AtlasTextureHolds> holds;
+    ImTextureData* texture = nullptr;
+    int unique_id = 0;
+    AtlasTextureHold(const std::shared_ptr<AtlasTextureHolds>& owner, ImTextureData* t)
+        : holds(owner), texture(t), unique_id(t->UniqueID) {
+        AtlasTextureHolds::Entry* e = owner->find(t, unique_id);
+        if (!e) {
+            owner->textures.push_back({t, unique_id, 0, false});
+            e = &owner->textures.back();
+        }
+        ++e->holds;
+    }
+    ~AtlasTextureHold() {
+        if (auto owner = holds.lock()) owner->release(texture, unique_id);
+    }
+    AtlasTextureHold(const AtlasTextureHold&) = delete;
+    AtlasTextureHold& operator=(const AtlasTextureHold&) = delete;
+};
 
 UiImageTexturePool::~UiImageTexturePool() {
     clear();
@@ -1452,8 +1567,12 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
         }
     }
     if (gate.unavailable) {
+        // The page's run decides what a source without data means: a run to wait for, or a run that ended without it.
+        const auto* run = caliper_host::LoadingRun::snapshot();
+        const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
         draw_load_surface(rect_min, rect_max,
-                          {caliper::source_gate_title(gate), caliper::source_gate_detail(gate), 0, 0, false, true}, look);
+                          {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
+                          look);
         return;
     }
     // Standalone gates (including WebAssembly mounts) live in their panel's ImGui window.
@@ -2053,6 +2172,8 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
 struct CachedDrawList {
     bool valid = false;
     std::vector<ImDrawCmd> cmds;
+    // The font atlas textures that the commands sample, held while this list keeps them (AtlasTextureHolds).
+    std::vector<std::shared_ptr<AtlasTextureHold>> atlas_textures;
     FrameTextures textures;
     std::vector<ImDrawIdx> indices;
     std::vector<ImDrawVert> vertices;
@@ -2062,6 +2183,7 @@ struct CachedDrawList {
     void clear() {
         valid = false;
         cmds.clear();
+        atlas_textures.clear();
         textures.clear();
         indices.clear();
         vertices.clear();
@@ -2096,6 +2218,13 @@ void capture_cached_draw_list(
     out.clear();
     if (!window || base_mark.vtx_size != 0 || base_mark.idx_size != 0)
         return;
+    const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    auto hold_atlas_texture = [&](ImTextureData* texture) {
+        if (!texture || !atlas || !atlas->TexList.contains(texture)) return;
+        for (const auto& h : out.atlas_textures)
+            if (h->texture == texture && h->unique_id == texture->UniqueID) return;
+        out.atlas_textures.push_back(std::make_shared<AtlasTextureHold>(atlas_texture_holds(), texture));
+    };
     auto append = [&](auto&& visit, ImGuiWindow* win) -> bool {
         const ImDrawList* dl = win->DrawList;
         const unsigned int vtx_base = static_cast<unsigned int>(out.vertices.size());
@@ -2113,6 +2242,7 @@ void capture_cached_draw_list(
             }
             if (cmd.ElemCount == 0 && cmd.UserCallback == nullptr)
                 continue;
+            hold_atlas_texture(cmd.TexRef._TexData);
             if (!cmd.TexRef._TexData && cmd.TexRef._TexID != ImTextureID_Invalid) {
                 const auto& frame = frame_textures();
                 const auto it = frame.find(cmd.TexRef._TexID);
@@ -2594,7 +2724,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         adjusted_input->source_resolver = {};
         adjusted_input->step = source_input->step;
         adjusted_input->source_revision = source_input->source_revision;
-        bound_sources = source_input->bound_sources;
+        adjusted_input->bound_sources = source_input->bound_sources;
+        bound_sources = adjusted_input->bound_sources;
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
@@ -2639,6 +2770,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             &impl_->image_pool,
             vlim);
         backend_out->defer_key_mask_commit = true;
+        backend_out->set_control_chrome(active_input->control_chrome);
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)
@@ -2791,6 +2923,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate.total += out.missing_sources.size();
         out.source_gate.missing = out.missing_sources.front();
         out.source_gate.unavailable = true;
+        out.source_gate.fault = true;
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
@@ -2869,6 +3002,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         } else {
             out.partial_frame = true;
             out.source_gate.unavailable = true;
+            out.source_gate.fault = true;
             out.source_gate.missing = "View Frame Cache Unavailable";
             unwind_attempt(*backend);
             hold_frame();

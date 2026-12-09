@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 namespace caliper_net {
 namespace wire {
@@ -110,6 +111,23 @@ constexpr size_t kEvalInputChunksMax = 22;
 constexpr uint64_t kEvalReplyTagMax = 16777215;
 // A scores reply keeps every row in its view only up to the largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT.
 constexpr uint64_t kEvalReplyRowsMax = 4096;
+// The view of a scores reply. A request with a key replies in eval.reply.<key>, which fits the view name limit.
+constexpr std::string_view kEvalReplyView = "eval.reply";
+constexpr size_t kEvalKeyMax = CALIPER_NET_NAME_MAX - kEvalReplyView.size() - 1;
+
+// The key of a scores request: a view name as caliper.show names it, [A-Za-z0-9_][A-Za-z0-9_.-]*, of at most
+// kEvalKeyMax bytes.
+bool eval_key_ok(const Json& v) {
+    if (!v.is_string()) return false;
+    const std::string& s = v.as_string();
+    if (s.empty() || s.size() > kEvalKeyMax) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        const bool word = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!word && (i == 0 || (c != '.' && c != '-'))) return false;
+    }
+    return true;
+}
 
 int eval_b64_value(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -182,16 +200,30 @@ bool interpretation_value(const Json& v, unsigned depth, size_t& count) {
     return true;
 }
 
-// The optional reply, tag and expand keys of run.eval: the scores reply of one batch, which an expansion may
-// build from a [1, C, H, W] input. `dims` is the validated input shape.
+bool evaluation_id_ok(const Json& value) {
+    if (!value.is_string()) return false;
+    const auto& id = value.as_string();
+    return id.size() == 32 && std::all_of(id.begin(), id.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+// The optional reply, tag, expand and key keys of run.eval: the scores reply of one batch, which an expansion
+// may build from a [1, C, H, W] input, and the key of its requester. `dims` is the validated input shape.
 bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     const Json* reply = params.find("reply");
     const bool scores = reply && reply->is_string() && reply->as_string() == "scores";
     if (reply && !scores && !(reply->is_string() && reply->as_string() == "full")) return false;
     const Json* tag = params.find("tag");
     const Json* expand = params.find("expand");
-    if (!scores && (tag || expand)) return false;
+    const Json* key = params.find("key");
+    const Json* eval_id = params.find("eval_id");
+    if (eval_id && (!key || !evaluation_id_ok(*eval_id))) return false;
+    const Json* parent_eval_id = params.find("parent_eval_id");
+    if (parent_eval_id && (!eval_id || !scores || !evaluation_id_ok(*parent_eval_id))) return false;
+    if (!scores && (tag || expand || (key && !eval_id))) return false;
     if (tag && !int_in(*tag, 0, kEvalReplyTagMax)) return false;
+    if (key && !eval_key_ok(*key)) return false;
     if (scores && !expand && uint64_t(dims.front()) > kEvalReplyRowsMax) return false;
     if (!expand) return true;
     if (!expand->is_object() || expand->size() != 1 || dims.size() != 4 || dims[0] != 1) return false;
@@ -388,7 +420,8 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
-    else if (m == "run.eval") allowed = {"shape", "data_b64", "section", "reply", "tag", "expand"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64", "section", "reply", "tag", "expand", "key",
+                                         "eval_id", "parent_eval_id"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;
@@ -427,7 +460,9 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     if (m == "run.eval") {
         const bool has_b64 = params->has("data_b64");
         const bool has_sec = params->has("section");
-        const size_t options = size_t(params->has("reply")) + size_t(params->has("tag")) + size_t(params->has("expand"));
+        const size_t options = size_t(params->has("reply")) + size_t(params->has("tag")) +
+                               size_t(params->has("expand")) + size_t(params->has("key")) +
+                               size_t(params->has("eval_id")) + size_t(params->has("parent_eval_id"));
         if (params->size() != 2 + options || !params->has("shape") || (has_b64 == has_sec)) return false;
         const auto* shape = params->find("shape");
         if (!shape || !shape->is_array() || shape->size() < 1 || shape->size() > kEvalInputRankMax) return false;

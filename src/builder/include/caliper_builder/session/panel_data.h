@@ -27,6 +27,7 @@
 // page that sends the version it has gets "unchanged" without a resolve
 // until one of the three changes. Nothing here throws.
 #include <caliper_builder/session/resolve.h>
+#include <caliper_builder/source_gate.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
 #include <nlohmann/json.hpp>
@@ -58,8 +59,10 @@ std::string panel_data_version(const blueprint::Blueprint& blueprint, const std:
 // `error` is the resolver's error, `state` a state of the data
 // ({"kind": "empty" | "mismatch", "detail"}), and `data` the primitive's
 // data, null with either.
+// `run` is the phase of the run that supplies the sources (source_gate.h), so that a source without data says
+// whether a run is attached.
 nlohmann::json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& data, std::uint64_t catalog_revision,
-                                 const PanelDataLimits& limits = {});
+                                 const PanelDataLimits& limits = {}, caliper::RunPhase run = caliper::RunPhase::none);
 
 // The entities of a scene panel (design/instrument-interface.md, Scene
 // Entities): panel_data_result() calls it for a scene panel with entities
@@ -92,6 +95,8 @@ struct ViewerInputs {
     const ValueStore* values = nullptr;
     const StepHistory* history = nullptr;
     std::optional<bool> run_attached;
+    // The state word of run.state while a script is attached; the page sends it to UI pieces as ctx.run_state.
+    std::optional<std::string> run_state;
     const CursorState* requested_cursor = nullptr;
     CursorState cursor() const;
 };

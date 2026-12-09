@@ -481,8 +481,13 @@ namespace {
 // A model runner that records the starts that reach it (runner_commands.h).
 struct StartRecorder final : caliper_builder::ModelRunner {
     std::mutex mu;
+    std::vector<caliper_builder::RunEntry> runs;
     std::vector<caliper_builder::RunStartRequest> starts;
-    std::vector<caliper_builder::RunEntry> list() override { return {}; }
+    std::vector<caliper_builder::RunForkRequest> forks;
+    std::vector<caliper_builder::RunEntry> list() override {
+        std::lock_guard<std::mutex> g(mu);
+        return runs;
+    }
     caliper_builder::Error start(const caliper_builder::RunStartRequest& r, caliper_builder::RunEntry* out) override {
         std::lock_guard<std::mutex> g(mu);
         starts.push_back(r);
@@ -490,8 +495,14 @@ struct StartRecorder final : caliper_builder::ModelRunner {
         out->script = r.script;
         return {};
     }
-    caliper_builder::Error fork(const caliper_builder::RunForkRequest&, caliper_builder::RunEntry*) override {
-        return caliper_builder::Error(caliper_builder::kRunNotFound, "There is no run to fork.");
+    caliper_builder::Error fork(const caliper_builder::RunForkRequest& r, caliper_builder::RunEntry* out) override {
+        std::lock_guard<std::mutex> g(mu);
+        forks.push_back(r);
+        out->id = r.id.empty() ? "train-2" : r.id;
+        out->script = "scripts/train.py";
+        out->parent = r.parent;
+        out->params = r.params;
+        return {};
     }
     caliper_builder::Error stop(const std::string&, double, caliper_builder::RunEntry*) override {
         return caliper_builder::Error(caliper_builder::kRunNotFound, "There is no run to stop.");
@@ -506,6 +517,10 @@ struct StartRecorder final : caliper_builder::ModelRunner {
     size_t started() {
         std::lock_guard<std::mutex> g(mu);
         return starts.size();
+    }
+    size_t forked() {
+        std::lock_guard<std::mutex> g(mu);
+        return forks.size();
     }
 };
 
@@ -867,7 +882,7 @@ TEST_CASE("api commands: caliper-mcp drives a session through the app's API serv
     std::size_t agents_may = 0;  // caliper-mcp offers no tool for the person's undo and redo
     const json table = caliper_builder::command_table_to_json();
     for (const auto& c : table["commands"]) agents_may += c["agents"] == true;
-    CHECK(tools["result"]["tools"].size() == agents_may);
+    CHECK(tools["result"]["tools"].size() == agents_may + 1);
     const json result = child.call("new", "blueprint_new", {{"title", "From MCP"}});
     INFO(result.dump());
     CHECK(result["isError"] == false);
@@ -1055,4 +1070,96 @@ TEST_CASE("api commands: a saved Allow all of mcp applies at launch, and no requ
     CHECK(app.session->agent_mode(caliper_builder::AgentPrincipal::mcp) == caliper_builder::AgentMode::allow_all);
     CHECK(read_response(send_request(port, "GET", "/v0/info", "Authorization: Bearer " + std::string(kToken) + "\r\n"))
               .status == 200);
+}
+
+TEST_CASE("api commands: run.fork refuses over HTTP and caliper-mcp without raising a card or starting a run") {
+    constexpr const char* kExpectedCode = "run.fork_unavailable";
+    constexpr const char* kExpectedMessage =
+        "Forking a run arrives with the Training Debugger. This version cannot fork a run.";
+
+    StartRecorder runner;
+    SessionApp app;
+    caliper_builder::RunEntry parent;
+    parent.id = "train-1";
+    parent.state = "running";
+    parent.script = "scripts/train.py";
+    runner.runs.push_back(parent);
+    app.session->set_model_runner(&runner);
+    const uint16_t port = app.port();
+    open_browser_session(app);
+
+    const json fork_args{{"run", "train-1"}, {"params", json::array({{{"name", "lr"}, {"value", 0.001}}})}};
+
+    // Deny any unexpected parked run.fork card so a regression fails immediately instead of waiting on approval.
+    std::atomic<bool> watch_stop{false};
+    std::atomic<bool> saw_card{false};
+    std::thread card_guard([&] {
+        while (!watch_stop.load()) {
+            for (const auto& p : app.session->registry().pending_approvals()) {
+                if (p.invocation.name == "run.fork") {
+                    saw_card.store(true);
+                    app.session->queue().deny(p.approval);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+
+    struct CardGuardJoin {
+        std::atomic<bool>& stop;
+        std::thread& thread;
+        ~CardGuardJoin() {
+            stop.store(true);
+            if (thread.joinable()) thread.join();
+        }
+    } join_guard{watch_stop, card_guard};
+
+    // HTTP callers: api, ui (browser session), and mcp tokens.
+    for (const char* origin : {"api", "ui", "mcp"}) {
+        CAPTURE(origin);
+        const json env = command(port, "run.fork", fork_args, origin);
+        INFO(env.dump());
+        CHECK(env["ok"] == false);
+        CHECK(error_code(env) == kExpectedCode);
+        CHECK(env["error"]["message"] == kExpectedMessage);
+        CHECK(app.session->registry().pending_approvals().empty());
+        CHECK(runner.started() == 0);
+        CHECK(runner.forked() == 0);
+    }
+
+    // MCP caller: real caliper-mcp process calling run_fork over stdio JSON-RPC.
+    const fs::path api_file = app.root / "api-fork.json";
+    {
+        json f{{"version", 1},
+               {"pid", (long long)::getpid()},
+               {"port", port},
+               {"token", kMcpToken},
+               {"url", app.server->base_url()},
+               {"stream_url", app.server->stream_url()}};
+        std::ofstream(api_file) << f.dump() << "\n";
+        fs::permissions(api_file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    }
+    caliper_builder::mcp::test::McpChild child({"--api-file", api_file.string()});
+    const json tools = child.request("tools", "tools/list", json::object());
+    REQUIRE(tools.contains("result"));
+    bool listed = false;
+    for (const auto& t : tools["result"]["tools"])
+        if (t["name"] == "run_fork") listed = true;
+    CHECK(listed);
+
+    const json mcp_result = child.call("fork", "run_fork", fork_args);
+    INFO(mcp_result.dump());
+    CHECK(mcp_result["isError"] == true);
+    const json mcp_err = json::parse(mcp_result["content"][0]["text"].get<std::string>())["error"];
+    CHECK(mcp_err["code"] == kExpectedCode);
+    CHECK(mcp_err["message"] == kExpectedMessage);
+    CHECK(child.finish().success());
+
+    watch_stop.store(true);
+    card_guard.join();
+    CHECK_FALSE(saw_card.load());
+    CHECK(app.session->registry().pending_approvals().empty());
+    CHECK(runner.started() == 0);
+    CHECK(runner.forked() == 0);
+    app.session->set_model_runner(nullptr);
 }

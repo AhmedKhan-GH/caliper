@@ -59,8 +59,9 @@ void Hub::Impl::broadcast_sessions() {
 
 // VIEWS for one viewer: the item spaces of 3.1 only to a viewer that
 // announced `selection`.
-// 3.2 draft: the scenes only to a viewer that announced `scenes`.
-wire::Views Hub::Impl::views_msg(const Session* s, bool with_items, bool with_scenes) {
+// 3.2 draft: the scenes only to a viewer that announced `scenes`, and
+// `timelines` only to a viewer that announced `timelines`.
+wire::Views Hub::Impl::views_msg(const Session* s, bool with_items, bool with_scenes, bool with_timelines) {
     wire::Views v;
     if (s) {
         v.session = s->id;
@@ -74,6 +75,7 @@ wire::Views Hub::Impl::views_msg(const Session* s, bool with_items, bool with_sc
             }
             v.views = out;
         }
+        if (with_timelines && s->timelines.is_array()) v.timelines = s->timelines;
     } else {
         v.views = Json::array();
     }

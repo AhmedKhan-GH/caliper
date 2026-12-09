@@ -893,6 +893,7 @@ TEST_CASE("agent settings: Python Features probe, layout, install success and fa
 
     const std::string invoked = read_text(uv_log.string());
     CHECK(invoked.find("pip install --python " + py.string()) != std::string::npos);
+    CHECK(invoked.find("pip install --python " + py.string() + " --compile-bytecode") != std::string::npos);
     CHECK(invoked.find("UV_PYTHON_INSTALL_DIR=" + (rt / "python").string()) != std::string::npos);
     REQUIRE_FALSE(logs.empty());
     CHECK(logs.back() == std::make_tuple(std::string("python feature"), std::string("PyTorch"),

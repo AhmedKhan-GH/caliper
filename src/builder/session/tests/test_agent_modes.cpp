@@ -3,6 +3,7 @@
 // the widget agent left as it was, rules for this session and saved ones that
 // survive a restart and are revoked, the lines no mode or rule crosses, a mode
 // changed while an approval waits, and that no command sets a mode or a rule.
+#include <caliper_builder/session/blueprint_edit.h>
 #include <caliper_builder/session/session.h>
 
 #include <caliper_builder/commands/journal.h>
@@ -596,4 +597,24 @@ TEST_CASE("saved rules merge between two apps: each app's added and revoked rule
     REQUIRE(b.s->revoke_agent_rule(patch));
     REQUIRE(a.s->set_agent_mode(AgentPrincipal::chat, AgentMode::ask).ok());
     CHECK(a.s->saved_agent_rules() == std::vector<AgentRule>{create});
+}
+
+TEST_CASE("every command gated by session permissions names approval or refusal in its brief") {
+    std::size_t checked = 0;
+    for (const auto& d : command_table()) {
+        if (!d.agents) continue;
+        const bool gated = is_blueprint_edit_command(d.name) || d.destructive || d.effect == CommandEffect::run ||
+                           d.name == "loader.create" || d.name == "blueprint.new" || d.name == "blueprint.open" ||
+                           d.name == "instrument.open";
+        if (!gated) continue;
+        ++checked;
+        CAPTURE(d.name);
+        CAPTURE(d.brief);
+        if (d.name == "run.fork") {
+            CHECK(d.brief == "Refuses until the Training Debugger arrives.");
+        } else {
+            CHECK(d.brief.find("waits for approval unless allowed") != std::string::npos);
+        }
+    }
+    CHECK(checked == 48);
 }

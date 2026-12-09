@@ -69,13 +69,15 @@ tool_timeout_sec = 140
 
 ## Tools
 
-Each command in the [command table](http-api.md#get-v0commands) that allows agents becomes one tool. The tool name replaces the first dot with `_` (`panel_create` for `panel.create`), while its title keeps the command name. The input schema matches command arguments, the output schema matches the command result, and the description matches the command summary.
+Each command in the [command table](http-api.md#get-v0commands) that allows agents becomes one tool. The tool name replaces the first dot with `_` (`panel_create` for `panel.create`), while its title keeps the command name. Each declaration carries the one-sentence brief, the top-level argument names and types, the required list, and the output schema.
+
+The server also adds one local read-only tool, `tool_schema`, marked with `alwaysLoad` metadata for clients that defer tool schemas. Call `tool_schema` with `name`, optional `path` (such as `patch.bind`), and optional `depth` (`1` by default, up to `32`). It returns the command summary, effect, flags, example, and argument schema from the cached command table without contacting the app.
 
 Workspace instrument tools include `app_instruments`, `instrument_save`, `instrument_open`, and `instrument_list`. Use `instrument_copy`, `instrument_rename`, and `instrument_remove` to manage saved files. Each requires approval and supports undo.
 
 Control tools (`control_create`, `control_patch`, `control_remove`) edit open blueprint controls as [Blueprint Format](../builder/blueprint-format.md) describes. Run tools (`run_state`, `run_set_param`, `run_action`, `run_pause`) act on the attached script and require approval in Ask and Accept edits modes. `events_wait` reads app events and holds until an event arrives or `timeout_s` ends (at most 60 seconds), while `caliper-mcp` adds its HTTP call margin. `panel_create` accepts the `scene` primitive, and without the app all run tools fail with `command.not_available` ([Run Control and Events](run-control-and-events.md)).
 
-Five tools manage workspace scripts: `run_list`, `run_start`, `run_fork`, `run_stop`, and `run_logs`. `run_start` and `run_fork` always wait for an approval card because they execute Python code ([Managed Runs](managed-runs.md)). Eight tools handle GPU programs and interventions: `program_create`, `program_patch`, `program_remove`, and `program_status` ([GPU Programs](gpu-programs.md)), plus `intervene_points`, `intervene_set`, `intervene_clear`, and `intervene_list` ([Intervention Commands](run-control-and-events.md#intervention-commands)). `events_wait` also accepts kind `program`.
+Five tools manage workspace scripts: `run_list`, `run_start`, `run_fork`, `run_stop`, and `run_logs`. `run_start` waits for an approval card in Ask and Accept edits modes because it executes Python code. `run_fork` refuses until the Training Debugger arrives ([Managed Runs](managed-runs.md)). Eight tools handle GPU programs and interventions: `program_create`, `program_patch`, `program_remove`, and `program_status` ([GPU Programs](gpu-programs.md)), plus `intervene_points`, `intervene_set`, `intervene_clear`, and `intervene_list` ([Intervention Commands](run-control-and-events.md#intervention-commands)). `events_wait` also accepts kind `program`.
 
 Scene and state tools cover interactive inspection: `entity_set`, `entity_remove`, `camera_get`, `camera_set`, `camera_save`, `state_create`, `state_patch`, `state_remove`, `state_set`, `state_get`, `selection_set`, `selection_get`, `control_set`, `cursor_get`, `cursor_set`, `cursor_step`, `annotation_set`, `annotation_remove`, and `layout_lock` ([Scene and State Tools](scene-and-state-tools.md)). `panel_create` and `panel_patch` also accept `closable`, `entity`, `annotation`, `legend`, `box`, `views`, `select`, `format`, and `fields`. `control_create` and `control_patch` accept `closable`, `blueprint_new` and `blueprint_set_text` accept optional `staged` to hold drafts offscreen, `source_add` accepts `window`, `surface`, `path`, and `history`, and `layout_set` accepts `shares` and `mins`. `panel_data` returns `data.cursor` and, for a scene, each entity with array shapes, ranges, and values.
 
@@ -91,12 +93,12 @@ Without a turn ID, two uninterrupted turns can share one step. A command from yo
 
 An edit you approve after the connection closes gets a separate undo step. An automatic turn can take more than one step when another edit would exceed the history byte limit. Consecutive edits to one blueprint share the first and last snapshots. The history discards older steps when it needs space.
 
-`caliper-mcp` validates call arguments against the command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. Validation faults return as tool errors that the model can fix. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`, and each panel of `blueprint_check`) return as image content blocks.
+`caliper-mcp` validates call arguments against the full command schema before sending anything. It treats a null or empty string on an optional argument as omitted when the schema excludes it, matching the command layer. A `command.invalid_args` error lists allowed property names or the property description sentence and gives the exact `tool_schema` call. Successful calls return the command result as structured content and text, while PNG results (`capture_frame`, `panel_render`, and each panel of `blueprint_check`) return as image content blocks.
 
 Every failure returns as a tool error (`isError: true`) with one text block holding `{"error": {"code", "message", "where"}}`. Codes fall into two groups:
 
 - Command layer codes, such as `command.denied` when you deny a card and `command.approval_timeout` when a card expires after 120 seconds.
-- `caliper-mcp` codes, such as `mcp.no_api_file` when the app does not serve Caliper API and `mcp.app_unreachable` when nothing answers on the port in `api.json`.
+- `caliper-mcp` codes, such as `mcp.no_api_file` when the app does not serve Caliper API, `mcp.app_unreachable` when nothing answers on the port in `api.json`, and `mcp.unknown_tool` or `mcp.bad_schema_path` when `tool_schema` receives an unknown tool name or schema path.
 
 Approval behavior depends on the mode set for Caliper MCP clients in app settings (⌘,, under Permissions):
 

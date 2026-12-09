@@ -22,6 +22,7 @@ documentation through pymdownx.snippets.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import sys
@@ -38,7 +39,9 @@ from torchvision import datasets, transforms
 import caliper
 # --8<-- [end:imports]
 
-from caliper import _env_gen
+from caliper import _env_gen, _managed
+from caliper._dataview import LIMIT_MAX_EXTENT
+from caliper._intervention_protocol import internal_forward
 
 # Standard PyTorch MNIST normalization constants (pytorch/examples/mnist/main.py).
 MNIST_MEAN = (0.1307,)
@@ -46,6 +49,12 @@ MNIST_STD = (0.3081,)
 DEFAULT_DATA_DIR = Path(
     os.environ.get(_env_gen.CALIPER_MNIST_DATA_DIR, str(Path.home() / ".cache" / "caliper" / "mnist"))
 ).expanduser()
+
+
+# The panel views carry displayed shapes. GPU programs import the original probe tensors.
+_CLASS_PROBE_LABELS_VIEW = "probe.class_separation.labels"
+_CLASS_PROBE_IMAGES_VIEW = "probe.class_separation.images"
+_CLASS_PROBE_LOGITS_VIEW = "probe.class_separation.logits"
 
 
 # --8<-- [start:model]
@@ -157,6 +166,97 @@ def wait_for_app(timeout: float) -> bool:
     return False
 
 
+# Attack space of Engstrom, Tran, Tsipras, Schmidt and Madry, "Exploring the Landscape of Spatial Robustness"
+# (ICML 2019), Section 5, for MNIST: rotations of at most 30 degrees and translations of 3 pixels in each
+# direction, with zero (black) fill. Worst-of-k takes k = 10 uniform draws for each digit (spatial_attack.py of
+# the authors) and keeps one of them by the rule of ``kept_transform``. The reference code draws unseeded; here the
+# generator is seeded by the run seed and the step, so that a replay shows the same values.
+ROBUST_ANGLE_MAX = 30.0
+ROBUST_SHIFT_MAX = 3.0
+ROBUST_DRAWS = 10
+
+
+def kept_transform(loss: torch.Tensor, correct: torch.Tensor) -> torch.Tensor:
+    """The transform that the attack keeps for each digit, by the update rule of ``perturb_grid`` in
+    ``spatial_attack.py`` of the authors.
+
+    Both tensors are ``[digits, k]`` in the order of the transforms. In that order, a transform replaces the kept
+    one when it is wrong and every transform before it was right, or when its loss is above every loss so far and it
+    is as right as all transforms so far. A wrong transform thus wins over a right one. The result is the index of
+    the kept transform for each digit, or -1 when none replaced the start, which is the natural image (the reference
+    starts from a zero transform and a zero loss).
+    """
+    digits, k = loss.shape
+    kept = torch.full((digits,), -1, dtype=torch.long)
+    max_loss = torch.zeros(digits, dtype=loss.dtype)
+    all_correct = torch.ones(digits, dtype=torch.bool)
+    for i in range(k):
+        cur_loss, cur_correct = loss[:, i], correct[:, i]
+        take = ((cur_loss > max_loss) & (cur_correct == all_correct)) | (~cur_correct & all_correct)
+        kept = torch.where(take, torch.full_like(kept, i), kept)
+        max_loss = torch.maximum(cur_loss, max_loss)
+        all_correct = cur_correct & all_correct
+    return kept
+
+
+def robustness(
+    model: nn.Module,
+    probe_x: torch.Tensor,
+    probe_y: torch.Tensor,
+    seed: int,
+    step: int,
+) -> tuple[float, float, float, torch.Tensor]:
+    """Natural, random and worst-of-10 accuracy over the probe digits, and the draws for each digit.
+
+    The transform is the code of the scores reply (``caliper._eval_expand.affine_rows``), not a second
+    implementation. The draws are ``[digits, 5 * ROBUST_DRAWS]``: for draw k, the columns 5k to 5k + 4 hold the
+    shift dx, the shift dy, the angle in degrees, the cross-entropy loss and 1 when the prediction is wrong (0
+    when it is right). Draw 0 is the random transform. Worst-of-10 accuracy counts a digit as right when the
+    transform that ``kept_transform`` keeps is right, as the reference evaluates the kept image.
+    """
+    from caliper._eval_expand import affine_rows
+    digits = probe_x.size(0)
+    generator = torch.Generator().manual_seed(seed * 1_000_003 + step)
+    unit = torch.rand(digits, ROBUST_DRAWS, 3, generator=generator)
+    draws = torch.stack((
+        (unit[..., 0] * 2 - 1) * ROBUST_SHIFT_MAX,
+        (unit[..., 1] * 2 - 1) * ROBUST_SHIFT_MAX,
+        (unit[..., 2] * 2 - 1) * ROBUST_ANGLE_MAX,
+    ), dim=-1)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            natural = model(probe_x).argmax(dim=1) == probe_y
+            images = probe_x.repeat_interleave(ROBUST_DRAWS, dim=0)
+            triples = [(float(a), float(b), float(c)) for a, b, c in draws.reshape(-1, 3).tolist()]
+            moved = affine_rows(images, triples, fill)
+            output = model(moved)
+            labels = probe_y.repeat_interleave(ROBUST_DRAWS)
+            loss = F.nll_loss(output, labels, reduction="none").reshape(digits, ROBUST_DRAWS)
+            correct = (output.argmax(dim=1) == labels).reshape(digits, ROBUST_DRAWS)
+    finally:
+        if was_training:
+            model.train()
+    loss, correct, natural = loss.cpu(), correct.cpu(), natural.cpu()
+    kept = kept_transform(loss, correct)
+    rows = torch.arange(digits)
+    worst_correct = torch.where(kept >= 0, correct[rows, kept.clamp(min=0)], natural)
+    random_accuracy = correct[:, 0].float().mean().item()
+    worst_accuracy = worst_correct.float().mean().item()
+    wrong = (~correct).float().unsqueeze(-1)
+    table = torch.cat((draws, loss.unsqueeze(-1), wrong), dim=-1).reshape(digits, 5 * ROBUST_DRAWS)
+    return natural.float().mean().item(), random_accuracy, worst_accuracy, table.contiguous()
+
+
+
+def stamp_robust_draws(draws: torch.Tensor, step: int) -> torch.Tensor:
+    """Attach the model step to each digit's ten draws."""
+    steps = torch.full((draws.size(0), 1), float(step), dtype=draws.dtype, device=draws.device)
+    return torch.cat((draws, steps), dim=1)
+
+
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -171,20 +271,30 @@ def train(
     epochs: int,
     max_steps: int | None,
     probe_every: int,
+    probe_logits: torch.Tensor,
     log_every: int = 0,
     print_lr: bool = False,
     probe_series: bool = False,
     lr_factor=None,
+    seed: int = 1,
 ) -> dict[str, float | int]:
     """Run the MNIST training loop and publish live Caliper views."""
     from caliper._publish import publish as publish_tensor
 
     probe_acts: dict[str, torch.Tensor] = {}
     capturing = False
-    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
-    probe_labels = probe_y.to(torch.int32).contiguous()
-    publish_tensor("probe.images", probe_images)
-    publish_tensor("probe.labels", probe_labels)
+    initial_step = caliper._CTL.n
+    ring = getattr(caliper._server, "ring", None)
+    probe_views = (_CLASS_PROBE_LABELS_VIEW, _CLASS_PROBE_IMAGES_VIEW, _CLASS_PROBE_LOGITS_VIEW)
+    pending = set(probe_views) if ring is not None else set()
+
+    def publish_initial(names):
+        with ring.immediate_publish(step=initial_step) if ring is not None else nullcontext():
+            for name in names:
+                if caliper.update(name):
+                    pending.discard(name)
+
+    publish_initial(probe_views)
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -196,6 +306,14 @@ def train(
 
     h_conv1 = model.conv1.register_forward_hook(save_conv1)
     h_fc1 = model.fc1.register_forward_hook(save_hidden)
+
+    def publish_robustness() -> None:
+        model_step = initial_step + step
+        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, model_step)
+        caliper.series(natural, "robust.natural")
+        caliper.series(random_accuracy, "robust.random")
+        caliper.series(worst_accuracy, "robust.worst10")
+        publish_tensor("robust.draws", stamp_robust_draws(draws, model_step).to(probe_x.device))
 
     def publish_probe() -> None:
         nonlocal capturing
@@ -211,7 +329,13 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        publish_tensor("probe.logits", probe_out.detach().contiguous())
+        publish_tensor("probe.logits", probe_out.contiguous())
+        # Keep the initial buffer intact until its first subscriber can receive it.
+        # The live history interprets a lower stamp after a newer one as a new run.
+        if _CLASS_PROBE_LOGITS_VIEW not in pending:
+            probe_logits.copy_(probe_out)
+            caliper.update(_CLASS_PROBE_LOGITS_VIEW)
+        publish_robustness()
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -220,6 +344,9 @@ def train(
                     caliper.series((preds[mask] == d).float().mean(), f"probe.digit_{d}")
 
     step = 0
+    # The untrained model at step 0, before the first checkpoint: the three accuracy series and the draws exist from
+    # the start of the run, while the app still waits for the run's first views.
+    publish_robustness()
     last_loss = float("nan")
     last_lr: float | None = None
     t0 = time.perf_counter()
@@ -238,6 +365,10 @@ def train(
                 optimizer.step()
 
                 step += 1
+                if pending:
+                    joined = [name for name in probe_views if name in pending and ring.selects(name, name)]
+                    if joined:
+                        publish_initial(joined)
                 # --8<-- [start:views]
                 caliper.show(
                     model.conv1.weight.squeeze(1),
@@ -349,20 +480,44 @@ def main(argv: list[str] | None = None) -> int:
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
     from caliper._publish import publish as publish_tensor
+    # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
+    # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
+    # the instrument draws none for it.
     publish_tensor(
-        "probe.images",
-        (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous(),
-    )
-    publish_tensor("probe.labels", probe_y.to(torch.int32).contiguous())
-    publish_tensor(
-        "probe.logits",
-        torch.zeros((probe_x.size(0), 10), dtype=torch.float32, device=device),
+        "robust.draws",
+        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
     )
 
     # --8<-- [start:setup]
     model = Net().to(device)
     optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
     scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
+    managed = _managed.current()
+    if managed is not None:
+        managed.restore_checkpoint(caliper, model, optimizer)
+
+    # The app can install programs as soon as the stream opens in watch().
+    model.eval()
+    with torch.no_grad(), internal_forward():
+        probe_logits = model(probe_x).contiguous()
+    model.train()
+
+    probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
+    probe_labels = probe_y.to(torch.int32).contiguous()
+    publish_tensor("probe.images", probe_images)
+    publish_tensor("probe.labels", probe_labels)
+    publish_tensor("probe.logits", probe_logits)
+    # Limit the number of offered digits without pooling across their identities.
+    pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
+    caliper.offer(_CLASS_PROBE_IMAGES_VIEW, pixels, dims=("digit", "pixel"),
+                  data_view={"budget": {"max_extent": max(pixels.shape)}})
+    labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
+    caliper.offer(_CLASS_PROBE_LABELS_VIEW, labels, dims=("row", "digit"),
+                  data_view={"budget": {"max_extent": max(labels.shape)}})
+    logits = probe_logits[:LIMIT_MAX_EXTENT]
+    caliper.offer(_CLASS_PROBE_LOGITS_VIEW, logits, dims=("digit", "class"),
+                  data_view={"budget": {"max_extent": max(logits.shape)}})
+
     # --8<-- [start:watch]
     watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False,
                           pace=args.pace)
@@ -373,10 +528,12 @@ def main(argv: list[str] | None = None) -> int:
         epochs=args.epochs,
         max_steps=args.steps,
         probe_every=max(1, args.probe_every),
+        probe_logits=probe_logits,
         log_every=max(0, args.log_every),
         print_lr=args.print_lr,
         probe_series=args.probe_series,
         lr_factor=lambda: watch._run.factor if watch._run is not None else 1.0,
+        seed=args.seed,
     )
 
     try:

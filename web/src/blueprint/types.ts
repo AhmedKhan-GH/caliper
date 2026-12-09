@@ -217,6 +217,7 @@ export interface BoundSource {
   state: 'ready' | 'pending' | 'unavailable';
   step: number | null;
   on_demand?: boolean;
+  no_history?: boolean;
 }
 
 /** A UI panel: its piece, state values, sources, draw programs, and active step. */
@@ -225,6 +226,8 @@ export interface UiPiecePayload {
   bound_sources?: BoundSource[];
   ui_piece: UiPieceDescriptor | null;
   programs?: import('./programs.js').ViewerProgram[];
+  /** The state word of run.state while a script is attached; absent when none is. */
+  run_state?: string;
   states?: Record<string, unknown>;
   series?: Record<string, UiPieceSeriesSlot>;
   tensors?: Record<string, UiPieceTensorSlot>;

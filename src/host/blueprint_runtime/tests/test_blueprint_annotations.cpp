@@ -78,6 +78,82 @@ TEST_CASE("a bound text reads its references' defaults without a session, and a 
     CHECK(blueprint_bound_text_string(bad, host, {}).empty());
 }
 
+// A bound text field reads an evaluation source by the rule of the resolver:
+// the newest reply when the source states no history, also at a held cursor,
+// and the reply kept at the cursor when it states history.
+TEST_CASE("a bound text reads the newest evaluation reply at a held cursor, and a stated history its kept reply") {
+    const caliper_builder::blueprint::Blueprint bp = parse(
+        "caliper_blueprint = 4\n[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\n"
+        "[[source]]\nid = \"score\"\ncatalog = \"live:eval.score\"\n"
+        "[[source]]\nid = \"recorded\"\ncatalog = \"live:eval.score\"\nhistory = 64\n");
+    auto one = [](float v) {
+        caliper_builder::TensorResult r = caliper_builder::TensorData::allocate(caliper_builder::DType::f32, {1});
+        REQUIRE(r.error.ok());
+        *reinterpret_cast<float*>(r.tensor.mutable_data()) = v;
+        return r.tensor;
+    };
+    caliper_builder::StepHistory history;
+    history.configure(bp);
+    history.append_view("live:loss", 10, one(0.5f));
+    history.append_view("live:eval.score", 10, one(1));
+    caliper_builder::CursorState hold;
+    hold.live = false;
+    hold.step = 10;
+    REQUIRE(history.set_cursor(hold).step == 10);
+    history.append_view("live:loss", 20, one(0.25f));
+    history.append_view("live:eval.score", 20, one(2));
+
+    caliper_builder::blueprint::BoundText t;
+    t.format = "Now {now:.0f}  Then {then:.0f}";
+    t.fields["now"] = std::string("score");
+    t.fields["then"] = std::string("recorded");
+    BlueprintLiveHost host;
+    host.history = &history;
+    host.blueprint = &bp;
+    const auto values = blueprint_bound_text_values(t, host);
+    CHECK(values.at("now") == json(2.0));
+    CHECK(values.at("then") == json(1.0));
+    CHECK(blueprint_bound_text_string(t, host, {}) == "Now 2  Then 1");
+}
+
+TEST_CASE("a bound evaluation text reads the live reply when its raw history exceeds the budget") {
+    namespace cb = caliper_builder;
+    const auto bp = parse("caliper_blueprint = 4\n[[source]]\nid = \"score\"\n"
+                          "catalog = \"live:eval.score\"\n"
+                          "transform = [{ op = \"slice\", axis = 0, index = 0 }]\n");
+    auto value = cb::TensorData::allocate(cb::DType::f32, {32});
+    REQUIRE(value.error.ok());
+    auto* elements = reinterpret_cast<float*>(value.tensor.mutable_data());
+    for (int i = 0; i < 32; ++i) elements[i] = float(i + 7);
+    cb::StepHistory history(64);
+    history.configure(bp);
+    history.append_view("live:eval.score", 10, value.tensor);
+    CHECK_FALSE(history.at("live:eval.score", 10).has_value());
+
+    class LiveReply final : public cb::CatalogDataSource {
+    public:
+        cb::TensorData tensor;
+        std::uint64_t generation(const std::string&) override { return 1; }
+        cb::ServedData read(const std::string&, const cb::ServedRequest&) override {
+            cb::ServedData data;
+            data.tensor = tensor;
+            data.step = 10;
+            return data;
+        }
+    };
+    auto live = std::make_shared<LiveReply>();
+    live->tensor = value.tensor;
+    cb::DataSources sources;
+    REQUIRE(sources.set(cb::CatalogKind::live, live));
+    BlueprintLiveHost host;
+    host.history = &history;
+    host.blueprint = &bp;
+    host.sources = &sources;
+    cb::blueprint::BoundText text;
+    text.fields["score"] = std::string("score");
+    CHECK(blueprint_bound_text_values(text, host).at("score") == json(7.0));
+}
+
 TEST_SUITE("gpu") {
 
 TEST_CASE("annotations: a series panel draws a band, a threshold, a marker and labels that do not overlap") {

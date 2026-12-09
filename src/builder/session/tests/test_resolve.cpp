@@ -332,6 +332,19 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     REQUIRE(d.slots.size() == 1);
     CHECK(values_of(d.slots[0].tensor) == std::vector<double>{4});
     CHECK(d.slots[0].snapshot_step == 4);
+    // Rule G1: a source that keeps no history has no older copy, so before its first raw copy a held
+    // cursor shows its newest publication, and the gate counts that source in range.
+    ChainContext before_raw{nullptr, &raw_history, 3, false};
+    d = resolve_panel(raw_only, "derived", store, {}, &sources, &before_raw);
+    REQUIRE(d.error.ok());
+    REQUIRE(d.slots.size() == 1);
+    CHECK(values_of(d.slots[0].tensor) == std::vector<double>{40});
+    CHECK(d.slots[0].snapshot_step == 40);
+    REQUIRE(d.sources.size() == 1);
+    CHECK(d.sources[0].no_history);
+    CHECK(caliper::source_gate(d.sources, 3).complete());
+    const auto newest_only = panel_data_result(raw_only, d, 2);
+    CHECK(newest_only["data"]["bound_sources"][0]["no_history"] == true);
 
     // The generation follows a held cursor, and panel_generation() agrees.
     const std::uint64_t g25 = resolve_panel(s, "now", store, {}, &sources, &held).generation;
@@ -340,6 +353,46 @@ TEST_CASE("each panel shows the newest kept value at or before a held cursor") {
     CHECK(g25 != g10);
     CHECK(panel_generation(s, "now", sources, &held) == g25);
     CHECK(panel_generation(s, "now", sources, &at_live) == panel_generation(s, "now", sources));
+}
+
+TEST_CASE("an implicit series reads recent raw steps after a declared source closes") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-series-switch"));
+    REQUIRE(opened.error.ok());
+    const blueprint::ParseResult parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    const auto& implicit = parsed.blueprint;
+    auto declared = implicit;
+    declared.sources.front().history = 4096;
+
+    DataSources sources;
+    sources.set(CatalogKind::live, std::make_shared<LiveFake>());
+    StepHistory history;
+    history.configure(declared, "declared");
+    history.append_view("live:act", std::vector<std::int64_t>{262}, row(262, 1), 0, 4);
+    REQUIRE(history.at("act", 262));
+
+    history.configure(implicit, "implicit");
+    history.append_view("live:act", {398, 399}, row(398), 0, 4);
+    const auto raw = history.at("live:act", 398);
+    REQUIRE(raw);
+    CHECK(raw->first == 398);
+    CHECK(raw->second.element(0) == 398);
+
+    const ChainContext held{nullptr, &history, 398, false};
+    const PanelData panel = resolve_panel(implicit, "now", *opened.store, {}, &sources, &held);
+    REQUIRE(panel.error.ok());
+    REQUIRE(panel.slots.size() == 1);
+    REQUIRE(panel.slots[0].snapshot_step);
+    CHECK(*panel.slots[0].snapshot_step == 398);
+    REQUIRE(panel.slots[0].tensor.numel() == 1);
+    CHECK(panel.slots[0].tensor.element(0) == 398);
+
+    history.configure(declared, "declared");
+    const auto restored = history.window("act", 0, 399);
+    REQUIRE(restored.size() == 3);
+    CHECK(restored.front().first == 262);
+    CHECK(restored[1].first == 398);
+    CHECK(restored.back().first == 399);
 }
 
 TEST_CASE("a window stacks the kept steps up to the cursor with the step of each row") {
@@ -430,6 +483,103 @@ TEST_CASE("the loading gate resolves a live history window and a slower snapshot
     CHECK(data.generation == panel_generation(bp, "pair", sources, &at_live));
     CHECK(panel_data_result(bp, data, 1)["data"]["cursor"]["step"].is_null());
     CHECK(at_live.cursor_live);
+}
+
+TEST_CASE("a UI panel can keep its complete frame across a gap before the first retained sample") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-ui-history-gap"));
+    REQUIRE(opened.error.ok());
+    auto parsed = blueprint::parse_toml(kCursorBlueprint);
+    REQUIRE(parsed.ok());
+    auto& spec = parsed.blueprint;
+    for (auto& panel : spec.panels) {
+        if (panel.id == "now" || panel.id == "trail") panel.primitive = blueprint::Primitive::ui;
+    }
+
+    auto live = std::make_shared<LiveFake>();
+    live->stamp = 10;
+    live->put(row(10));
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(spec);
+    history.append("live:act", 10, row(10));
+
+    for (const char* panel : {"now", "trail"}) {
+        ChainContext cursor{nullptr, &history, 0, false};
+        const auto gap = resolve_panel(spec, panel, *opened.store, {}, &sources, &cursor);
+        REQUIRE(gap.error.ok());
+        const auto waiting = caliper::source_gate(gap.sources);
+        CHECK_FALSE(waiting.complete());
+        CHECK_FALSE(waiting.unavailable);
+
+        cursor.cursor_step = 10;
+        const auto complete = resolve_panel(spec, panel, *opened.store, {}, &sources, &cursor);
+        REQUIRE(complete.error.ok());
+        const auto ready = caliper::source_gate(complete.sources);
+        CHECK(ready.complete());
+        CHECK(ready.step == 10);
+    }
+}
+
+TEST_CASE("a fixed window cursor can use a direct live input without a stamp") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-ui-unstamped-direct"));
+    REQUIRE(opened.error.ok());
+    const auto parsed = blueprint::parse_toml(R"(caliper_blueprint = 4
+
+[[source]]
+id = "probe"
+catalog = "live:probe"
+
+[[source]]
+id = "trajectory"
+from = "probe"
+transform = [{ op = "window", steps = 2 }]
+
+[[source]]
+id = "detail"
+catalog = "live:act"
+history = 8
+
+[[panel]]
+id = "view"
+primitive = "ui"
+bind = { trajectory = "trajectory", detail = "detail" }
+)");
+    REQUIRE(parsed.ok());
+    auto live = std::make_shared<LiveFake>();
+    live->put(row(3));
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    StepHistory history;
+    history.configure(parsed.blueprint);
+    history.append_view("live:probe", 10, row(10));
+    history.append_view("live:probe", 20, row(20));
+    CursorState requested = history.cursor();
+    requested.step = 10;
+    requested.live = false;
+    const ChainContext held{nullptr, &history, 10, false};
+    const auto legacy = resolve_panel(parsed.blueprint, "view", *opened.store, {}, &sources, &held);
+    CHECK(caliper::source_gate(legacy.sources, 10).complete());
+    REQUIRE(legacy.slots.size() == 2);
+    CHECK(legacy.slots.front().slot == "detail");
+    CHECK_FALSE(legacy.slots.front().snapshot_step);
+    CHECK(values_of(legacy.slots.front().tensor) == std::vector<double>{3, 4});
+    CHECK(history.kept_steps() == std::vector<std::int64_t>{10, 20});
+    CHECK(history.set_cursor(requested).step == 10);
+
+    live->stamp = 20;
+    live->put(row(20));
+    const auto future = resolve_panel(parsed.blueprint, "view", *opened.store, {}, &sources, &held);
+    CHECK(caliper::source_gate(future.sources, 10).missing == "detail");
+    history.append_view("live:act", 20, row(20));
+    CHECK(history.kept_steps() == std::vector<std::int64_t>{20});
+    CHECK(history.set_cursor(requested).step == 20);
+
+    StepHistory empty_window;
+    empty_window.configure(parsed.blueprint);
+    empty_window.append_view("live:act", 20, row(20));
+    CHECK(empty_window.kept_steps().empty());
+    CHECK(empty_window.set_cursor(requested).live);
 }
 
 TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and skips on-demand eval sources") {
@@ -553,15 +703,19 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     REQUIRE(replied.error.ok());
     REQUIRE(replied.sources.size() == 2);
     REQUIRE(replied.sources[1].on_demand);
-    REQUIRE(replied.sources[1].step == 30);
+    // The reply has no time axis, so it gives the gate no step (its data holds the model step).
+    REQUIRE_FALSE(replied.sources[1].step.has_value());
     const auto replied_gate = caliper::source_gate(replied.sources, 20);
     CHECK(replied_gate.complete());
     CHECK(replied_gate.step == 20);
+    // At the held cursor the panel reads that reply, the newest one, because the source states no history.
     const ChainContext held{nullptr, &history, 20, false};
     const auto before_eval = resolve_panel(bp, "with_eval", *opened.store, {}, &sources, &held);
     REQUIRE(before_eval.error.ok());
-    REQUIRE(before_eval.slots.size() == 1);
-    CHECK(before_eval.slots.front().slot == "a");
+    REQUIRE(before_eval.slots.size() == 2);
+    CHECK(before_eval.slots[0].slot == "a");
+    CHECK(before_eval.slots[1].slot == "probs");
+    CHECK(values_of(before_eval.slots[1].tensor) == std::vector<double>{30, 31});
     CHECK(caliper::source_gate(before_eval.sources).complete());
 
     // A pending live source keeps complete() false without marking unavailable.
@@ -592,6 +746,181 @@ TEST_CASE("the loading gate accepts mixed cadences, holds pending sources, and s
     CHECK_FALSE(bad_gate.complete());
     CHECK(bad_gate.unavailable);
     CHECK(current.cursor_live);
+}
+
+namespace {
+
+// The live views of a run as the app holds them: the newest copy of each
+// view, and each snapshot also kept in the step history, as LiveCatalog does.
+struct LiveRun final : public CatalogDataSource {
+    std::map<std::string, ServedData> newest;
+    StepHistory* history = nullptr;
+    std::uint64_t serial = 0;
+    std::uint64_t generation(const std::string& id) override {
+        const auto it = newest.find(id);
+        return it == newest.end() ? 0 : it->second.generation;
+    }
+    ServedData read(const std::string& id, const ServedRequest&) override {
+        const auto it = newest.find(id);
+        if (it != newest.end()) return it->second;
+        ServedData missing;
+        missing.error = Error("resolve.unavailable", "No data for " + id + ".");
+        return missing;
+    }
+    void publish(const std::string& id, std::int64_t step, const TensorData& value) {
+        ServedData d;
+        d.tensor = value;
+        d.step = step;
+        d.generation = ++serial;
+        newest[id] = d;
+        history->append_view(id, step, value);
+    }
+};
+
+// A scores reply of one row: the tag, the model step and two scores.
+TensorData scores_reply(float tag, float step) {
+    TensorResult r = TensorData::allocate(DType::f32, {1, 4});
+    REQUIRE(r.error.ok());
+    float* p = reinterpret_cast<float*>(r.tensor.mutable_data());
+    p[0] = tag;
+    p[1] = step;
+    p[2] = -0.1f;
+    p[3] = -2.3f;
+    return r.tensor;
+}
+
+const char* kEvaluationBlueprint = R"(caliper_blueprint = 4
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+
+[[source]]
+id = "eval_reply"
+catalog = "live:eval.reply"
+
+[[source]]
+id = "eval_recorded"
+catalog = "live:eval.reply"
+history = 64
+
+[[source]]
+id = "eval_probs"
+catalog = "live:eval.probs"
+
+[[panel]]
+id = "scores"
+primitive = "ui"
+bind = { accuracy = "accuracy", eval_reply = "eval_reply", eval_recorded = "eval_recorded", eval_probs = "eval_probs" }
+)";
+
+const SlotData* slot_named(const PanelData& d, const std::string& name) {
+    for (const SlotData& s : d.slots)
+        if (s.slot == name) return &s;
+    return nullptr;
+}
+
+}  // namespace
+
+// An evaluation answers the present model, so a panel reads the newest reply
+// of an evaluation source that states no history at a held cursor: a piece
+// that asks while the cursor is held must see its answer
+// (docs/development/ui-pieces.md, Scores Reply). A source that states
+// `history` keeps the replies by step and reads the one at the cursor
+// (docs/builder/time-cursor.md).
+TEST_CASE("a held cursor reads the newest evaluation reply, also one stamped after the cursor") {
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-eval-held"));
+    REQUIRE(opened.error.ok());
+    const blueprint::ParseResult parsed = blueprint::parse_toml(kEvaluationBlueprint);
+    REQUIRE(parsed.ok());
+    const blueprint::Blueprint& bp = parsed.blueprint;
+    StepHistory history;
+    history.configure(bp);
+    auto live = std::make_shared<LiveRun>();
+    live->history = &history;
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+
+    // Training reaches step 30 with one evaluation at step 20.
+    for (int step : {10, 20, 30}) live->publish("live:accuracy", step, row(float(step)));
+    live->publish("live:eval.reply", 20, scores_reply(1, 20));
+    live->publish("live:eval.probs", 20, row(0.5f));
+
+    // The person holds the cursor at step 20, and the run goes on to step 48.
+    CursorState hold;
+    hold.live = false;
+    hold.step = 20;
+    REQUIRE(history.set_cursor(hold).step == 20);
+    for (int step : {40, 48}) live->publish("live:accuracy", step, row(float(step)));
+
+    // The piece asks again; the run answers at its present step 48.
+    live->publish("live:eval.reply", 48, scores_reply(2, 48));
+    live->publish("live:eval.probs", 48, row(0.75f));
+
+    const ChainContext held{nullptr, &history, history.cursor().step, history.cursor().live};
+    REQUIRE_FALSE(held.cursor_live);
+    const PanelData d = resolve_panel(bp, "scores", *opened.store, {}, &sources, &held);
+    REQUIRE(d.error.ok());
+    CHECK(caliper::source_gate(d.sources, held.cursor_step).complete());
+    // The training source stays at the cursor.
+    const SlotData* accuracy = slot_named(d, "accuracy");
+    REQUIRE(accuracy);
+    CHECK(values_of(accuracy->tensor) == std::vector<double>{20, 21});
+    // Every evaluation source without history gives its newest reply.
+    const SlotData* reply = slot_named(d, "eval_reply");
+    REQUIRE(reply);
+    CHECK(values_of(reply->tensor).front() == 2);
+    CHECK(reply->snapshot_step == 48);
+    CHECK(reply->live_only);
+    CHECK(panel_data_result(bp, d, 1)["data"]["cursor"]["live_only"] == true);
+    const SlotData* probs = slot_named(d, "eval_probs");
+    REQUIRE(probs);
+    CHECK(values_of(probs->tensor) == std::vector<double>{0.75, 1.75});
+    // The same view with a stated history gives the reply kept at the cursor.
+    const SlotData* recorded = slot_named(d, "eval_recorded");
+    REQUIRE(recorded);
+    CHECK(values_of(recorded->tensor).front() == 1);
+    CHECK(recorded->step == 20);
+    // The newest reply gives the gate no step, so the panel shows the
+    // cursor's step, also to the browser, which drops a frame after the cursor.
+    for (const caliper::BoundSource& b : d.sources)
+        if (b.slot == "eval_reply" || b.slot == "eval_probs") CHECK_FALSE(b.step.has_value());
+    CHECK(caliper::source_gate(d.sources).step == 20);
+    CHECK(panel_data_result(bp, d, 1)["source_gate"]["step"] == 20);
+    // Only the source that states history keeps steps.
+    std::vector<std::string> kept;
+    for (const KeptSource& k : history.kept()) kept.push_back(k.id);
+    CHECK(kept == std::vector<std::string>{"accuracy", "eval_recorded"});
+
+    // A cursor held before every kept reply also reads the newest one.
+    hold.step = 10;
+    REQUIRE(history.set_cursor(hold).step == 10);
+    const ChainContext early{nullptr, &history, history.cursor().step, history.cursor().live};
+    const PanelData e = resolve_panel(bp, "scores", *opened.store, {}, &sources, &early);
+    REQUIRE(e.error.ok());
+    reply = slot_named(e, "eval_reply");
+    REQUIRE(reply);
+    CHECK(values_of(reply->tensor).front() == 2);
+    // The recorded source has no reply at or before step 10 to show.
+    CHECK_FALSE(slot_named(e, "eval_recorded"));
+    CHECK(caliper::source_gate(e.sources, early.cursor_step).complete());
+
+    // A live cursor reads the same reply. It gives the gate no step at a
+    // live cursor either, so that a move from live to held changes no shown
+    // step through it; the source with a stated history keeps its step.
+    const ChainContext live_cursor{nullptr, &history, 48, true};
+    const PanelData l = resolve_panel(bp, "scores", *opened.store, {}, &sources, &live_cursor);
+    REQUIRE(l.error.ok());
+    reply = slot_named(l, "eval_reply");
+    REQUIRE(reply);
+    CHECK(values_of(reply->tensor).front() == 2);
+    CHECK(reply->snapshot_step == 48);
+    CHECK_FALSE(reply->live_only);
+    for (const caliper::BoundSource& b : l.sources) {
+        if (b.slot == "eval_reply" || b.slot == "eval_probs") CHECK_FALSE(b.step.has_value());
+        if (b.slot == "eval_recorded") CHECK(b.step == 48);
+    }
+    CHECK(caliper::source_gate(l.sources).step == 48);
 }
 
 // A window whose steps read a state stops with resolve.out_of_range for a
@@ -690,4 +1019,129 @@ TEST_CASE("the arrays of one panel stop at 64 MiB, at the entity that passes the
     CHECK(d.entities[5].error.message.find("e6") != std::string::npos);
     CHECK(d.entities[5].error.message.find("world") != std::string::npos);
     CHECK(d.entities[5].slots.empty());
+}
+
+TEST_CASE("the generation of a tensor slot does not change when the selected slice changes at the same step") {
+    // A selection of another digit changes the slice that a source serves, and the piece cannot tell the new slice
+    // from the old one by the generation, because the generation is the one of the served root source.
+    const std::string ws = fresh_dir("resolve-slice-generation");
+    StoreOpen opened = LoaderStore::open(ws);
+    REQUIRE(opened.error.ok());
+    LoaderStore& store = *opened.store;
+    blueprint::ParseResult parsed = blueprint::parse_toml(R"(caliper_blueprint = 4
+
+[[state]]
+id = "pick"
+type = "integer"
+default = 0
+min = 0
+max = 1
+
+[[source]]
+id = "act"
+catalog = "live:act"
+
+[[source]]
+id = "chosen"
+from = "act"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  index = { state = "pick" }
+
+[[panel]]
+id = "one"
+primitive = "text"
+bind = { value = "chosen" }
+)");
+    INFO((parsed.diagnostics.empty() ? std::string() : parsed.diagnostics.front().message));
+    REQUIRE(parsed.ok());
+    const blueprint::Blueprint& s = parsed.blueprint;
+    auto live = std::make_shared<LiveFake>();
+    DataSources sources;
+    sources.set(CatalogKind::live, live);
+    live->put(row(10));   // [10, 11]
+    ValueStore values;
+    values.reset(s);
+    ChainContext at_live{&values, nullptr, 0, true};
+    PanelData first = resolve_panel(s, "one", store, {}, &sources, &at_live);
+    REQUIRE(first.error.ok());
+    CHECK(values_of(first.slots[0].tensor) == std::vector<double>{10});
+    REQUIRE(values.set_state("pick", 1, "test", CommandOrigin::ui, nullptr).ok());
+    PanelData second = resolve_panel(s, "one", store, {}, &sources, &at_live);
+    REQUIRE(second.error.ok());
+    CHECK(values_of(second.slots[0].tensor) == std::vector<double>{11});          // the slice changed
+    CHECK(second.slots[0].generation == first.slots[0].generation);              // the slot generation did not
+}
+
+// A keyed scores request replies in eval.reply.<key>; every place that knows an evaluation source by its
+// name (caliper::is_on_demand_catalog) treats that view as it treats eval.reply. This is a guard, not a
+// proof of new behavior: it passes before keys too, because the predicate matches the prefix live:eval.,
+// and it fails if an exact name check of eval.reply comes in.
+TEST_CASE("guard: a keyed evaluation reply is on demand and in range at a held cursor, as eval.reply is") {
+    class LiveReplies final : public CatalogDataSource {
+    public:
+        std::map<std::string, ServedData> values;
+        std::uint64_t generation(const std::string& id) override { return values.count(id) ? 1 : 0; }
+        ServedData read(const std::string& id, const ServedRequest&) override {
+            const auto it = values.find(id);
+            if (it != values.end()) return it->second;
+            ServedData missing;
+            missing.error = Error("resolve.unavailable", "missing " + id);
+            return missing;
+        }
+    };
+    StoreOpen opened = LoaderStore::open(fresh_dir("resolve-keyed-reply"));
+    REQUIRE(opened.error.ok());
+    // The panel states of each view, before and after its reply: the bound source and its state in the gate.
+    using States = std::vector<std::pair<caliper::SourceState, caliper::SourceState>>;
+    std::map<std::string, States> states;
+    for (const char* catalog : {"live:eval.reply", "live:eval.reply.scan", "live:eval.reply.a.b-c_1"}) {
+        INFO(catalog);
+        CHECK(caliper::is_on_demand_catalog(catalog));
+        blueprint::Blueprint bp;
+        blueprint::Source reply;
+        reply.id = "reply";
+        reply.catalog = catalog;
+        bp.sources.push_back(reply);
+        blueprint::Panel panel;
+        panel.id = "scores";
+        panel.primitive = blueprint::Primitive::ui;
+        panel.bind["reply"].bindings = {"reply"};
+        bp.panels.push_back(panel);
+        auto live = std::make_shared<LiveReplies>();
+        DataSources sources;
+        sources.set(CatalogKind::live, live);
+        StepHistory history;
+        history.configure(bp);
+        const ChainContext held{nullptr, &history, 20, false};
+
+        // Before the first reply the panel does not wait for it.
+        const auto empty = resolve_panel(bp, "scores", *opened.store, {}, &sources, &held);
+        REQUIRE(empty.error.ok());
+        REQUIRE(empty.sources.size() == 1);
+        CHECK(empty.sources[0].on_demand);
+        const caliper::SourceGate empty_gate = caliper::source_gate(empty.sources, 20);
+        CHECK(empty_gate.complete());
+        states[catalog].emplace_back(empty.sources[0].state, empty_gate.sources.at("reply"));
+
+        // A reply stamped after the held cursor answers the present model and is in range (host rule H1).
+        ServedData value;
+        value.tensor = row(7.0f, 12);
+        value.step = 30;
+        value.generation = 1;
+        live->values[catalog] = value;
+        const ChainContext current{nullptr, &history, 30, true};
+        const auto replied = resolve_panel(bp, "scores", *opened.store, {}, &sources, &current);
+        REQUIRE(replied.error.ok());
+        REQUIRE(replied.sources.size() == 1);
+        CHECK(replied.sources[0].on_demand);
+        CHECK_FALSE(replied.sources[0].step.has_value());
+        const caliper::SourceGate replied_gate = caliper::source_gate(replied.sources, 20);
+        CHECK(replied_gate.complete());
+        states[catalog].emplace_back(replied.sources[0].state, replied_gate.sources.at("reply"));
+    }
+    // A keyed reply view gets the panel states of eval.reply.
+    CHECK(states.at("live:eval.reply.scan") == states.at("live:eval.reply"));
+    CHECK(states.at("live:eval.reply.a.b-c_1") == states.at("live:eval.reply"));
 }

@@ -4,12 +4,13 @@ set(_cpp_test_scratch "${CMAKE_CURRENT_BINARY_DIR}/scratch")
 file(MAKE_DIRECTORY "${_cpp_test_scratch}")
 
 # 1. Wire protocol golden fixtures + Caliper::Caliper emitted frame tests
-add_executable(caliper_cpp_wire_tests test_cpp_wire.cpp)
+add_executable(caliper_cpp_wire_tests test_cpp_wire.cpp test_cpp_program_rate.cpp)
 target_link_libraries(caliper_cpp_wire_tests PRIVATE Caliper::Caliper caliper_net doctest::doctest)
 target_include_directories(caliper_cpp_wire_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/src/host
     ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/cpp/src             # program_rate.h
 )
 target_compile_definitions(caliper_cpp_wire_tests PRIVATE
     CALIPER_WIRE_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/wire_v3"

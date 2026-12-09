@@ -54,6 +54,8 @@ ManifestInfo manifest_info(const std::string& text, const std::string& path);
 // of the app deleted from the demo workspace.
 Error bundled_instruments(const std::filesystem::path& workspace, std::set<std::string>& ids,
                           std::set<std::string>* removed = nullptr);
+bool bundled_blueprint_refreshed(const std::filesystem::path& workspace, const std::string& path,
+                                 const std::string& saved_text, const std::string& disk_digest);
 Error writable_instrument(const std::filesystem::path& workspace, const std::string& id);
 Error read_instrument_files(const std::filesystem::path& workspace, const std::string& id, SavedInstrument& out);
 Error retarget_instrument(SavedInstrument& files, const std::string& id, bool copy,

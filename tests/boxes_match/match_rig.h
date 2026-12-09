@@ -213,8 +213,7 @@ struct Published {
 };
 
 inline bool transient_derive_error(const caliper_producer_error& e) {
-    return e.code && (std::strcmp(e.code, "program.layer_refused") == 0 ||
-                      std::strcmp(e.code, "program.timeout") == 0);
+    return e.code && std::strcmp(e.code, "program.layer_refused") == 0;
 }
 
 inline std::string derive_error_text(const caliper_producer_error& e) {
@@ -357,7 +356,7 @@ inline std::vector<Published> run_derive_once(id<MTLDevice> device, const cs::Pi
     REQUIRE_MESSAGE(compiled == CALIPER_PRODUCER_OK, derive_error_text(e));
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
-    const caliper_producer_status ran = caliper_producer_run(rt, &prog, 1, &frame, 0, &pass, &e);
+    const caliper_producer_status ran = caliper_producer_run(rt, &prog, 1, &frame, &pass, &e);
     if (ran != CALIPER_PRODUCER_OK && retry_error && transient_derive_error(e)) {
         *retry_error = derive_error_text(e);
         return {};

@@ -22,7 +22,7 @@ struct LoadSurface {
 inline std::optional<LoadSurface> run_action(std::string_view state) {
     if (state == "paused") return LoadSurface{"Run Paused", "Resume the run for more steps.", 0, 0, false, true, true};
     if (state == "finished")
-        return LoadSurface{"Run Finished", "Scrub the retained steps, start a new run, or fork this run.", 0, 0, false, true, true};
+        return LoadSurface{"Run Finished", "Scrub the retained steps, or start a new run.", 0, 0, false, true, true};
     if (state == "exited" || state == "failed")
         return LoadSurface{"Run Ended", "Open a retained step, or start the run again.", 0, 0, false, true};
     return {};

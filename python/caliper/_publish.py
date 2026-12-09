@@ -76,7 +76,7 @@ def _validate_name(name):
                          "and start with a letter, digit, or underscore")
 
 
-def _publish_many(values):
+def _publish_many(values, *, versions=None):
     """Admit and replace a complete tensor group under the program lock."""
     global _VERSION
     import torch
@@ -100,6 +100,19 @@ def _publish_many(values):
         for name in detached:
             _VERSION += 1
             _VERSIONS[name] = _VERSION
+            if versions is not None:
+                versions[name] = _VERSION
+
+
+def _remove_versions(versions):
+    """Release the specified publications if their owner still holds the slot."""
+    from . import _programs
+
+    with _programs._LOCK:
+        for name, version in versions.items():
+            if _VERSIONS.get(name) == version:
+                del _TENSORS[name]
+                del _VERSIONS[name]
 
 
 def _model_name(model, name):

@@ -138,6 +138,7 @@ class ViewState:
     seq: int = 0
     seen: float = -math.inf                     # perf_counter of its last call through due()
     iv: float = 0.0                             # the call's own interval (rate=)
+    eval_reply: bool = False                    # a run.eval reply view (caliper._watch_eval), of any watch
 
     def entry(self) -> dict:
         e = {"id": self.id, "name": self.name, "kind": int(self.kind),
@@ -186,6 +187,7 @@ class Chunk:
     stamp_ns: int
     event: Any = None
     mps: bool = False
+    stamps: list = field(default_factory=list)   # (count, step, wall_ns) per tap call
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -195,8 +197,9 @@ class Chunk:
 class SeriesState:
     name: str
     view: ViewState
-    q: collections.deque = field(default_factory=collections.deque)  # floats (v, stamp) and Chunks
+    q: collections.deque = field(default_factory=collections.deque)  # floats (v, stamp, step, wall) and Chunks
     refs: list = field(default_factory=list)     # training thread: values not yet in a chunk
+    ref_stamps: list = field(default_factory=list)  # (count, step, wall_ns) for refs
     nref: int = 0
     thread: int = 0                              # the thread that gathered refs (device work
                                                  # happens only there: torch's MPS stream is
@@ -262,6 +265,12 @@ class NetRing:
         self.publish_s = 0.0                    # the sender thread's CPU seconds so far (it adds)
         self.held_t = math.inf                  # when a view the passes leave out is overdue (_hold_t)
         self.held: ViewState | None = None      # the view whose call due() let through the gate
+        # Rule G2 (caliper._send_final_reads): (view, source) -> the step of the last caliper.update
+        # call of an offered source that took no snapshot, and the step of the last snapshot of each
+        # source read through its getter. Numbers only, one of each for each source.
+        self.untaken: dict = {}
+        self.taken_steps: dict = {}
+        self.stamp_step = None                  # the step of the latest snapshot (take_call)
         self._immediate = threading.local()
 
     def _is_immediate(self) -> bool:
@@ -629,6 +638,7 @@ class NetRing:
         stamp = time.monotonic_ns()
         step = getattr(self._immediate, "step", None)
         steps = (_run_step() if step is None else step, time.time_ns())
+        self.stamp_step = steps[0]
         taken = 0
         serves = getattr(self.engine, "serves", None)
         for g in groups:
@@ -731,9 +741,14 @@ class NetRing:
                 v.offer = {"sources": []}
                 v.sig = KIND_SERIES
                 s = self.series[name] = SeriesState(name, v)
+        step = getattr(self._immediate, "step", None)
+        if step is None:
+            step = _run_step()
+        stamp_step = _wire.STAMP_ABSENT if step is None else step
+        wall_ns = time.time_ns()
         cls = value.__class__
         if (cls is float or cls is int) and not s.refs and not s.held:
-            s.q.append((float(value), time.monotonic_ns()))
+            s.q.append((float(value), time.monotonic_ns(), stamp_step, wall_ns))
             if s.watched:
                 # A wake at each step costs the training thread the sender's turn with the GIL:
                 # under the pass gate, floats wake it at most at the session's rate, and each
@@ -770,6 +785,7 @@ class NetRing:
         elif not scalar:
             s.scalars = False
         s.refs.append(t)
+        s.ref_stamps.append((n, stamp_step, wall_ns))
         s.nref += n
         now = time.perf_counter()
         s.seen = now
@@ -809,7 +825,7 @@ class NetRing:
 
     def _flush_series(self, s: SeriesState, now: float, tick: Tick | None = None) -> None:
         import torch
-        refs, s.refs, n = s.refs, [], s.nref
+        refs, s.refs, ref_stamps, s.ref_stamps, n = s.refs, [], s.ref_stamps, [], s.nref
         s.nref = 0
         s.flush_t = now
         if not refs:
@@ -820,7 +836,7 @@ class NetRing:
             except RuntimeError:             # on several devices
                 chunk = None
             if chunk is not None:
-                self._move(s, chunk, n, chunk.device, tick)
+                self._move(s, chunk, n, chunk.device, ref_stamps, tick)
                 return
         dev = next((r.device for r in refs if isinstance(r, torch.Tensor)), torch.device("cpu"))
         parts = []
@@ -836,9 +852,9 @@ class NetRing:
                 floats.append(r)
         if floats:
             parts.append(torch.tensor(floats, dtype=torch.float32).to(dev))
-        self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, tick)
+        self._move(s, parts[0] if len(parts) == 1 else torch.cat(parts), n, dev, ref_stamps, tick)
 
-    def _move(self, s: SeriesState, chunk, n: int, dev, tick: Tick | None = None) -> None:
+    def _move(self, s: SeriesState, chunk, n: int, dev, stamps: list, tick: Tick | None = None) -> None:
         """Queue chunk's n values to pinned host memory (a buffer the pump has
         finished with when there is one): into ``tick``, whose event covers it,
         or with an event of its own."""
@@ -855,7 +871,7 @@ class NetRing:
         buf[:n].copy_(chunk, non_blocking=pin)                # casts to float32 if needed
         mps = dev.type == "mps"
         self.counters["series_chunks"] += 1
-        c = Chunk(buf, n, time.monotonic_ns(), None, mps)
+        c = Chunk(buf, n, time.monotonic_ns(), None, mps, stamps)
         if tick is not None:
             tick.chunks.append((s, c))
             tick.mps = tick.mps or mps
@@ -890,6 +906,15 @@ class NetRing:
             if not left or time.perf_counter() >= deadline:
                 return left
             time.sleep(0.001)
+
+    def selects(self, name: str, source: str) -> bool:
+        """Whether a subscription to view ``name`` selects source ``source``."""
+        v = self.views.get(name)
+        if v is None:
+            return False
+        with self.lock:
+            groups = list(v.groups.values())
+        return any(g.resolved.get("source") == source for g in groups)
 
     def forget(self, name: str) -> None:
         if self.tick is not None:

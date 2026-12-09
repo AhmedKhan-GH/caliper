@@ -183,19 +183,21 @@ class SnapData:
 
 
 class _History:
-    """The retained values of one series (network thread only)."""
+    """The retained values and stamps of one series (network thread only)."""
 
     def __init__(self):
         import numpy as np
         self._np = np
         self.buf = np.empty(4096, dtype=np.float32)
+        self.stamps = np.empty((4096, 2), dtype=np.int64)
+        self.has_stamps = False
         self.total = 0                       # values appended so far
         self.stamp_ns = 0
 
     def first(self) -> int:
         return max(0, self.total - self.buf.shape[0])
 
-    def append(self, vals, stamp_ns: int) -> None:
+    def append(self, vals, stamp_ns: int, stamps=None) -> None:
         np = self._np
         n = len(vals)
         if n == 0:
@@ -208,16 +210,29 @@ class _History:
             nb = np.empty(new, dtype=np.float32)
             nb[:self.total] = self.buf[:self.total]   # not wrapped yet: cap < SERIES_RETAIN
             self.buf = nb
+            ns = np.empty((new, 2), dtype=np.int64)
+            ns[:self.total] = self.stamps[:self.total]
+            self.stamps = ns
             cap = new
+        if stamps is None:
+            st_arr = np.empty((n, 2), dtype=np.int64)
+            st_arr[:, 0] = _wire.STAMP_ABSENT
+            st_arr[:, 1] = 0
+        else:
+            self.has_stamps = True
+            st_arr = np.asarray(stamps, dtype=np.int64).reshape(n, 2)
         if n > cap:
             vals = vals[-cap:]
+            st_arr = st_arr[-cap:]
             self.total += n - cap
             n = cap
         i = self.total % cap
         k = min(n, cap - i)
         self.buf[i:i + k] = vals[:k]
+        self.stamps[i:i + k] = st_arr[:k]
         if k < n:
             self.buf[:n - k] = vals[k:]
+            self.stamps[:n - k] = st_arr[k:]
         self.total += n
         self.stamp_ns = stamp_ns
 
@@ -229,6 +244,15 @@ class _History:
         if a + b <= cap:
             return self.buf[a:a + b]
         return np.concatenate((self.buf[a:], self.buf[:b - (cap - a)]))
+
+    def stamps_slice(self, start: int, stop: int):
+        """Stamps (M, 2) with absolute indices [start, stop), start >= first()."""
+        np = self._np
+        cap = self.stamps.shape[0]
+        a, b = start % cap, stop - start
+        if a + b <= cap:
+            return self.stamps[a:a + b]
+        return np.concatenate((self.stamps[a:], self.stamps[:b - (cap - a)]))
 
 
 @dataclass(eq=False)
@@ -586,12 +610,14 @@ class Link:
             start = max(s.next, h.first())
             stop = min(h.total, start + _wire.SERIES_MAX_VALUES)
             vals = h.values(start, stop)
+            stamps = (h.stamps_slice(start, stop)
+                      if _wire.CAP_TIMELINES in self.caps and h.has_stamps else None)
             s.next = stop
             s.last_sent = now
             self.stats["series_sent"] += 1
             self.stats["series_values"] += stop - start
             return _wire.encode_parts(_wire.Series(s.sub, s.view, start, h.total, h.stamp_ns,
-                                                   vals)), None
+                                                   vals, stamps=stamps)), None
         if self.scenes is not None:          # 3.2 draft: scene messages after series
             frame, due = self.scenes.next_frame(now)
             if frame is not None:
@@ -827,24 +853,35 @@ class _Producer:
         for st in list(ring.series.values()):
             q = st.q
             got = False
-            floats, stamp = [], 0
+            floats, stamps, stamp = [], [], 0
             while q:
                 item = q[0]
                 if isinstance(item, tuple):
                     floats.append(item[0])
                     stamp = item[1]
+                    if len(item) >= 4:
+                        stamps.append((item[2], item[3]))
                 else:
                     if floats:
-                        self.history(st).append(floats, stamp)
-                        floats = []
+                        self.history(st).append(floats, stamp, stamps or None)
+                        floats, stamps = [], []
                     if not item.ready():
                         busy = True
                         break
-                    self.history(st).append(item.buf.numpy()[:item.n], item.stamp_ns)
+                    h = self.history(st)
+                    c_stamps = None
+                    if item.stamps:
+                        c_stamps = h._np.empty((item.n, 2), dtype=h._np.int64)
+                        at = 0
+                        for cnt, step, wall in item.stamps:
+                            c_stamps[at:at + cnt, 0] = step
+                            c_stamps[at:at + cnt, 1] = wall
+                            at += cnt
+                    h.append(item.buf.numpy()[:item.n], item.stamp_ns, c_stamps)
                 q.popleft()
                 got = True
             if floats:
-                self.history(st).append(floats, stamp)
+                self.history(st).append(floats, stamp, stamps or None)
             if got and st.watched:
                 for link in self.links:
                     for s in link.subs.values():
@@ -1616,6 +1653,7 @@ def _add_route(s) -> None:
     sc = sys.modules.get("caliper._scene")      # 3.2 draft: list the scenes made before
     if sc is not None:
         sc.attach_ring(s.ring)
+    caliper._list_offered(s.ring, caliper._dataview.REGISTRY.fetchable())   # and the offered views
     _producer = s
 
 
