@@ -1,8 +1,8 @@
 caliper_blueprint = 4
 
 [instrument]
-title = "Morph"
-description = "Morph one MNIST test digit into another and inspect where the prediction flips."
+title = "Decision Boundary"
+description = "Blend one MNIST test digit into another and inspect where the prediction flips."
 
 [[source]]
 id = "digit_bank"
@@ -65,7 +65,7 @@ max = 79.0
 
 [[state]]
 id = "morph_mode"
-title = "Morph Mode"
+title = "Blend Mode"
 type = "text"
 default = "linear"
 choices = ["linear", "aligned", "sharp"]
@@ -96,7 +96,7 @@ max = 9.0
 
 [[state]]
 id = "morph_alpha"
-title = "Morph Alpha"
+title = "Blend Alpha"
 type = "number"
 default = 0.48
 min = 0.0
@@ -151,7 +151,7 @@ default = false
 [[panel]]
 id = "morph_stage"
 primitive = "ui"
-title = "Morph & Decision Boundary"
+title = "Decision Boundary"
 bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "retained_digit_meta" }
 
 [[panel]]
@@ -291,13 +291,13 @@ fn build_meta(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "digit_selector_ui"
 title = "Test Digit Selector"
-piece = { from = "workspace", hash = "sha256:3515db25ccab91817e817d56de3c29dfbb592f0770fdd99c5c7ed8220b6503b8", name = "morph_digit_selector", version = 2 }
+piece = { from = "workspace", hash = "sha256:8e9b1f11a6168e66823630ad9d74e2da65e2e0febe1f812b7d17ab6f0f6a8fb0", name = "morph_digit_selector", version = 3 }
 panel = "digit_selector"
 
 [[program]]
 id = "morph_stage_ui"
-title = "Morph & Decision Boundary"
-piece = { from = "workspace", hash = "sha256:3936b770e66192311382f158d6dd344aa70b1dd03bcd09eab0d5f334bc43fd6a", name = "morph_boundary_stage", version = 3 }
+title = "Decision Boundary"
+piece = { from = "workspace", hash = "sha256:023ed9d5eca77685c4637ff6f30ba2404905197bc931b456d5bf089597f245a9", name = "morph_boundary_stage", version = 4 }
 panel = "morph_stage"
 
 [layout]

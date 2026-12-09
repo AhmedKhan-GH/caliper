@@ -18,11 +18,11 @@
       "reference": "exemplars/stroke_evidence.png"
     },
     {
-      "id": "exemplars/morph",
+      "id": "exemplars/decision_boundary",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/morph/morph.blueprint.toml",
-      "reference": "exemplars/morph.png"
+      "blueprint": "examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml",
+      "reference": "exemplars/decision_boundary.png"
     },
     {
       "id": "exemplars/spatial_robustness",

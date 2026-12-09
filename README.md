@@ -150,7 +150,7 @@ For a source build, use a Python environment with Caliper Py from current `main`
 CALIPER_RUN_PYTHON=/path/to/venv/bin/python ./cmake-build-release/caliper
 ```
 
-The demo includes five instruments. Class Separation, Stroke Evidence, Spatial Robustness, Morph, and Digit Occlusion share the run. See the [MNIST instrument guide](docs/examples/mnist.md#class-separation).
+The demo includes five instruments. Class Separation, Stroke Evidence, Spatial Robustness, Decision Boundary, and Digit Occlusion share the run. See the [MNIST instrument guide](docs/examples/mnist.md#class-separation).
 
 #### Class Separation
 
@@ -180,12 +180,12 @@ When the run pauses or finishes, the instrument evaluates 512 test digits on the
   <img src="docs/assets/readme/spatial-robustness.webp" width="100%" alt="Spatial Robustness at step 400. The rotation handle turns a shifted 7 by 22 degrees. The model still predicts 7. The loss landscape shows the tested transforms. The accuracy curves show results across training steps.">
 </p>
 
-#### Morph
+#### Decision Boundary
 
-Morph shows how the model prediction changes as you blend two digits from an 80-digit probe bank. Select a start digit, a target digit, and a blend mode (**Linear**, **Aligned**, or **Sharp**). The instrument uses the live model to estimate where the predicted class changes. The stage shows the inputs, the blend, the difference between the inputs, and the image at the class change. Below them are nine blend samples and the class probability curves.
+Decision Boundary shows how the model prediction changes when you blend two digits from an 80-digit probe bank. Select a start digit, a target digit, and a blend mode (**Linear**, **Aligned**, or **Sharp**). The instrument uses the live model to estimate where the predicted class changes. The stage shows the inputs, the blend, the difference between the inputs, and the image at the class change. Below them are nine blend samples and the class probability curves.
 
 <p align="center">
-  <img src="docs/assets/readme/morph.webp" width="100%" alt="Morph at step 400. The slider blends a 4 into a 9. The two probability curves cross near 0.5385. At the selected blend of 0.5487, the model predicts 9.">
+  <img src="docs/assets/readme/decision-boundary.webp" width="100%" alt="Decision Boundary at step 400. The slider blends a 4 into a 9. The two probability curves cross near 0.5385. At the selected blend of 0.5487, the model predicts 9.">
 </p>
 
 #### Digit Occlusion

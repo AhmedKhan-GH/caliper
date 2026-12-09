@@ -546,8 +546,8 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
               <figcaption class="ex-cap"><b>Stroke Evidence</b> · Digit 7 mid-draw.</figcaption>
             </figure>
             <figure class="ex-shot">
-              <img src="assets/examples/mnist-morph.jpg" width="1600" height="1000" alt="Morph in Caliper App at step 400 of MNIST training, with the Morph alpha slider held at 0.5487 near the 0.5385 flip point where the prediction crosses from digit 4 to digit 9." loading="lazy" decoding="async">
-              <figcaption class="ex-cap"><b>Morph</b> · 4 → 9 blend near α* = 0.54.</figcaption>
+              <img src="assets/examples/mnist-decision-boundary.jpg" width="1600" height="1000" alt="Decision Boundary in Caliper App at step 400 of MNIST training, with the blend slider held at 0.5487 near the 0.5385 flip point where the prediction crosses from digit 4 to digit 9." loading="lazy" decoding="async">
+              <figcaption class="ex-cap"><b>Decision Boundary</b> · 4 → 9 at α* = 0.54.</figcaption>
             </figure>
             <figure class="ex-shot">
               <img src="assets/examples/mnist-spatial-robustness.jpg" width="1600" height="1000" alt="Spatial Robustness in Caliper App at step 400 of MNIST training, with the rotation ring handle dragged to +22 degrees and a +1.5 pixel horizontal shift selected on the cross-entropy loss landscape." loading="lazy" decoding="async">
@@ -561,7 +561,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           <div class="ex-body">
             <span class="ex-kind">Built in</span>
             <h3 class="ex-title"><a class="ex-link" href="docs/examples/mnist/" aria-labelledby="ex-mnist-title ex-mnist-docs"><span id="ex-mnist-title">MNIST</span></a></h3>
-            <p class="ex-text">Caliper App runs MNIST training live with five instruments built on published research. Class Separation projects the model’s scores for test digits with the Grand Tour (Li, Zhao and Scheidegger, Distill 2020) and marks class centroids, so you can watch the classes separate as training proceeds. Spatial Robustness maps the loss over shifts and rotations of a digit (Engstrom et al., ICML 2019) and measures one-pixel shift sensitivity (Azulay and Weiss, JMLR 2019). Morph blends two digits with the mixup interpolation (Zhang et al., ICLR 2018) and marks where the prediction flips. Digit Occlusion slides a grey square across a digit to show which pixels the model relies on (Zeiler and Fergus, ECCV 2014), and Stroke Evidence shows the live prediction and activations as you draw.</p>
+            <p class="ex-text">Caliper App runs MNIST training live with five instruments built on published research. Class Separation projects the model’s scores for test digits with the Grand Tour (Li, Zhao and Scheidegger, Distill 2020) and marks class centroids, so you can watch the classes separate as training proceeds. Spatial Robustness maps the loss over shifts and rotations of a digit (Engstrom et al., ICML 2019) and measures one-pixel shift sensitivity (Azulay and Weiss, JMLR 2019). Decision Boundary blends two digits with the mixup interpolation (Zhang et al., ICLR 2018) and marks where the prediction flips. Digit Occlusion slides a grey square across a digit to show which pixels the model relies on (Zeiler and Fergus, ECCV 2014), and Stroke Evidence shows the live prediction and activations as you draw.</p>
             <span class="feat-link" id="ex-mnist-docs">Docs →</span>
           </div>
         </article>

@@ -132,7 +132,7 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     for (size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.37f) * 0.5f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
 
-    // Morph digit atlas [280, 224] and metadata [80, 4].
+    // Decision Boundary digit atlas [280, 224] and metadata [80, 4].
     std::vector<float> bank(280 * 224, 0.0f);
     for (int r = 0; r < 280; ++r) {
         for (int c = 0; c < 224; ++c) {
@@ -442,7 +442,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Morph pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Decision Boundary pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -471,7 +471,7 @@ TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Morph pass of
         {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
         {"stroke_evidence_primed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", true, 5},
         {"stroke_evidence_unprimed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", false, 5},
-        {"morph", "instruments/morph/morph.blueprint.toml", true, 2},
+        {"decision_boundary", "instruments/decision_boundary/decision_boundary.blueprint.toml", true, 2},
     };
 
     for (const Case& c : cases) {
@@ -503,7 +503,7 @@ TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Morph pass of
             const auto early = s.history().window("accuracy", 10, 20);
             REQUIRE(early.size() == 2);
             CHECK(early.front().second.element(0) == accuracy.tensor.element(0));
-        } else if (std::string(c.name) == "morph") {
+        } else if (std::string(c.name) == "decision_boundary") {
             const auto meta = live->read("live:program.probe_digit_meta", {});
             s.history().append_view("live:program.probe_digit_meta", 40, meta.tensor);
         }
@@ -538,17 +538,17 @@ TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Morph pass of
     }
 }
 
-TEST_CASE("Morph offers steps with retained digit metadata for both panels") {
-    const std::string ws = fresh_dir("morph-retained-metadata");
+TEST_CASE("Decision Boundary offers steps with retained digit metadata for both panels") {
+    const std::string ws = fresh_dir("decision-boundary-retained-metadata");
     auto opened = caliper_builder::Session::open(ws);
     REQUIRE(opened.error.ok());
     auto& s = *opened.session;
     auto live = make_mnist_live_source(true);
     s.data_sources().set(caliper_builder::CatalogKind::live, live);
-    const auto morph = std::filesystem::path(CALIPER_EXAMPLES_DIR) /
-                       "mnist/instruments/morph/morph.blueprint.toml";
-    REQUIRE(ok(s, "blueprint.new", {{"title", "Morph History"}}).contains("text"));
-    REQUIRE(ok(s, "blueprint.set_text", {{"text", read_file_text(morph.string())}}).contains("diff"));
+    const auto decision_boundary = std::filesystem::path(CALIPER_EXAMPLES_DIR) /
+                                   "mnist/instruments/decision_boundary/decision_boundary.blueprint.toml";
+    REQUIRE(ok(s, "blueprint.new", {{"title", "Decision Boundary History"}}).contains("text"));
+    REQUIRE(ok(s, "blueprint.set_text", {{"text", read_file_text(decision_boundary.string())}}).contains("diff"));
 
     std::map<int, caliper_builder::TensorData> metadata;
     for (const int step : {0, 10, 400}) {
