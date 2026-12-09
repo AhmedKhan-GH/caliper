@@ -570,7 +570,7 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           <div class="ex-body">
             <span class="ex-kind">External example</span>
             <h3 class="ex-title"><a class="ex-link" href="examples/#example-circuit-trace">Circuit Trace</a></h3>
-            <p class="ex-text">Circuit Trace shows the attribution graph, output probabilities and feature examples for Gemma 2 2B, with controls that clamp features.</p>
+            <p class="ex-text">Circuit Trace follows the attribution-graph method of Anthropic’s <em>Circuit Tracing</em> (Ameisen et al., 2025) and the Dallas example from <em>On the Biology of a Large Language Model</em> (Lindsey et al., 2025). Caliper runs the open-source circuit-tracer library on Gemma 2 2B with Gemma Scope transcoders, so each node is an interpretable feature and each edge shows how strongly one feature drives the next. For the prompt about the state that contains Dallas, the graph traces the path from Dallas through Texas to the answer Austin. Select a feature to see its top activating examples, then suppress it, clamp it, or replace Texas with another state as the paper does, and watch the output probabilities change live.</p>
           </div>
         </article>
       </div>
