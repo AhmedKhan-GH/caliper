@@ -3356,7 +3356,7 @@ copies = [
 ]
 
 [entries."piece.ui_lint_slow_frame"]
-summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms) while remaining below the 100 ms runaway guard."
+summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms). The frame still draws."
 source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
 status = "active"
 copies = [

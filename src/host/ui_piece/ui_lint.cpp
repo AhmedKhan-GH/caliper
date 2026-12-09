@@ -5,9 +5,10 @@
 #include "Luau/Ast.h"
 #include "Luau/Parser.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <optional>
 #include <set>
@@ -129,9 +130,7 @@ const Luau::AstLocal* root_local_of_expr(Luau::AstExpr* expr) {
 }
 
 std::string format_number(double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.1f", v);
-    return std::string(buf);
+    return nlohmann::json(v).dump();
 }
 
 bool is_visual_api_call(const ApiCall& api) {

@@ -1837,8 +1837,8 @@ return {
             ScopedUiClock clock(1);
             const auto tick = caliper_ui::UiClock::override_now();
             bool sampled_slow_frame = false;
-            caliper_ui::UiClock::override_now() = [&clock, &sampled_slow_frame, tick, slow_frame] {
-                clock.tick = std::chrono::milliseconds(ImGui::GetFrameCount() == slow_frame ? 50 : 1);
+            caliper_ui::UiClock::override_now() = [&clock, &frame_number, &sampled_slow_frame, tick, slow_frame] {
+                clock.tick = std::chrono::milliseconds(frame_number() == slow_frame ? 50 : 1);
                 sampled_slow_frame |= clock.tick.count() == 50;
                 return tick();
             };
