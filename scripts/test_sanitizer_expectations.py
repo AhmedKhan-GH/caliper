@@ -20,18 +20,36 @@ asan,tsan | big_suite | tests/test_net_ws.cpp:1049 | net/ws: read budget | REQUI
 tsan | bp_session | tests/test_blueprint_instrument_session.cpp:45 | a demo update preserves the local piece version and the hash pin of a saved copy | piece.update: piece.ui_check_timeout | timeout on slow runner
 """
 
-JUNIT = """<?xml version="1.0"?>
-<testsuite tests="4">
-  <testcase name="app_hidden" status="fail"><failure message="Failed"/>
-    <system-out>===============================================================================
+JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="4" failures="3" disabled="0" skipped="0" hostname="" time="12.5" timestamp="2026-12-09T00:00:00">
+  <testcase name="app_hidden" classname="app_hidden" time="3.1" status="fail">
+    <failure message="Failed"/>
+    <properties>
+      <property name="cmake_labels" value="api;cli"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
 /work/tests/test_api.cpp:1791:
 TEST CASE:  api: hidden app restart
 
 ../tests/test_api.cpp:1915: FATAL ERROR: REQUIRE( restart.status == 200 ) is NOT correct!
   values: REQUIRE( 409 == 200 )
-</system-out></testcase>
-  <testcase name="big_suite" status="fail"><failure message="Failed"/>
-    <system-out>===============================================================================
+
+===============================================================================
+[doctest] test cases:   1 |   0 passed | 1 failed | 498 skipped
+[doctest] assertions: 201 | 200 passed | 1 failed |
+[doctest] Status: FAILURE!
+</system-out>
+  </testcase>
+  <testcase name="big_suite" classname="big_suite" time="5.4" status="fail">
+    <failure message="Failed"/>
+    <properties>
+      <property name="cmake_labels" value="net"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
 ../tests/test_net_ws.cpp:1091:
 TEST CASE:  net/ws: read budget
 
@@ -39,22 +57,101 @@ TEST CASE:  net/ws: read budget
   values: REQUIRE( false )
 ../tests/test_net_hub.cpp:77: ERROR: CHECK( x ) is NOT correct!
   values: CHECK( false )
-</system-out></testcase>
-  <testcase name="other" status="fail"><failure message="Failed"/><system-out>broke</system-out></testcase>
-  <testcase name="good" status="run"><system-out>fine</system-out></testcase>
+
+===============================================================================
+[doctest] test cases:  1 |  0 passed | 1 failed | 0 skipped
+[doctest] assertions: 12 | 10 passed | 2 failed |
+[doctest] Status: FAILURE!
+</system-out>
+  </testcase>
+  <testcase name="other" classname="other" time="1.0" status="fail">
+    <failure message="Failed"/>
+    <properties/>
+    <system-out>broke</system-out>
+  </testcase>
+  <testcase name="good" classname="good" time="3.0" status="run">
+    <properties/>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
+[doctest] test cases:  4 |  4 passed | 0 failed | 0 skipped
+[doctest] assertions: 20 | 20 passed | 0 failed |
+[doctest] Status: SUCCESS!
+</system-out>
+  </testcase>
 </testsuite>
 """
 
-GPU_PASS_JUNIT = """<?xml version="1.0"?>
-<testsuite tests="5">
-  <testcase name="caliper_gfx_tests" status="run"><system-out>[gfx] renderer: metal
-gfx ok</system-out></testcase>
-  <testcase name="caliper_shader_tests" status="run"><system-out>4 libraries, 4 compute pipelines, 0 render pipelines</system-out></testcase>
-  <testcase name="caliper_blueprint_runtime_gpu" status="run"><system-out>[embed] renderer: metal
+GPU_PASS_JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="5" failures="0" disabled="0" skipped="0" hostname="" time="15.0" timestamp="2026-12-09T00:00:00">
+  <testcase name="caliper_gfx_tests" classname="caliper_gfx_tests" time="3.7" status="run">
+    <properties>
+      <property name="cmake_labels" value="gfx"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+[gfx] renderer: metal
+gfx ok
+===============================================================================
+[doctest] test cases: 10 | 10 passed | 0 failed | 0 skipped
+[doctest] assertions: 90 | 90 passed | 0 failed |
+[doctest] Status: SUCCESS!
+</system-out>
+  </testcase>
+  <testcase name="caliper_shader_tests" classname="caliper_shader_tests" time="0.1" status="run">
+    <properties>
+      <property name="cmake_labels" value="gfx"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+4 libraries, 4 compute pipelines, 0 render pipelines
+===============================================================================
+[doctest] test cases:  2 |  2 passed | 0 failed | 0 skipped
+[doctest] assertions: 76 | 76 passed | 0 failed |
+[doctest] Status: SUCCESS!
+</system-out>
+  </testcase>
+  <testcase name="caliper_blueprint_runtime_gpu" classname="caliper_blueprint_runtime_gpu" time="4.2" status="run">
+    <properties>
+      <property name="cmake_labels" value="blueprint_runtime"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+[embed] renderer: metal
 [blueprint] renderer: metal
-all passed</system-out></testcase>
-  <testcase name="caliper_blueprint_runtime_gpu_gallery" status="run"><system-out>[blueprint] renderer: metal</system-out></testcase>
-  <testcase name="caliper_blueprint_runtime_gpu_exemplars" status="run"><system-out>[blueprint] renderer: metal</system-out></testcase>
+all passed
+===============================================================================
+[doctest] test cases: 12 | 12 passed | 0 failed | 0 skipped
+[doctest] assertions: 80 | 80 passed | 0 failed |
+[doctest] Status: SUCCESS!
+</system-out>
+  </testcase>
+  <testcase name="caliper_blueprint_runtime_gpu_gallery" classname="caliper_blueprint_runtime_gpu_gallery" time="3.5" status="run">
+    <properties>
+      <property name="cmake_labels" value="blueprint_runtime"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+[blueprint] renderer: metal
+===============================================================================
+[doctest] test cases:  8 |  8 passed | 0 failed | 0 skipped
+[doctest] assertions: 40 | 40 passed | 0 failed |
+[doctest] Status: SUCCESS!
+</system-out>
+  </testcase>
+  <testcase name="caliper_blueprint_runtime_gpu_exemplars" classname="caliper_blueprint_runtime_gpu_exemplars" time="3.5" status="run">
+    <properties>
+      <property name="cmake_labels" value="blueprint_runtime"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+[blueprint] renderer: metal
+===============================================================================
+[doctest] test cases:  6 |  6 passed | 0 failed | 0 skipped
+[doctest] assertions: 30 | 30 passed | 0 failed |
+[doctest] Status: SUCCESS!
+</system-out>
+  </testcase>
 </testsuite>
 """
 
@@ -125,24 +222,34 @@ class SanitizerExpectationsTest(unittest.TestCase):
 
     def test_a_crash_of_a_listed_test_fails(self):
         junit = JUNIT.replace(
-            '<testcase name="app_hidden" status="fail"><failure message="Failed"/>',
-            '<testcase name="app_hidden" status="fail"><failure message="Subprocess aborted"/>',
+            '<testcase name="app_hidden" classname="app_hidden" time="3.1" status="fail">\n    <failure message="Failed"/>',
+            '<testcase name="app_hidden" classname="app_hidden" time="3.1" status="fail">\n    <failure message="Subprocess aborted"/>',
         )
         _, rejected = self.run_judge("tsan", junit)
         self.assertIn("Subprocess aborted", dict(rejected)["app_hidden"])
 
     def test_shared_helper_assertion_requires_case_diagnostic_and_no_exception(self):
-        good_junit = """<?xml version="1.0"?>
-<testsuite tests="1">
-  <testcase name="bp_session" status="fail"><failure message="Failed"/>
-    <system-out>===============================================================================
+        good_junit = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="1" failures="1" disabled="0" skipped="0" hostname="" time="2.0" timestamp="2026-12-09T00:00:00">
+  <testcase name="bp_session" classname="bp_session" time="2.0" status="fail">
+    <failure message="Failed"/>
+    <properties/>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
 /work/tests/test_blueprint_instrument_session.cpp:195:
 TEST CASE:  a demo update preserves the local piece version and the hash pin of a saved copy
 
 /work/tests/test_blueprint_instrument_session.cpp:45: FATAL ERROR: REQUIRE( r.ok ) is NOT correct!
   values: REQUIRE( false )
   logged: piece.update: piece.ui_check_timeout at args.piece.ui.luau: UI piece static type check exceeded time limit.
-</system-out></testcase>
+
+===============================================================================
+[doctest] test cases:  4 |  3 passed | 1 failed | 0 skipped
+[doctest] assertions: 40 | 39 passed | 1 failed |
+[doctest] Status: FAILURE!
+</system-out>
+  </testcase>
 </testsuite>
 """
         accepted, rejected = self.run_judge("tsan", good_junit)
@@ -163,28 +270,44 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
         self.assertIn("bp_session", dict(rejected))
 
         with_exception = good_junit.replace(
-            "</system-out>",
-            '/work/tests/test_blueprint_instrument_session.cpp:230: FATAL ERROR: REQUIRE( x ) THREW exception: "unknown exception"\n</system-out>',
+            "\n===============================================================================\n[doctest] test cases:",
+            '\n/work/tests/test_blueprint_instrument_session.cpp:230: FATAL ERROR: REQUIRE( x ) THREW exception: "unknown exception"\n===============================================================================\n[doctest] test cases:',
         )
         accepted, rejected = self.run_judge("tsan", with_exception)
         self.assertEqual(accepted, [])
         self.assertIn("THREW exception:", dict(rejected)["bp_session"])
 
     def test_unprefixed_doctest_errors_count_mismatches_and_inline_passing_diagnostics_fail(self):
-        listed_base = """<?xml version="1.0"?>
-<testsuite tests="1">
-  <testcase name="app_hidden" status="fail"><failure message="Failed"/>
-    <system-out>===============================================================================
+        default_footer = (
+            "===============================================================================\n"
+            "[doctest] test cases:   1 |   0 passed | 1 failed | 498 skipped\n"
+            "[doctest] assertions: 201 | 200 passed | 1 failed |\n"
+            "[doctest] Status: FAILURE!"
+        )
+        listed_base = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="1" failures="1" disabled="0" skipped="0" hostname="" time="4.0" timestamp="2026-12-09T00:00:00">
+  <testcase name="app_hidden" classname="app_hidden" time="4.0" status="fail">
+    <failure message="Failed"/>
+    <properties>
+      <property name="cmake_labels" value="api;cli"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
 /work/tests/test_api.cpp:1791:
 TEST CASE:  api: hidden app restart
 
 ../tests/test_api.cpp:1915: FATAL ERROR: REQUIRE( restart.status == 200 ) is NOT correct!
   values: REQUIRE( 409 == 200 )
 EXTRA_LINE
-</system-out></testcase>
+FOOTER
+</system-out>
+  </testcase>
 </testsuite>
 """
-        crashed = listed_base.replace("EXTRA_LINE", "FATAL ERROR: test case CRASHED: SIGSEGV")
+        crashed = listed_base.replace("EXTRA_LINE", "FATAL ERROR: test case CRASHED: SIGSEGV").replace(
+            "FOOTER", default_footer
+        )
         accepted, rejected = self.run_judge("tsan", crashed)
         self.assertEqual(accepted, [])
         self.assertIn("app_hidden", dict(rejected))
@@ -192,34 +315,41 @@ EXTRA_LINE
         did_not_fail = listed_base.replace(
             "EXTRA_LINE",
             "ERROR: test case expected to fail did not fail as expected",
-        )
+        ).replace("FOOTER", default_footer)
         accepted, rejected = self.run_judge("tsan", did_not_fail)
         self.assertEqual(accepted, [])
         self.assertIn("un-prefixed doctest error", dict(rejected)["app_hidden"])
 
-        extra_failed_case = listed_base.replace(
-            "EXTRA_LINE",
+        extra_failed_case = listed_base.replace("EXTRA_LINE\n", "").replace(
+            "FOOTER",
+            "===============================================================================\n"
             "[doctest] test cases:  2 |  0 passed |  2 failed | 0 skipped\n"
-            "[doctest] assertions: 10 |  9 passed |  1 failed |",
+            "[doctest] assertions: 10 |  9 passed |  1 failed |\n"
+            "[doctest] Status: FAILURE!",
         )
         accepted, rejected = self.run_judge("tsan", extra_failed_case)
         self.assertEqual(accepted, [])
         self.assertIn("failed test cases", dict(rejected)["app_hidden"])
 
-        extra_failed_assertion = listed_base.replace(
-            "EXTRA_LINE",
+        extra_failed_assertion = listed_base.replace("EXTRA_LINE\n", "").replace(
+            "FOOTER",
+            "===============================================================================\n"
             "[doctest] test cases:  1 |  0 passed |  1 failed | 0 skipped\n"
-            "[doctest] assertions: 10 |  8 passed |  2 failed |",
+            "[doctest] assertions: 10 |  8 passed |  2 failed |\n"
+            "[doctest] Status: FAILURE!",
         )
         accepted, rejected = self.run_judge("tsan", extra_failed_assertion)
         self.assertEqual(accepted, [])
         self.assertIn("failed assertions", dict(rejected)["app_hidden"])
 
-        passing_inline_ub = """<?xml version="1.0"?>
-<testsuite tests="1">
-  <testcase name="good" status="run"><system-out>ok
+        passing_inline_ub = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="1" failures="0" disabled="0" skipped="0" hostname="" time="1.0" timestamp="2026-12-09T00:00:00">
+  <testcase name="good" classname="good" time="1.0" status="run">
+    <properties/>
+    <system-out>ok
 /work/src/foo.cpp:12:5: runtime error: signed integer overflow: 1 + 2
-</system-out></testcase>
+</system-out>
+  </testcase>
 </testsuite>
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -229,6 +359,192 @@ EXTRA_LINE
             j_path.write_text(passing_inline_ub, encoding="utf-8")
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(io.StringIO()):
                 self.assertEqual(se.main(["asan", str(e_path), str(j_path)]), 1)
+
+    def test_missing_or_partial_doctest_footer_is_rejected(self):
+        base_template = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="1" failures="1" disabled="0" skipped="0" hostname="" time="4.0" timestamp="2026-12-09T00:00:00">
+  <testcase name="app_hidden" classname="app_hidden" time="4.0" status="fail">
+    <failure message="Failed"/>
+    <properties>
+      <property name="cmake_labels" value="api;cli"/>
+    </properties>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
+/work/tests/test_api.cpp:1791:
+TEST CASE:  api: hidden app restart
+
+../tests/test_api.cpp:1915: FATAL ERROR: REQUIRE( restart.status == 200 ) is NOT correct!
+  values: REQUIRE( 409 == 200 )
+FOOTER</system-out>
+  </testcase>
+</testsuite>
+"""
+        incomplete_footers = (
+            "",
+            "\n===============================================================================\n"
+            "[doctest] test cases:   1 |   0 passed | 1 failed | 498 skipped\n"
+            "[doctest] assertions: 201 | 200 passed | 1 failed |\n",
+            "\n===============================================================================\n"
+            "[doctest] test cases:   1 |   0 passed | 1 failed | 498 skipped\n"
+            "[doctest] Status: FAILURE!\n",
+            "\n===============================================================================\n"
+            "[doctest] assertions: 201 | 200 passed | 1 failed |\n"
+            "[doctest] Status: FAILURE!\n",
+        )
+        for footer in incomplete_footers:
+            accepted, rejected = self.run_judge("tsan", base_template.replace("FOOTER", footer))
+            self.assertEqual(accepted, [])
+            self.assertIn("missing [doctest] summary footer", dict(rejected)["app_hidden"])
+
+    def test_ctest_truncation_markers_fail_for_failed_passed_and_gpu_suites(self):
+        modern_failed_marker = (
+            "[This part of the test output was removed since it exceeds the threshold of 307200 bytes.]"
+        )
+        legacy_failed_marker = (
+            "The rest of the test output was removed since it exceeds the threshold of 307200 bytes."
+        )
+        modern_passed_marker = (
+            "[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]"
+        )
+
+        # Tail truncation on a listed failure (footer cut off) and head/middle truncation (footer intact).
+        for marker in (modern_failed_marker, legacy_failed_marker):
+            tail_truncated = JUNIT.replace(
+                "===============================================================================\n"
+                "[doctest] test cases:   1 |   0 passed | 1 failed | 498 skipped\n"
+                "[doctest] assertions: 201 | 200 passed | 1 failed |\n"
+                "[doctest] Status: FAILURE!",
+                marker,
+            )
+            accepted, rejected = self.run_judge("tsan", tail_truncated)
+            self.assertEqual(accepted, [])
+            self.assertIn(se.CTEST_TRUNCATION_MARKER, dict(rejected)["app_hidden"])
+
+            middle_truncated = JUNIT.replace(
+                "  values: REQUIRE( 409 == 200 )\n",
+                f"  values: REQUIRE( 409 == 200 )\n{marker}\n",
+            )
+            accepted, rejected = self.run_judge("tsan", middle_truncated)
+            self.assertEqual(accepted, [])
+            self.assertIn(se.CTEST_TRUNCATION_MARKER, dict(rejected)["app_hidden"])
+
+        # Passing test with 1 KiB CTest truncation must fail both judge() and main().
+        passing_truncated = f"""<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="1" failures="0" disabled="0" skipped="0" hostname="" time="2.0" timestamp="2026-12-09T00:00:00">
+  <testcase name="caliper_tests" classname="caliper_tests" time="2.0" status="run">
+    <properties/>
+    <system-out>[doctest] doctest version is "2.4.11"
+[jobs] job #1 "thrower-int" fail...
+{modern_passed_marker}
+</system-out>
+  </testcase>
+</testsuite>
+"""
+        accepted, rejected = self.run_judge("asan", passing_truncated)
+        self.assertEqual(accepted, [])
+        self.assertEqual(dict(rejected)["caliper_tests"], "passed with truncated CTest output")
+        with tempfile.TemporaryDirectory() as tmp:
+            e_path = Path(tmp, "e.txt")
+            j_path = Path(tmp, "j.xml")
+            e_path.write_text(EXPECTATIONS, encoding="utf-8")
+            j_path.write_text(passing_truncated, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(io.StringIO()):
+                self.assertEqual(se.main(["asan", str(e_path), str(j_path)]), 1)
+
+        # Required GPU shard with 1 KiB truncation fails even when its Metal marker appears early.
+        gpu_truncated = GPU_PASS_JUNIT.replace(
+            "gfx ok\n",
+            f"gfx ok\n{modern_passed_marker}\n",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            e_path = Path(tmp, "e.txt")
+            j_path = Path(tmp, "j.xml")
+            e_path.write_text(EXPECTATIONS, encoding="utf-8")
+            j_path.write_text(gpu_truncated, encoding="utf-8")
+            _, ran, skipped, failures, outputs = se.read_results(j_path)
+            gpu_errors = se.check_gpu_coverage(ran, skipped, outputs)
+            self.assertTrue(
+                any("caliper_gfx_tests had truncated CTest output" in err for err in gpu_errors),
+                gpu_errors,
+            )
+            _, rejected = se.judge(failures, [], outputs=outputs)
+            self.assertEqual(dict(rejected)["caliper_gfx_tests"], "passed with truncated CTest output")
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(io.StringIO()):
+                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+
+    def test_multi_assertion_single_case_listed_failure_requires_exact_counts(self):
+        multi_expectations = """# two assertions in one test case
+tsan | multi_suite | tests/test_multi.cpp:42 | multi: dual check | CHECK( 0 == 1 ) | first known check
+tsan | multi_suite | tests/test_multi.cpp:48 | multi: dual check | second detail line | second known check
+"""
+        multi_junit_template = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="1" failures="1" disabled="0" skipped="0" hostname="" time="1.5" timestamp="2026-12-09T00:00:00">
+  <testcase name="multi_suite" classname="multi_suite" time="1.5" status="fail">
+    <failure message="Failed"/>
+    <properties/>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
+/work/tests/test_multi.cpp:35:
+TEST CASE:  multi: dual check
+
+../tests/test_multi.cpp:42: ERROR: CHECK( a == 1 ) is NOT correct!
+  values: CHECK( 0 == 1 )
+  logged: first detail line
+          continuation of first detail
+
+../tests/test_multi.cpp:48: ERROR: CHECK( b == 2 ) is NOT correct!
+  values: CHECK( 0 == 2 )
+  logged: header for second
+          second detail line
+
+===============================================================================
+[doctest] test cases:  1 |  0 passed | {cases_failed} failed | 0 skipped
+[doctest] assertions:  4 |  2 passed | {asserts_failed} failed |
+[doctest] Status: FAILURE!
+</system-out>
+  </testcase>
+</testsuite>
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            e_path = Path(tmp, "e.txt")
+            j_path = Path(tmp, "j.xml")
+            e_path.write_text(multi_expectations, encoding="utf-8")
+            entries = se.read_expectations(e_path, "tsan")
+
+            # Exact match: 1 failed test case and 2 failed assertions.
+            j_path.write_text(
+                multi_junit_template.format(cases_failed=1, asserts_failed=2),
+                encoding="utf-8",
+            )
+            _, _, _, failures, outputs = se.read_results(j_path)
+            accepted, rejected = se.judge(failures, entries, outputs=outputs)
+            self.assertEqual(rejected, [])
+            self.assertEqual([t for t, _ in accepted], ["multi_suite"])
+            self.assertEqual(len(accepted[0][1]), 2)
+
+            # Wrong failed assertion count (0, 1, or 3 instead of 2) -> rejected.
+            for bad_asserts in (0, 1, 3):
+                j_path.write_text(
+                    multi_junit_template.format(cases_failed=1, asserts_failed=bad_asserts),
+                    encoding="utf-8",
+                )
+                _, _, _, failures, outputs = se.read_results(j_path)
+                accepted, rejected = se.judge(failures, entries, outputs=outputs)
+                self.assertEqual(accepted, [])
+                self.assertIn("failed assertions", dict(rejected)["multi_suite"])
+
+            # Wrong failed test case count (0 or 2 instead of 1) -> rejected.
+            for bad_cases in (0, 2):
+                j_path.write_text(
+                    multi_junit_template.format(cases_failed=bad_cases, asserts_failed=2),
+                    encoding="utf-8",
+                )
+                _, _, _, failures, outputs = se.read_results(j_path)
+                accepted, rejected = se.judge(failures, entries, outputs=outputs)
+                self.assertEqual(accepted, [])
+                self.assertIn("failed test cases", dict(rejected)["multi_suite"])
 
     def test_repo_expectations_file_parses_cleanly_without_obsolete_entries(self):
         repo_exp = REPO_ROOT / "tools" / "sanitizer-expectations.txt"
@@ -275,6 +591,7 @@ EXTRA_LINE
     def test_all_skipped_junit_fails(self):
         for skipped_junit in (
             '<?xml version="1.0"?><testsuite tests="2"><testcase name="a" status="notrun"/><testcase name="b" status="notrun"/></testsuite>',
+            '<?xml version="1.0"?><testsuite tests="2"><testcase name="a" status="disabled"/><testcase name="b" status="disabled"/></testsuite>',
             '<?xml version="1.0"?><testsuite tests="1"><testcase name="a" status="run"><skipped message="no gpu"/></testcase></testsuite>',
         ):
             with tempfile.TemporaryDirectory() as tmp:
@@ -299,13 +616,14 @@ EXTRA_LINE
                     rc = se.main(["asan", str(e_path), str(j_path), "--require-gpu"])
                 self.assertEqual(rc, 0)
 
-                skipped_one = GPU_PASS_JUNIT.replace(
-                    '<testcase name="caliper_gfx_tests" status="run">',
-                    '<testcase name="caliper_gfx_tests" status="notrun">',
-                )
-                j_path.write_text(skipped_one, encoding="utf-8")
-                with redirect_stdout(io.StringIO()):
-                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                for skip_status in ("notrun", "disabled"):
+                    skipped_one = GPU_PASS_JUNIT.replace(
+                        '<testcase name="caliper_gfx_tests" classname="caliper_gfx_tests" time="3.7" status="run">',
+                        f'<testcase name="caliper_gfx_tests" classname="caliper_gfx_tests" time="3.7" status="{skip_status}">',
+                    )
+                    j_path.write_text(skipped_one, encoding="utf-8")
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
 
                 no_metal_device = GPU_PASS_JUNIT.replace("gfx ok", "SKIP: no Metal device")
                 j_path.write_text(no_metal_device, encoding="utf-8")
@@ -316,7 +634,7 @@ EXTRA_LINE
                 # shards keep theirs and an extra non-required test logs "[renderer] metal".
                 extra_metal_junit = GPU_PASS_JUNIT.replace(
                     "</testsuite>",
-                    '  <testcase name="extra_metal_suite" status="run"><system-out>[renderer] metal</system-out></testcase>\n</testsuite>',
+                    '  <testcase name="extra_metal_suite" classname="extra_metal_suite" time="0.5" status="run"><properties/><system-out>[renderer] metal</system-out></testcase>\n</testsuite>',
                 )
                 per_shard_strip = (
                     ("caliper_gfx_tests", "[gfx] renderer: metal"),
@@ -327,7 +645,7 @@ EXTRA_LINE
                 )
                 for suite_name, marker_text in per_shard_strip:
                     # Strip only within that specific testcase element.
-                    prefix = f'<testcase name="{suite_name}" status="run"><system-out>'
+                    prefix = f'<testcase name="{suite_name}"'
                     start = extra_metal_junit.index(prefix)
                     end = extra_metal_junit.index("</testcase>", start)
                     mutated = (

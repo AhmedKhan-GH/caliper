@@ -8,10 +8,11 @@ Usage:
 
 The expectations file (tools/sanitizer-expectations.txt) uses six pipe-delimited fields per line:
 sanitizers | ctest_test | file:line | test_case | diagnostic | reason. A failure of a listed test
-is accepted only when ctest reports a plain failure ("Failed", with no crash, abort, timeout,
-exception, or sanitizer diagnostic in its output) and every failed doctest assertion matches a
-listed entry for that test and sanitizer on file:line, exact TEST CASE name, and diagnostic text.
-Passing tests are also scanned for inline sanitizer diagnostics.
+is accepted only when ctest reports a plain failure ("Failed", with untruncated output, a complete
+[doctest] summary footer, and no crash, abort, timeout, exception, or sanitizer diagnostic) and
+every failed doctest assertion matches a listed entry for that test and sanitizer on file:line,
+exact TEST CASE name, and diagnostic text. Passing tests are also rejected when CTest truncates
+their output or when they contain inline sanitizer diagnostics.
 
 With --reports-dir, every non-empty, non-divider line of every sanitizer report file is accounted
 for. Only deliberate crash-guard zero-page SEGV signals in test_crash_guard.cpp under ASan are
@@ -44,8 +45,11 @@ DOCTEST_CASES = re.compile(
     r"^\[doctest\] test cases:\s*\d+\s*\|\s*\d+\s*passed\s*\|\s*(?P<failed>\d+)\s*failed\b",
     re.MULTILINE,
 )
+DOCTEST_STATUS_FAILURE = re.compile(r"^\[doctest\] Status:\s*FAILURE!\s*$", re.MULTILINE)
+CTEST_TRUNCATION_MARKER = "test output was removed since it exceeds the threshold"
 
 FORBIDDEN_OUTPUT_MARKERS = (
+    CTEST_TRUNCATION_MARKER,
     "THREW exception:",
     "TEST CASE EXCEPTION!",
     "test case CRASHED:",
@@ -280,7 +284,7 @@ def read_results(
         name = case.get("name", "")
         all_names.add(name)
         status = case.get("status", "")
-        skipped = status == "notrun" or case.find("skipped") is not None
+        skipped = status in ("notrun", "disabled") or case.find("skipped") is not None
         out = case.findtext("system-out") or ""
         if skipped:
             skipped_names.add(name)
@@ -362,25 +366,26 @@ def judge(
             rejected.append((test, "failed without a failed assertion in its output"))
             continue
         m_assert = DOCTEST_ASSERTIONS.search(output)
-        if m_assert is not None:
-            reported_asserts = int(m_assert.group("failed"))
-            if reported_asserts > len(found):
-                rejected.append(
-                    (test, f"doctest reported {reported_asserts} failed assertions, parsed {len(found)}")
-                )
-                continue
         m_cases = DOCTEST_CASES.search(output)
-        if m_cases is not None:
-            reported_cases = int(m_cases.group("failed"))
-            distinct_cases = len({tc for _, _, tc, _ in found if tc})
-            if reported_cases > len(found) or reported_cases > distinct_cases:
-                rejected.append(
-                    (
-                        test,
-                        f"doctest reported {reported_cases} failed test cases, parsed {len(found)} failed assertions",
-                    )
+        if m_assert is None or m_cases is None or DOCTEST_STATUS_FAILURE.search(output) is None:
+            rejected.append((test, "incomplete doctest output: missing [doctest] summary footer"))
+            continue
+        reported_asserts = int(m_assert.group("failed"))
+        if reported_asserts != len(found):
+            rejected.append(
+                (test, f"doctest reported {reported_asserts} failed assertions, parsed {len(found)}")
+            )
+            continue
+        reported_cases = int(m_cases.group("failed"))
+        distinct_cases = len({tc for _, _, tc, _ in found if tc})
+        if reported_cases < 1 or reported_cases != distinct_cases:
+            rejected.append(
+                (
+                    test,
+                    f"doctest reported {reported_cases} failed test cases, parsed {distinct_cases} failed test cases",
                 )
-                continue
+            )
+            continue
         unmatched = []
         matched_entries: list[Entry] = []
         seen_ids: set[int] = set()
@@ -407,6 +412,9 @@ def judge(
         for test, out in sorted(outputs.items()):
             if test in failures:
                 continue
+            if CTEST_TRUNCATION_MARKER in out:
+                rejected.append((test, "passed with truncated CTest output"))
+                continue
             marker = next((m for m in INLINE_SANITIZER_MARKERS if m in out), None)
             if marker is not None:
                 rejected.append((test, f"passed with inline sanitizer diagnostic '{marker}'"))
@@ -429,6 +437,8 @@ def check_gpu_coverage(
             errors.append(f"required GPU suite {suite} did not run")
             continue
         out = outputs.get(suite, "")
+        if CTEST_TRUNCATION_MARKER in out:
+            errors.append(f"required GPU suite {suite} had truncated CTest output")
         if any(skip in out for skip in GPU_SKIP_MARKERS):
             errors.append(f"required GPU suite {suite} reported missing Metal device")
         if not any(m in out for m in markers):
