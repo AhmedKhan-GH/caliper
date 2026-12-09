@@ -300,47 +300,105 @@ local function draw_categorical_map(
     return flip_count, clicked_col, clicked_row
 end
 
-local function draw_class_key(x: number, y: number, width: number, true_label: number, flip_count: number): ()
+local function draw_class_key(
+    x: number,
+    y: number,
+    width: number,
+    avail_h: number,
+    true_label: number,
+    flip_count: number
+): ()
     local small_opts: CanvasTextOpts = { mono = true, size = theme.small_size }
     local slot_opts: CanvasTextOpts = { mono = true, size = theme.small_size, align_y = 0.5 }
+    local center_opts: CanvasTextOpts = { mono = true, size = theme.small_size, align_x = 0.5 }
     local right_opts: CanvasTextOpts = { mono = true, size = theme.small_size, align_x = 1 }
+    local digit_w, digit_h = canvas.text_size("0", small_opts)
     local slot_w = width / 10
     local sw = theme.space_2
+    local side_by_side = slot_w >= sw + theme.space_1 + digit_w + theme.rule_width * 2
     local sw_y = y + math.floor((theme.row_height - sw) * 0.5)
     local mid_y = y + theme.row_height * 0.5
+    local bar_h = theme.space_1
+    local bar_w = math.max(theme.rule_width * 2, math.floor(slot_w - theme.rule_width * 2))
+    local row1_h = if side_by_side
+        then theme.row_height
+        else math.max(theme.row_height, bar_h + theme.rule_width * 2 + digit_h)
+
     table.clear(cat_present)
     for c = 0, 9 do
         local present = cat_counts[c + 1] > 0
         local base_col = theme.series_color(c + 1)
-        local sx = math.floor(x + c * slot_w)
+        local fill_col = if present then base_col else theme.with_alpha(base_col, ABSENT_SWATCH_ALPHA)
+        local border_col = if present
+            then (if c == true_label then theme.text else theme.rule)
+            else theme.rule_faint
+        local text_col = if present then theme.text else theme.faint
         if present then
             table.insert(cat_present, DIGIT_LABELS[c + 1])
-            canvas.rect_filled(sx, sw_y, sw, sw, base_col)
-            canvas.rect(sx, sw_y, sw, sw, if c == true_label then theme.text else theme.rule, theme.rule_width)
-            canvas.text(sx + sw + theme.space_1, mid_y, DIGIT_LABELS[c + 1], theme.text, slot_opts)
+        end
+        if side_by_side then
+            local sx = math.floor(x + c * slot_w)
+            canvas.rect_filled(sx, sw_y, sw, sw, fill_col)
+            canvas.rect(sx, sw_y, sw, sw, border_col, theme.rule_width)
+            canvas.text(sx + sw + theme.space_1, mid_y, DIGIT_LABELS[c + 1], text_col, slot_opts)
         else
-            canvas.rect_filled(sx, sw_y, sw, sw, theme.with_alpha(base_col, ABSENT_SWATCH_ALPHA))
-            canvas.rect(sx, sw_y, sw, sw, theme.rule_faint, theme.rule_width)
-            canvas.text(sx + sw + theme.space_1, mid_y, DIGIT_LABELS[c + 1], theme.faint, slot_opts)
+            local cx = x + (c + 0.5) * slot_w
+            local bx = math.floor(cx - bar_w * 0.5)
+            canvas.rect_filled(bx, y, bar_w, bar_h, fill_col)
+            canvas.rect(bx, y, bar_w, bar_h, border_col, theme.rule_width)
+            canvas.text(cx, y + bar_h + theme.rule_width, DIGIT_LABELS[c + 1], text_col, center_opts)
         end
     end
 
-    local row2_y = y + theme.row_height
-    local left_txt = "Present: " .. table.concat(cat_present, ", ")
-    local left_w, _ = canvas.text_size(left_txt, small_opts)
-    if left_w > width then
-        left_txt = "Present: " .. table.concat(cat_present, ",")
-        left_w, _ = canvas.text_size(left_txt, small_opts)
+    local row2_y = y + row1_h
+    local flip_col = if flip_count > 0 then theme.text else theme.secondary
+    local right_full = string.format("Flips: %d", flip_count)
+    local right_full_w, _ = canvas.text_size(right_full, small_opts)
+    local digits_compact = table.concat(cat_present, "")
+    local left_candidates: { string } = {
+        "Present: " .. table.concat(cat_present, ", "),
+        "Present: " .. table.concat(cat_present, ","),
+        "Present: " .. digits_compact,
+    }
+    for _, cand in left_candidates do
+        local cand_w, _ = canvas.text_size(cand, small_opts)
+        if cand_w + theme.space_2 + right_full_w <= width then
+            canvas.text(x, row2_y, cand, theme.secondary, small_opts)
+            canvas.text(x + width, row2_y, right_full, flip_col, right_opts)
+            return
+        end
     end
-    if left_w > width then
-        left_txt = "Present: " .. table.concat(cat_present, "")
-        left_w, _ = canvas.text_size(left_txt, small_opts)
+
+    local left_min = "Present: " .. digits_compact
+    local left_min_w, _ = canvas.text_size(left_min, small_opts)
+    local row3_y = row2_y + digit_h + theme.rule_width * 2
+    if left_min_w <= width and right_full_w <= width and (row3_y - y) + digit_h <= avail_h then
+        canvas.text(x, row2_y, left_min, theme.secondary, small_opts)
+        canvas.text(x, row3_y, right_full, flip_col, small_opts)
+        return
     end
-    canvas.text(x, row2_y, left_txt, theme.secondary, small_opts)
-    local right_txt = string.format("Flips: %d", flip_count)
-    local right_w, _ = canvas.text_size(right_txt, small_opts)
-    if left_w + theme.space_2 + right_w <= width then
-        canvas.text(x + width, row2_y, right_txt, if flip_count > 0 then theme.text else theme.secondary, right_opts)
+
+    local compact_pairs: { { string } } = {
+        { "P: " .. digits_compact, right_full },
+        { "P: " .. digits_compact, string.format("F: %d", flip_count) },
+        { "P:" .. digits_compact, string.format("F:%d", flip_count) },
+    }
+    for _, pair in compact_pairs do
+        local lw, _ = canvas.text_size(pair[1], small_opts)
+        local rw, _ = canvas.text_size(pair[2], small_opts)
+        if lw + theme.space_1 + rw <= width then
+            canvas.text(x, row2_y, pair[1], theme.secondary, small_opts)
+            canvas.text(x + width, row2_y, pair[2], flip_col, right_opts)
+            return
+        end
+    end
+
+    for _, solo in { left_min, "P:" .. digits_compact, digits_compact } do
+        local sw_txt, _ = canvas.text_size(solo, small_opts)
+        if sw_txt <= width then
+            canvas.text(x, row2_y, solo, theme.secondary, small_opts)
+            return
+        end
     end
 end
 
@@ -546,7 +604,12 @@ return {
                 return
             end
 
-            canvas.text(second, 0, if map_mode == 1 then "Correct-Class Probability" else "Predicted Class", theme.text)
+            local map_title = if map_mode == 1 then "Correct-Class Probability" else "Predicted Class"
+            local title_w, _ = canvas.text_size(map_title)
+            if map_mode == 1 and title_w > w - second then
+                map_title = "True-Class P"
+            end
+            canvas.text(second, 0, map_title, theme.text)
             if completed < total then
                 canvas.text(second + size, 0, string.format("%d/%d", completed, total), theme.status_wait,
                     { mono = true, size = theme.small_size, align_x = 1 })
@@ -588,7 +651,7 @@ return {
                     x = math.clamp(clicked_col + shown.lo_x, lo_x, hi_x)
                     y = math.clamp(clicked_row + shown.lo_y, lo_y, hi_y)
                 end
-                draw_class_key(second, scale_y, size, shown.label, flip_count)
+                draw_class_key(second, scale_y, size, h - scale_y, shown.label, flip_count)
             end
             canvas.finish()
         end)
@@ -603,9 +666,24 @@ return {
         local selected = (y - lo_y) * map_w + (x - lo_x) + 1
         publish(selected, label, digit, cover_w, cover_h)
         ui.area("method", 0, 1 - method_h, 1, method_h, function()
-            ui.text_muted("Zeiler & Fergus (ECCV 2014), Sec. 4.2, Captum Occlusion")
-            ui.text_muted(string.format("%d x %d px, %d / %d positions. Pause for a full scan.", cover_w, cover_h, completed, total))
-            ui.text_muted(if ctx.viewer_only then "Read-only view: model evaluation is unavailable." else "Drag cover or corner, or select a map cell.")
+            local mw = ui.avail_size()
+            local line1 = "Zeiler & Fergus (ECCV 2014), Sec. 4.2, Captum Occlusion"
+            if ui.text_width(line1) > mw then
+                line1 = "Zeiler & Fergus (2014), Captum Occlusion"
+            end
+            local line2 = string.format("%d x %d px, %d / %d positions. Pause for a full scan.", cover_w, cover_h, completed, total)
+            if ui.text_width(line2) > mw then
+                line2 = string.format("%d x %d px, %d / %d positions.", cover_w, cover_h, completed, total)
+            end
+            local line3 = if ctx.viewer_only
+                then "Read-only view: model evaluation is unavailable."
+                else "Drag cover or corner, or select a map cell."
+            if ui.text_width(line3) > mw then
+                line3 = if ctx.viewer_only then "Read-only view." else "Drag cover or select a map cell."
+            end
+            ui.text_muted(line1)
+            ui.text_muted(line2)
+            ui.text_muted(line3)
         end)
         if not ctx.viewer_only then send(ctx.dt, digit, cover_w, cover_h, map_w, map_h, total, selected) end
     end,

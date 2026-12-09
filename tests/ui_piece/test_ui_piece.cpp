@@ -8820,6 +8820,7 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
         float y = 0.0f;
         std::string text;
         std::uint32_t color = 0;
+        caliper_ui::UiCanvasTextOptions opts{};
     };
     struct ImageDraw {
         float x = 0.0f;
@@ -8949,8 +8950,15 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
         void canvas_line(float x1, float y1, float x2, float y2, std::uint32_t color, float) override {
             lines.push_back({x1, y1, x2, y2, color});
         }
-        void canvas_text(float x, float y, std::string_view text, std::uint32_t color, bool) override {
-            texts.push_back({x, y, std::string(text), color});
+        void canvas_text(float x, float y, std::string_view text, std::uint32_t color, bool mono) override {
+            caliper_ui::UiCanvasTextOptions o{};
+            o.mono = mono;
+            texts.push_back({x, y, std::string(text), color, o});
+        }
+        bool canvas_text_ex(float x, float y, std::string_view text, std::uint32_t color,
+                            const caliper_ui::UiCanvasTextOptions& opts, bool, std::string*) override {
+            texts.push_back({x, y, std::string(text), color, opts});
+            return true;
         }
         void canvas_image(float x, float y, float disp_w, float disp_h, int w, int h,
                           const std::uint32_t*, bool) override {
@@ -9205,28 +9213,142 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
     CHECK(has_text("Flips: 0"));
     CHECK(backend.lines.empty());
 
-    // 5. Verify zero clipped_text and zero overlapping_text in UiPanelHost at 960x600 and 1440x900
-    //    both for subset {3, 7, 9} and worst-case all 10 classes {0..9} present.
+    // 4b. Verify ten-swatch key bounds, swatch-vs-label separation, and Present/Flips visibility
+    //     with all 10 classes present across narrow and wide panels (including min = [42, 25] -> 336x450).
+    auto all_ten_eval = [](int cx, int cy) {
+        std::array<double, 10> p{};
+        p.fill(0.01);
+        const int cls = (cy * 5 + cx) % 10;
+        p[static_cast<std::size_t>(cls)] = 0.91;
+        return p;
+    };
+    input.step = 14;
+    input.cursor.step = input.cursor.latest = 14;
+    auto ten_req = frame();
+    REQUIRE(ten_req.commands.size() == 1u);
+    answer_eval_with(ten_req.commands[0], 14.0, all_ten_eval);
+    const std::pair<float, float> key_panels[] = {
+        {336.0f, 450.0f},
+        {636.0f, 490.0f},
+        {636.0f, 560.0f},
+        {960.0f, 860.0f},
+    };
+    for (const auto& [pw, ph] : key_panels) {
+        CAPTURE(pw);
+        CAPTURE(ph);
+        const float controls_px = tok.row_height * 4.0f + tok.space_2 * 3.0f + tok.space_1;
+        const float method_px = tok.row_height * 3.0f + tok.space_2;
+        const float geom_h = std::max(1.0f, ph - controls_px - method_px);
+        backend.avail_w = pw;
+        backend.avail_h = geom_h;
+        input.width = pw;
+        input.height = ph;
+        auto ten_out = frame();
+        CHECK(ten_out.commands.empty());
+
+        const float sz = std::max(1.0f, std::min((pw - tok.space_3) * 0.5f,
+                                                 geom_h - tok.row_height * 3.0f - tok.space_2));
+        const float key_x0 = sz + tok.space_3;
+        const float key_x1 = key_x0 + sz;
+        const float key_y0 = tok.row_height + sz + tok.space_2;
+
+        std::vector<RectDraw> key_swatches;
+        for (const RectDraw& r : backend.filled_rects) {
+            if (r.y >= key_y0 - 0.5f) {
+                key_swatches.push_back(r);
+                CHECK(r.x >= key_x0 - 0.5f);
+                CHECK(r.x + r.w <= key_x1 + 0.5f);
+                CHECK(r.y + r.h <= geom_h + 0.5f);
+            }
+        }
+        REQUIRE(key_swatches.size() == 10u);
+
+        struct Box {
+            float x0, y0, x1, y1;
+            std::string label;
+        };
+        std::vector<Box> key_text_boxes;
+        bool saw_present_all_ten = false;
+        bool saw_flips_23 = false;
+        for (const TextDraw& t : backend.texts) {
+            if (t.y < key_y0 - 0.5f && t.x < key_x0 - 0.5f) continue;
+            if (t.y < tok.row_height - 0.5f) continue;
+            const auto [tw, th] = backend.canvas_text_size(t.text, t.opts);
+            const float tx0 = t.x - tw * t.opts.align_x;
+            const float ty0 = t.y - th * t.opts.align_y;
+            const float tx1 = tx0 + tw;
+            const float ty1 = ty0 + th;
+            CAPTURE(t.text);
+            CHECK(tx0 >= key_x0 - 0.5f);
+            CHECK(tx1 <= key_x1 + 0.5f);
+            CHECK(ty0 >= key_y0 - 0.5f);
+            CHECK(ty1 <= geom_h + 0.5f);
+            for (const RectDraw& sw_r : key_swatches) {
+                const bool overlaps_swatch = tx0 < sw_r.x + sw_r.w - 0.1f && tx1 > sw_r.x + 0.1f &&
+                                             ty0 < sw_r.y + sw_r.h - 0.1f && ty1 > sw_r.y + 0.1f;
+                CHECK_FALSE(overlaps_swatch);
+            }
+            for (const Box& prev : key_text_boxes) {
+                const bool overlaps_text = tx0 < prev.x1 - 0.1f && tx1 > prev.x0 + 0.1f &&
+                                           ty0 < prev.y1 - 0.1f && ty1 > prev.y0 + 0.1f;
+                CAPTURE(prev.label);
+                CHECK_FALSE(overlaps_text);
+            }
+            key_text_boxes.push_back({tx0, ty0, tx1, ty1, t.text});
+            if (t.text.rfind("Present:", 0) == 0) {
+                bool has_all = true;
+                for (char d = '0'; d <= '9'; ++d) {
+                    if (t.text.find(d) == std::string::npos) has_all = false;
+                }
+                if (has_all) saw_present_all_ten = true;
+            }
+            if (t.text == "Flips: 23") saw_flips_23 = true;
+        }
+        CHECK(saw_present_all_ten);
+        CHECK(saw_flips_23);
+    }
+    backend.avail_w = 640.0f;
+    backend.avail_h = 520.0f;
+    input.width = 640.0f;
+    input.height = 520.0f;
+
+    // 5. Verify zero clipped_text and zero overlapping_text in UiPanelHost across 336x450 (min = [42, 25]),
+    //    960x600 (scales 1.0 and 1.25), and 1440x900 (scales 1.0 and 1.25) for subset and all 10 classes.
     HeadlessImGui ui;
     ImGuiErrorCounter errors;
-    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const caliper_ui::UiLookColors base_look = caliper_ui::sternbild_ui_look();
     struct LayoutCase {
         float win_w;
         float win_h;
         float panel_w;
         float panel_h;
+        float text_scale;
         bool all_ten_classes;
     };
     const LayoutCase layout_cases[] = {
-        {960.0f, 600.0f, 636.0f, 560.0f, false},
-        {960.0f, 600.0f, 636.0f, 560.0f, true},
-        {1440.0f, 900.0f, 960.0f, 860.0f, false},
-        {1440.0f, 900.0f, 960.0f, 860.0f, true},
+        {960.0f, 600.0f, 336.0f, 450.0f, 1.0f, false},
+        {960.0f, 600.0f, 336.0f, 450.0f, 1.0f, true},
+        {960.0f, 600.0f, 636.0f, 490.0f, 1.0f, false},
+        {960.0f, 600.0f, 636.0f, 490.0f, 1.0f, true},
+        {960.0f, 600.0f, 636.0f, 490.0f, 1.25f, false},
+        {960.0f, 600.0f, 636.0f, 490.0f, 1.25f, true},
+        {960.0f, 600.0f, 636.0f, 560.0f, 1.0f, false},
+        {960.0f, 600.0f, 636.0f, 560.0f, 1.0f, true},
+        {1440.0f, 900.0f, 960.0f, 860.0f, 1.0f, false},
+        {1440.0f, 900.0f, 960.0f, 860.0f, 1.0f, true},
+        {1440.0f, 900.0f, 960.0f, 860.0f, 1.25f, false},
+        {1440.0f, 900.0f, 960.0f, 860.0f, 1.25f, true},
     };
     for (const LayoutCase& lc : layout_cases) {
         CAPTURE(lc.win_w);
         CAPTURE(lc.win_h);
+        CAPTURE(lc.panel_w);
+        CAPTURE(lc.panel_h);
+        CAPTURE(lc.text_scale);
         CAPTURE(lc.all_ten_classes);
+
+        caliper_ui::UiLookColors look = base_look;
+        look.text_scale = lc.text_scale;
 
         caliper_ui::UiPanelHost host;
         host.set_piece("occlusion_v7_layout", "sha256:occlusion_v7_layout", probe_source);
