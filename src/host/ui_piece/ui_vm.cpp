@@ -3560,7 +3560,6 @@ DecodedUiImage parse_and_rasterize_ui_image(
 
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
-    double timeout_ms,
     std::size_t max_source_bytes,
     std::string_view piece) {
     UiCheckResult out;
@@ -3589,8 +3588,6 @@ UiCheckResult check_and_compile_ui_piece(
         Luau::FrontendOptions options;
         options.retainFullTypeGraphs = false;
         options.runLintChecks = false;
-        if (timeout_ms > 0.0)
-            options.moduleTimeLimitSec = timeout_ms / 1000.0;
 
         Luau::Frontend frontend(Luau::SolverMode::New, &file_resolver, &config_resolver, options);
 
@@ -3677,12 +3674,6 @@ UiCheckResult check_and_compile_ui_piece(
         }
 
         const Luau::CheckResult check_res = frontend.check(kUiModuleName);
-
-        if (!check_res.timeoutHits.empty()) {
-            out.diagnostic.code = caliper_codes::kPieceUiCheckTimeout;
-            out.diagnostic.message = "UI piece static type check exceeded time limit.";
-            return out;
-        }
 
         if (!check_res.errors.empty()) {
             const Luau::TypeError& err = check_res.errors.front();
@@ -4485,10 +4476,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     impl_->memory.last_collected_live_bytes = 0;
     impl_->memory.exceeded = false;
 
-    const UiCheckResult checked = check_and_compile_ui_piece(
-        source,
-        limits::kTypeCheckMsMax,
-        lim.max_source_bytes, piece);
+    const UiCheckResult checked = check_and_compile_ui_piece(source, lim.max_source_bytes, piece);
     if (!checked.ok()) {
         impl_->diagnostic = checked.diagnostic;
         return false;

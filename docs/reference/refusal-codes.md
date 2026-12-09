@@ -637,7 +637,6 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.missing` | `src/builder/include/caliper_builder/programs/pieces.h` | A blueprint program pins a piece name and version absent from the library and workspace. |
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |
 | `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Only workspace versions permit removal with `piece.remove`. |
-| `piece.ui_check_timeout` | `src/host/ui_piece/ui_vm.cpp` | Luau static type checking of a `ui.luau` piece exceeds the type-check time limit. |
 | `piece.ui_lint_baked_data` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval. |
 | `piece.ui_lint_button_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry. |
 | `piece.ui_lint_discrete_filter_table` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view. |
@@ -925,3 +924,11 @@ Codes under `transform.*` originate from `src/builder/loaders/tensor_ops.cpp`.
 | `transform.no_input` | `src/builder/loaders/tensor_ops.cpp` | A tensor transform fails because the input tensor is empty or invalid. |
 | `transform.unknown_key` | `src/builder/loaders/tensor_ops.cpp` | A tensor transform object contains a key invalid for that `op`. |
 | `transform.unknown_op` | `src/builder/loaders/tensor_ops.cpp` | A tensor transform declares an `op` outside `slice`, `reduce`, and `normalise`. |
+
+## Retired Codes
+
+Retired codes stay in the registry with a replacement reference instead of silent removal.
+
+| Code | Replaced By | Source | Summary |
+|---|---|---|---|
+| `piece.ui_check_timeout` | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | Former refusal when the Luau static type check exceeded the removed 0.5 s module time limit. |

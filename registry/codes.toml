@@ -3312,13 +3312,11 @@ copies = [
 ]
 
 [entries."piece.ui_check_timeout"]
-summary = "Luau static type checking of a `ui.luau` piece exceeds the type-check time limit."
+summary = "Former refusal when the Luau static type check exceeded the removed 0.5 s module time limit."
 source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
-]
+status = "retired"
+replaced_by = "piece.ui_type_error"
+copies = []
 
 [entries."piece.ui_lint_baked_data"]
 summary = "A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval."

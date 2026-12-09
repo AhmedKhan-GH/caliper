@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
             std::vector<double> ts;
             for (int i = 0; i < 3; ++i) {
                 const auto t0 = Clock::now();
-                const auto r = caliper_ui::check_and_compile_ui_piece(src, 0.0, 0);
+                const auto r = caliper_ui::check_and_compile_ui_piece(src, 0);
                 const double ms = elapsed_ms(t0);
                 if (!r.ok()) {
                     std::fprintf(stderr, "  source check failed: %s\n", r.diagnostic.message.c_str());

@@ -804,7 +804,7 @@ private:
                         "files.ui");
 #if defined(CALIPER_HAVE_UI_VM)
         const caliper_ui::UiCheckResult res = caliper_ui::check_and_compile_ui_piece(
-            it->second, caliper_ui::limits::kTypeCheckMsMax, caliper_ui::limits::kSourceBytesMax, p_.name);
+            it->second, caliper_ui::limits::kSourceBytesMax, p_.name);
         if (!res.ok()) {
             Verdict v;
             v.code = res.diagnostic.code;

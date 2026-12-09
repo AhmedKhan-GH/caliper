@@ -13,7 +13,6 @@ inline constexpr double kFrameMsDefault = 4.0;
 inline constexpr double kFrameMsMax = 16.0;
 inline constexpr double kQualityFrameMs = 16.0;
 inline constexpr double kRunawayFrameMs = 100.0;
-inline constexpr double kTypeCheckMsMax = 500.0;
 inline constexpr std::size_t kWidgetsMax = 262144;
 inline constexpr std::size_t kPlotPointsMax = 1048576;
 inline constexpr std::size_t kCommandsPerFrameMax = 256;

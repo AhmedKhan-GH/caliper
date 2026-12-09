@@ -97,7 +97,6 @@ UiPieceAnalysis analyze_ui_piece(std::string_view source);
 // function), then compiles to Luau bytecode on success. Thread-safe.
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
-    double timeout_ms = limits::kTypeCheckMsMax,
     std::size_t max_source_bytes = limits::kSourceBytesMax,
     std::string_view piece = {});
 
