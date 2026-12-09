@@ -733,26 +733,30 @@ jobs:
           CALIPER_REQUIRE_PARITY_APP: '1'
           PLAYWRIGHT_HTML_OPEN: never
         run: npx playwright test --project=swiftshader --grep-invert @nightly --reporter=list test/interp_pieces.spec.ts
-      # The dashboard viewer acceptance test on its own, after the Python modules, the WebAssembly
-      # views, the web bundle and headless Chromium are ready. It copies the WebAssembly views into
-      # python/caliper/_web so the app and viewer_driver.py find them, sets CALIPER_REQUIRE_GPU=1,
-      # and requires caliper_dashboard_viewer_acceptance passed (using the C++ Metal producer on the
-      # runner's Metal device verified by Browser Fixtures and Module when PyTorch MPS is absent).
+      # The dashboard viewer uses the C++ Metal producer on the hosted runner.
       - timeout-minutes: 45
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' && steps.fixtures.outcome == 'success' }}
-        name: Dashboard viewer acceptance test
+        if: ${{ !cancelled() && !inputs.nightly }}
+        name: Dashboard Viewer Acceptance
         env:
           CALIPER_REQUIRE_GPU: '1'
+          CALIPER_VIEWER_FORCE_CPP_PRODUCER: '1'
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
+          BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
         run: |
-          set -o pipefail
+          set -euo pipefail
+          if [ "$BUILD_OUTCOME/$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success/success" ]; then
+            echo "::error::caliper_dashboard_viewer_acceptance prerequisites failed (build=$BUILD_OUTCOME, Python modules=$PYTHON_MODULES_OUTCOME, Browser Fixtures and Module=$BROWSER_FIXTURES_OUTCOME)"
+            exit 1
+          fi
           cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
              "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
              "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
              python/caliper/_web/
           log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
           CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" -R '^caliper_dashboard_viewer_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
-          if grep -q "caliper_dashboard_viewer_acceptance passed" "$log"; then
+            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" -R '^caliper_dashboard_viewer_acceptance$' --no-tests=error --output-on-failure -V --timeout 900 | tee "$log"
+          if grep -Eq '^[[:space:]]*[0-9]+: caliper_dashboard_viewer_acceptance passed$' "$log"; then
             echo "Dashboard viewer acceptance: RAN and passed"
           else
             echo "::error::Dashboard viewer acceptance: did not print caliper_dashboard_viewer_acceptance passed"

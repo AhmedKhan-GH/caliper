@@ -1,12 +1,10 @@
 """The browser's dashboard viewer end to end: the real blueprint page of the hidden app draws the programs of a live MNIST run.
 
-The hidden app and caliper-mcp start as in driver.py, the model runner starts python/caliper/examples/mnist.py, and a
-dashboard gets two scene panels that hold programs alone: digit_ring@1 pinned from the WORKSPACE, and
-confusion_grid@1 written INLINE into the blueprint. The dashboard is saved, the run trains until metrics are
-published, and tests/programmable_graphics/viewer_page.mjs opens the viewer link of the app's API file, which
-carries the viewer token, in headless Chromium, with a WebGPU adapter and with SwiftShader. In the page, in the same
-task as each frame of the module, it counts the pixels of each program panel that differ from the panel's background,
-and reads the page's list of programs. Each program must be running, and each panel must hold pixels of its program.
+The hidden app and caliper-mcp start as in driver.py. A managed run trains real MNIST with Python MPS
+or with the C++ producer that publishes Metal tensors. The saved dashboard has two scene panels:
+digit_ring@1 from the workspace and confusion_grid@1 from the blueprint. Both derive outputs must
+change as training advances. The viewer opens in headless Chromium with Metal and with SwiftShader.
+Each WebAssembly mount must draw its panel with refreshed values from the app and report its adapter.
 
 Then the app opens another blueprint, and the page of the saved dashboard must say that the app does not have it open: the
 banner, and the state of each panel.
@@ -17,10 +15,13 @@ package, no WebAssembly views), 1 fails. Set CALIPER_REQUIRE_GPU=1 to turn skips
 usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--cpp-producer <exe>] [--projects webgpu,swiftshader]
 """
 import argparse
+import base64
 import importlib.util
 import json
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -37,24 +38,54 @@ gp, Fail, Skip = d.gp, d.Fail, d.Skip
 # The pixels that a panel's program draws at least: the digit ring columns and labels, the confusion grid cells and labels.
 MIN_PIXELS = 500
 NOT_OPEN = "The app does not have this instrument open. It shows data when the instrument is open in the app."
+PANEL_RESOURCES = {
+    "digits": ("digit_bars", "metrics", 10, struct.Struct("<5I2f")),
+    "matrix": ("confusion_view", "matrix", 100, struct.Struct("<f")),
+}
 
 
 def page(url, project, mode):
     p = subprocess.run(["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"), "--url", url,
                         "--project", project, "--mode", mode], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise Fail(f"viewer_page.mjs ({project}/{mode}) exited {p.returncode}: {(p.stderr or p.stdout).strip()}")
     lines = [ln for ln in p.stdout.splitlines() if ln.startswith("{")]
     if not lines:
         raise Fail(f"viewer_page.mjs printed no result (exit {p.returncode}): {p.stderr[-800:]}")
-    return json.loads(lines[-1])
+    try:
+        return json.loads(lines[-1])
+    except json.JSONDecodeError as e:
+        raise Fail(f"viewer_page.mjs ({project}/{mode}) returned invalid JSON: {e}; {p.stderr[-800:]}") from e
 
 
-def adapter_summary(ad):
-    return " ".join(
-        str(ad.get(k, "")) for k in ("vendor", "architecture", "device", "description")
-    ).lower().strip()
+def read_resources(r):
+    resources = {}
+    for panel, (program, name, count, _) in PANEL_RESOURCES.items():
+        version = r.read(name, count, prog=program)
+        if version.get("step") is None:
+            return None
+        values = version["elements"]
+        fields = 7 if panel == "digits" else 1
+        if version["count"] != count or len(values) != count or any(len(row) != fields for row in values):
+            raise Fail(f"{panel}: unexpected {name} layout at step {version['step']}")
+        if panel == "digits":
+            valid = all(row[0] == digit and row[1] > 0 and 0 <= row[5] <= 1 for digit, row in enumerate(values))
+        else:
+            valid = all(0 <= row[0] <= 1 for row in values) and all(
+                any(row[0] for row in values[i:i + 10]) for i in range(0, count, 10)
+            )
+        if not valid:
+            raise Fail(f"{panel}: invalid MNIST {name} at step {version['step']}")
+        resources[panel] = version
+    return resources
 
 
-def check_programs_page(project, got):
+def draw_values(panel, elements):
+    # The ring height uses accuracy. The grid color uses the matrix cell value.
+    return [row[5 if panel == "digits" else 0] for row in elements]
+
+
+def check_programs_page(project, got, r, early, refreshed):
     if got.get("error"):
         raise Fail(f"{project}: {got['error']}; console {got.get('console')}")
     programs_by_panel = got.get("programs") or {}
@@ -62,43 +93,51 @@ def check_programs_page(project, got):
         pid: [(p.get("id"), p.get("module")) for p in m.get("programs", [])]
         for pid, m in programs_by_panel.items()
     }
-    expected_programs = {
-        "digits": [("digit_bars", "running")],
-        "matrix": [("confusion_view", "running")],
-    }
+    expected_programs = {panel: [(program, "running")] for panel, (program, *_) in PANEL_RESOURCES.items()}
     if panel_programs != expected_programs or any(
         not m.get("mounted") or m.get("failed") for m in programs_by_panel.values()
     ):
         raise Fail(
             f"{project}: panel programs are {programs_by_panel}, expected {expected_programs}; console {got.get('console')}"
         )
-    for panel in ("digits", "matrix"):
-        n = (got.get("counts") or {}).get(panel, 0)
+    evidence = {}
+    for panel, (program, name, count, layout) in PANEL_RESOURCES.items():
+        frame = (got.get("frames") or {}).get(panel) or {}
+        n = frame.get("pixels", 0)
         if n < MIN_PIXELS:
             raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
-    adapters = got.get("adapters") or []
-    if len(adapters) < 2:
-        raise Fail(f"{project}: expected at least 2 WebGPU adapter requests, got {adapters}")
-    if project == "webgpu":
-        for ad in adapters:
-            summary = adapter_summary(ad)
-            if not summary or "swiftshader" in summary or ad.get("isFallbackAdapter", False):
-                raise Fail(f"webgpu used fallback or SwiftShader adapter: {adapters}")
-    elif project == "swiftshader":
-        for ad in adapters:
-            if "swiftshader" not in adapter_summary(ad):
-                raise Fail(f"swiftshader did not use SwiftShader adapter: {adapters}")
+        adapter = (frame.get("adapter") or "").lower()
+        if project == "webgpu":
+            adapter_ok = re.search(r"\barchitecture=metal(?:-|\s|$)", adapter) and "swiftshader" not in adapter
+        else:
+            adapter_ok = project == "swiftshader" and "swiftshader" in adapter
+        if not adapter_ok:
+            raise Fail(f"{project}: {panel} drew with the WebAssembly adapter {frame.get('adapter')!r}")
 
-
-def check_distinct_adapters(result):
-    if "webgpu" in result and "swiftshader" in result:
-        webgpu_set = {adapter_summary(ad) for ad in (result["webgpu"].get("adapters") or [])}
-        swift_set = {adapter_summary(ad) for ad in (result["swiftshader"].get("adapters") or [])}
-        if not webgpu_set or not swift_set or not webgpu_set.isdisjoint(swift_set):
-            raise Fail(
-                f"webgpu and swiftshader did not use distinct adapters: "
-                f"webgpu={result['webgpu'].get('adapters')} swiftshader={result['swiftshader'].get('adapters')}"
-            )
+        resource = frame["resource"]
+        step, stride = resource["step"], resource["stride"]
+        if (frame["program"] != program or not frame["frames"] or resource["resource"] != name or resource["count"] != count
+                or step < refreshed[panel]["step"] or stride < layout.size):
+            raise Fail(f"{project}: {panel} drew unexpected {name} at step {step} (stride {stride})")
+        try:
+            raw = base64.b64decode(resource["base64"], validate=True)
+            if len(raw) != count * stride:
+                raise ValueError(f"{len(raw)} bytes for {count} elements with stride {stride}")
+            drawn = [list(layout.unpack_from(raw, i * stride)) for i in range(count)]
+        except (ValueError, struct.error) as e:
+            raise Fail(f"{project}: invalid {panel}/{name} payload at step {step}: {e}") from e
+        native = r.read(name, count, step=step, prog=program)
+        if native["step"] != step or native["elements"] != drawn:
+            raise Fail(f"{project}: {panel} did not draw the app's {name} version at step {step}")
+        before = draw_values(panel, early[panel]["elements"])
+        changed = sum(a != b for a, b in zip(before, draw_values(panel, drawn)))
+        if not changed:
+            raise Fail(f"{project}: {panel} drew unchanged {name} values at step {step}")
+        evidence[panel] = {
+            "program": program, "resource": name, "baseline_step": early[panel]["step"], "drawn_step": step,
+            "changed_values": changed, "frames": frame["frames"], "pixels": n, "adapter": frame["adapter"],
+        }
+    return evidence
 
 
 def check_not_open_page(got):
@@ -112,6 +151,28 @@ def check_not_open_page(got):
     by_id = {p.get("id"): p.get("state") for p in panels}
     if len(panels) != 2 or by_id != expected_panels:
         raise Fail(f"panels of an instrument that is not open are {panels}, expected {expected_panels}")
+
+
+def check_python_dependencies(python, env):
+    pre = subprocess.run([python, "-c", """
+import importlib
+import sys
+
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name != name:
+            raise
+        print(f'Missing viewer prerequisite: {name}', file=sys.stderr)
+        raise SystemExit(77)
+""", "numpy", "torch", "torchvision", "caliper", "caliper._netio", "caliper._producer"],
+        env=env, capture_output=True, text=True)
+    detail = (pre.stderr or pre.stdout).strip()
+    if pre.returncode == SKIP and detail.rsplit("\n", 1)[-1].startswith("Missing viewer prerequisite: "):
+        raise Skip(f"Python dependency preflight exited {pre.returncode}: {detail}")
+    if pre.returncode != 0:
+        raise Fail(f"Python dependency preflight exited {pre.returncode}: {detail}")
 
 
 def select_producer(a, env, ws, mnist_dir):
@@ -129,8 +190,8 @@ def select_producer(a, env, ws, mnist_dir):
         (ws / d.SCRIPT).write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
         return "python-mps"
 
-    if not a.cpp_producer or not Path(a.cpp_producer).exists():
-        raise Skip("this machine has no Metal device for torch")
+    if not a.cpp_producer or not Path(a.cpp_producer).is_file():
+        raise Skip(f"the C++ Metal producer is required but unavailable: {a.cpp_producer or 'target not configured'}")
     mprobe = subprocess.run([a.cpp_producer, "--check-metal"], env=env, capture_output=True, text=True)
     if mprobe.returncode == 3:
         raise Skip("this machine has no Metal device")
@@ -221,8 +282,22 @@ def build(r, c):
     for prog in ("digit_bars", "confusion_view"):
         for half in ("derive", "draw"):
             c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half}, 120)
-    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)), 90)
-    return saved.get("id", "viewer_check")
+    early = c.until("digit metrics and confusion matrix from the run", lambda: read_resources(r), 90)
+
+    r.step("later training steps change both derived outputs")
+
+    def refreshed_resources():
+        latest = read_resources(r)
+        if latest and all(
+            latest[panel]["step"] > first["step"] and
+            draw_values(panel, latest[panel]["elements"]) != draw_values(panel, first["elements"])
+            for panel, first in early.items()
+        ):
+            return latest
+        return None
+
+    refreshed = c.until("changed digit metrics and confusion matrix at later training steps", refreshed_resources, 90)
+    return saved.get("id", "viewer_check"), early, refreshed
 
 
 def run(a):
@@ -239,10 +314,7 @@ def run(a):
            if k not in ("CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_INSTRUMENT_PATH")
            and not k.startswith("CALIPER_RUN_")}
     env["PYTHONPATH"] = str(ROOT / "python") + os.pathsep + env.get("PYTHONPATH", "")
-    pre = subprocess.run([a.python, "-c", "import numpy, torch, torchvision, caliper, caliper._netio, caliper._producer"],
-                         env=env, capture_output=True, text=True)
-    if pre.returncode != 0:
-        raise Skip("torch, torchvision, numpy, the native network sender or the producer module is missing")
+    check_python_dependencies(a.python, env)
     mnist_dir = d.mnist_data_dir()
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
@@ -279,14 +351,12 @@ def run(a):
         c = gp.Check(mcp, ws, work, work / "captures", HERE)
         c.app, c.mcp_path = a.app, a.mcp
         r = d.Run(c, approvals, transcript)
-        saved_id = build(r, c)
+        saved_id, early, refreshed = build(r, c)
         url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for project in a.projects.split(","):
             r.step(f"the page draws both programs, {project}")
             got = page(url, project, "programs")
-            result[project] = {k: got.get(k) for k in ("counts", "programs", "adapters", "error")}
-            check_programs_page(project, got)
-        check_distinct_adapters(result)
+            result[project] = check_programs_page(project, got, r, early, refreshed)
         r.step("a saved dashboard that the app does not have open says so")
         r.call("blueprint_new", {"title": "Elsewhere"})
         got = page(url, a.projects.split(",")[0], "not-open")
@@ -320,8 +390,11 @@ def main():
     try:
         res = run(a)
     except Skip as e:
+        if os.environ.get("CALIPER_REQUIRE_GPU") == "1":
+            print(f"caliper_dashboard_viewer_acceptance FAILED: {e}")
+            return 1
         print(f"caliper_dashboard_viewer_acceptance skipped: {e}")
-        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else SKIP
+        return SKIP
     except Fail as e:
         print(f"caliper_dashboard_viewer_acceptance FAILED: {e}")
         return 1

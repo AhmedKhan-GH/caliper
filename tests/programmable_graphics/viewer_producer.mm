@@ -241,10 +241,11 @@ int main(int argc, char** argv) {
             }
 
             if (!args.steps.has_value()) {
+                // The final probe needs one more checkpoint. Keep that step fixed, as in train.cpp.
+                const int64_t linger_step = step + 1;
                 while (caliper::default_session().serving()) {
                     if (!caliper::paused()) {
-                        ++step;
-                        caliper::step(step);
+                        caliper::step(linger_step);
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 }

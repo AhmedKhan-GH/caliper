@@ -68,7 +68,12 @@ The macOS merge lane adds Python, builder, and interpretability checks:
 - Runs the eight Python acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, `caliper_mnist_agent_acceptance`, and `caliper_mnist_ui_piece_acceptance`). Each step fails on any skip except when no Metal device exists.
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
-- Runs `caliper_dashboard_viewer_acceptance` with `CALIPER_REQUIRE_GPU=1` after `Browser Fixtures and Module` verifies Metal and builds the web bundle, headless Chromium, and WebAssembly views. The step copies the WebAssembly views into `python/caliper/_web/`, uses the C++ Metal producer when PyTorch MPS is absent, and requires `caliper_dashboard_viewer_acceptance passed`.
+
+The dashboard viewer check requires Metal on the hosted macOS runner. The `Browser Fixtures and Module` step verifies Metal on the Apple Paravirtual device. That step also builds the web bundle and WebAssembly views and installs headless Chromium.
+
+The hosted check uses the C++ MNIST CNN on the CPU and publishes real MNIST tensors to Metal. On a local Mac with PyTorch MPS, the check uses the Python MNIST example. Both paths require the two dashboard panels to draw refreshed data in WebAssembly on Metal and SwiftShader.
+
+The `Dashboard Viewer Acceptance` step sets `CALIPER_REQUIRE_GPU=1`. A missing prerequisite, skip, or missing `caliper_dashboard_viewer_acceptance passed` line fails the step.
 
 The nightly `macos-package` job in `.github/workflows/build.yml` runs on `macos-15`. It packages `Caliper.app`, `Caliper-cpp-macos-arm64.tar.gz`, the wheel, and `install.sh` with `scripts/package_macos.py`, then runs the clean-prefix packaged acceptance check (`scripts/acceptance_packaged_install.py`).
 

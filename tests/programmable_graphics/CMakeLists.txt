@@ -19,29 +19,6 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         RESOURCE_LOCK "gpu;mnist")
 endif()
 
-# The C++ Metal producer helper for caliper_dashboard_viewer_acceptance: runs the shared MNIST CNN
-# on CPU and publishes probe.labels (i32) and probe.logits (f32) in shared MTLBuffers so the Metal
-# WGSL derive passes run on machines with a Metal device even when PyTorch MPS is unavailable.
-if(APPLE AND BUILD_TESTS AND CALIPER_WITH_TORCH AND TARGET Caliper::Caliper)
-    add_executable(caliper_dashboard_viewer_producer viewer_producer.mm)
-    set_source_files_properties(viewer_producer.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    set_target_properties(caliper_dashboard_viewer_producer PROPERTIES
-        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
-        OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
-    target_include_directories(caliper_dashboard_viewer_producer PRIVATE "${CMAKE_SOURCE_DIR}/examples/mnist")
-    target_link_libraries(caliper_dashboard_viewer_producer PRIVATE
-        Caliper::Caliper ${TORCH_LIBRARIES} "-framework Metal" "-framework Foundation")
-    if(TARGET caliper_producer_shared)
-        add_dependencies(caliper_dashboard_viewer_producer caliper_producer_shared)
-    endif()
-    set(_viewer_producer_rpaths "$<TARGET_FILE_DIR:caliper_cpp>")
-    if(DEFINED LIBTORCH_DIR AND NOT "${LIBTORCH_DIR}" STREQUAL "")
-        list(APPEND _viewer_producer_rpaths "${LIBTORCH_DIR}/lib")
-    endif()
-    set_target_properties(caliper_dashboard_viewer_producer PROPERTIES
-        BUILD_RPATH "${_viewer_producer_rpaths}")
-endif()
-
 # The browser's dashboard viewer end to end (tests/programmable_graphics/viewer_driver.py): the real blueprint page of the
 # hidden app, opened by its viewer link in headless Chromium with WebGPU and with SwiftShader, draws a workspace piece
 # and an inline piece of a live MNIST run, counted in the page in the same task as the module's frame, and says so when
@@ -49,7 +26,25 @@ endif()
 # WebAssembly views are missing, and prints the reason.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set(_viewer_extra_args "")
-    if(TARGET caliper_dashboard_viewer_producer)
+    # Use the shared C++ MNIST CNN with Metal tensors when PyTorch MPS is unavailable.
+    if(APPLE AND BUILD_TESTS AND CALIPER_WITH_TORCH AND TARGET Caliper::Caliper)
+        add_executable(caliper_dashboard_viewer_producer viewer_producer.mm)
+        set_source_files_properties(viewer_producer.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_target_properties(caliper_dashboard_viewer_producer PROPERTIES
+            CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+            OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+        target_include_directories(caliper_dashboard_viewer_producer PRIVATE "${CMAKE_SOURCE_DIR}/examples/mnist")
+        target_link_libraries(caliper_dashboard_viewer_producer PRIVATE
+            Caliper::Caliper ${TORCH_LIBRARIES} "-framework Metal" "-framework Foundation")
+        if(TARGET caliper_producer_shared)
+            add_dependencies(caliper_dashboard_viewer_producer caliper_producer_shared)
+        endif()
+        set(_viewer_producer_rpaths "$<TARGET_FILE_DIR:caliper_cpp>")
+        if(DEFINED LIBTORCH_DIR AND NOT "${LIBTORCH_DIR}" STREQUAL "")
+            list(APPEND _viewer_producer_rpaths "${LIBTORCH_DIR}/lib")
+        endif()
+        set_target_properties(caliper_dashboard_viewer_producer PROPERTIES
+            BUILD_RPATH "${_viewer_producer_rpaths}")
         list(APPEND _viewer_extra_args --cpp-producer "$<TARGET_FILE:caliper_dashboard_viewer_producer>")
     endif()
     add_test(NAME caliper_dashboard_viewer_acceptance
