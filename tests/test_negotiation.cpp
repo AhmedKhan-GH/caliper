@@ -31,7 +31,7 @@ TEST_CASE("negotiate: min_host newer than host → refuse") {
     auto m = base(); m.min_host = "9.9.9";
     auto n = negotiate(m, host());
     CHECK_FALSE(n.ok);
-    CHECK(n.reason == "Requires host 9.9.9 or newer; this host is 0.6.0.");
+    CHECK(n.reason == "Requires host compatibility version 9.9.9 or newer; this Caliper App has 0.6.0.");
 }
 
 TEST_CASE("negotiate: missing required service → refuse, first missing named") {

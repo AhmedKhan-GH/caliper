@@ -91,7 +91,7 @@ entries:
   ids:
   - SPC-07
 - file: _notes/HANDOFF-sprint3.md
-  item: Open in browser control that works without --api, dashboards listed under Projects, transform
+  item: Open in browser control that works without --api, instruments listed under Projects, transform
     axes with their index range and one line on the empty canvas.
   ids:
   - EMB-06
@@ -915,8 +915,8 @@ entries:
   - AGT-04
 - file: sprint3-integration/PR3.md
   item: 'The person''s work: Save changes prompt, live session stays attached with Detach, serve() streams
-    under F4, files dropped on the live page, dashboards under Projects, cmd-O Open in browser and F6
-    Dashboard.'
+    under F4, files dropped on the live page, instruments under Projects, cmd-O Open in browser and F6
+    Instrument.'
   ids:
   - SPC-07
   - EMB-06
@@ -965,7 +965,7 @@ entries:
   - RUN-01
 - file: sprint3-integration/PR31.md
   item: 'Obvious ways to remove a panel: the cross, the menu entry and the Delete key, with cmd-Z on the
-    dashboard page.'
+    instrument page.'
   ids:
   - SPC-09
 - file: sprint3-integration/PR31.md

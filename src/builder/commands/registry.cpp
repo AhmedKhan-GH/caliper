@@ -663,10 +663,15 @@ CommandResult CommandRegistry::decide(const std::string& approval_id, const std:
 }
 
 bool CommandRegistry::cancel_approval(const std::string& approval_id) {
+    return cancel_approval(approval_id, nullptr);
+}
+
+bool CommandRegistry::cancel_approval(const std::string& approval_id, std::string* invocation_id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     const auto it = std::find_if(pending_.begin(), pending_.end(),
                                  [&](const Parked& p) { return p.approval == approval_id; });
     if (it == pending_.end()) return false;
+    if (invocation_id) *invocation_id = std::move(it->invocation.id);
     pending_.erase(it);
     return true;
 }

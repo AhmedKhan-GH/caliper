@@ -28,7 +28,7 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 ## Built-In Demo
 
 MNIST ships in Caliper App under `examples/mnist/`.
-Open **MNIST** under **Projects** on Home, then approve its run review card.
+On Home, select **Demos**, select **MNIST**, and click **Launch**.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
@@ -187,7 +187,7 @@ Run `python -m caliper.examples.mnist` in `--mode app` to wait for Caliper App t
 python -m caliper.examples.mnist --mode app
 ```
 
-Start the `caliper` desktop executable, press `F4` (`Attach to process`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
+Start the `caliper` desktop executable, press `F4` (`Attach Session`), and open the script row. Use `--mode attach` when you want the script to launch Caliper Viewer (`caliper-viewer`) automatically through `caliper.session(auto_launch=True)`. Use `--mode window` (the default) for an in-process window, or `--mode none` for a headless throughput check.
 
 ```sh
 python -m caliper.examples.mnist --mode attach --steps 200

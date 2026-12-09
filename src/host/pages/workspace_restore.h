@@ -12,6 +12,12 @@ struct BuiltInDemo;
 class SavePrompt;
 
 std::string landing_workspace(const CommandLine& cl);
+
+// The last demo that the app opened, from the last-demo file of the demos'
+// folder, with the file's time as when it opened; none when its workspace is
+// gone (launch_choice, recent_projects.h).
+struct LastDemo;
+LastDemo last_demo(const std::string& demo_root);
 #if CALIPER_WITH_BUILDER
 void remember_demo_workspace(const std::string& id);
 void request_demo_workspace(SavePrompt& prompt, const std::string& current, const BuiltInDemo& demo,
