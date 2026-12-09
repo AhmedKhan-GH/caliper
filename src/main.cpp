@@ -641,10 +641,12 @@ public:
             }
             save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
+#if CALIPER_WITH_BUILDER
             // The same note in the instrument's status bar while the demo is open and no run is attached.
             blueprint_page_->set_status_note(
                 active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
                 active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
+#endif
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
             note_drops();
