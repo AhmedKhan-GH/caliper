@@ -29,7 +29,7 @@ Choose **Save** in Build mode to write the copy to the `instruments/` folder of 
 
 ## Restart Recovery
 
-The workspace keeps the open blueprint and its undo history on disk. A quit without a save keeps every step, and after a crash the app uses the last complete checkpoint. When you start Caliper App again, it opens the last demo workspace that you used.
+The workspace keeps the open blueprint and its undo history on disk. A quit without a save keeps every step, and after a crash the app uses the last complete checkpoint. When Caliper App starts on the landing screen with no explicit workspace, it reopens the last demo workspace if its checkpoint is readable. If not, the app opens the default workspace.
 
 1. Select the row that shows the **unsaved** mark.
 2. Choose **Open**. The page opens the working copy with your edits.
@@ -43,4 +43,8 @@ On macOS, a native library instrument, such as the C++ MNIST instrument, runs in
 
 ## Demo Script
 
-`tests/acceptance/m17_demo.py` runs all the steps of this page without a person, in the hidden app, on the real MNIST demo. It copies Class Separation, applies one hand edit and one agent turn of three edits, and checks two undo steps. Then it stops the app with `SIGTERM`, starts it again, and checks the unsaved copy and both steps. It moves undo and redo to both ends, then saves, renames, and removes the copy. Last, it opens the C++ MNIST instrument, ends its host process, and checks that the app still answers a command. CTest runs it as `caliper_m17_demo_acceptance`.
+`tests/acceptance/m17_demo.py` tests these features in the hidden app on the built-in MNIST demo. It drives the app through the UI driver, the command script, Caliper API, and Caliper MCP. It does not test manual dialogs, the quit prompt, the hang Stop action, or the Restart button. First, the script launches the built-in MNIST demo and lets the app install the workspace. It checks that Class Separation is a read-only original that `instrument.save` cannot overwrite.
+
+Next, the script copies Class Separation, applies one hand edit, and starts a live MNIST run. When both panels are ready with live probe data, it applies one agent turn of three edits. Then it stops the app with `SIGTERM`, starts the app with no explicit workspace, and checks the demo workspace, the unsaved copy, and the undo steps. It moves undo and redo to both ends and checks panel and control titles at each boundary. Then it saves, renames, and removes the copy, and it checks both disk files and occupied IDs.
+
+Last, it launches the C++ MNIST instrument, waits for its first frame, and ends its host process with `SIGKILL`. It verifies the quarantine reason and checks that the app still answers a command, and CTest runs it as `caliper_m17_demo_acceptance`.
