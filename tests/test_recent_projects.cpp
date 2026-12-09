@@ -100,7 +100,7 @@ TEST_CASE("recent projects: Remove from Recent Projects takes the project off th
     TempDir t("remove");
     fs::create_directories(t.str("keep"));
     fs::create_directories(t.str("drop"));
-    std::ofstream(t.str("drop/notes.txt")) << "kept\n";
+    std::ofstream(t.str("drop/notes.txt"), std::ios::binary) << "kept\n";
     RecentProjects list(t.str("recent-projects.json"));
     REQUIRE(list.add(t.str("keep"), 1));
     REQUIRE(list.add(t.str("drop"), 2));
