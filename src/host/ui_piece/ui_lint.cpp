@@ -861,9 +861,11 @@ struct LintVisitor : Luau::AstVisitor {
                 f.source = kSrcTextSizeMin;
                 f.line = static_cast<int>(sz->loc.begin.line) + 1;
                 f.column = static_cast<int>(sz->loc.begin.column) + 1;
-                f.message = "Text font size " + format_number(sz->size) +
-                            " px is below the 9.0 px minimum; use theme.small_size, "
-                            "theme.ui_size, or theme.mono_size, or set size to at least 9 (source: " +
+                f.message = "Text font size " + format_number(sz->size) + " px is below the " +
+                            format_number(limits::kLintTextSizeMinPx) +
+                            " px minimum; use theme.small_size, theme.ui_size, or theme.mono_size, or set size to at "
+                            "least " +
+                            std::to_string(static_cast<int>(limits::kLintTextSizeMinPx)) + " (source: " +
                             f.source + ").";
                 text_findings.push_back(std::move(f));
             }
@@ -2243,8 +2245,9 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         f.message = "UI piece stacks " + std::to_string(max_plots) +
                     " simultaneous stock ImPlot charts (limit " +
                     std::to_string(limits::kLintUnconditionalPlotsMax) +
-                    ") without custom canvas, scene, or plot drag geometry; merge series into at most 2 plots or draw "
-                    "custom geometry with canvas or scene (source: " +
+                    ") without custom canvas, scene, or plot drag geometry; merge series into at most " +
+                    std::to_string(limits::kLintUnconditionalPlotsMax) +
+                    " plots or draw custom geometry with canvas or scene (source: " +
                     f.source + ").";
         out.lint.push_back(std::move(f));
     }
@@ -2264,7 +2267,8 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
             f.message = "UI piece issues " + std::to_string(visitor.run_mutation_cmd_count) +
                         " discrete run-mutation commands (limit " + std::to_string(limits::kLintRunMutationCmdsMax) +
                         "), forming a run-control button deck instead of a direct-manipulation instrument; replace "
-                        "run-mutation buttons with a blueprint transport control or at most 2 run actions (source: " +
+                        "run-mutation buttons with a blueprint transport control or at most " +
+                        std::to_string(limits::kLintRunMutationCmdsMax) + " run actions (source: " +
                         f.source + ").";
         } else if (fader_bank) {
             f.line = static_cast<int>(visitor.fader_loc.begin.line) + 1;

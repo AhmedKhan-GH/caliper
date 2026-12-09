@@ -117,10 +117,10 @@ Use the [resource limits](../development/ui-pieces.md#resource-limits) as runawa
 Stage each draft before its first display. Use this verification sequence:
 
 1. Create or replace the blueprint with `staged: true`.
-2. Run `piece.check` on each piece and resolve every static finding.
+2. Run `piece.check` on each piece, fix every error, and inspect each design warning.
 3. Prime required evaluation sources with a valid input.
 4. Run `blueprint.check` with gestures, two sizes, and bad-data probes.
-5. Inspect each image and diagnostic, then fix every error before reveal.
+5. Inspect each image and design warning, then fix every error before reveal.
 
 For example, use this check request after you replace the panel ID and gesture coordinates:
 
@@ -149,7 +149,7 @@ Reveal only after `ok` is true and every image shows the intended result. Update
 
 ## UI Lint Rules
 
-The tools retain the existing rules and add token and gesture checks. Resolve each finding at its reported source location. Use the generated [refusal-code reference](../reference/refusal-codes.md) for the complete code list.
+The tools apply the UI lint rules with token and gesture checks. Fix each error from `piece.check` and `blueprint.check` at its reported source location before reveal. Design warnings do not block reveal, but inspect each warning to improve layout and typography. Use the generated [refusal-code reference](../reference/refusal-codes.md) for the complete code list.
 
 Each `lint` item in `blueprint.check` carries a `severity` field with the value `error` or `warning`. Correctness lints use `error`, set `ok` to `false`, and keep a staged blueprint offscreen. Design lints use `warning` and leave `ok` as `true` when no error is present. Each warning stays in the result and states a concrete one-step remedy with its source citation. The review card also displays design warnings before the person approves an edit.
 
