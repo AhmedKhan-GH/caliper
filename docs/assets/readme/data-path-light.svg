@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="412" viewBox="0 0 1000 412" role="img" aria-labelledby="title desc">
   <title id="title">Caliper Data Path</title>
-  <desc id="desc">The script passes a PyTorch MPS matrix directly to caliper.show. On the local route, torch.from_dlpack exposes a slot in a three-slot shared-memory ring to PyTorch without a copy. PyTorch copies the matrix into the slot on the GPU. Caliper App reads the slot in place. On the network route, the script first calls caliper.connect() to connect to the loopback hub. The sender reduces the snapshot on the GPU and copies it to host memory. The caliper serve hub relays it to Caliper Web over the /v3/stream WebSocket. Caliper Web draws the view with WebGPU or Canvas 2D.</desc>
+  <desc id="desc">The script passes a PyTorch MPS matrix directly to caliper.show. On the local route, torch.from_dlpack exposes a slot in a three-slot shared-memory ring to PyTorch without a copy. PyTorch copies the matrix into the slot on the GPU. Caliper App reads the slot in place. On the network route, the script first calls caliper.connect() to connect to the loopback hub. The sender copies the snapshot to host memory. It can first reduce the data on the GPU. The caliper serve hub relays it to Caliper Web over the /v3/stream WebSocket. Caliper Web draws the view with WebGPU or Canvas 2D.</desc>
   <style>
     .frame { fill: none; stroke: #d1d9e0; stroke-width: 1.5; stroke-dasharray: 6 5; }
     .box { fill: #f6f8fa; stroke: #818b98; stroke-width: 1.5; }
@@ -46,7 +46,7 @@
 
   <rect class="box" x="40" y="288" width="252" height="68" rx="8"/>
   <text class="name" x="58" y="316">Network sender</text>
-  <text class="note" x="58" y="340">Reduces on the GPU, copies to host</text>
+  <text class="note" x="58" y="340">Copies the snapshot to host memory</text>
 
   <!-- Local route -->
   <path class="wire local" d="M292 198 H430" marker-end="url(#arrow-local)"/>
@@ -85,5 +85,5 @@
   <path class="wire local" d="M420 380 H452"/>
   <text class="note" x="462" y="384">Local route: no copy through host memory</text>
   <path class="wire net" d="M420 400 H452"/>
-  <text class="note" x="462" y="404">Network route: reduced snapshots pass through host memory, loopback only</text>
+  <text class="note" x="462" y="404">Network snapshots pass through host memory to the loopback hub</text>
 </svg>
