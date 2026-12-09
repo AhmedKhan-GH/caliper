@@ -162,18 +162,20 @@ jobs:
         if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
       # sanitize.sh exits with the status of ctest, which counts the listed failures too. The check after it
-      # verifies both the JUnit results and the sanitizer report directory.
+      # verifies the exit status, JUnit results, and sanitizer report directory.
       - timeout-minutes: 45
         name: CPU suites
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-cpu
-          echo "sanitize.sh exit status $?. The check of the known failures and sanitizer reports decides the result."
+          rc=$?
+          echo "sanitize.sh exit status $rc. The check of the known failures and sanitizer reports decides the result."
           set -e
           python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
             "cmake-build-$SANITIZER/sanitize-junit-test-cpu.xml" \
-            --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-cpu"
+            --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-cpu" \
+            --ctest-exit-code "$rc"
       # The suites with a GPU label run on the runner's Metal device (Apple Paravirtual device).
       # --require-gpu fails the step if any core GPU suite skips or lacks native Metal evidence.
       - timeout-minutes: 45
@@ -182,12 +184,14 @@ jobs:
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-gpu
-          echo "sanitize.sh exit status $?. The check of the known failures, GPU coverage, and sanitizer reports decides the result."
+          rc=$?
+          echo "sanitize.sh exit status $rc. The check of the known failures, GPU coverage, and sanitizer reports decides the result."
           set -e
           python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
             "cmake-build-$SANITIZER/sanitize-junit-test-gpu.xml" \
             --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-gpu" \
-            --require-gpu
+            --require-gpu \
+            --ctest-exit-code "$rc"
       # Each distinct sanitizer report with its first Caliper frame (tools/sanitize-summary.py), for both suites.
       - timeout-minutes: 45
         name: Sanitizer reports

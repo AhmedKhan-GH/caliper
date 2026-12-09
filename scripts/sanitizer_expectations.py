@@ -4,15 +4,17 @@
 Usage:
   sanitizer_expectations.py --check-pr-paths <base_sha> <head_sha>
   sanitizer_expectations.py --classify-paths <path...>
-  sanitizer_expectations.py <asan|tsan> <expectations_file> <junit_file> [--reports-dir <dir>] [--require-gpu]
+  sanitizer_expectations.py <asan|tsan> <expectations_file> <junit_file> [--reports-dir <dir>] [--require-gpu] [--ctest-exit-code <int>]
 
 The expectations file (tools/sanitizer-expectations.txt) uses six pipe-delimited fields per line:
 sanitizers | ctest_test | file:line | test_case | diagnostic | reason. A failure of a listed test
 is accepted only when ctest reports a plain failure ("Failed", with untruncated output, a complete
 [doctest] summary footer, and no crash, abort, timeout, exception, or sanitizer diagnostic) and
 every failed doctest assertion matches a listed entry for that test and sanitizer on file:line,
-exact TEST CASE name, and diagnostic text. Passing tests are also rejected when CTest truncates
-their output or when they contain inline sanitizer diagnostics.
+exact TEST CASE name, and diagnostic text. Failed-to-start notrun testcases are always rejected,
+and every passed, skipped, or disabled testcase is rejected when CTest truncates its output or
+when it contains inline sanitizer diagnostics. With --ctest-exit-code, a non-zero exit status from
+ctest fails unless at least one listed failure was accepted.
 
 With --reports-dir, every non-empty, non-divider line of every sanitizer report file is accounted
 for. Only deliberate crash-guard zero-page SEGV signals in test_crash_guard.cpp under ASan are
@@ -73,6 +75,16 @@ INLINE_SANITIZER_MARKERS = (
     "UndefinedBehaviorSanitizer CHECK failed:",
     "Sanitizer CHECK failed:",
     "runtime error:",
+)
+
+CTEST_NOTRUN_ERROR_PREFIXES = (
+    "Unable to find executable",
+    "Required Files Missing",
+    "Missing Configuration",
+    "Fixture dependency failed",
+    "Failed to start",
+    "Invalid resource spec file",
+    "Not Run",
 )
 
 REQUIRED_GPU_SUITE_MARKERS: dict[str, tuple[str, ...]] = {
@@ -273,6 +285,17 @@ def read_expectations(path: Path, sanitizer: str) -> list[Entry]:
     return entries
 
 
+def _is_genuine_skip(status: str, skipped_elem: ET.Element | None) -> bool:
+    if status == "disabled":
+        return True
+    if skipped_elem is None:
+        return False
+    msg = (skipped_elem.get("message") or "").strip()
+    if status == "notrun":
+        return msg.startswith("SKIP_RETURN_CODE=") or msg == "SKIP_REGULAR_EXPRESSION_MATCHED"
+    return not any(msg.startswith(prefix) for prefix in CTEST_NOTRUN_ERROR_PREFIXES)
+
+
 def read_results(
     junit: Path,
 ) -> tuple[set[str], set[str], set[str], dict[str, tuple[str, str]], dict[str, str]]:
@@ -286,17 +309,27 @@ def read_results(
         name = case.get("name", "")
         all_names.add(name)
         status = case.get("status", "")
-        skipped = status in ("notrun", "disabled") or case.find("skipped") is not None
         out = case.findtext("system-out") or ""
-        if skipped:
+        outputs[name] = out
+        failure = case.find("failure")
+        error = case.find("error")
+        skipped_elem = case.find("skipped")
+        if status == "fail" or failure is not None or error is not None:
+            ran_names.add(name)
+            if failure is not None:
+                message = failure.get("message", "")
+            elif error is not None:
+                message = error.get("message", "") or "error"
+            else:
+                message = "fail"
+            failures[name] = (message, out)
+        elif _is_genuine_skip(status, skipped_elem):
             skipped_names.add(name)
+        elif status == "notrun" or skipped_elem is not None:
+            reason = (skipped_elem.get("message") or "").strip() if skipped_elem is not None else ""
+            failures[name] = (f"notrun: {reason}" if reason else "notrun", out)
         else:
             ran_names.add(name)
-            outputs[name] = out
-        failure = case.find("failure")
-        if status == "fail" or failure is not None or case.find("error") is not None:
-            message = failure.get("message", "") if failure is not None else "error"
-            failures[name] = (message, out)
     return all_names, ran_names, skipped_names, failures, outputs
 
 
@@ -341,6 +374,7 @@ def judge(
     failures: dict[str, tuple[str, str]],
     entries: list[Entry],
     outputs: dict[str, str] | None = None,
+    skipped_names: set[str] | None = None,
 ):
     """Return (accepted [(test, entries that matched)], rejected [(test, why)])."""
     accepted, rejected = [], []
@@ -414,12 +448,13 @@ def judge(
         for test, out in sorted(outputs.items()):
             if test in failures:
                 continue
+            outcome = "skipped" if skipped_names and test in skipped_names else "passed"
             if CTEST_TRUNCATION_MARKER in out:
-                rejected.append((test, "passed with truncated CTest output"))
+                rejected.append((test, f"{outcome} with truncated CTest output"))
                 continue
             marker = next((m for m in INLINE_SANITIZER_MARKERS if m in out), None)
             if marker is not None:
-                rejected.append((test, f"passed with inline sanitizer diagnostic '{marker}'"))
+                rejected.append((test, f"{outcome} with inline sanitizer diagnostic '{marker}'"))
 
     return accepted, rejected
 
@@ -602,15 +637,20 @@ def render(
     gpu_errors: list[str] | None = None,
     deliberate_signals: list[tuple[str, str]] | None = None,
     unexpected_reports: list[tuple[str, str, str, str]] | None = None,
+    ctest_errors: list[str] | None = None,
 ) -> str:
     gpu_errors = gpu_errors or []
     deliberate_signals = deliberate_signals or []
     unexpected_reports = unexpected_reports or []
+    ctest_errors = ctest_errors or []
 
     lines = [f"### Known Failures, {sanitizer.upper()} {suite}", ""]
     if rejected:
         lines += ["#### Failures Outside the List", "", "| Test | Why It Fails the Job |", "|---|---|"]
         lines += [f"| {cell(t)} | {cell(why)} |" for t, why in rejected] + [""]
+    if ctest_errors:
+        lines += ["#### CTest Exit Status Errors", "", "| Error |", "|---|"]
+        lines += [f"| {cell(err)} |" for err in ctest_errors] + [""]
     if gpu_errors:
         lines += ["#### GPU Coverage Errors", "", "| Error |", "|---|"]
         lines += [f"| {cell(err)} |" for err in gpu_errors] + [""]
@@ -654,7 +694,7 @@ def render(
     if quiet:
         lines += ["#### Listed Failures That Did Not Occur", "", "| Test | Location |", "|---|---|"]
         lines += [f"| {cell(e.test)} | {cell(e.location)} |" for e in quiet] + [""]
-    if not rejected and not accepted and not gpu_errors and not unexpected_reports:
+    if not rejected and not accepted and not gpu_errors and not unexpected_reports and not ctest_errors:
         lines += ["No test failed.", ""]
     return "\n".join(lines)
 
@@ -680,6 +720,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-gpu",
         action="store_true",
         help="Require all five core native GPU suites to execute with per-shard native Metal evidence.",
+    )
+    parser.add_argument(
+        "--ctest-exit-code",
+        type=int,
+        default=None,
+        help="Exit status returned by ctest. A non-zero exit fails unless a listed failure is accepted.",
     )
     parser.add_argument("positional", nargs="*", help="<asan|tsan> <expectations_file> <junit_file>")
     return parser
@@ -735,8 +781,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    accepted, rejected = judge(failures, entries, outputs=outputs)
+    accepted, rejected = judge(failures, entries, outputs=outputs, skipped_names=skipped_names)
     gpu_errors = check_gpu_coverage(ran_names, skipped_names, outputs) if args.require_gpu else []
+    ctest_errors: list[str] = []
+    if args.ctest_exit_code not in (None, 0) and not accepted:
+        ctest_errors.append(
+            f"ctest exited with status {args.ctest_exit_code} without any accepted listed failure"
+        )
     deliberate_signals: list[tuple[str, str]] = []
     unexpected_reports: list[tuple[str, str, str, str]] = []
     if args.reports_dir is not None:
@@ -753,6 +804,7 @@ def main(argv: list[str] | None = None) -> int:
         gpu_errors=gpu_errors,
         deliberate_signals=deliberate_signals,
         unexpected_reports=unexpected_reports,
+        ctest_errors=ctest_errors,
     )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -766,12 +818,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::warning title=Known {sanitizer} failure::{test} at {e.location}: {e.reason}")
     for test, why in rejected:
         print(f"::error title={sanitizer} failure::{test}: {why}")
+    for err in ctest_errors:
+        print(f"::error title=CTest exit status::{err}")
     for err in gpu_errors:
         print(f"::error title=GPU coverage::{err}")
     for fn, head, frame, _ in unexpected_reports:
         print(f"::error title=Unexpected sanitizer report::{fn} (@ {frame}): {head}")
 
-    return 1 if (rejected or gpu_errors or unexpected_reports) else 0
+    return 1 if (rejected or gpu_errors or unexpected_reports or ctest_errors) else 0
 
 
 if __name__ == "__main__":

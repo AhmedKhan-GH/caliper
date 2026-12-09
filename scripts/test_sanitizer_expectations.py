@@ -1,6 +1,7 @@
 """Tests for scripts/sanitizer_expectations.py."""
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -208,8 +209,8 @@ class SanitizerExpectationsTest(unittest.TestCase):
             Path(tmp, "e.txt").write_text(EXPECTATIONS, encoding="utf-8")
             Path(tmp, "j.xml").write_text(junit, encoding="utf-8")
             entries = se.read_expectations(Path(tmp, "e.txt"), sanitizer)
-            _, _, _, failures, outputs = se.read_results(Path(tmp, "j.xml"))
-            return se.judge(failures, entries, outputs=outputs)
+            _, _, skipped_names, failures, outputs = se.read_results(Path(tmp, "j.xml"))
+            return se.judge(failures, entries, outputs=outputs, skipped_names=skipped_names)
 
     def test_only_listed_failures_at_listed_locations_are_accepted(self):
         accepted, rejected = self.run_judge("tsan", JUNIT)
@@ -590,20 +591,384 @@ TEST CASE:  multi: dual check
                     )
 
     def test_all_skipped_junit_fails(self):
-        for skipped_junit in (
-            '<?xml version="1.0"?><testsuite tests="2"><testcase name="a" status="notrun"/><testcase name="b" status="notrun"/></testsuite>',
-            '<?xml version="1.0"?><testsuite tests="2"><testcase name="a" status="disabled"/><testcase name="b" status="disabled"/></testsuite>',
-            '<?xml version="1.0"?><testsuite tests="1"><testcase name="a" status="run"><skipped message="no gpu"/></testcase></testsuite>',
-        ):
+        cases = (
+            (
+                '<?xml version="1.0"?><testsuite tests="2">'
+                '<testcase name="a" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/><system-out>skip 77</system-out></testcase>'
+                '<testcase name="b" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/><system-out>skip 77</system-out></testcase>'
+                "</testsuite>",
+                {"a", "b"},
+                set(),
+            ),
+            (
+                '<?xml version="1.0"?><testsuite tests="1">'
+                '<testcase name="builder_mcp_app" status="notrun"><skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/><system-out>skip regex</system-out></testcase>'
+                "</testsuite>",
+                {"builder_mcp_app"},
+                set(),
+            ),
+            (
+                '<?xml version="1.0"?><testsuite tests="2">'
+                '<testcase name="a" status="disabled"><properties/><system-out>Disabled</system-out></testcase>'
+                '<testcase name="b" status="disabled"><properties/><system-out>Disabled</system-out></testcase>'
+                "</testsuite>",
+                {"a", "b"},
+                set(),
+            ),
+            (
+                '<?xml version="1.0"?><testsuite tests="1">'
+                '<testcase name="a" status="run"><skipped message="no gpu"/></testcase>'
+                "</testsuite>",
+                {"a"},
+                set(),
+            ),
+            (
+                '<?xml version="1.0"?><testsuite tests="2">'
+                '<testcase name="a" status="notrun"/><testcase name="b" status="notrun"/>'
+                "</testsuite>",
+                set(),
+                {"a", "b"},
+            ),
+        )
+        for skipped_junit, expected_skipped, expected_failed in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 e_path = Path(tmp, "e.txt")
                 j_path = Path(tmp, "j.xml")
                 e_path.write_text(EXPECTATIONS, encoding="utf-8")
                 j_path.write_text(skipped_junit, encoding="utf-8")
+                _, ran, skipped, failures, _ = se.read_results(j_path)
+                self.assertEqual(ran, set())
+                self.assertEqual(skipped, expected_skipped)
+                self.assertEqual(set(failures.keys()), expected_failed)
                 buf = io.StringIO()
                 with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(buf):
                     rc = se.main(["asan", str(e_path), str(j_path)])
                 self.assertEqual(rc, 1)
+
+    def test_ctest_exit_code_and_notrun_launch_failures(self):
+        green_with_genuine_skips = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="(empty)" tests="4" failures="0" disabled="1" skipped="2" hostname="" time="1.5" timestamp="2026-12-09T00:00:00">
+  <testcase name="good" classname="good" time="1.2" status="run">
+    <properties/>
+    <system-out>ok</system-out>
+  </testcase>
+  <testcase name="builder_mcp_app" classname="builder_mcp_app" time="0.2" status="notrun">
+    <skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/>
+    <properties/>
+    <system-out>SKIP: skipped by regex</system-out>
+  </testcase>
+  <testcase name="gpu_optional" classname="gpu_optional" time="0.1" status="notrun">
+    <skipped message="SKIP_RETURN_CODE=77"/>
+    <properties/>
+    <system-out>SKIP: exit 77</system-out>
+  </testcase>
+  <testcase name="disabled_suite" classname="disabled_suite" time="0.0" status="disabled">
+    <properties/>
+    <system-out>Disabled</system-out>
+  </testcase>
+</testsuite>
+"""
+        accepted_app_hidden = """  <testcase name="app_hidden" classname="app_hidden" time="3.1" status="fail">
+    <failure message="Failed"/>
+    <properties/>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
+/work/tests/test_api.cpp:1791:
+TEST CASE:  api: hidden app restart
+
+../tests/test_api.cpp:1915: FATAL ERROR: REQUIRE( restart.status == 200 ) is NOT correct!
+  values: REQUIRE( 409 == 200 )
+
+===============================================================================
+[doctest] test cases:   1 |   0 passed | 1 failed | 498 skipped
+[doctest] assertions: 201 | 200 passed | 1 failed |
+[doctest] Status: FAILURE!
+</system-out>
+  </testcase>"""
+        accepted_bp_session = """  <testcase name="bp_session" classname="bp_session" time="2.0" status="fail">
+    <failure message="Failed"/>
+    <properties/>
+    <system-out>[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
+/work/tests/test_blueprint_instrument_session.cpp:195:
+TEST CASE:  a demo update preserves the local piece version and the hash pin of a saved copy
+
+/work/tests/test_blueprint_instrument_session.cpp:45: FATAL ERROR: REQUIRE( r.ok ) is NOT correct!
+  values: REQUIRE( false )
+  logged: piece.update: piece.ui_check_timeout
+
+===============================================================================
+[doctest] test cases:  4 |  3 passed | 1 failed | 0 skipped
+[doctest] assertions: 40 | 39 passed | 1 failed |
+[doctest] Status: FAILURE!
+</system-out>
+  </testcase>"""
+        passing_case = '  <testcase name="good" classname="good" time="1.0" status="run"><properties/><system-out>ok</system-out></testcase>'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            e_path = Path(tmp, "e.txt")
+            j_path = Path(tmp, "j.xml")
+            s_path = Path(tmp, "summary.md")
+            e_path.write_text(EXPECTATIONS, encoding="utf-8")
+
+            # Green JUnit with genuine skips passes when --ctest-exit-code is 0, and fails when non-zero.
+            j_path.write_text(green_with_genuine_skips, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(s_path)}):
+                s_path.write_text("", encoding="utf-8")
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "0"]), 0)
+                self.assertNotIn("#### CTest Exit Status Errors", s_path.read_text(encoding="utf-8"))
+
+                for bad_rc in ("8", "1"):
+                    s_path.write_text("", encoding="utf-8")
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc = se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", bad_rc])
+                    self.assertEqual(rc, 1)
+                    summary_text = s_path.read_text(encoding="utf-8")
+                    self.assertIn("#### CTest Exit Status Errors", summary_text)
+                    self.assertNotIn("No test failed.", summary_text)
+                    self.assertIn(f"ctest exited with status {bad_rc} without any accepted listed failure", summary_text)
+                    self.assertIn("::error title=CTest exit status::", buf.getvalue())
+
+                # Listed accepted failure (app_hidden under tsan) passes with --ctest-exit-code 8.
+                accepted_only_junit = (
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    f"<testsuite tests=\"2\" failures=\"1\">\n{passing_case}\n{accepted_app_hidden}\n</testsuite>\n"
+                )
+                j_path.write_text(accepted_only_junit, encoding="utf-8")
+                s_path.write_text("", encoding="utf-8")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]), 0)
+
+                # Real-CTest-shaped launch and fixture failures always fail, alone or alongside accepted failures,
+                # and even when the failed-to-launch test name is listed in EXPECTATIONS.
+                notrun_fragments = (
+                    ("missing_exe", '<testcase name="{name}" status="notrun"><skipped message="Unable to find executable"/><system-out>Unable to find executable: /missing</system-out></testcase>'),
+                    ("fixture_failed", '<testcase name="{name}" status="notrun"><skipped message="Fixture dependency failed"/><system-out>Failed test dependencies: setup_fix</system-out></testcase>'),
+                    ("required_files", '<testcase name="{name}" status="notrun"><skipped message="Required Files Missing"/><system-out>Required files missing</system-out></testcase>'),
+                    ("missing_cfg", '<testcase name="{name}" status="notrun"><skipped message="Missing Configuration"/></testcase>'),
+                    ("failed_to_start", '<testcase name="{name}" status="notrun"><skipped message="Failed to start"/></testcase>'),
+                    ("invalid_res", '<testcase name="{name}" status="notrun"><skipped message="Invalid resource spec file"/></testcase>'),
+                    ("not_run_msg", '<testcase name="{name}" status="notrun"><skipped message="Not Run"/></testcase>'),
+                    ("bare_notrun", '<testcase name="{name}" status="notrun"/>'),
+                    ("run_launch_err", '<testcase name="{name}" status="run"><skipped message="Unable to find executable"/></testcase>'),
+                )
+                for label, frag in notrun_fragments:
+                    # (a) Passing test + broken notrun test with empty accepted.
+                    j_path.write_text(
+                        f'<?xml version="1.0"?><testsuite tests="2" failures="0">\n{passing_case}\n  {frag.format(name="broken_suite")}\n</testsuite>\n',
+                        encoding="utf-8",
+                    )
+                    for exit_code in ("8", "0"):
+                        with redirect_stdout(io.StringIO()):
+                            self.assertEqual(
+                                se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", exit_code]),
+                                1,
+                                f"{label} with empty accepted (rc={exit_code}) must fail",
+                            )
+
+                    # (b) Co-located with accepted listed failure (app_hidden under tsan).
+                    j_path.write_text(
+                        f'<?xml version="1.0"?><testsuite tests="3" failures="1">\n{passing_case}\n{accepted_app_hidden}\n  {frag.format(name="broken_suite")}\n</testsuite>\n',
+                        encoding="utf-8",
+                    )
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(
+                            se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
+                            1,
+                            f"{label} alongside accepted failure must fail",
+                        )
+
+                    # (c) Listed test name itself (app_hidden under tsan) failing to launch, both alone and with bp_session.
+                    j_path.write_text(
+                        f'<?xml version="1.0"?><testsuite tests="2" failures="0">\n{passing_case}\n  {frag.format(name="app_hidden")}\n</testsuite>\n',
+                        encoding="utf-8",
+                    )
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(
+                            se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
+                            1,
+                            f"listed test app_hidden failing via {label} must fail",
+                        )
+
+                    j_path.write_text(
+                        f'<?xml version="1.0"?><testsuite tests="3" failures="1">\n{passing_case}\n{accepted_bp_session}\n  {frag.format(name="app_hidden")}\n</testsuite>\n',
+                        encoding="utf-8",
+                    )
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(
+                            se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
+                            1,
+                            f"listed test app_hidden failing via {label} with accepted bp_session must fail",
+                        )
+
+    def test_inline_sanitizer_and_truncation_in_skipped_and_disabled_testcases_fail(self):
+        skip_shapes = (
+            (
+                "skip_regex",
+                '<testcase name="skip_case" status="notrun"><skipped message="SKIP_REGULAR_EXPRESSION_MATCHED"/><system-out>{out}</system-out></testcase>',
+            ),
+            (
+                "skip_code_77",
+                '<testcase name="skip_case" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/><system-out>{out}</system-out></testcase>',
+            ),
+            (
+                "disabled",
+                '<testcase name="skip_case" status="disabled"><properties/><system-out>{out}</system-out></testcase>',
+            ),
+        )
+        payloads = (
+            (
+                "/work/src/foo.cpp:9:3: runtime error: signed integer overflow: 1 + 2",
+                "skipped with inline sanitizer diagnostic 'runtime error:'",
+            ),
+            (
+                "==123==ERROR: AddressSanitizer: heap-use-after-free on address 0x1234",
+                "skipped with inline sanitizer diagnostic 'ERROR: AddressSanitizer:'",
+            ),
+            (
+                "WARNING: ThreadSanitizer: data race (pid=123)",
+                "skipped with inline sanitizer diagnostic 'WARNING: ThreadSanitizer:'",
+            ),
+            (
+                "[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]",
+                "skipped with truncated CTest output",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            e_path = Path(tmp, "e.txt")
+            j_path = Path(tmp, "j.xml")
+            e_path.write_text(EXPECTATIONS, encoding="utf-8")
+            for shape_name, case_xml in skip_shapes:
+                for payload, expected_reason in payloads:
+                    junit = (
+                        '<?xml version="1.0" encoding="UTF-8"?>\n'
+                        '<testsuite tests="2" failures="0">\n'
+                        '  <testcase name="good" status="run"><system-out>ok</system-out></testcase>\n'
+                        f"  {case_xml.format(out=payload)}\n"
+                        "</testsuite>\n"
+                    )
+                    j_path.write_text(junit, encoding="utf-8")
+                    _, _, skipped_names, failures, outputs = se.read_results(j_path)
+                    self.assertIn("skip_case", skipped_names, shape_name)
+                    self.assertEqual(failures, {}, shape_name)
+                    _, rejected = se.judge(failures, [], outputs=outputs, skipped_names=skipped_names)
+                    self.assertEqual(dict(rejected).get("skip_case"), expected_reason, shape_name)
+                    with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(io.StringIO()):
+                        rc = se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "0"])
+                    self.assertEqual(rc, 1, f"{shape_name} with {expected_reason} must fail")
+
+    def test_real_ctest_binary_skips_vs_missing_executable_and_failed_fixture(self):
+        ctest_bin = shutil.which("ctest")
+        if ctest_bin is None:
+            self.skipTest("ctest not on PATH")
+
+        py_exe = Path(sys.executable).as_posix()
+
+        def run_ctest_case(tmp_dir: Path, name: str, cmake_body: str) -> tuple[int, Path]:
+            case_dir = tmp_dir / name
+            case_dir.mkdir()
+            (case_dir / "CTestTestfile.cmake").write_text(cmake_body, encoding="utf-8")
+            junit_path = case_dir / "junit.xml"
+            proc = subprocess.run(
+                [
+                    ctest_bin,
+                    "--test-dir",
+                    str(case_dir),
+                    "--test-output-size-passed",
+                    "0",
+                    "--test-output-size-failed",
+                    "0",
+                    "--output-junit",
+                    str(junit_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertTrue(junit_path.is_file(), f"ctest did not write JUnit for {name}: {proc.stdout}\n{proc.stderr}")
+            return proc.returncode, junit_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            e_path = tmp_path / "e.txt"
+            e_path.write_text(EXPECTATIONS, encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+                # 1. Passing test + SKIP_RETURN_CODE 77 + SKIP_REGULAR_EXPRESSION + DISABLED TRUE.
+                rc_ctest, j1 = run_ctest_case(
+                    tmp_path,
+                    "genuine_skips",
+                    f'add_test(passing "{py_exe}" "-c" "print(\'ok\')")\n'
+                    f'add_test(skip_code "{py_exe}" "-c" "import sys; print(\'skip 77\'); sys.exit(77)")\n'
+                    "set_tests_properties(skip_code PROPERTIES SKIP_RETURN_CODE 77)\n"
+                    f'add_test(skip_regex "{py_exe}" "-c" "print(\'SKIP_REGEX_TOKEN\')")\n'
+                    'set_tests_properties(skip_regex PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP_REGEX_TOKEN")\n'
+                    f'add_test(disabled_case "{py_exe}" "-c" "print(\'disabled\')")\n'
+                    "set_tests_properties(disabled_case PROPERTIES DISABLED TRUE)\n",
+                )
+                self.assertEqual(rc_ctest, 0)
+                _, ran1, skipped1, failures1, _ = se.read_results(j1)
+                self.assertEqual(ran1, {"passing"})
+                self.assertEqual(skipped1, {"skip_code", "skip_regex", "disabled_case"})
+                self.assertEqual(failures1, {})
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j1), "--ctest-exit-code", str(rc_ctest)]), 0)
+
+                # 2. Passing test + nonexistent executable.
+                missing_bin = (tmp_path / "no_such_binary_anywhere").as_posix()
+                rc_ctest, j2 = run_ctest_case(
+                    tmp_path,
+                    "missing_executable",
+                    f'add_test(passing "{py_exe}" "-c" "print(\'ok\')")\n'
+                    f'add_test(missing_exe "{missing_bin}")\n',
+                )
+                self.assertNotEqual(rc_ctest, 0)
+                _, ran2, skipped2, failures2, _ = se.read_results(j2)
+                self.assertEqual(ran2, {"passing"})
+                self.assertNotIn("missing_exe", skipped2)
+                self.assertIn("missing_exe", failures2)
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j2), "--ctest-exit-code", str(rc_ctest)]), 1)
+
+                # 3. Passing test + failed FIXTURES_SETUP + dependent FIXTURES_REQUIRED test.
+                rc_ctest, j3 = run_ctest_case(
+                    tmp_path,
+                    "failed_fixture",
+                    f'add_test(passing "{py_exe}" "-c" "print(\'ok\')")\n'
+                    f'add_test(setup_bad "{py_exe}" "-c" "import sys; print(\'setup fail\'); sys.exit(1)")\n'
+                    "set_tests_properties(setup_bad PROPERTIES FIXTURES_SETUP broken_fix)\n"
+                    f'add_test(dep_case "{py_exe}" "-c" "print(\'should not run\')")\n'
+                    "set_tests_properties(dep_case PROPERTIES FIXTURES_REQUIRED broken_fix)\n",
+                )
+                self.assertNotEqual(rc_ctest, 0)
+                _, _, skipped3, failures3, _ = se.read_results(j3)
+                self.assertNotIn("dep_case", skipped3)
+                self.assertIn("dep_case", failures3)
+                self.assertIn("setup_bad", failures3)
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j3), "--ctest-exit-code", str(rc_ctest)]), 1)
+
+                # 4. Passing test + SKIP_RETURN_CODE 77 test emitting UBSan runtime error before exit 77.
+                rc_ctest, j4 = run_ctest_case(
+                    tmp_path,
+                    "ubsan_before_skip",
+                    f'add_test(passing "{py_exe}" "-c" "print(\'ok\')")\n'
+                    f'add_test(ub_skip "{py_exe}" "-c" "import sys; print(\'/work/src/foo.cpp:9:3: runtime error: signed integer overflow\'); sys.exit(77)")\n'
+                    "set_tests_properties(ub_skip PROPERTIES SKIP_RETURN_CODE 77)\n",
+                )
+                self.assertEqual(rc_ctest, 0)
+                _, ran4, skipped4, failures4, outputs4 = se.read_results(j4)
+                self.assertEqual(ran4, {"passing"})
+                self.assertEqual(skipped4, {"ub_skip"})
+                self.assertEqual(failures4, {})
+                self.assertIn("runtime error:", outputs4["ub_skip"])
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j4), "--ctest-exit-code", str(rc_ctest)]), 1)
 
     def test_require_gpu_enforces_per_shard_metal_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
