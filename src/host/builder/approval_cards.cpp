@@ -760,59 +760,55 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
         std::floor(std::max(0.0f, std::min(m.max_card, (cards_area - m.gap * (float)(shown - 1)) / (float)shown)));
     const float card_iw = std::max(0.0f, card_w - 2.0f * m.pad);
 
-    // Down: the body is as tall as the tallest shown card needs.
-    bool any_multi = false;
+    // Down: each card shares the strip height, but its warnings follow its own body.
+    const auto body_rows = [](const ApprovalCardShape& c) {
+        return c.decided ? 1 : std::max(1, c.review ? c.diff_lines : c.body_lines);
+    };
     int lines = 1;
-    int warn_lines = 0;
+    std::vector<int> warning_rows(static_cast<size_t>(shown), 0);
     bool rules = false;   // a shown card has the row of rule answers
-    for (int i = 0; i < shown; ++i) rules = rules || in.cards[(size_t)i].rules;
     const auto measure_warn = [&](const std::string& t) { return measure(t, WidgetFont::label); };
     for (int i = 0; i < shown; ++i) {
         const ApprovalCardShape& c = in.cards[(size_t)i];
-        if (c.decided) continue;
-        if (!c.review) {
-            const int want = std::min(c.body_lines, m.max_diff_lines);
-            lines = std::max(lines, want);
-            any_multi = any_multi || want > 1;
-            continue;
-        }
-        lines = std::max(lines, std::min(c.diff_lines, m.max_diff_lines));
-        any_multi = any_multi || c.diff_lines > 1;
+        rules = rules || c.rules;
+        lines = std::max(lines, std::min(body_rows(c), m.max_diff_lines));
+        if (c.decided || !c.review) continue;
+        int& rows = warning_rows[(size_t)i];
         if (!c.warning_texts.empty()) {
             const std::string tag = c.warning_texts.size() == 1
                                         ? "WARNING"
                                         : std::to_string(c.warning_texts.size()) + " WARNINGS";
             const float tag_w = std::ceil(measure(tag, WidgetFont::tag)) + std::round(1.5f * m.pad);
             if (c.warning_texts.size() == 1 && tag_w + measure_warn(c.warning_texts.front()) <= card_iw) {
-                warn_lines = std::max(warn_lines, 1);
+                rows = 1;
             } else {
-                int needed = 1;
+                rows = 1;
                 for (const std::string& w : c.warning_texts) {
-                    needed += std::max(1, (int)wrap_card_text(w, card_iw, measure_warn).size());
+                    rows += std::max(1, (int)wrap_card_text(w, card_iw, measure_warn).size());
                 }
-                warn_lines = std::max(warn_lines, needed);
             }
         } else if (c.warnings) {
-            warn_lines = std::max(warn_lines, 1);
+            rows = 1;
         }
     }
-    auto card_h = [&](int body, int wl) {
-        return m.gap + m.line + m.line * (float)body + m.line * (float)wl + m.gap + m.button + m.gap +
-               (rules ? m.button + m.gap : 0.0f);
+    const auto content_rows = [&](int body_limit) {
+        int rows = 1;
+        for (int i = 0; i < shown; ++i) {
+            const int body = std::min(body_rows(in.cards[(size_t)i]), body_limit);
+            rows = std::max(rows, body + warning_rows[(size_t)i]);
+        }
+        return rows;
     };
+    const float footer_h = m.gap + m.button + m.gap + (rules ? m.button + m.gap : 0.0f);
+    const auto strip_h = [&](int rows) { return 2.0f * m.pad + m.gap + m.line + m.line * (float)rows + footer_h; };
     float cap = in.window_h > 0.0f ? std::floor(in.window_h * m.max_share) : 1e9f;
     if (in.max_height > 0.0f) cap = std::min(cap, in.max_height);
-    const int min_lines = any_multi ? 2 : 1;   // a first line and "+N"
-    while (lines > min_lines && 2.0f * m.pad + card_h(lines, warn_lines) > cap) --lines;
-    while (warn_lines > 0 && 2.0f * m.pad + card_h(lines, warn_lines) > cap) --warn_lines;
-    float ch = card_h(lines, warn_lines);
-    L.height = 2.0f * m.pad + ch;
-    if (in.fill_height > L.height) {
-        // A strip kept taller for a moment: the cards fill it, their buttons
-        // at the bottom.
-        L.height = in.fill_height;
-        ch = L.height - 2.0f * m.pad;
-    }
+    const int min_lines = lines > 1 ? 2 : 1;   // a first line and "+N"
+    int rows = content_rows(lines);
+    while (lines > min_lines && strip_h(rows) > cap) rows = content_rows(--lines);
+    while (rows > lines && strip_h(rows) > cap) --rows;
+    L.height = std::max(strip_h(rows), in.fill_height);
+    const float ch = L.height - 2.0f * m.pad;
 
     if (label) {
         L.label = {m.pad, m.pad + m.gap, label_w, m.line};
@@ -856,9 +852,11 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
         } else {
             cl.body = {ix, y, iw, m.line};
         }
-        y += m.line * (float)lines;
-        if (warn_lines > 0 && c.review && !c.decided && (c.warnings || !c.warning_texts.empty())) {
-            cl.warnings = {ix, y, iw, m.line * (float)warn_lines};
+        if (warning_rows[(size_t)i] > 0) {
+            const float warning_y = cl.body.bottom();
+            const float warning_h =
+                std::min(m.line * (float)warning_rows[(size_t)i], cl.card.bottom() - footer_h - warning_y);
+            if (warning_h >= m.line) cl.warnings = {ix, warning_y, iw, warning_h};
         }
         // Approve and Deny share the last row with Diff or Details.
         if (!c.decided) {
@@ -1119,7 +1117,7 @@ struct ApprovalTray::Impl {
 
     void draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec2 o, const ApprovalCard& c, const ApprovalCardLayout& cl);
     void draw_diff_popup(const BlueprintLook& L, const ImRect& card, float strip_top);
-    void draw_more_popup(const BlueprintLook& L);
+    void draw_more_popup(const BlueprintLook& L, float strip_top);
 };
 
 ApprovalTray::ApprovalTray() : impl_(std::make_unique<Impl>()) {}
@@ -1341,12 +1339,14 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
     ImGui::PopID();
 }
 
-void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
+void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L, float strip_top) {
     const float s = L.text_scale;
     const ImVec2 display = ImGui::GetMainViewport()->Size;
     const float margin = std::round(8.0f * s);
     const float popup_w = std::max(1.0f, std::min(std::round(620.0f * s), display.x - 2.0f * margin));
     ImGui::SetNextWindowSize(ImVec2(popup_w, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                       ImVec2(popup_w, std::max(1.0f, strip_top - margin)));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, L.deep);
     ImGui::PushStyleColor(ImGuiCol_Border, L.rule);
     if (ImGui::BeginPopup("##approval.more")) {
@@ -1428,7 +1428,7 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
             ImGui::Dummy(ImVec2(row_w, y + bh - p.y));
             const std::string& detail = c.review ? c.full_diff : c.detail;
             if (more_detail_open == c.id && (!detail.empty() || !c.warnings.empty())) {
-                const float dlh = std::round(18.0f * s);
+                const float dlh = std::round(20.0f * s);
                 const float est_w = std::max(1.0f, row_w - 2.0f * ImGui::GetStyle().WindowPadding.x);
                 const float detail_h = std::min(
                     std::floor(approval_detail_height(L, c, dlh, est_w) + std::round(16.0f * s)),
@@ -1513,7 +1513,7 @@ void ApprovalTray::draw_strip() {
             if (card_button(L, dl, rr(lay.more, o), more.c_str(), false, true)) ImGui::OpenPopup("##approval.more");
             const ImRect b = rr(lay.more, o);
             ImGui::SetNextWindowPos(ImVec2(b.Max.x, o.y - 4.0f), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
-            im.draw_more_popup(L);
+            im.draw_more_popup(L, o.y - 4.0f);
         }
         if (!im.diff_open.empty()) {
             if (diff_card.GetWidth() <= 0.0f) diff_card = ImRect(o, ImVec2(o.x + m.max_card, o.y));

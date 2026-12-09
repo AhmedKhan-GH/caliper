@@ -663,6 +663,31 @@ TEST_CASE("approval cards: what collapses as the window shrinks, and the minimum
     CHECK(layout_approval_strip(none, m, measure()).height == 0.0f);
 }
 
+TEST_CASE("approval cards: a short strip fits a warning beside interpreter details") {
+    const ApprovalLayoutMetrics m = ApprovalLayoutMetrics::for_text_scale(1.0f);
+    ApprovalLayoutInput in = input(900.0f, 320.0f, 2);
+    in.cards[0] = review_shape(1, true);
+    in.cards[0].warning_texts = {"Use a theme color token."};
+    in.cards[1] = loss_shape();
+    in.cards[1].body_lines = 3;
+    in.cards[1].details = true;
+
+    const ApprovalStripLayout lay = layout_approval_strip(in, m, measure());
+    check_strip(lay, in, m);
+    REQUIRE(lay.cards.size() == 2);
+    const ApprovalCardLayout& review = lay.cards[0];
+    CHECK(review.diff_shown == 1);
+    CHECK(review.warnings.y == review.body.bottom());
+    CHECK(review.warnings.h == m.line);
+    CHECK(review.warnings.bottom() <= review.approve.y);
+    CHECK_FALSE(review.diff.empty());
+    const ApprovalCardLayout& run = lay.cards[1];
+    CHECK(run.body.h >= 2.0f * m.line);
+    CHECK_FALSE(run.diff.empty());
+    CHECK(approval_detail_label(in.cards[0].review, in.cards[0].details) == std::string("Diff"));
+    CHECK(approval_detail_label(in.cards[1].review, in.cards[1].details) == std::string("Details"));
+}
+
 TEST_CASE("approval cards: the strip's height changes while open only after the strips' delays") {
     ApprovalStripHeight h;
     CHECK(h.update(0.0, false, 100) == 0);
@@ -922,6 +947,23 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
         draw();
         const ImGuiID infer_row = ImHashStr(infer_card.id.c_str(), 0, popup->ID);
         CHECK(gui.context->HoveredId == ImHashStr("Details", 0, infer_row));
+
+        io.AddMouseButtonEvent(0, true);
+        draw();
+        io.AddMouseButtonEvent(0, false);
+        draw();
+        draw();
+        const ImGuiWindow* detail = nullptr;
+        for (const ImGuiWindow* child : popup->DC.ChildWindows) {
+            if (child->WasActive && std::string(child->Name).find("##approval.more.detail") != std::string::npos)
+                detail = child;
+        }
+        REQUIRE(detail);
+        const BlueprintLook look = house_blueprint_look();
+        const float path_w = card_text_extent(look.mono, look.mono_size, infer_path_line).x;
+        const auto detail_rows = 1 + std::count(infer_card.detail.begin(), infer_card.detail.end(), '\n');
+        CHECK(detail->ContentSize.x >= path_w);
+        CHECK(detail->ContentSize.y >= detail_rows * m.line);
     }
 
     for (const ApprovalCard& c : r.cards->cards()) r.cards->deny(c.id);
@@ -1061,9 +1103,19 @@ TEST_CASE("approval cards: narrow cards wrap multiple design-lint warnings and e
         CHECK(lay.cards[0].warnings.bottom() <= lay.cards[0].approve.y);
     }
 
-    // 2. Headless ImGui rendering at narrow viewport exposes every warning remedy in both compact card and Diff popup.
+    // 2. The narrow tray exposes every warning through both paths to the Diff.
     {
+        bool folded = false;
+        SUBCASE("Visible Card") {}
+        SUBCASE("Folded Card") { folded = true; }
+
         Rig r("narrow-warnings");
+        std::future<CommandResult> first_call;
+        if (folded) {
+            first_call = r.submit("panel.patch", y_log_patch(false));
+            r.frame();
+            REQUIRE_FALSE(ready(first_call));
+        }
         caliper_builder::blueprint::Piece piece;
         piece.name = "lint_warn_piece";
         piece.version = 1;
@@ -1145,11 +1197,13 @@ return {
         // Advance past tray presence open delay so the narrow approval strip renders at full height.
         for (int i = 0; i < 6; ++i) step_frame(0.2);
         INFO(tray_err.str());
-        REQUIRE(tray.shown_waiting() == 1);
+        REQUIRE(tray.shown_waiting() == (folded ? 2 : 1));
 
         // Read back the real card's warnings from the session's pending review to verify multiple long remedies.
         r.cards->sync(r.s.get(), false, t);
-        const ApprovalCard& card = r.only();
+        REQUIRE(r.cards->cards().size() == (folded ? 2 : 1));
+        const ApprovalCard& card = r.cards->cards().back();
+        REQUIRE(card.name == "blueprint.set_text");
         REQUIRE(card.warnings.size() >= 2);
         bool has_chart_remedy = false;
         bool has_color_remedy = false;
@@ -1181,37 +1235,39 @@ return {
             return out;
         };
 
-        // Verify the compact narrow card renders all wrapped warnings inside ##approval.card.warnings
-        // with every line fitting within visible width + ScrollMax.x and total height reachable via ScrollMax.y.
-        ImGuiWindow* compact_warn = find_window_containing("##approval.card.warnings");
-        REQUIRE(compact_warn != nullptr);
-        CHECK(compact_warn->Size.x <= kNarrowW);
-        const float compact_avail_w = std::max(1.0f, compact_warn->ContentRegionRect.GetWidth());
-        float compact_expected_h = 0.0f;
-        std::string compact_all_text;
-        for (const std::string& w : card.warnings) {
-            const std::vector<std::string> wrapped = wrap_card_text(w, compact_avail_w, measure_small);
-            REQUIRE(wrapped.size() >= 2);
-            std::string joined;
-            for (size_t i = 0; i < wrapped.size(); ++i) {
-                const float lw = measure_small(wrapped[i]);
-                CHECK(lw <= compact_avail_w + compact_warn->ScrollMax.x + 1.0f);
-                if (i > 0) joined += ' ';
-                joined += wrapped[i];
+        if (!folded) {
+            // Verify the compact narrow card renders all wrapped warnings inside ##approval.card.warnings
+            // with every line fitting within visible width + ScrollMax.x and total height reachable via ScrollMax.y.
+            ImGuiWindow* compact_warn = find_window_containing("##approval.card.warnings");
+            REQUIRE(compact_warn != nullptr);
+            CHECK(compact_warn->Size.x <= kNarrowW);
+            const float compact_avail_w = std::max(1.0f, compact_warn->ContentRegionRect.GetWidth());
+            float compact_expected_h = 0.0f;
+            std::string compact_all_text;
+            for (const std::string& w : card.warnings) {
+                const std::vector<std::string> wrapped = wrap_card_text(w, compact_avail_w, measure_small);
+                REQUIRE(wrapped.size() >= 2);
+                std::string joined;
+                for (size_t i = 0; i < wrapped.size(); ++i) {
+                    const float lw = measure_small(wrapped[i]);
+                    CHECK(lw <= compact_avail_w + compact_warn->ScrollMax.x + 1.0f);
+                    if (i > 0) joined += ' ';
+                    joined += wrapped[i];
+                }
+                CHECK(strip_spaces(joined) == strip_spaces(w));
+                compact_all_text += joined + "\n";
+                compact_expected_h += row_h * static_cast<float>(wrapped.size());
             }
-            CHECK(strip_spaces(joined) == strip_spaces(w));
-            compact_all_text += joined + "\n";
-            compact_expected_h += row_h * static_cast<float>(wrapped.size());
+            CHECK(compact_all_text.find("merge series into at most 2 plots or draw custom geometry with canvas or scene") !=
+                  std::string::npos);
+            CHECK(compact_all_text.find("Use a theme color token, theme.series_color, or theme.colormap instead of a constant color") !=
+                  std::string::npos);
+            CHECK(compact_all_text.find("add a slider or the step transport and link it to a view") != std::string::npos);
+            CHECK(compact_warn->ContentSize.y >= compact_expected_h - 1.0f);
+            CHECK(compact_warn->InnerRect.GetHeight() + compact_warn->ScrollMax.y >= compact_expected_h - 1.0f);
         }
-        CHECK(compact_all_text.find("merge series into at most 2 plots or draw custom geometry with canvas or scene") !=
-              std::string::npos);
-        CHECK(compact_all_text.find("Use a theme color token, theme.series_color, or theme.colormap instead of a constant color") !=
-              std::string::npos);
-        CHECK(compact_all_text.find("add a slider or the step transport and link it to a view") != std::string::npos);
-        CHECK(compact_warn->ContentSize.y >= compact_expected_h - 1.0f);
-        CHECK(compact_warn->InnerRect.GetHeight() + compact_warn->ScrollMax.y >= compact_expected_h - 1.0f);
 
-        // Click the Diff button on the narrow card to open the expanded popup and verify every warning remedy there.
+        // Open the visible or folded card's Diff.
         ImGuiWindow* strip_win = find_window_containing("##caliper_approvals");
         REQUIRE(strip_win != nullptr);
         const ApprovalLayoutMetrics lm = ApprovalLayoutMetrics::for_text_scale(look.text_scale);
@@ -1231,22 +1287,51 @@ return {
         lin.fill_height = strip_win->Size.y;
         const ApprovalStripLayout lay = layout_approval_strip(lin, lm, wm);
         REQUIRE(lay.cards.size() == 1);
-        REQUIRE_FALSE(lay.cards[0].diff.empty());
-        const float click_x = strip_win->Pos.x + lay.cards[0].diff.x + lay.cards[0].diff.w * 0.5f;
-        const float click_y = strip_win->Pos.y + lay.cards[0].diff.y + lay.cards[0].diff.h * 0.5f;
-        io.AddMousePosEvent(click_x, click_y);
-        step_frame(0.05);
-        io.AddMouseButtonEvent(0, true);
-        step_frame(0.05);
-        io.AddMouseButtonEvent(0, false);
-        step_frame(0.05);
+        const auto click = [&](float x, float y) {
+            io.AddMousePosEvent(x, y);
+            step_frame(0.05);
+            io.AddMouseButtonEvent(0, true);
+            step_frame(0.05);
+            io.AddMouseButtonEvent(0, false);
+            step_frame(0.05);
+            step_frame(0.05);
+        };
+
+        if (folded) {
+            REQUIRE(lay.hidden == 1);
+            REQUIRE_FALSE(lay.more.empty());
+            click(strip_win->Pos.x + lay.more.x + lay.more.w * 0.5f,
+                  strip_win->Pos.y + lay.more.y + lay.more.h * 0.5f);
+            const auto& popups = ctx->OpenPopupStack;
+            REQUIRE(popups.Size == 1);
+            ImGuiWindow* more = popups.back().Window;
+            REQUIRE(more != nullptr);
+            CHECK(more->Pos.x >= 0.0f);
+            CHECK(more->Pos.x + more->Size.x <= kNarrowW);
+            CHECK(more->Pos.y + more->Size.y <= strip_win->Pos.y);
+            const float scale = look.text_scale;
+            const float gap = std::round(6.0f * scale);
+            const float header_h = std::round(24.0f * scale);
+            const float summary_h = std::round(18.0f * scale);
+            const float button_h = std::round(22.0f * scale);
+            const ImVec2 start = more->DC.CursorStartPos;
+            const float right = more->WorkRect.Max.x;
+            const float button_w =
+                std::min(std::round(84.0f * scale), std::floor((right - start.x - 2.0f * gap) / 3.0f));
+            const ApprovalCard& first = r.cards->cards().front();
+            const int summaries = (first.diff.empty() ? 0 : 1) + (card.diff.empty() ? 0 : 1);
+            click(right - 2.5f * button_w - 2.0f * gap, start.y + 2.0f * header_h + summaries * summary_h +
+                      1.5f * button_h + ImGui::GetStyle().ItemSpacing.y);
+        } else {
+            const WidgetRect& diff = lay.cards[0].diff;
+            REQUIRE_FALSE(diff.empty());
+            click(strip_win->Pos.x + diff.x + diff.w * 0.5f, strip_win->Pos.y + diff.y + diff.h * 0.5f);
+        }
         step_frame(0.05);
 
-        ImGuiWindow* diff_popup = find_window_containing("##approval.diff");
-        ImGuiWindow* diff_child = find_window_containing("##approval.diff.text");
-        REQUIRE(diff_popup != nullptr);
+        ImGuiWindow* diff_child = find_window_containing(folded ? "##approval.more.detail" : "##approval.diff.text");
         REQUIRE(diff_child != nullptr);
-        CHECK(diff_popup->Size.x <= kNarrowW);
+        CHECK(diff_child->ParentWindow->Size.x <= kNarrowW);
         const float diff_avail_w = std::max(1.0f, diff_child->ContentRegionRect.GetWidth());
         float diff_warn_h = 0.0f;
         std::string diff_all_text;
@@ -1269,13 +1354,24 @@ return {
         CHECK(diff_all_text.find("Use a theme color token, theme.series_color, or theme.colormap instead of a constant color") !=
               std::string::npos);
         CHECK(diff_all_text.find("add a slider or the step transport and link it to a view") != std::string::npos);
-        CHECK(diff_child->ContentSize.y >= diff_warn_h);
+        REQUIRE_FALSE(card.full_diff.empty());
+        const auto diff_lines = std::count(card.full_diff.begin(), card.full_diff.end(), '\n') +
+                                (card.full_diff.back() != '\n');
+        const float diff_height = static_cast<float>(diff_lines) * (row_h + ImGui::GetStyle().ItemSpacing.y);
+        const float warning_gaps = std::round(6.0f * look.text_scale) +
+                                   static_cast<float>(card.warnings.size() - 1) * std::round(4.0f * look.text_scale);
+        CHECK(diff_child->ContentSize.y == doctest::Approx(diff_height + row_h + warning_gaps + diff_warn_h));
         CHECK(diff_child->InnerRect.GetHeight() + diff_child->ScrollMax.y >= diff_child->ContentSize.y - 1.0f);
 
         tray.close();
+        if (folded) CHECK(r.cards->deny(r.cards->cards().front().id));
         CHECK(r.cards->deny(card.id));
         r.frame();
         REQUIRE(ready(pending_call));
         CHECK(pending_call.get().error.code == "command.denied");
+        if (folded) {
+            REQUIRE(ready(first_call));
+            CHECK(first_call.get().error.code == "command.denied");
+        }
     }
 }

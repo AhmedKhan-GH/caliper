@@ -945,7 +945,7 @@ The error card uses a `plate` fill and a 1 px `status_error` border inside the p
 
 The `16.0 ms` frame budget (`kQualityFrameMs` and `[ui].frame_ms`) acts as a quality rule in `blueprint.check`, not a runtime abort. During live execution, the runtime watchdog enforces the `100.0 ms` runaway guard (`kRunawayFrameMs`). A panel between `16.0 ms` and `100.0 ms` draws normally and shows a Sternbild slow-frame mark in its top-right corner. The mark draws over panel content with a `plate` fill, a 1 px `warning` border, and `warning` monospace `"Slow N ms"`.
 
-In `blueprint.check`, a panel past its quality frame budget (`16.0 ms` or `[ui].frame_ms`) emits a `piece.ui_lint_slow_frame` warning while `ok` stays `true`. It stays out of `runtime_errors` while below `100.0 ms`. Only a frame over `100.0 ms` emits `program.ui_over_time` in `runtime_errors`.
+In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` or declared `[ui].frame_ms`) emits `piece.ui_lint_slow_frame` in `lint`. It stays out of `runtime_errors` while below `100.0 ms`. Only a frame over `100.0 ms` emits `program.ui_over_time` in `runtime_errors`.
 
 ### Guard Telemetry and Soak Verification
 
@@ -1071,6 +1071,8 @@ Replay records state, pick, cursor, parameter, and source reads inside each area
 `check_bad_data: true` adds empty, NaN, constant, and oversized source probes at each selected size. The checker replaces resolved slots in an isolated copy. Tensor probes preserve shape when possible. Oversized probes represent truncated input. Tensor payloads reach the script-copy limit with complete rows, and all slots set the truncation flag.
 
 The `checks` array contains the images and telemetry for each size and fixture. Expected empty and NaN inputs remain in those reports. Runtime errors and layout faults also enter the aggregate result and prevent reveal. Gesture replay uses real data at each selected size.
+
+The `piece.ui_lint_slow_frame` warning identifies the panel or control, the measured phase, and the time and quality budget. A panel warning reports the slowest successful settle or gesture frame that exceeded its budget. Reduce the work in each frame or move it into a program. The warning does not prevent reveal.
 
 The [Custom Interface Call Card](../reference/ui-call-card.md) lists every public declaration. [Instrument Design](../agents/instrument-design.md) defines the method and static token and gesture rules.
 
