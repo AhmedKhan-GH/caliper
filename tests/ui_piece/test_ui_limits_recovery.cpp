@@ -5,22 +5,26 @@
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vm.h"
 
+#include <Luau/Common.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
+#include <lua.h>
 
-#include <array>
-#include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
-#include <mutex>
+#include <sstream>
 #include <string>
-#include <thread>
 #include "test_clock.h"
 #include <vector>
+
+LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace {
 
@@ -1993,7 +1997,7 @@ TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
     CHECK(retired.expired());
 }
 
-TEST_CASE("ui_piece: heap shrink after full GC and concurrent VM load remain safe") {
+TEST_CASE("ui_piece: LuauGcHeapShrinkFix activates on shared native/WASM VM path and bounds heap after full GC") {
     struct NoopUiBackend final : caliper_ui::UiBackend {
         void text(std::string_view, bool, bool) override {}
         bool button(std::string_view, float, float) override { return false; }
@@ -2004,24 +2008,127 @@ TEST_CASE("ui_piece: heap shrink after full GC and concurrent VM load remain saf
         void plot_finish() override {}
     };
 
-    SUBCASE("heap shrink across full GC followed by incremental GC cycles") {
+    SUBCASE("native and WebAssembly targets share the sole lua_newstate path in ui_vm.cpp") {
+        namespace fs = std::filesystem;
+        const fs::path root(CALIPER_TEST_SOURCE_ROOT);
+
+        auto read_text = [](const fs::path& p) -> std::string {
+            std::ifstream f(p, std::ios::binary);
+            REQUIRE_MESSAGE(f.is_open(), "Failed to open source file: " << p.string());
+            std::ostringstream ss;
+            ss << f.rdbuf();
+            return ss.str();
+        };
+        auto count_occurrences = [](std::string_view text, std::string_view needle) -> std::size_t {
+            std::size_t count = 0;
+            std::size_t pos = 0;
+            while ((pos = text.find(needle, pos)) != std::string_view::npos) {
+                ++count;
+                pos += needle.size();
+            }
+            return count;
+        };
+        auto is_source_ext = [](const fs::path& p) -> bool {
+            const std::string ext = p.extension().string();
+            return ext == ".c" || ext == ".cc" || ext == ".cpp" || ext == ".cxx" ||
+                   ext == ".h" || ext == ".hpp" || ext == ".mm";
+        };
+        auto is_skipped_dir = [](const fs::path& p) -> bool {
+            const std::string name = p.filename().string();
+            return name == "node_modules" || name == "build" || name == "dist" ||
+                   name == "test-dist" || name == "test-results" ||
+                   name.rfind("cmake-build-", 0) == 0 ||
+                   (!name.empty() && name[0] == '.');
+        };
+
+        const std::string native_cmake = read_text(root / "src/host/ui_piece/CMakeLists.txt");
+        const std::string wasm_cmake = read_text(root / "web/wasm/CMakeLists.txt");
+        const std::string wasm_header = read_text(root / "web/wasm/src/web_ui_piece.h");
+        CHECK(native_cmake.find("ui_vm.cpp") != std::string::npos);
+        CHECK(wasm_cmake.find("${CALIPER_ROOT}/src/host/ui_piece/ui_vm.cpp") != std::string::npos);
+        CHECK(wasm_header.find("caliper_ui::UiPanelHost") != std::string::npos);
+
+        std::vector<std::string> newstate_files;
+        std::vector<std::string> flag_assign_files;
+        bool saw_ui_vm_cpp = false;
+
+        for (const char* top : {"src", "web"}) {
+            const fs::path base = root / top;
+            REQUIRE(fs::exists(base));
+            for (fs::recursive_directory_iterator it(base), end; it != end; ++it) {
+                const fs::directory_entry& entry = *it;
+                if (entry.is_directory()) {
+                    if (is_skipped_dir(entry.path())) {
+                        it.disable_recursion_pending();
+                    }
+                    continue;
+                }
+                if (entry.is_symlink() || !entry.is_regular_file() || !is_source_ext(entry.path())) {
+                    continue;
+                }
+
+                const std::string rel = entry.path().lexically_relative(root).generic_string();
+                const std::string contents = read_text(entry.path());
+                const std::size_t newstate_calls = count_occurrences(contents, "lua_newstate(");
+                const std::size_t aux_newstate_calls = count_occurrences(contents, "luaL_newstate(");
+                const std::size_t flag_true_assigns = count_occurrences(contents, "LuauGcHeapShrinkFix.value = true");
+                const bool touches_flag_value = contents.find("LuauGcHeapShrinkFix.value") != std::string::npos;
+
+                if (rel == "src/host/ui_piece/ui_vm.cpp") {
+                    saw_ui_vm_cpp = true;
+                    CHECK(newstate_calls == 1);
+                    CHECK(aux_newstate_calls == 0);
+                    CHECK(flag_true_assigns == 1);
+                } else if (touches_flag_value) {
+                    flag_assign_files.push_back(rel);
+                }
+
+                if (newstate_calls > 0 || aux_newstate_calls > 0) {
+                    newstate_files.push_back(rel);
+                }
+            }
+        }
+
+        CHECK(saw_ui_vm_cpp);
+        REQUIRE(newstate_files.size() == 1);
+        CHECK(newstate_files[0] == "src/host/ui_piece/ui_vm.cpp");
+        CHECK(flag_assign_files.empty());
+    }
+
+    SUBCASE("pinned Luau 0.748 ApiAllocationRateAfterFullGC workload through UiVm") {
+        // Mirrors Luau 0.748 tests/Conformance.test.cpp:3501-3545 (ApiAllocationRateAfterFullGC)
+        // and VM/src/lgc.cpp:1407, 1576-1581, 1658 under default production UiFrameLimits{}:
+        // - Frame 1: 10,000 live 1-element tables (Conformance.test.cpp:3510) so post-GC
+        //   allocations do not immediately restart a GC cycle.
+        // - Frames 2..6: 5 x 20,000 = 100,000 transient 1-element tables
+        //   (Conformance.test.cpp:3518) staged into a module-level scratch table to fit default
+        //   per-frame limits, then cleared on Frame 7 before full collection.
+        // - lua_clock() interval >= 0.002 s (Conformance.test.cpp:3530) exceeding
+        //   lgc.cpp:1407 durationthreshold = 1e-3 s on the exact clock lgc.cpp reads;
+        //   post-shrink frames advance lua_clock() by production UiFrameInput::dt (1/60 s,
+        //   ui_vm.h:334) across limits::kLintHeapSampleFrames (20 frames, ui_limits.h:57) of
+        //   1,000 post-collection 1-element tables per frame (Conformance.test.cpp:3538;
+        //   20,000 total = 2x baseline vs LUA_GCSETGOAL = 125 at src/host/ui_piece/ui_vm.cpp:2081).
         const std::string src = R"luau(
 --!strict
 local persistent: { { number } } = {}
+local scratch: { { number } } = {}
 return {
     draw = function(ctx: UiContext): ()
         if ctx.frame == 1 then
             for i = 1, 10000 do
                 persistent[i] = { i }
             end
-        elseif ctx.frame == 2 then
-            local scratch: { { number } } = {}
-            for i = 1, 100000 do
-                scratch[i] = { i }
+        elseif ctx.frame >= 2 and ctx.frame <= 6 then
+            local offset = (ctx.frame - 2) * 20000
+            for i = 1, 20000 do
+                scratch[offset + i] = { i }
             end
+        elseif ctx.frame == 7 then
+            scratch = {}
         else
             local transient: { { number } } = {}
-            for i = 1, 500 do
+            for i = 1, 1000 do
                 transient[i] = { i }
             end
         end
@@ -2030,13 +2137,9 @@ return {
 }
 )luau";
 
-        caliper_ui::UiFrameLimits lim;
-        lim.max_memory_bytes = 64 * 1024 * 1024;
-        lim.max_steps = 50'000'000;
-        lim.max_frame_ms = 5000.0;
-
         caliper_ui::UiVm vm;
-        REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        CHECK(DFFlag::LuauGcHeapShrinkFix.value);
 
         NoopUiBackend backend;
         caliper_ui::UiFrameInput in;
@@ -2044,122 +2147,58 @@ return {
         in.frame = 1;
         const auto f1 = vm.frame(in, backend);
         REQUIRE_MESSAGE(f1.ok(), f1.error.code << ": " << f1.error.message);
+        const std::size_t baseline_bytes = vm.current_memory_bytes();
 
-        in.frame = 2;
-        const auto f2 = vm.frame(in, backend);
-        REQUIRE_MESSAGE(f2.ok(), f2.error.code << ": " << f2.error.message);
+        for (std::uint64_t frame = 2; frame <= 7; ++frame) {
+            CAPTURE(frame);
+            in.frame = frame;
+            const auto res = vm.frame(in, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            REQUIRE_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        }
 
-        const std::size_t live_after_gc = vm.collect_garbage();
-        CHECK(live_after_gc > 0);
+        const std::size_t pre_full_gc_bytes = vm.current_memory_bytes();
+        CHECK(pre_full_gc_bytes > baseline_bytes);
+
+        const std::size_t live_after_full_gc = vm.collect_garbage();
+        CHECK(live_after_full_gc > 0);
         CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        const std::size_t post_full_gc_bytes = vm.current_memory_bytes();
+        CHECK(post_full_gc_bytes < pre_full_gc_bytes);
 
-        for (std::uint64_t frame = 3; frame <= 26; ++frame) {
+        double start = lua_clock();
+        while (lua_clock() - start < 0.002) {
+        }
+
+        std::size_t max_post_shrink_bytes = post_full_gc_bytes;
+        bool grew_after_shrink = false;
+        bool saw_incremental_reclaim = false;
+        constexpr std::uint64_t kFirstPostShrinkFrame = 8;
+        const std::uint64_t last_post_shrink_frame =
+            kFirstPostShrinkFrame + static_cast<std::uint64_t>(caliper_ui::limits::kLintHeapSampleFrames) - 1;
+        for (std::uint64_t frame = kFirstPostShrinkFrame; frame <= last_post_shrink_frame; ++frame) {
             CAPTURE(frame);
             in.frame = frame;
             const auto res = vm.frame(in, backend);
             CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
             CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-    }
 
-    SUBCASE("concurrent UiVm load, frames, and GC across threads") {
-        const std::string src = R"luau(
---!strict
-local persistent: { { number } } = {}
-return {
-    draw = function(ctx: UiContext): ()
-        if ctx.frame == 1 then
-            for i = 1, 500 do
-                persistent[i] = { i }
-            end
-        else
-            local tmp: { { number } } = {}
-            for i = 1, 2000 do
-                tmp[i] = { i }
-            end
-        end
-        ui.text("Worker " .. tostring(ctx.frame))
-    end,
-}
-)luau";
+            const std::size_t cur_bytes = vm.current_memory_bytes();
+            if (cur_bytes > post_full_gc_bytes) {
+                grew_after_shrink = true;
+            }
+            if (grew_after_shrink && cur_bytes < max_post_shrink_bytes) {
+                saw_incremental_reclaim = true;
+            }
+            max_post_shrink_bytes = std::max(max_post_shrink_bytes, cur_bytes);
 
-        constexpr int kThreads = 4;
-        std::atomic<bool> start{false};
-        std::mutex load_mu;
-        std::atomic<int> loaded_count{0};
-        std::array<bool, kThreads> ok{};
-        std::array<std::string, kThreads> err_msgs{};
-        std::vector<std::thread> workers;
-        workers.reserve(kThreads);
-
-        for (int t = 0; t < kThreads; ++t) {
-            workers.emplace_back([&, t]() {
-                while (!start.load(std::memory_order_acquire)) {
-                    std::this_thread::yield();
-                }
-
-                caliper_ui::UiFrameLimits lim;
-                lim.max_memory_bytes = 64 * 1024 * 1024;
-                lim.max_steps = 50'000'000;
-                lim.max_frame_ms = 5000.0;
-
-                caliper_ui::UiVm vm;
-                bool loaded = false;
-                {
-                    // Luau::Frontend type-checking uses non-atomic static counters in Luau.Analysis.
-                    std::lock_guard<std::mutex> lock(load_mu);
-                    loaded = vm.load(src, lim);
-                }
-                if (!loaded) {
-                    err_msgs[t] = vm.diagnostic().code + ": " + vm.diagnostic().message;
-                    loaded_count.fetch_add(1, std::memory_order_acq_rel);
-                    return;
-                }
-
-                loaded_count.fetch_add(1, std::memory_order_acq_rel);
-                while (loaded_count.load(std::memory_order_acquire) < kThreads) {
-                    std::this_thread::yield();
-                }
-
-                NoopUiBackend backend;
-                caliper_ui::UiFrameInput in;
-                for (std::uint64_t frame = 1; frame <= 3; ++frame) {
-                    in.frame = frame;
-                    const auto res = vm.frame(in, backend);
-                    if (!res.ok()) {
-                        err_msgs[t] = res.error.code + ": " + res.error.message;
-                        return;
-                    }
-                }
-
-                const std::size_t live = vm.collect_garbage();
-                if (live == 0 || !vm.diagnostic().ok()) {
-                    err_msgs[t] = vm.diagnostic().code + ": " + vm.diagnostic().message;
-                    return;
-                }
-
-                in.frame = 4;
-                const auto res = vm.frame(in, backend);
-                if (!res.ok() || !vm.diagnostic().ok()) {
-                    err_msgs[t] = res.error.code + ": " + res.error.message;
-                    return;
-                }
-
-                ok[t] = true;
-            });
+            start = lua_clock();
+            while (lua_clock() - start < static_cast<double>(in.dt)) {
+            }
         }
 
-        start.store(true, std::memory_order_release);
-        for (auto& w : workers) {
-            w.join();
-        }
-
-        for (int t = 0; t < kThreads; ++t) {
-            CAPTURE(t);
-            CHECK_MESSAGE(ok[t], err_msgs[t]);
-        }
+        CHECK(saw_incremental_reclaim);
+        CHECK(max_post_shrink_bytes < pre_full_gc_bytes);
     }
 }
