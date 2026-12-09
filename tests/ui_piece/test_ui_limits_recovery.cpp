@@ -5,18 +5,25 @@
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vm.h"
 
+#include <Luau/Common.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
+#include <lua.h>
+#include <lualib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include "test_clock.h"
 #include <vector>
+
+LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace {
 
@@ -1987,4 +1994,154 @@ TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
     CHECK_FALSE(retired.expired());
     pool.promote_pending();
     CHECK(retired.expired());
+}
+
+TEST_CASE("ui_piece: UiVm enables LuauGcHeapShrinkFix before VM creation") {
+    struct NoopUiBackend final : caliper_ui::UiBackend {
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return false; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+    };
+
+    SUBCASE("UiVm full GC shrink and post-shrink frames") {
+        // Drives the pinned Luau 0.748 Conformance.test.cpp:3509-3542 table counts
+        // through UiVm::frame and UiVm::collect_garbage under default UiFrameLimits{}.
+        const std::string src = R"luau(
+--!strict
+local persistent: { { number } } = {}
+local scratch: { { number } } = {}
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 1 then
+            for i = 1, 10000 do
+                persistent[i] = { i }
+            end
+        elseif ctx.frame >= 2 and ctx.frame <= 6 then
+            local offset = (ctx.frame - 2) * 20000
+            for i = 1, 20000 do
+                scratch[offset + i] = { i }
+            end
+        elseif ctx.frame == 7 then
+            scratch = {}
+        else
+            local transient: { { number } } = {}
+            for i = 1, 1000 do
+                transient[i] = { i }
+            end
+        end
+        ui.text("Frame " .. tostring(ctx.frame))
+    end,
+}
+)luau";
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        CHECK(DFFlag::LuauGcHeapShrinkFix.value);
+
+        NoopUiBackend backend;
+        caliper_ui::UiFrameInput in;
+
+        in.frame = 1;
+        const auto f1 = vm.frame(in, backend);
+        REQUIRE_MESSAGE(f1.ok(), f1.error.code << ": " << f1.error.message);
+        const std::size_t baseline_bytes = vm.current_memory_bytes();
+
+        for (std::uint64_t frame = 2; frame <= 7; ++frame) {
+            CAPTURE(frame);
+            in.frame = frame;
+            const auto res = vm.frame(in, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            REQUIRE_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        }
+
+        const std::size_t pre_full_gc_bytes = vm.current_memory_bytes();
+        CHECK(pre_full_gc_bytes > baseline_bytes);
+
+        const std::size_t live_after_full_gc = vm.collect_garbage();
+        CHECK(live_after_full_gc > 0);
+        CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        const std::size_t post_full_gc_bytes = vm.current_memory_bytes();
+        CHECK(post_full_gc_bytes < pre_full_gc_bytes);
+
+        // Exceed VM/src/lgc.cpp:1407 durationthreshold = 1e-3 s (Conformance.test.cpp:3530).
+        double start = lua_clock();
+        while (lua_clock() - start < 0.002) {
+        }
+
+        constexpr std::uint64_t kFirstPostShrinkFrame = 8;
+        const std::uint64_t last_post_shrink_frame =
+            kFirstPostShrinkFrame + static_cast<std::uint64_t>(caliper_ui::limits::kLintHeapSampleFrames) - 1;
+        for (std::uint64_t frame = kFirstPostShrinkFrame; frame <= last_post_shrink_frame; ++frame) {
+            CAPTURE(frame);
+            in.frame = frame;
+            const auto res = vm.frame(in, backend);
+            CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            if (frame < last_post_shrink_frame) {
+                // Advance lua_clock() by one production frame period (UiFrameInput::dt, ui_vm.h:334)
+                // between post-shrink frames so incremental marking spans realistic frame intervals.
+                start = lua_clock();
+                while (lua_clock() - start < static_cast<double>(in.dt)) {
+                }
+            }
+        }
+    }
+
+    SUBCASE("upstream ApiAllocationRateAfterFullGC allocation-rate property") {
+        // Trigger UiVm::load so DFFlag::LuauGcHeapShrinkFix activation depends solely on UiVm.
+        const std::string minimal_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.text("ok")
+    end,
+}
+)luau";
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(minimal_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        CHECK(DFFlag::LuauGcHeapShrinkFix.value);
+
+        // Published upstream Luau 0.748 Conformance.test.cpp:3505-3545 procedure.
+        std::unique_ptr<lua_State, void (*)(lua_State*)> state(luaL_newstate(), lua_close);
+        lua_State* L = state.get();
+        REQUIRE(L != nullptr);
+
+        lua_createtable(L, 0, 0);
+        for (int i = 1; i <= 10000; ++i) {
+            lua_createtable(L, 1, 0);
+            lua_rawseti(L, -2, i);
+        }
+
+        lua_createtable(L, 0, 0);
+        for (int i = 1; i <= 100000; ++i) {
+            lua_createtable(L, 1, 0);
+            lua_rawseti(L, -2, i);
+        }
+        lua_pop(L, 1);
+
+        lua_gc(L, LUA_GCCOLLECT, 0);
+
+        double start = lua_clock();
+        while (lua_clock() - start < 0.002) {
+        }
+
+        const std::int64_t idle_rate = lua_allocationrate(L);
+        CHECK(idle_rate == 0);
+
+        lua_createtable(L, 0, 0);
+        for (int i = 1; i <= 1000; ++i) {
+            lua_createtable(L, 1, 0);
+            lua_rawseti(L, -2, i);
+        }
+
+        const std::int64_t active_rate = lua_allocationrate(L);
+        CHECK(active_rate > 0);
+        CHECK(active_rate < std::numeric_limits<std::int64_t>::max());
+    }
 }
