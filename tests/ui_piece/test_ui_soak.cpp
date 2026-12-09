@@ -96,7 +96,9 @@ std::string read_file_text(const std::filesystem::path& path) {
     REQUIRE_MESSAGE(f.is_open(), "Missing exemplar file: " << path.string());
     std::ostringstream ss;
     ss << f.rdbuf();
-    return ss.str();
+    std::string text = ss.str();
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
 }
 
 caliper_ui::UiTensorData make_synthetic_tensor(const std::vector<std::int64_t>& shape, double scale, double bias = 0.0) {
