@@ -130,14 +130,9 @@
   .card-media img { width: 100%; height: auto; display: block; }
   .example-card-wide { grid-template-columns: minmax(0, 1fr); }
   @media (width > 960px) {
-    .example-card:not(.example-card-wide) {
-      /* Add 16 px per side when the cards reach the viewport gutters. */
-      width: min(100%, calc(100vw / var(--s-text) - 96px));
-      justify-self: center;
-    }
     .example-card-wide {
-      /* Use the full .wrap width and keep its 32 px desktop gutters at the viewport edges. */
-      width: min(calc(100% + 64px), calc(100vw / var(--s-text) - 64px));
+      /* Let the MNIST card extend into the desktop gutters. */
+      width: min(calc(100% + 64px), calc(100vw / var(--s-text) - 32px));
       justify-self: center;
     }
   }
