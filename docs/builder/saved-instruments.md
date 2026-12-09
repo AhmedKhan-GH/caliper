@@ -15,13 +15,13 @@ A bundled demo instrument, such as Class Separation in the MNIST demo, is an ori
 3. Accept the suggested name, such as Class Separation Copy, or type a new name and ID.
 4. Confirm the dialog.
 
-The copy opens in the same workspace and keeps the pieces of the original. A later update of the demo does not change the copy, because the copy pins the piece versions that it uses.
+The copy opens in the same workspace and keeps the piece pins from the original blueprint. Each pin specifies the source, piece name, version, and content hash. A demo update can replace a bundled piece without a version change. The copy keeps its blueprint and pins, but its panels need the piece contents that match those pins.
 
 ## Changes and Undo
 
 Press ⌘B to show the builder pane, and then change the copy. Each gesture is one undo step. The status bar shows `unsaved` until you save. [Builder Pane](builder-pane.md) describes the regions of the pane and their keys.
 
-An agent can change the same blueprint through Caliper MCP or the side chat. All the edits of one agent turn make one undo step, thus one **Undo** removes the whole turn. The side chat ends a turn when the agent ends it. Caliper MCP uses the turn ID that the client sends. [Caliper API](../agents/http-api.md#post-v0commandsname) describes the rules for steps.
+An agent can change the same blueprint through Caliper MCP or the side chat. Consecutive edits of one agent turn go into one undo step while they fit within the history byte limit. When the next edit exceeds the limit for the step, Caliper starts another step. The side chat ends a turn when the agent ends it. Caliper MCP uses the turn ID that the client sends. [Caliper API](../agents/http-api.md#post-v0commandsname) describes the rules for steps.
 
 ## Save, Rename and Remove
 
@@ -29,7 +29,7 @@ Choose **Save** in Build mode to write the copy to the `instruments/` folder of 
 
 ## Restart Recovery
 
-The workspace keeps the open blueprint and its undo history on disk. A quit without a save keeps every step, and after a crash the app uses the last complete checkpoint. When Caliper App starts without an explicit workspace, URL, or autolaunch, it reopens the last project or demo workspace. The app shows the instrument that was open, and a demo does not start a run automatically. If no readable last workspace exists, the app shows the landing screen over the default workspace.
+The workspace keeps the open blueprint and its undo history on disk. An orderly quit with **Don’t Save** keeps the unsaved edits and current history in the workspace session. After an application crash, the app uses the last complete checkpoint. When Caliper App starts without an explicit workspace, URL, or autolaunch, it reopens the last project or demo workspace. The app shows the instrument that was open, and a demo does not start a run automatically. If no readable last workspace exists, the app shows the landing screen over the default workspace.
 
 1. Check the dot on the instrument tab, which marks recovered edits in the open working copy.
 2. Press ⌘B to open Build mode.
@@ -45,6 +45,8 @@ On macOS, a native library instrument, such as the C++ MNIST instrument, runs in
 
 `tests/acceptance/m17_demo.py` uses the UI driver, the command script, Caliper API, and Caliper MCP to check the built-in MNIST demo. The script checks Class Separation by default. The installed app check uses `--instrument` to select Class Separation, Stroke Evidence, and Spatial Robustness in turn. The script launches the demo, then checks that `instrument.save` refuses a write to the read-only original.
 
-Next, the script opens a copy, applies one hand edit, and starts a live MNIST run. It checks live data in the copy and applies three edits with the same MCP turn ID. It stops the app with `SIGTERM` and restarts it without an explicit workspace. Before the first undo, it checks the blueprint page, the selected copy tab, its unsaved dot, and the recovered undo steps. Then it checks the restored titles during undo and redo. After it saves, renames, and removes the copy, it checks the files and occupied IDs.
+Next, the script opens a copy, applies one hand edit, and starts a live MNIST run. It checks live data in the copy and applies three edits in two turns on one MCP connection. It checks the undo journal and uses Undo and Redo to verify each turn. The script sends `SIGTERM`, checks that Caliper App exits with status zero, and restarts it without an explicit workspace.
 
-Last, it launches the C++ MNIST instrument, waits for its first frame, and ends its host process with `SIGKILL`. It verifies the quarantine reason and checks that the app still answers a command, and CTest runs it as `caliper_m17_demo_acceptance`.
+After the orderly restart, the script checks the blueprint page, the selected copy tab, and its unsaved dot. It checks the recovered undo steps, then verifies the restored titles through undo and redo. After it saves, renames, and removes the copy, it checks the files and occupied IDs.
+
+Last, it launches the C++ MNIST instrument, waits for its first frame, and ends the separate instrument host with `SIGKILL`. It verifies the quarantine reason and checks that Caliper App still answers a command. CTest runs the script as `caliper_m17_demo_acceptance`.
