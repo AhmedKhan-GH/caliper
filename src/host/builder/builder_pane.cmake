@@ -62,8 +62,17 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_builder_pane doctest::doctest caliper_builder_duckdb
         caliper_builder_acp caliper_widget_surface caliper_catalog_providers)
     if(TARGET caliper_blueprint_page_layout)
-        target_sources(caliper_builder_pane_tests PRIVATE ${_pane_dir}/tests/test_blueprint_page_layout.cpp)
-        target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_blueprint_page_layout)
+        target_sources(caliper_builder_pane_tests PRIVATE
+            ${_pane_dir}/tests/test_blueprint_page_layout.cpp
+            ${_pane_dir}/blueprint_page.cpp
+            ${_pane_dir}/app_session.cpp
+            ${_pane_dir}/chat_pane.cpp
+            ${CMAKE_SOURCE_DIR}/src/host/pages/project_loading.cpp
+            ${CMAKE_SOURCE_DIR}/src/host/pages/project_tabs.cpp
+            ${CMAKE_SOURCE_DIR}/src/host/pages/instrument_actions.cpp
+            ${CMAKE_SOURCE_DIR}/src/host/pages/instrument_page.cpp)
+        target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_blueprint_page_layout caliper_api_session)
+        caliper_blueprint_runtime_fonts(caliper_builder_pane_tests)
     endif()
     if(TARGET caliper AND NOT WIN32)
         target_sources(caliper_builder_pane_tests PRIVATE ${_pane_dir}/tests/test_builder_app.cpp
@@ -89,7 +98,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES LABELS "builder;builder_pane")
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_builder_pane_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
-    set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
+    set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES
+        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_builder_pane")
     # Building by hand in the hidden app, from an empty workspace to the saved
     # dashboard opened again from the landing list (POSIX).
     if(TARGET caliper AND NOT WIN32)
