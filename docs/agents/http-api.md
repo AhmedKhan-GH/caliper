@@ -167,9 +167,10 @@ Returns what `caliper list` prints for discovered instruments in the same order:
 - `status` is the word that `caliper list` prints, such as `READY`, `ACTIVE` for the open instrument, `REFUSED`, or `SHADOWED`.
 - `kind` is `library` for a compiled library instrument or `blueprint` for an [instrument written as a blueprint](../instruments/manifest.md#blueprint-based-instruments).
 - `reason` is the text printed under the instrument by `caliper list`. It is empty for a `READY` instrument.
+- `restartable` is true when a `QUARANTINED` instrument can restart now. On macOS, it becomes true after the faulted instrument process and its service workers exit.
 
 ```json
-{"instruments":[{"folder":"/path/to/build/instruments","id":"com.example.my-viewer","kind":"library","reason":"","status":"ACTIVE","version":"0.1.0"}]}
+{"instruments":[{"folder":"/path/to/build/instruments","id":"com.example.my-viewer","kind":"library","reason":"","restartable":false,"status":"ACTIVE","version":"0.1.0"}]}
 ```
 
 ### `POST /v0/instruments/{id}/launch`
