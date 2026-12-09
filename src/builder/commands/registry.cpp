@@ -446,10 +446,10 @@ void CommandRegistry::journal_history(const CommandInvocation& inv, bool undo, c
 }
 
 CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo,
-                                    const ApprovalContent* approved) {
+                                    const ApprovalContent* approved, std::string_view allowed_by) {
     CommandContext ctx{inv, entry.descriptor, redo,
                        approved && approved->digest ? &*approved->digest : nullptr,
-                       approved ? &approved->review : nullptr};
+                       approved ? &approved->review : nullptr, allowed_by};
     HandlerScope scope;
     try {
         CommandOutput out = entry.handler(ctx);
@@ -636,13 +636,15 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
                                       "not run; send it again to have the new content approved.");
         };
         if (!reissue) return conflict();
+        const bool run_start = parked.invocation.name == "run.start";
         const ApprovalDecision again = ask_policy(cmd->second.descriptor, parked.invocation);
+        if (run_start) (void)ask_notes(cmd->second.descriptor, parked.invocation);
         if (again == ApprovalDecision::deny)
             return finish_refused(parked.invocation, cmd->second, caliper_codes::kCommandDenied,
                                   parked.invocation.name + " was denied by the approval policy.");
         if (again == ApprovalDecision::ask) return park(parked.invocation, cmd->second, parked.steps);
         // A held run.start needs a new invocation if the interpreter changed and policy now allows it.
-        if (parked.invocation.name == "run.start") return conflict();
+        if (run_start) return conflict();
     }
     return run(parked.invocation, cmd->second, parked.steps, {}, &parked.content);
 }
@@ -702,7 +704,7 @@ CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
-        CommandOutput out = call(entry, inv, false, approved);
+        CommandOutput out = call(entry, inv, false, approved, allowed_by);
         const bool changed = entry.descriptor.mutates && !out.no_effect;
         if (changed && !out.error) history_.group_edit(inv);
         if (!out.error && !out.follow_ups.empty()) {

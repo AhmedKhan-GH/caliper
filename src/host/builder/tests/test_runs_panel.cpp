@@ -621,10 +621,14 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     panel.set_params(params);
     REQUIRE_MESSAGE(panel.review(), panel.problem());
     tick(*s, panel, &runner);
-    REQUIRE(s->registry().pending_approvals().size() == 1);
+    const auto waiting = s->registry().pending_approvals();
+    REQUIRE(waiting.size() == 1);
     CHECK(panel.card() == "Start train.py as the managed run train-1, with the arguments " + args +
-                              " and the parameters " + params + ". The script runs as Python code on this computer.");
-    CHECK(panel.card() == cb::run_card_text(s->registry().pending_approvals()[0].invocation, ""));
+                              " and the parameters " + params + ". The script runs as Python code on this computer. "
+                              "No Python interpreter was found.");
+    const auto interpreter = cb::run_review_interpreter(waiting[0].review);
+    REQUIRE(interpreter.has_value());
+    CHECK(panel.card() == cb::run_card_text(waiting[0].invocation, "", &*interpreter));
     REQUIRE(panel.approve());
     tick(*s, panel, &runner);
     REQUIRE(runner.starts.size() == 1);
@@ -842,8 +846,10 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     CHECK(waiting[0].invocation.origin == cb::CommandOrigin::ui);
     CHECK(panel.card() ==
           "Start scripts/train.py as the managed run train-1, with the arguments 200 and the parameters lr=0.05. "
-          "The script runs as Python code on this computer.");
-    CHECK(panel.card() == cb::run_card_text(waiting[0].invocation, ""));
+          "The script runs as Python code on this computer. No Python interpreter was found.");
+    const auto interpreter = cb::run_review_interpreter(waiting[0].review);
+    REQUIRE(interpreter.has_value());
+    CHECK(panel.card() == cb::run_card_text(waiting[0].invocation, "", &*interpreter));
     tick(*s, panel, &runner);
     CHECK(runner.starts.empty());
     REQUIRE(panel.approve());

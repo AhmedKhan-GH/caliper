@@ -2096,10 +2096,13 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
     // Managed and PATH fallback sources (tested deterministically via set_app_data_dir_override and PATH).
     struct DataAndPathGuard {
         std::optional<std::string> old_path;
+        fs::path cwd = fs::current_path();
         DataAndPathGuard() {
             if (const char* v = std::getenv("PATH")) old_path = v;
         }
         ~DataAndPathGuard() {
+            std::error_code ec;
+            fs::current_path(cwd, ec);
             caliper::set_app_data_dir_override("");
             if (old_path) setenv("PATH", old_path->c_str(), 1);
             else unsetenv("PATH");
@@ -2132,4 +2135,17 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
         CHECK(from_path.path == path_py);
         CHECK(from_path.source == "path");
     }
+
+    fs::current_path(w.ws);
+    caliper::set_app_data_dir_override("managed-data");
+    const cb::RunInterpreter relative_managed = cr::runner_interpreter(options, &error, true);
+    CHECK(relative_managed.path == managed_py);
+    CHECK(relative_managed.source == "managed");
+
+    caliper::set_app_data_dir_override(empty_data);
+    fs::create_symlink(path_py, "python3");
+    setenv("PATH", ".", 1);
+    const cb::RunInterpreter relative_path = cr::runner_interpreter(options, &error, true);
+    CHECK(relative_path.path == fs::absolute("./python3").u8string());
+    CHECK(relative_path.source == "path");
 }

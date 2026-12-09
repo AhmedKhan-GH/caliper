@@ -63,6 +63,7 @@ When a heatmap or image view sends step stamps with one shape, the runner keeps 
 | Code | Cause |
 |---|---|
 | `command.not_available` | The session has no model runner |
+| `history.conflict` | The reviewed Python interpreter changes before launch or its review data is unavailable |
 | `run.script_refused` | The script is outside the workspace, or it is not a file |
 | `run.bad_id` | The id does not match `[a-z0-9-]{1,40}` |
 | `run.exists` | A run of this id exists in the workspace |

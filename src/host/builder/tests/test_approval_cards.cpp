@@ -752,18 +752,34 @@ TEST_CASE("approval cards: the card of run.start names the interpreter and who c
     const std::string tail = "The script runs as Python code on this computer.";
     CHECK(text({"/app/python/bin/python", "managed"}).find(tail + " It runs with the Python at "
           "/app/python/bin/python. Caliper chose its managed Python.") != std::string::npos);
-    CHECK(text({"/usr/bin/python3", "path", ""}).find("It runs with the Python at /usr/bin/python3. The PATH lookup "
+    CHECK(text({"/usr/bin/python3", "path"}).find("It runs with the Python at /usr/bin/python3. The PATH lookup "
           "for python3 chose it.") != std::string::npos);
-    CHECK(text({"/demo/venv/bin/python", "demo", "3.12.5"}).find("(version 3.12.5). The demo environment chose it.") !=
-          std::string::npos);
-    CHECK(text({"/ws/.venv/bin/python", "workspace", "3.11.2"}).find("(version 3.11.2). The workspace chose it with its "
-          ".venv folder.") != std::string::npos);
-    CHECK(text({"/opt/py/bin/python", "environment", ""}).find("It runs with the Python at /opt/py/bin/python. The "
+    CHECK(text({"/demo/venv/bin/python", "demo"}).find("It runs with the Python at /demo/venv/bin/python. "
+          "The demo environment chose it.") != std::string::npos);
+    CHECK(text({"/ws/.venv/bin/python", "workspace"}).find("It runs with the Python at /ws/.venv/bin/python. "
+          "The workspace chose it with its .venv folder.") != std::string::npos);
+    CHECK(text({"/opt/py/bin/python", "environment"}).find("It runs with the Python at /opt/py/bin/python. The "
           "environment variable CALIPER_RUN_PYTHON chose it.") != std::string::npos);
-    CHECK(text({"/opt/py/bin/python", "option", ""}).find("The app option for the run Python chose it.") !=
-          std::string::npos);
-    CHECK(text({}).find("It runs with the Python") == std::string::npos);   // an unknown choice adds no line
-    CHECK(approval_run_text(start, "") == text({}));
+    CHECK(text({"/opt/py/bin/python", "option"}).find("It runs with the Python at /opt/py/bin/python. "
+          "The app option for the run Python chose it.") != std::string::npos);
+    CHECK(text({}) == approval_run_text(start, "") + " No Python interpreter was found.");
+}
+
+TEST_CASE("approval cards: Details shows when no Python interpreter was found") {
+    runs_panel_test::FakeRunner runner;
+    Rig r("missing-interpreter");
+    std::ofstream(r.ws + "/train.py") << "print('x')\n";
+    r.s->set_model_runner(&runner);
+    auto result = r.submit("run.start", {{"script", "train.py"}}, CommandOrigin::mcp);
+    r.frame();
+
+    const ApprovalCard& card = r.only();
+    REQUIRE_FALSE(card.body_lines.empty());
+    CHECK(card.body_lines.front() == "No Python interpreter was found.");
+    CHECK(card.detail.find("No Python interpreter was found.\nStart train.py") == 0);
+    REQUIRE(r.cards->deny(card.id));
+    r.frame();
+    CHECK(result.get().error.code == "command.denied");
 }
 
 TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpreter path and source before approval") {
@@ -796,7 +812,8 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
     r.frame();
 
     // Also park a second run.start (inference with a long prompt) plus two blueprint edits so cards overflow into "+N".
-    runner.interp = {"/opt/demo/env/very/long/demo/runtime/venv/bin/python", "demo"};
+    runner.interp = {"/opt/demo/env/very/long/\xE2\x80\xAE" R"(\u202e/runtime/venv/bin/python)", "demo"};
+    const std::string infer_path_line = R"(Python: "/opt/demo/env/very/long/\u202e\\u202e/runtime/venv/bin/python")";
     const std::string long_prompt(400, 'p');
     auto f_infer = r.submit("run.start",
                             {{"kind", "inference"},
@@ -816,7 +833,7 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
     // Tray card body puts interpreter path FIRST and source SECOND (ahead of long args/params/prompt).
     CHECK_FALSE(script_card.review);
     REQUIRE(script_card.body_lines.size() >= 3);
-    CHECK(script_card.body_lines[0] == "Python: " + long_path + "");
+    CHECK(script_card.body_lines[0] == "Python: " + long_path);
     CHECK(script_card.body_lines[1] == "The workspace chose it with its .venv folder.");
     CHECK(script_card.detail.find("Python: " + long_path + "\n") != std::string::npos);
     CHECK(script_card.detail.find("Source: workspace (The workspace chose it with its .venv folder.)\n") !=
@@ -824,11 +841,11 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
 
     CHECK_FALSE(infer_card.review);
     REQUIRE(infer_card.body_lines.size() >= 3);
-    CHECK(infer_card.body_lines[0] == "Python: /opt/demo/env/very/long/demo/runtime/venv/bin/python");
+    CHECK(infer_card.body_lines[0] == infer_path_line);
     CHECK(infer_card.body_lines[1] == "The demo environment chose it.");
-    CHECK(infer_card.detail.find("Python: /opt/demo/env/very/long/demo/runtime/venv/bin/python\n") !=
-          std::string::npos);
+    CHECK(infer_card.detail.find(infer_path_line + "\n") == 0);
     CHECK(infer_card.detail.find("Source: demo (The demo environment chose it.)\n") != std::string::npos);
+    CHECK(infer_card.detail.find(long_prompt) != std::string::npos);
 
     // Strip layout at narrow width folds cards into "+N" AND gives visible run.start cards a multi-line body and Details button.
     const ApprovalLayoutMetrics m = ApprovalLayoutMetrics::for_text_scale(1.0f);
@@ -841,36 +858,6 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
     CHECK(lay.cards[0].body.h >= 3.0f * m.line);
     CHECK_FALSE(lay.cards[0].diff.empty());
     CHECK(std::string(approval_detail_label(script_card.review, !script_card.detail.empty())) == "Details");
-
-    // The "+N" overflow menu items expose the full interpreter path, source, and Details for every waiting run.start card.
-    const std::vector<ApprovalOverflowItem> overflow = approval_overflow_items(*r.cards);
-    REQUIRE(overflow.size() == 4);
-    CHECK(overflow[0].id == script_card.id);
-    REQUIRE(overflow[0].summary_lines.size() >= 2);
-    CHECK(overflow[0].summary_lines[0].find(long_path) != std::string::npos);
-    CHECK(overflow[0].summary_lines[1] == "The workspace chose it with its .venv folder.");
-    REQUIRE(overflow[0].detail_label != nullptr);
-    CHECK(std::string(overflow[0].detail_label) == "Details");
-    CHECK_FALSE(overflow[0].is_diff);
-    CHECK(overflow[0].detail.find(long_path) != std::string::npos);
-    CHECK(overflow[0].detail.find("The workspace chose it with its .venv folder.") != std::string::npos);
-
-    // The hidden inference run.start card (index 1, folded into "+N") exposes its full path and source in "+N" too.
-    CHECK(overflow[1].id == infer_card.id);
-    REQUIRE(overflow[1].summary_lines.size() >= 2);
-    CHECK(overflow[1].summary_lines[0].find("/opt/demo/env/very/long/demo/runtime/venv/bin/python") !=
-          std::string::npos);
-    CHECK(overflow[1].summary_lines[1] == "The demo environment chose it.");
-    REQUIRE(overflow[1].detail_label != nullptr);
-    CHECK(std::string(overflow[1].detail_label) == "Details");
-    CHECK(overflow[1].detail.find("/opt/demo/env/very/long/demo/runtime/venv/bin/python") != std::string::npos);
-    CHECK(overflow[1].detail.find("The demo environment chose it.") != std::string::npos);
-
-    // Blueprint review cards in "+N" expose their diff summary and Diff button.
-    REQUIRE(overflow[2].detail_label != nullptr);
-    CHECK(std::string(overflow[2].detail_label) == "Diff");
-    CHECK(overflow[2].is_diff);
-    CHECK_FALSE(overflow[2].summary_lines.empty());
 
     for (const float width : {600.0f, 320.0f}) {
         CAPTURE(width);
@@ -916,7 +903,7 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
         REQUIRE(popup);
         // Hover the three controls in the first rendered row. ImGui only returns
         // the expected control ID if the pointer reaches its visible hit box.
-        const float y = popup->DC.CursorStartPos.y + 24.0f + 18.0f * overflow[0].summary_lines.size() + 11.0f;
+        const float y = popup->DC.CursorStartPos.y + 24.0f + 18.0f * script_card.body_lines.size() + 11.0f;
         const ImGuiID row = ImHashStr(script_card.id.c_str(), 0, popup->ID);
         const char* labels[] = {"Deny", "Approve", "Details"};
         for (int i = 0; i < 3; ++i) {
@@ -924,9 +911,14 @@ TEST_CASE("approval cards: desktop tray card and +N overflow expose full interpr
             draw();
             CHECK(gui.context->HoveredId == ImHashStr(labels[i], 0, row));
         }
+        const float next_y = y + 24.0f + 18.0f * infer_card.body_lines.size() + 22.0f + ImGui::GetStyle().ItemSpacing.y;
+        io.AddMousePosEvent(popup->WorkRect.Max.x - 42.0f - 90.0f * 2.0f, next_y);
+        draw();
+        const ImGuiID infer_row = ImHashStr(infer_card.id.c_str(), 0, popup->ID);
+        CHECK(gui.context->HoveredId == ImHashStr("Details", 0, infer_row));
     }
 
-    for (const ApprovalOverflowItem& item : overflow) r.cards->deny(item.id);
+    for (const ApprovalCard& c : r.cards->cards()) r.cards->deny(c.id);
     r.frame();
     CHECK(f_script.get().error.code == "command.denied");
     CHECK(f_infer.get().error.code == "command.denied");
@@ -960,8 +952,8 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
         auto fut = r.submit("run.start", {{"script", "train.py"}}, CommandOrigin::mcp);
         r.frame();
         const ApprovalCard first = r.only();
-        CHECK(first.loss.find("/ws/.venv/bin/python. The workspace chose it with its .venv folder.") !=
-              std::string::npos);
+        CHECK(first.detail.find("Python: /ws/.venv/bin/python\nSource: workspace "
+                                "(The workspace chose it with its .venv folder.)\n") == 0);
 
         runner.interp = changed;
         REQUIRE(r.cards->approve(first.id));
@@ -971,8 +963,8 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
         const ApprovalCard reissued = r.only();
         CHECK(reissued.id != first.id);
         CHECK(reissued.state == ApprovalState::waiting);
-        CHECK(reissued.loss.find(changed.path) != std::string::npos);
-        CHECK(reissued.loss.find(caliper_builder::run_interpreter_source_text(changed.source)) != std::string::npos);
+        CHECK(reissued.detail.find(changed.path) != std::string::npos);
+        CHECK(reissued.detail.find(caliper_builder::run_interpreter_source_text(changed.source)) != std::string::npos);
 
         REQUIRE(r.cards->approve(reissued.id));
         r.frame();
@@ -1003,8 +995,8 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
     runner.interp = {"/ws/.venv/bin/python", "environment"};
     r.cards->sync(r.s.get(), false, r.now += 0.2);
     const ApprovalCard shown = r.only();
-    CHECK(shown.loss.find("The workspace chose it with its .venv folder.") != std::string::npos);
-    CHECK(shown.loss.find("CALIPER_RUN_PYTHON") == std::string::npos);
+    CHECK(shown.detail.find("The workspace chose it with its .venv folder.") != std::string::npos);
+    CHECK(shown.detail.find("CALIPER_RUN_PYTHON") == std::string::npos);
 
     REQUIRE(r.cards->approve(shown.id));
     r.frame();

@@ -389,7 +389,7 @@ Codes under `history.*` originate from `src/builder/commands/registry.cpp`.
 | Code | Source | Summary |
 |---|---|---|
 | `history.changed` | `src/builder/commands/registry.cpp` | Undo and redo history changes during approval and invalidates the queued history request. |
-| `history.conflict` | `src/builder/commands/registry.cpp` | The workspace or blueprint state changes after command preparation or approval. |
+| `history.conflict` | `src/builder/commands/registry.cpp` | The workspace or blueprint state changes after command preparation or approval, or `run.start` cannot use the reviewed Python interpreter. |
 | `history.inconsistent` | `src/builder/commands/registry.cpp` | A composite edit or history rollback fails halfway and leaves history state inconsistent. |
 | `history.nothing_to_redo` | `src/builder/commands/registry.cpp` | The user requests `history.redo` when the redo stack is empty. |
 | `history.nothing_to_undo` | `src/builder/commands/registry.cpp` | The user requests `history.undo` when the undo stack is empty. |

@@ -1995,12 +1995,14 @@ copies = [
 ]
 
 [entries."history.conflict"]
-summary = "The workspace or blueprint state changes after command preparation or approval."
+summary = "The workspace or blueprint state changes after command preparation or approval, or `run.start` cannot use the reviewed Python interpreter."
 source = "src/builder/commands/registry.cpp"
 status = "active"
 copies = [
     { file = "src/builder/commands/registry.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
+    { file = "src/builder/session/runner_commands.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
     { file = "src/host/builder/approval_cards.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
+    { file = "src/host/runner/model_runner.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
 ]
 
 [entries."history.inconsistent"]

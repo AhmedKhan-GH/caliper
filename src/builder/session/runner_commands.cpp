@@ -543,6 +543,8 @@ std::string run_params_text(const json& params) {
     return out;
 }
 
+std::string run_card_field_text(const std::string& field) { return shown(field); }
+
 std::string run_interpreter_source_text(const std::string& source) {
     if (source == "workspace") return "The workspace chose it with its .venv folder.";
     if (source == "demo") return "The demo environment chose it.";
@@ -593,8 +595,8 @@ std::optional<RunInterpreter> run_review_interpreter(const json& review) {
 namespace {
 std::string interpreter_text(const RunInterpreter* interpreter) {
     if (!interpreter) return {};
-    if (interpreter->path.empty()) return " No Python interpreter was found.";
-    std::string out = " It runs with the Python at " + shown(interpreter->path) + ".";
+    if (interpreter->path.empty()) return std::string(" ") + kNoRunInterpreterText;
+    std::string out = " It runs with the Python at " + run_card_field_text(interpreter->path) + ".";
     const std::string who_chose = run_interpreter_source_text(interpreter->source);
     if (!who_chose.empty()) out += " " + who_chose;
     return out;

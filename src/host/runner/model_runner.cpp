@@ -774,6 +774,15 @@ private:
 // ---- the runner ------------------------------------------------------------
 
 cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    // Resolve relative choices in the app's directory. Keep the symlink spelling for virtual environments.
+    const auto invocation_path = [error](const fs::path& path, const std::string& source) -> cb::RunInterpreter {
+        if (path.is_absolute()) return {path.u8string(), source};
+        std::error_code ec;
+        const fs::path absolute = fs::absolute(path, ec);
+        if (!ec && absolute.is_absolute()) return {absolute.u8string(), source};
+        if (error) *error = "Could not make the Python interpreter path absolute.";
+        return {};
+    };
     std::string configured = options.python;
     std::string source = options.python_source.empty() ? "option" : options.python_source;
     if (configured.empty()) {
@@ -790,9 +799,9 @@ cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
 #endif
         std::error_code ec;
-        if (!shipped && fs::exists(venv, ec)) return {venv.u8string(), "workspace"};
+        if (!shipped && fs::exists(venv, ec)) return invocation_path(venv, "workspace");
         if (const std::string managed = caliper::managed_python_executable(); !managed.empty())
-            return {managed, "managed"};
+            return invocation_path(fs::u8path(managed), "managed");
     }
     // Keep an absolute invocation path so a virtual environment keeps its environment.
     if (!configured.empty() && fs::u8path(configured).is_absolute()) {
@@ -806,7 +815,7 @@ cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::
         if (error) *error = py.error.message;
         return {};
     }
-    return {py.path, source};
+    return invocation_path(fs::u8path(py.path), source);
 }
 
 std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {

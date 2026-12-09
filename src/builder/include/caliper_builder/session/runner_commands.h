@@ -99,6 +99,11 @@ struct RunInterpreter {
     bool operator!=(const RunInterpreter& other) const { return !(*this == other); }
 };
 
+inline constexpr char kNoRunInterpreterText[] = "No Python interpreter was found.";
+
+// Escape one field with the same rules as run_card_text().
+std::string run_card_field_text(const std::string& field);
+
 // One sentence naming who chose the interpreter for `source`, or "" when unknown.
 std::string run_interpreter_source_text(const std::string& source);
 

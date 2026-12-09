@@ -266,10 +266,8 @@ CommandOutput Session::Impl::run_cmd(const CommandContext& ctx) {
     return run_command(ctx, run_control.load(), model_runner.load());
 }
 
-// A start or a fork runs only when the person approved its card, from
-// every origin (design/hosted-runs.md, Review Card).
 CommandOutput Session::Impl::runner_cmd(const CommandContext& ctx) {
-    const bool approved = !starts_run(ctx.invocation.name) || run_approved(ctx.invocation);
+    const bool approved = ctx.approved_review || ctx.allowed_by == "allow_all";
     return runner_command(ctx, model_runner.load(), workspace, approved);
 }
 

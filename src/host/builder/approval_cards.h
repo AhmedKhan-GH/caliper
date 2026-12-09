@@ -395,23 +395,6 @@ std::string approval_always_label(const std::string& rule);
 // The label of the detail popup button ("Diff", "Details", or "" when none).
 const char* approval_detail_label(bool review, bool details);
 
-// One row in the "+N" overflow popup: exposes the card's summary lines and full
-// unclipped detail text (interpreter path and source, or full diff) before approval.
-struct ApprovalOverflowItem {
-    std::string id;
-    std::string who;
-    std::string what;
-    std::vector<std::string> summary_lines;
-    std::string detail;
-    const char* detail_label = nullptr;   // "Diff", "Details", or nullptr
-    bool is_diff = false;
-    std::optional<std::chrono::milliseconds> time_left;
-    bool enabled = false;
-};
-
-// The waiting cards formatted for the "+N" overflow menu.
-std::vector<ApprovalOverflowItem> approval_overflow_items(const ApprovalCards& cards);
-
 // The layout input of the cards for a window.
 ApprovalLayoutInput approval_layout_input(const ApprovalCards& cards, float width, float window_h);
 

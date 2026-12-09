@@ -60,6 +60,7 @@ struct CommandContext {
     bool redo = false;  // the handler runs again to redo its command
     const std::string* approved_digest = nullptr;  // identity of reviewed content, when the card binds it
     const nlohmann::json* approved_review = nullptr;  // the review from the card that was approved
+    std::string_view allowed_by = {};  // the mode or rule that allowed the command without a card
 };
 
 // What a handler returns: a result object or an error, and for a mutating
@@ -214,7 +215,8 @@ private:
     CommandResult run_history_list(const CommandInvocation& inv);
     std::pair<ApprovalDecision, std::vector<std::uint64_t>> history_decision(const CommandInvocation& inv, bool undo);
     ApprovalDecision ask_policy(const CommandDescriptor& d, const CommandInvocation& inv);
-    CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo, const ApprovalContent* approved = nullptr);
+    CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo,
+                       const ApprovalContent* approved = nullptr, std::string_view allowed_by = {});
     Error apply_record(HistoryRecord& record, bool undo);
     Error undo_step(HistoryStep& step);
     Error redo_step(HistoryStep& step);
