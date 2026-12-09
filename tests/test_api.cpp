@@ -1899,20 +1899,39 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
                   why);
 
 #ifdef __APPLE__
-    // A library fault ends its process. The API reports the fault and accepts a new launch.
+    // A library fault ends its process. Once the app reaps the process, the API
+    // reports it restartable and accepts a new launch of the rebuilt library.
     const std::string throwing = "ai.caliperapp.test.throwing";
     const auto launch = [&](const std::string& id) {
         return http(port, "POST", "/v0/instruments/" + id + "/launch", bearer(token));
     };
-    REQUIRE(launch(throwing).status == 200);
-    REQUIRE(reaches(throwing, "QUARANTINED"));
+    const auto reaches_restartable = [&](const std::string& id) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);  // hang guard
+        do {
+            Response r = http(port, "GET", "/v0/instruments", bearer(token));
+            REQUIRE(r.status == 200);
+            const Json j = parse_json(r.body);
+            for (const Json& e : j.find("instruments")->items()) {
+                if (e.find("id")->as_string() != id) continue;
+                const Json* restartable = e.find("restartable");
+                REQUIRE(restartable);
+                REQUIRE(restartable->is_bool());
+                if (e.find("status")->as_string() == "QUARANTINED" && restartable->as_bool()) return true;
+            }
+            p.read_some(20);
+        } while (std::chrono::steady_clock::now() < until);
+        return false;
+    };
+    const auto first = launch(throwing);
+    REQUIRE_MESSAGE(first.status == 200, first.body);
+    REQUIRE(reaches_restartable(throwing));
     // Replace only this app's copy. The rebuilt library keeps the descriptor
     // and draws successfully where the original always throws.
     const auto replacement = fs::path(fixtures) / "replacement.dylib";
     fs::copy_file(build_dir / "test-rebuilt/libthrowing.dylib", replacement);
     fs::rename(replacement, fs::path(fixtures) / "libthrowing.dylib");
     const auto restart = launch(throwing);
-    REQUIRE(restart.status == 200);
+    REQUIRE_MESSAGE(restart.status == 200, restart.body);
     const Json reply = parse_json(restart.body);
     CHECK(reply.find("status")->as_string() == "PENDING");
     REQUIRE(reaches(throwing, "ACTIVE"));

@@ -109,7 +109,8 @@ target_link_libraries(caliper_tests PRIVATE caliper_gfx)
 # The colormap by keys on the CPU (src/host/gfx/colormap_keys.h) on the boundary sets of
 # tests/shaders/colormap_cases.h, against the reference compiled into this binary.
 target_sources(caliper_tests PRIVATE test_colormap_keys.cpp)
-target_sources(caliper_tests PRIVATE test_loader.cpp)
+target_sources(caliper_tests PRIVATE test_loader.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/instrument_process/launch.cpp)
 # UI recovery after an instrument fault (src/host/ui/ui_recovery.h, header-only):
 # headless ImGui/ImPlot/ImPlot3D contexts handed to the throwing fixture.
 target_sources(caliper_tests PRIVATE test_ui_recovery.cpp)
