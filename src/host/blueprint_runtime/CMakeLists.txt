@@ -135,8 +135,10 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         PROPERTIES LABELS "builder;blueprint_runtime")
     set_tests_properties(caliper_blueprint_runtime PROPERTIES COST 25 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime")
-    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar. A sanitizer build scales
-    # the bound with CALIPER_TEST_TIMEOUT_SCALE, and the 3-way split keeps each suite within it.
+    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar. A release build runs the gpu
+    # suite in 21 to 23 s, and a TSan build runs it in 468 s (78 cases, about 21 times slower), thus a
+    # sanitizer build scales the unchanged 300 s bound with CALIPER_TEST_TIMEOUT_SCALE (CMakeLists.txt),
+    # and the 3-way split keeps each shard within it.
     caliper_scaled_timeout(_blueprint_gpu_timeout 300)
     set_tests_properties(caliper_blueprint_runtime_gpu PROPERTIES TIMEOUT ${_blueprint_gpu_timeout} RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu")
