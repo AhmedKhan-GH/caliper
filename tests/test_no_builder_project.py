@@ -19,6 +19,16 @@ def app_env(root, steps):
 def run(app, root, steps, *args):
     result = subprocess.run([app, "--hidden", *args], env=app_env(root, steps), cwd=root, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=150)
+    if (
+        result.returncode != 0
+        and (
+            "the Vulkan renderer could not start" in result.stdout
+            or "the Metal renderer could not start" in result.stdout
+        )
+        and os.environ.get("CALIPER_REQUIRE_GPU") != "1"
+    ):
+        print("caliper_no_builder_project: run skipped: no GPU")
+        sys.exit(0)
     assert result.returncode == 0 and "[ui] done" in result.stdout, result.stdout
 
 
