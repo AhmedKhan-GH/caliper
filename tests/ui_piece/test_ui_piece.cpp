@@ -6529,7 +6529,7 @@ return {
 )luau") == std::set<std::string>{caliper_codes::kPieceUiLintEmptyPanel});
 
     // 2. Unreadable text: size < 9.0 (including <= 0) flagged with ISO 9241-303 source; size = 90 and size = 12 pass.
-    for (double bad_size : {6.0, 0.0, -4.0}) {
+    for (const std::string bad_size : {"6.0", "0.0", "-4.0", "8.99"}) {
         CAPTURE(bad_size);
         const std::string src = R"luau(
 --!strict
@@ -6537,7 +6537,7 @@ return {
     draw = function(_ctx: UiContext): ()
         canvas.begin("c", 120, 80)
         canvas.text(4, 4, "tiny", theme.text, { size = )luau" +
-                                std::to_string(bad_size) + R"luau( })
+                                bad_size + R"luau( })
         canvas.finish()
     end,
 }
@@ -6548,7 +6548,8 @@ return {
         CHECK(tiny_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
         CHECK(tiny_res.lint[0].source == "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability");
         CHECK(tiny_res.lint[0].message.find(tiny_res.lint[0].source) != std::string::npos);
-        CHECK(tiny_res.lint[0].message.find("below the 9.0 px minimum") != std::string::npos);
+        CHECK(tiny_res.lint[0].message.find("Text font size " + bad_size + " px is below the 9.0 px minimum") !=
+              std::string::npos);
     }
 
     {
