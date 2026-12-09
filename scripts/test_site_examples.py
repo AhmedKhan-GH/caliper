@@ -375,6 +375,19 @@ downloads = []
             self.assertIn('<span class="card-index">02</span>', card_second)
             self.assertIn('loading="lazy"', card_second)
 
+    def test_mnist_class_separation_uses_configured_poster(self) -> None:
+        demos = build_examples_mod.load_builtin_demos(REPO_ROOT)
+        demo = next(demo for demo in demos if demo["id"] == "mnist")
+        renamed_poster = "site/assets/examples/class-separation-renamed.jpg"
+        card = build_examples_mod.render_builtin_card({**demo, "site_poster": renamed_poster}, index=1)
+
+        collector = _LinkAndImageCollector()
+        collector.feed(card)
+        self.assertEqual(len(collector.images), 5)
+        self.assertEqual(collector.images[0]["src"], "../assets/examples/class-separation-renamed.jpg")
+        self.assertTrue((collector.images[0]["alt"] or "").startswith("Class Separation"))
+        self.assertNotIn("../assets/mnist-instrument.jpg", [image["src"] for image in collector.images])
+
     def test_demos_site_poster_validation(self) -> None:
         base_builtin = {
             "id": "digits",
