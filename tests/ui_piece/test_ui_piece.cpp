@@ -9093,7 +9093,7 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
     const float dy = std::floor(map_top + pad + (inner - draw_side) * 0.5f);
 
     // Verify all 25 categorical cells use Class Separation series colors (muted true class, full flipped class).
-    const std::uint32_t col_true_muted = with_alpha(caliper_ui::evaluate_ui_series_color(8), 90);
+    const std::uint32_t col_true_muted = with_alpha(caliper_ui::evaluate_ui_series_color(8), 110);
     const std::uint32_t col_flip_3 = caliper_ui::evaluate_ui_series_color(4);
     const std::uint32_t col_flip_9 = caliper_ui::evaluate_ui_series_color(10);
     std::vector<RectDraw> cell_rects;
@@ -9144,7 +9144,7 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
     for (int c = 0; c < 10; ++c) {
         const bool is_present = expected_present.count(c) > 0;
         const std::uint32_t base = caliper_ui::evaluate_ui_series_color(static_cast<std::size_t>(c + 1));
-        const std::uint32_t want_fill = is_present ? base : with_alpha(base, 45);
+        const std::uint32_t want_fill = is_present ? base : with_alpha(base, 34);
         CAPTURE(c);
         CHECK(swatches[static_cast<std::size_t>(c)].w == doctest::Approx(tok.space_2));
         CHECK(swatches[static_cast<std::size_t>(c)].h == doctest::Approx(tok.space_2));

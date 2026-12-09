@@ -12,6 +12,9 @@ local DIGIT_LABELS: { string } = { "0", "1", "2", "3", "4", "5", "6", "7", "8", 
 local PX_FORMAT: SliderOpts = { format = "%d px" }
 local BATCH = 32 -- Transport batch size. It does not change the measurement grid.
 local PAGE_DIGITS = 64
+-- Muted class alphas from host legend.draw (110) and Class Separation mnist_class_axes@4 (34).
+local MUTED_CLASS_ALPHA = 110
+local ABSENT_SWATCH_ALPHA = 34
 
 type ShownMap = {
     scores: { { number } },
@@ -224,7 +227,7 @@ local function draw_categorical_map(
         end
     end
 
-    local true_muted = theme.with_alpha(theme.series_color(true_label + 1), 90)
+    local true_muted = theme.with_alpha(theme.series_color(true_label + 1), MUTED_CLASS_ALPHA)
     for r = 0, gh - 1 do
         local y0 = math.floor(dy + (r * draw_h) / gh)
         local y1 = math.max(y0 + 1, math.floor(dy + ((r + 1) * draw_h) / gh))
@@ -316,7 +319,7 @@ local function draw_class_key(x: number, y: number, width: number, true_label: n
             canvas.rect(sx, sw_y, sw, sw, if c == true_label then theme.text else theme.rule, theme.rule_width)
             canvas.text(sx + sw + theme.space_1, mid_y, DIGIT_LABELS[c + 1], theme.text, slot_opts)
         else
-            canvas.rect_filled(sx, sw_y, sw, sw, theme.with_alpha(base_col, 45))
+            canvas.rect_filled(sx, sw_y, sw, sw, theme.with_alpha(base_col, ABSENT_SWATCH_ALPHA))
             canvas.rect(sx, sw_y, sw, sw, theme.rule_faint, theme.rule_width)
             canvas.text(sx + sw + theme.space_1, mid_y, DIGIT_LABELS[c + 1], theme.faint, slot_opts)
         end
