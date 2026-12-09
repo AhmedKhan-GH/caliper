@@ -1,0 +1,7 @@
+name = "mnist_transform_probe"
+version = 7
+description = "Live adjustable occlusion probe with categorical predicted-class map and ten-class swatch key"
+hash = "sha256:6b9f7177fcc9ae19a5c74525c7a47f84b31b8f82ab9cfc7ca4e9b810424cae3c"
+
+[ui]
+frame_ms = 16

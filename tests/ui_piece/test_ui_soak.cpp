@@ -1396,7 +1396,7 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         const bool probe = name == "digit_occlusion";
         const std::string piece = probe ? "mnist_transform_probe" : name;
         std::string version = "1";
-        if (probe) version = "6";
+        if (probe) version = "7";
         else if (piece == "digit_draw_pad") version = "4";
         else if (name == "morph_boundary_stage") version = "3";
         else if (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response"
