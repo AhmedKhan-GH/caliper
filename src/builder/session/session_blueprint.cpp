@@ -4,6 +4,7 @@
 #include "caliper_codes.gen.h"
 #include "session_internal.h"
 #include "../workspace_files.h"
+#include "ui_piece/ui_limits.h"
 
 #include <caliper_builder/blueprint/control.h>
 #include <caliper_builder/source_gate.h>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 
 namespace caliper_builder {
@@ -28,6 +30,34 @@ std::string normalize_sha256_hex(const std::string& sha256) {
     if (sha256.size() >= kPrefix.size() && sha256.compare(0, kPrefix.size(), kPrefix) == 0)
         return sha256.substr(kPrefix.size());
     return sha256;
+}
+
+std::string format_budget_ms(double ms) {
+    char buf[64];
+    if (ms > 0.0 && ms < 0.001) {
+        std::snprintf(buf, sizeof buf, "%.6g", ms);
+        return buf;
+    }
+    std::snprintf(buf, sizeof buf, "%.3f", ms);
+    std::string s(buf);
+    if (const std::size_t dot = s.find('.'); dot != std::string::npos) {
+        while (s.size() > dot + 2 && s.back() == '0') s.pop_back();
+    }
+    return s;
+}
+
+std::string format_measured_ms(double ms) {
+    char buf[64];
+    if (ms > 0.0 && ms < 0.01) {
+        std::snprintf(buf, sizeof buf, "%.4f", ms);
+        std::string s(buf);
+        if (const std::size_t dot = s.find('.'); dot != std::string::npos) {
+            while (s.size() > dot + 3 && s.back() == '0') s.pop_back();
+        }
+        return s;
+    }
+    std::snprintf(buf, sizeof buf, "%.2f", ms);
+    return buf;
 }
 
 constexpr std::size_t kViewerCursorStepsMax = 4096;
@@ -356,9 +386,14 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         ui_lint_diags = lint_blueprint_ui(PieceLibrary::builtin(), workspace, s);
     }
 
-    auto make_lint_item = [](const blueprint::Diagnostic& d) -> json {
+    auto is_correctness_ui_lint = [](std::string_view code) -> bool {
+        return code == caliper_codes::kPieceUiLintEmptyPanel || code == caliper_codes::kPieceUiLintBakedData ||
+               code == caliper_codes::kPieceUiLintUnreadableText;
+    };
+    auto make_lint_item = [](const blueprint::Diagnostic& d, const char* severity) -> json {
         const Error e = d.to_error();
-        return json{{"code", e.code},
+        return json{{"severity", severity},
+                    {"code", e.code},
                     {"message", e.message},
                     {"where", e.where},
                     {"line", d.line},
@@ -367,10 +402,10 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
 
     json lint = json::array();
     for (const auto& d : static_diags) {
-        if (d.is_error()) lint.push_back(make_lint_item(d));
+        if (d.is_error()) lint.push_back(make_lint_item(d, "error"));
     }
     for (const auto& d : ui_lint_diags) {
-        lint.push_back(make_lint_item(d));
+        lint.push_back(make_lint_item(d, is_correctness_ui_lint(d.code) ? "error" : "warning"));
     }
 
     auto current_staged = [&]() -> bool {
@@ -544,7 +579,9 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     if (hr.contains("lint") && hr["lint"].is_array()) {
         for (const auto& item : hr["lint"]) {
             if (!item.is_object()) continue;
+            const std::string sev = item.value("severity", std::string("error"));
             lint.push_back({
+                {"severity", sev == "warning" ? "warning" : "error"},
                 {"code", item.value("code", std::string())},
                 {"message", item.value("message", std::string())},
                 {"where", item.value("where", std::string())},
@@ -554,26 +591,45 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         }
     }
 
-    // Check per-panel frame budget against 16.0 ms or the panel UI piece's frame_ms cap.
+    // Check per-panel frame budget against kRunawayFrameMs (runtime error)
+    // and kQualityFrameMs or the panel UI piece's frame_ms cap (warning).
     std::map<std::string, double> panel_frame_caps;
     for (const blueprint::Program& prog : s.programs) {
         if (!prog.piece || !prog.panel) continue;
         const FoundPiece fp = resolve_pin(PieceLibrary::builtin(), workspace, s, *prog.piece);
         if (!fp.error && fp.piece.ui && fp.piece.ui->frame_ms) {
-            panel_frame_caps[*prog.panel] = std::min(16.0, *fp.piece.ui->frame_ms);
+            panel_frame_caps[*prog.panel] = std::min(caliper_ui::limits::kQualityFrameMs, *fp.piece.ui->frame_ms);
         }
     }
     bool panels_ready = true;
-    bool frame_budget_ok = true;
-    for (const auto& p : panels) {
+    for (auto& p : panels) {
         if (!p.is_object()) continue;
         if (p.value("loading", false) || p.value("partial_frame", false)) panels_ready = false;
         const std::string pid = p.value("id", std::string());
         const double fms = p.value("frame_ms", 0.0);
+        const std::string panel_runtime_error = p.value("runtime_error", std::string());
         const auto cap_it = panel_frame_caps.find(pid);
-        const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : 16.0;
-        if (fms > cap) {
-            frame_budget_ok = false;
+        const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : caliper_ui::limits::kQualityFrameMs;
+        if (fms > caliper_ui::limits::kRunawayFrameMs) {
+            const std::string over_time_prefix = pid + ": " + std::string(caliper_codes::kProgramUiOverTime);
+            bool already_over_time = false;
+            for (const auto& re : runtime_errors) {
+                if (re.is_string() && re.get_ref<const std::string&>().rfind(over_time_prefix, 0) == 0) {
+                    already_over_time = true;
+                    break;
+                }
+            }
+            if (!already_over_time) {
+                const std::string err_str = std::string(caliper_codes::kProgramUiOverTime) +
+                                            ": panel frame time " + format_measured_ms(fms) +
+                                            " ms exceeded runaway guard " +
+                                            format_budget_ms(caliper_ui::limits::kRunawayFrameMs) + " ms";
+                runtime_errors.push_back(pid + ": " + err_str);
+                if (panel_runtime_error.empty()) {
+                    p["runtime_error"] = err_str;
+                }
+            }
+        } else if (panel_runtime_error.empty() && fms > cap) {
             const std::string where = "panel." + pid;
             bool already_linted = false;
             for (const auto& item : lint) {
@@ -585,9 +641,15 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
                 }
             }
             if (!already_linted) {
+                const std::string msg = "Panel '" + pid + "' rendered in " + format_measured_ms(fms) +
+                                        " ms, exceeding its " + format_budget_ms(cap) +
+                                        " ms quality frame budget (below the " +
+                                        format_budget_ms(caliper_ui::limits::kRunawayFrameMs) +
+                                        " ms runaway guard); draw less in a frame, or move the work into a program.";
                 lint.push_back({
+                    {"severity", "warning"},
                     {"code", caliper_codes::kPieceUiLintSlowFrame},
-                    {"message", "Panel '" + pid + "' frame time exceeded its quality frame budget."},
+                    {"message", msg},
                     {"where", where},
                     {"line", 0},
                     {"column", 0},
@@ -611,9 +673,16 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         return false;
     };
 
+    auto has_lint_error = [](const json& arr) -> bool {
+        for (const auto& item : arr) {
+            if (!item.is_object() || item.value("severity", std::string("error")) != "warning") return true;
+        }
+        return false;
+    };
+
     const bool ok = schema_valid && !panels.empty() && panels_ready && runtime_errors.empty() && nan_values.empty() &&
                     clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
-                    !has_non_eval(empty_sources) && frame_budget_ok && replay_links_ok && lint.empty();
+                    !has_non_eval(empty_sources) && replay_links_ok && !has_lint_error(lint);
 
     bool revealed = false;
     bool now_staged = false;

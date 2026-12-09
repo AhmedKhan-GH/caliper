@@ -1019,7 +1019,7 @@ const Row kRows[] = {
      "design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture "
      "replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms"
      " quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every "
-     "returned image and resolve all findings before reveal.",
+     "returned image and resolve all error findings before reveal.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "Standalone blueprint TOML text to check without opening it; checks the open blueprint or active preview when absent."},
@@ -1052,7 +1052,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false,
       "required": ["ok", "staged", "revealed", "total_frame_ms", "peak_heap_bytes", "heap_growth_bytes", "guard_usage", "panels", "replay", "runtime_errors", "missing_sources", "empty_sources", "nan_values", "clipped_text", "overlapping_text", "lint"],
       "properties": {
-        "ok": {"type": "boolean", "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, broken same-frame links, or lint findings occur."},
+        "ok": {"type": "boolean", "description": "True only when schema validation passes, panels is non-empty, and no runtime errors (including program.ui_over_time), non-finite values, clipped or overlapping text, non-eval missing or empty sources, broken same-frame links, or error-severity lint findings occur. Warning-severity lints (design lints and piece.ui_lint_slow_frame) keep ok true."},
         "staged": {"type": "boolean", "description": "Whether the open blueprint remains staged offscreen after this call."},
         "revealed": {"type": "boolean", "description": "True when this call promoted a staged blueprint onto the live display."},
         "total_frame_ms": {"type": "number", "description": "Sum of settle-frame render times across all panels, in milliseconds."},
@@ -1103,10 +1103,11 @@ const Row kRows[] = {
         "overlapping_text": {"type": "array", "items": {"type": "string"}, "description": "Overlapping text findings aggregated across all panels."},
         "lint": {"type": "array", "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
           "items": {"type": "object", "additionalProperties": false,
-            "required": ["code", "message", "where", "line", "column"],
+            "required": ["severity", "code", "message", "where", "line", "column"],
             "properties": {
+              "severity": {"type": "string", "enum": ["error", "warning"], "description": "error blocks ok and reveal; warning reports non-blocking guidance or slow-frame notices while ok stays true."},
               "code": {"type": "string", "description": "A stable diagnostic or lint code."},
-              "message": {"type": "string", "description": "One plain sentence describing the finding."},
+              "message": {"type": "string", "description": "One plain sentence describing the finding and its remedy."},
               "where": {"type": "string", "description": "Where in the blueprint or panel the finding occurred."},
               "line": {"type": "integer", "minimum": 0, "description": "Line number, from 1; 0 when not located."},
               "column": {"type": "integer", "minimum": 0, "description": "Column number, from 1; 0 when not located."}}}},
@@ -1264,7 +1265,15 @@ const Row kRows[] = {
                       "type": "integer"
                     },
                     "message": {
-                      "description": "One plain sentence describing the finding.",
+                      "description": "One plain sentence describing the finding and its remedy.",
+                      "type": "string"
+                    },
+                    "severity": {
+                      "description": "error blocks ok and reveal; warning reports design guidance while ok stays true.",
+                      "enum": [
+                        "error",
+                        "warning"
+                      ],
                       "type": "string"
                     },
                     "where": {
@@ -1273,6 +1282,7 @@ const Row kRows[] = {
                     }
                   },
                   "required": [
+                    "severity",
                     "code",
                     "message",
                     "where",

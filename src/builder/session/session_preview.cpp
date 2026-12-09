@@ -59,8 +59,14 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
         const std::string before = blueprint::to_toml(doc->blueprint);
         const std::string after = blueprint::to_toml(e.blueprint);
         const std::string label = blueprint_label();
+        std::vector<blueprint::Diagnostic> warnings = e.warnings;
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, e.blueprint)) {
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
+                warnings.push_back(std::move(d));
+        }
         review = {{"diff", unified_line_diff(before, after, "a/" + label, "b/" + label)},
-                  {"warnings", warnings_json(e.warnings)}};
+                  {"warnings", warnings_json(warnings)}};
         kept = Reviewed{invocation_key(inv), doc->id, change_lines(before, after)};
     }
     std::lock_guard<std::mutex> lock(review_mutex);
@@ -362,11 +368,17 @@ CommandOutput Session::Impl::preview_diff(const CommandContext& ctx) {
     Preview* p = nullptr;
     if (Error e = use_preview(str_arg(ctx.invocation.args, "id"), "args.id", &p)) return CommandOutput::fail(e);
     const std::string label = blueprint_label();
+    std::vector<blueprint::Diagnostic> diags = blueprint::validate(p->shadow, resolver()).diagnostics;
+    for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, p->shadow)) {
+        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+            d.code != caliper_codes::kPieceUiLintUnreadableText)
+            diags.push_back(std::move(d));
+    }
     return CommandOutput::ok(
         {{"id", p->id},
          {"edits", p->stack.size()},
          {"diff", unified_line_diff(blueprint::to_toml(doc->blueprint), blueprint::to_toml(p->shadow), "a/" + label, "b/" + label)},
-         {"warnings", warnings_json(blueprint::validate(p->shadow, resolver()).diagnostics)},
+         {"warnings", warnings_json(diags)},
          {"panel", scope_json(p->panel)},
          {"source", scope_json(p->source)}});
 }
@@ -384,11 +396,17 @@ CommandOutput Session::Impl::preview_commit(const CommandContext& ctx) {
     Preview* p = nullptr;
     if (Error e = use_preview(str_arg(ctx.invocation.args, "id"), "args.id", &p)) return CommandOutput::fail(e);
     const std::string label = blueprint_label();
+    std::vector<blueprint::Diagnostic> diags = blueprint::validate(p->shadow, resolver()).diagnostics;
+    for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, p->shadow)) {
+        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+            d.code != caliper_codes::kPieceUiLintUnreadableText)
+            diags.push_back(std::move(d));
+    }
     json result{
         {"id", p->id},
         {"edits", p->stack.size()},
         {"diff", unified_line_diff(blueprint::to_toml(doc->blueprint), blueprint::to_toml(p->shadow), "a/" + label, "b/" + label)},
-        {"warnings", warnings_json(blueprint::validate(p->shadow, resolver()).diagnostics)}};
+        {"warnings", warnings_json(diags)}};
     std::vector<CommandInvocation> edits = std::move(p->stack);
     const std::string group = p->id;
     previews.erase(group);

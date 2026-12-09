@@ -945,7 +945,7 @@ The error card uses a `plate` fill and a 1 px `status_error` border inside the p
 
 The `16.0 ms` frame budget (`kQualityFrameMs` and `[ui].frame_ms`) acts as a quality rule in `blueprint.check`, not a runtime abort. During live execution, the runtime watchdog enforces the `100.0 ms` runaway guard (`kRunawayFrameMs`). A panel between `16.0 ms` and `100.0 ms` draws normally and shows a Sternbild slow-frame mark in its top-right corner. The mark draws over panel content with a `plate` fill, a 1 px `warning` border, and `warning` monospace `"Slow N ms"`.
 
-In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms` or declared `[ui].frame_ms`) emits `piece.ui_lint_slow_frame` in `lint`. It stays out of `runtime_errors` while below `100.0 ms`. Only a frame over `100.0 ms` emits `program.ui_over_time` in `runtime_errors`.
+In `blueprint.check`, a panel past its quality frame budget (`16.0 ms` or `[ui].frame_ms`) emits a `piece.ui_lint_slow_frame` warning while `ok` stays `true`. It stays out of `runtime_errors` while below `100.0 ms`. Only a frame over `100.0 ms` emits `program.ui_over_time` in `runtime_errors`.
 
 ### Guard Telemetry and Soak Verification
 

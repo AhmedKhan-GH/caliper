@@ -646,7 +646,7 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.ui_lint_stock_chart_stack` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry. |
 | `piece.ui_lint_text_clipped` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance. |
 | `piece.ui_lint_text_overlap` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Two distinct rendered text items in a UI panel collide with overlapping bounding boxes. |
-| `piece.ui_lint_unreadable_text` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range. |
+| `piece.ui_lint_unreadable_text` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau text call sets an explicit font size below the 9.0 logical-pixel minimum. |
 | `piece.ui_parse_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script exceeds the 256 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`. |
 | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations. |
 | `piece.unknown_import` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece imports an unknown library module or calls an item absent from that module. |

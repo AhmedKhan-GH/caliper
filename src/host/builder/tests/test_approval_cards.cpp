@@ -5,18 +5,24 @@
 // one, three and eight cards, at two text scales.
 #include "builder/approval_cards.h"
 
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "blueprint_test_workspace.h"
 #include "runs_panel_fake_runner.h"
+#include "ui/sternbild_theme.h"
 
+#include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/commands/queue.h>
 #include <caliper_builder/commands/registry.h>
+#include <caliper_builder/programs/pieces.h>
 
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -1007,4 +1013,269 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
     const ApprovalCard settled = r.only();
     CHECK(settled.state == ApprovalState::conflict);
     CHECK(settled.error == "history.conflict");
+}
+
+TEST_CASE("approval cards: narrow cards wrap multiple design-lint warnings and expose every remedy") {
+    const std::string w1 =
+        "piece.ui_lint_stock_chart_stack: UI piece stacks 3 simultaneous stock ImPlot charts (limit 2) without "
+        "custom canvas, scene, or plot drag geometry; merge series into at most 2 plots or draw custom geometry "
+        "with canvas or scene (source: docs/agents/instrument-design.md).";
+    const std::string w2 =
+        "piece.ui_lint_raw_color: UI piece passes constant numeric color in a draw position; replace raw color "
+        "literals with Sternbild theme tokens such as theme.accent or theme.series_color "
+        "(source: docs/agents/instrument-design.md).";
+    const std::string remedy1 = "merge series into at most 2 plots or draw custom geometry with canvas or scene";
+    const std::string remedy2 = "replace raw color literals with Sternbild theme tokens";
+
+    // 1. Pure wrapping and narrow-strip layout allocate multi-line height and never drop characters.
+    {
+        const auto m = ApprovalLayoutMetrics::for_text_scale(1.0f);
+        const WidgetMeasure wm = measure(1.0f);
+        const auto mw = [&](const std::string& t) { return wm(t, WidgetFont::label); };
+        const float narrow_iw = 240.0f;
+        for (const auto& [full, remedy] :
+             std::vector<std::pair<std::string, std::string>>{{w1, remedy1}, {w2, remedy2}}) {
+            const std::vector<std::string> lines = wrap_card_text(full, narrow_iw, mw);
+            REQUIRE(lines.size() > 2);
+            std::string joined;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                CHECK(mw(lines[i]) <= narrow_iw + 0.01f);
+                if (i > 0) joined += ' ';
+                joined += lines[i];
+            }
+            CHECK(joined == full);
+            CHECK(joined.find(remedy) != std::string::npos);
+        }
+
+        ApprovalLayoutInput in;
+        in.width = 360.0f;
+        in.window_h = 900.0f;
+        in.waiting = 1;
+        ApprovalCardShape shape = review_shape(1, true);
+        shape.warning_texts = {w1, w2};
+        in.cards = {shape};
+        const ApprovalStripLayout lay = layout_approval_strip(in, m, wm);
+        check_strip(lay, in, m);
+        REQUIRE(lay.cards.size() == 1);
+        CHECK(lay.cards[0].warnings.h > 2.0f * m.line);
+        CHECK(lay.cards[0].warnings.bottom() <= lay.cards[0].approve.y);
+    }
+
+    // 2. Headless ImGui rendering at narrow viewport exposes every warning remedy in both compact card and Diff popup.
+    {
+        Rig r("narrow-warnings");
+        caliper_builder::blueprint::Piece piece;
+        piece.name = "lint_warn_piece";
+        piece.version = 1;
+        piece.ui = caliper_builder::blueprint::Ui{16.0};
+        piece.files["ui.luau"] = R"luau(
+return {
+    draw = function(_ctx: UiContext)
+        local xs = { 0, 1, 2 }
+        local ys = { 1, 2, 3 }
+        if plot.begin("p1") then plot.line("a", xs, ys, { color = 0xff0000 }); plot.finish() end
+        if plot.begin("p2") then plot.line("b", xs, ys); plot.finish() end
+        if plot.begin("p3") then plot.line("c", xs, ys); plot.finish() end
+    end,
+}
+)luau";
+        piece.hash = caliper_builder::programs::piece_hash(piece);
+
+        caliper_builder::blueprint::Blueprint bp = r.s->open_blueprint()->blueprint;
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "warn_panel";
+        panel.primitive = caliper_builder::blueprint::Primitive::ui;
+        panel.title = "Warn Panel";
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+        caliper_builder::blueprint::Program prog;
+        prog.id = "warn_prog";
+        prog.panel = "warn_panel";
+        prog.piece = caliper_builder::blueprint::PieceRef{
+            piece.name, piece.version, piece.hash, caliper_builder::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+
+        auto pending_call = r.submit("blueprint.set_text", {{"text", caliper_builder::blueprint::to_toml(bp)}});
+        r.s->queue().drain();
+        if (ready(pending_call)) {
+            const CommandResult unexpected = pending_call.get();
+            FAIL_CHECK("blueprint.set_text was not parked for approval: " << unexpected.error.code << ": "
+                                                                          << unexpected.error.message);
+        }
+
+        ImGuiContext* ctx = ImGui::CreateContext();
+        struct CtxGuard {
+            ImGuiContext* c;
+            ~CtxGuard() { ImGui::DestroyContext(c); }
+        } guard{ctx};
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        constexpr float kNarrowW = 360.0f, kNarrowH = 560.0f;
+        io.DisplaySize = ImVec2(kNarrowW, kNarrowH);
+        io.DeltaTime = 1.0f / 60.0f;
+
+        ApprovalTray tray;
+        ApprovalTray::Hooks hooks;
+        std::ostringstream tray_err;
+        hooks.err = &tray_err;
+        tray.start(hooks);
+
+        double t = 0.0;
+        auto step_frame = [&](double dt) {
+            t += dt;
+            r.s->queue().drain();
+            tray.frame(r.s.get(), false, t);
+            ImGui::NewFrame();
+            tray.draw_strip();
+            ImGui::Render();
+            for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+                if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                    tex->SetTexID((ImTextureID)(intptr_t)1);
+                    tex->SetStatus(ImTextureStatus_OK);
+                } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                    tex->SetTexID(ImTextureID_Invalid);
+                    tex->SetStatus(ImTextureStatus_Destroyed);
+                }
+            }
+        };
+
+        // Advance past tray presence open delay so the narrow approval strip renders at full height.
+        for (int i = 0; i < 6; ++i) step_frame(0.2);
+        INFO(tray_err.str());
+        REQUIRE(tray.shown_waiting() == 1);
+
+        // Read back the real card's warnings from the session's pending review to verify multiple long remedies.
+        r.cards->sync(r.s.get(), false, t);
+        const ApprovalCard& card = r.only();
+        REQUIRE(card.warnings.size() >= 2);
+        bool has_chart_remedy = false;
+        bool has_color_remedy = false;
+        for (const std::string& w : card.warnings) {
+            if (w.find("merge series into at most 2 plots") != std::string::npos) has_chart_remedy = true;
+            if (w.find("Use a theme color token") != std::string::npos) has_color_remedy = true;
+        }
+        CHECK(has_chart_remedy);
+        CHECK(has_color_remedy);
+
+        auto find_window_containing = [&](const char* substr) -> ImGuiWindow* {
+            ImGuiContext* g = ImGui::GetCurrentContext();
+            for (ImGuiWindow* win : g->Windows) {
+                if (win && win->WasActive && std::string(win->Name).find(substr) != std::string::npos) return win;
+            }
+            return nullptr;
+        };
+
+        const BlueprintLook look = house_blueprint_look();
+        const auto measure_small = [&](const std::string& s) {
+            return card_text_extent(look.ui, look.small_size, s).x;
+        };
+        const float row_h = std::round(20.0f * look.text_scale);
+        auto strip_spaces = [](const std::string& s) {
+            std::string out;
+            out.reserve(s.size());
+            for (char ch : s)
+                if (ch != ' ') out.push_back(ch);
+            return out;
+        };
+
+        // Verify the compact narrow card renders all wrapped warnings inside ##approval.card.warnings
+        // with every line fitting within visible width + ScrollMax.x and total height reachable via ScrollMax.y.
+        ImGuiWindow* compact_warn = find_window_containing("##approval.card.warnings");
+        REQUIRE(compact_warn != nullptr);
+        CHECK(compact_warn->Size.x <= kNarrowW);
+        const float compact_avail_w = std::max(1.0f, compact_warn->ContentRegionRect.GetWidth());
+        float compact_expected_h = 0.0f;
+        std::string compact_all_text;
+        for (const std::string& w : card.warnings) {
+            const std::vector<std::string> wrapped = wrap_card_text(w, compact_avail_w, measure_small);
+            REQUIRE(wrapped.size() >= 2);
+            std::string joined;
+            for (size_t i = 0; i < wrapped.size(); ++i) {
+                const float lw = measure_small(wrapped[i]);
+                CHECK(lw <= compact_avail_w + compact_warn->ScrollMax.x + 1.0f);
+                if (i > 0) joined += ' ';
+                joined += wrapped[i];
+            }
+            CHECK(strip_spaces(joined) == strip_spaces(w));
+            compact_all_text += joined + "\n";
+            compact_expected_h += row_h * static_cast<float>(wrapped.size());
+        }
+        CHECK(compact_all_text.find("merge series into at most 2 plots or draw custom geometry with canvas or scene") !=
+              std::string::npos);
+        CHECK(compact_all_text.find("Use a theme color token, theme.series_color, or theme.colormap instead of a constant color") !=
+              std::string::npos);
+        CHECK(compact_all_text.find("add a slider or the step transport and link it to a view") != std::string::npos);
+        CHECK(compact_warn->ContentSize.y >= compact_expected_h - 1.0f);
+        CHECK(compact_warn->InnerRect.GetHeight() + compact_warn->ScrollMax.y >= compact_expected_h - 1.0f);
+
+        // Click the Diff button on the narrow card to open the expanded popup and verify every warning remedy there.
+        ImGuiWindow* strip_win = find_window_containing("##caliper_approvals");
+        REQUIRE(strip_win != nullptr);
+        const ApprovalLayoutMetrics lm = ApprovalLayoutMetrics::for_text_scale(look.text_scale);
+        const WidgetMeasure wm = [&](const std::string& s, WidgetFont f) {
+            switch (f) {
+                case WidgetFont::label: return card_text_extent(look.ui, look.ui_size, s).x;
+                case WidgetFont::key:
+                case WidgetFont::mono: return card_text_extent(look.mono, look.mono_size, s).x;
+                case WidgetFont::tag:
+                    return sternbild::text_tracked_width(look.ui, look.small_size, s.c_str(),
+                                                         std::round(look.small_size * 0.08f));
+            }
+            return 0.0f;
+        };
+        ApprovalLayoutInput lin = approval_layout_input(*r.cards, kNarrowW, kNarrowH);
+        lin.max_height = strip_win->Size.y;
+        lin.fill_height = strip_win->Size.y;
+        const ApprovalStripLayout lay = layout_approval_strip(lin, lm, wm);
+        REQUIRE(lay.cards.size() == 1);
+        REQUIRE_FALSE(lay.cards[0].diff.empty());
+        const float click_x = strip_win->Pos.x + lay.cards[0].diff.x + lay.cards[0].diff.w * 0.5f;
+        const float click_y = strip_win->Pos.y + lay.cards[0].diff.y + lay.cards[0].diff.h * 0.5f;
+        io.AddMousePosEvent(click_x, click_y);
+        step_frame(0.05);
+        io.AddMouseButtonEvent(0, true);
+        step_frame(0.05);
+        io.AddMouseButtonEvent(0, false);
+        step_frame(0.05);
+        step_frame(0.05);
+
+        ImGuiWindow* diff_popup = find_window_containing("##approval.diff");
+        ImGuiWindow* diff_child = find_window_containing("##approval.diff.text");
+        REQUIRE(diff_popup != nullptr);
+        REQUIRE(diff_child != nullptr);
+        CHECK(diff_popup->Size.x <= kNarrowW);
+        const float diff_avail_w = std::max(1.0f, diff_child->ContentRegionRect.GetWidth());
+        float diff_warn_h = 0.0f;
+        std::string diff_all_text;
+        for (const std::string& w : card.warnings) {
+            const std::vector<std::string> wrapped = wrap_card_text(w, diff_avail_w, measure_small);
+            REQUIRE(wrapped.size() >= 2);
+            std::string joined;
+            for (size_t i = 0; i < wrapped.size(); ++i) {
+                const float lw = measure_small(wrapped[i]);
+                CHECK(lw <= diff_avail_w + diff_child->ScrollMax.x + 1.0f);
+                if (i > 0) joined += ' ';
+                joined += wrapped[i];
+            }
+            CHECK(strip_spaces(joined) == strip_spaces(w));
+            diff_all_text += joined + "\n";
+            diff_warn_h += row_h * static_cast<float>(wrapped.size());
+        }
+        CHECK(diff_all_text.find("merge series into at most 2 plots or draw custom geometry with canvas or scene") !=
+              std::string::npos);
+        CHECK(diff_all_text.find("Use a theme color token, theme.series_color, or theme.colormap instead of a constant color") !=
+              std::string::npos);
+        CHECK(diff_all_text.find("add a slider or the step transport and link it to a view") != std::string::npos);
+        CHECK(diff_child->ContentSize.y >= diff_warn_h);
+        CHECK(diff_child->InnerRect.GetHeight() + diff_child->ScrollMax.y >= diff_child->ContentSize.y - 1.0f);
+
+        tray.close();
+        CHECK(r.cards->deny(card.id));
+        r.frame();
+        REQUIRE(ready(pending_call));
+        CHECK(pending_call.get().error.code == "command.denied");
+    }
 }

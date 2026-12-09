@@ -269,7 +269,7 @@ std::vector<blueprint::Diagnostic> lint_blueprint_ui(const PieceLibrary& library
         d.severity = blueprint::Severity::warning;
         d.code = caliper_codes::kBlueprintLintNoContinuousLink;
         d.message = "Blueprint has panels without any continuous control or gesture driving a linked geometric view "
-                    "on the same frame (source: " +
+                    "on the same frame; add a slider or the step transport and link it to a view (source: " +
                     std::string(kSrcContinuousLink) + ").";
         out.push_back(std::move(d));
     }

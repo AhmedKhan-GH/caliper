@@ -6528,23 +6528,27 @@ return {
 }
 )luau") == std::set<std::string>{caliper_codes::kPieceUiLintEmptyPanel});
 
-    // 2. Unreadable text: size = 6 and size = 90 flagged with distinct sources; readable size = 12 passes.
-    {
-        const caliper_ui::UiCheckResult tiny_res = caliper_ui::check_and_compile_ui_piece(R"luau(
+    // 2. Unreadable text: size < 9.0 (including <= 0) flagged with ISO 9241-303 source; size = 90 and size = 12 pass.
+    for (double bad_size : {6.0, 0.0, -4.0}) {
+        CAPTURE(bad_size);
+        const std::string src = R"luau(
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
         canvas.begin("c", 120, 80)
-        canvas.text(4, 4, "tiny", theme.text, { size = 6 })
+        canvas.text(4, 4, "tiny", theme.text, { size = )luau" +
+                                std::to_string(bad_size) + R"luau( })
         canvas.finish()
     end,
 }
-)luau");
+)luau";
+        const caliper_ui::UiCheckResult tiny_res = caliper_ui::check_and_compile_ui_piece(src);
         REQUIRE_MESSAGE(tiny_res.ok(), tiny_res.diagnostic.code << ": " << tiny_res.diagnostic.message);
         REQUIRE(tiny_res.lint.size() == 1u);
         CHECK(tiny_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
         CHECK(tiny_res.lint[0].source == "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability");
         CHECK(tiny_res.lint[0].message.find(tiny_res.lint[0].source) != std::string::npos);
+        CHECK(tiny_res.lint[0].message.find("below the 9.0 px minimum") != std::string::npos);
     }
 
     {
@@ -6552,18 +6556,14 @@ return {
 --!strict
 return {
     draw = function(_ctx: UiContext): ()
-        canvas.begin("c", 120, 80)
+        canvas.begin("c", 360, 240)
         canvas.text(4, 4, "huge", theme.text, { size = 90 })
         canvas.finish()
     end,
 }
 )luau");
         REQUIRE_MESSAGE(huge_res.ok(), huge_res.diagnostic.code << ": " << huge_res.diagnostic.message);
-        REQUIRE(huge_res.lint.size() == 1u);
-        CHECK(huge_res.lint[0].code == caliper_codes::kPieceUiLintUnreadableText);
-        CHECK(huge_res.lint[0].source ==
-              "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability");
-        CHECK(huge_res.lint[0].message.find(huge_res.lint[0].source) != std::string::npos);
+        CHECK(huge_res.lint.empty());
     }
 
     // scene.points size = 7.5 and plot.bars bar_size = 0.65 must NEVER trigger unreadable_text.

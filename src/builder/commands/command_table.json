@@ -2415,7 +2415,15 @@
                         "type": "integer"
                       },
                       "message": {
-                        "description": "One plain sentence describing the finding.",
+                        "description": "One plain sentence describing the finding and its remedy.",
+                        "type": "string"
+                      },
+                      "severity": {
+                        "description": "error blocks ok and reveal; warning reports design guidance while ok stays true.",
+                        "enum": [
+                          "error",
+                          "warning"
+                        ],
                         "type": "string"
                       },
                       "where": {
@@ -2424,6 +2432,7 @@
                       }
                     },
                     "required": [
+                      "severity",
                       "code",
                       "message",
                       "where",
@@ -3395,7 +3404,15 @@
                   "type": "integer"
                 },
                 "message": {
-                  "description": "One plain sentence describing the finding.",
+                  "description": "One plain sentence describing the finding and its remedy.",
+                  "type": "string"
+                },
+                "severity": {
+                  "description": "error blocks ok and reveal; warning reports non-blocking guidance or slow-frame notices while ok stays true.",
+                  "enum": [
+                    "error",
+                    "warning"
+                  ],
                   "type": "string"
                 },
                 "where": {
@@ -3404,6 +3421,7 @@
                 }
               },
               "required": [
+                "severity",
                 "code",
                 "message",
                 "where",
@@ -3429,7 +3447,7 @@
             "type": "array"
           },
           "ok": {
-            "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, broken same-frame links, or lint findings occur.",
+            "description": "True only when schema validation passes, panels is non-empty, and no runtime errors (including program.ui_over_time), non-finite values, clipped or overlapping text, non-eval missing or empty sources, broken same-frame links, or error-severity lint findings occur. Warning-severity lints (design lints and piece.ui_lint_slow_frame) keep ok true.",
             "type": "boolean"
           },
           "overlapping_text": {
@@ -4456,7 +4474,7 @@
         ],
         "type": "object"
       },
-      "summary": "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every returned image and resolve all findings before reveal."
+      "summary": "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every returned image and resolve all error findings before reveal."
     },
     {
       "agents": true,
