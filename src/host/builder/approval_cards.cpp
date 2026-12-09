@@ -399,8 +399,13 @@ ApprovalCard SessionApprovals::card(const cb::PendingApproval& p) {
         } else if (cb::RunControl* run = s.run_control()) {
             script = run->state().script;
         }
-        const cb::RunInterpreter interpreter =
-            runner && inv.name == "run.start" ? runner->interpreter() : cb::RunInterpreter{};
+        cb::RunInterpreter interpreter;
+        if (inv.name == "run.start") {
+            if (const std::optional<cb::RunInterpreter> pinned = s.pending_run_interpreter(p.approval))
+                interpreter = *pinned;
+            else if (runner)
+                interpreter = runner->interpreter();
+        }
         c.loss = approval_run_text(inv, script, &interpreter);
     }
     c.invocation = inv;

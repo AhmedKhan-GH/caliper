@@ -70,31 +70,77 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
     return review;
 }
 
+std::string Session::Impl::encode_reviewed_run_interpreter(const RunInterpreter& interpreter,
+                                                           const std::string& identity) {
+    return json{{"path", interpreter.path},
+                {"source", interpreter.source},
+                {"version", interpreter.version},
+                {"identity", identity}}
+        .dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+bool Session::Impl::decode_reviewed_run_interpreter(const std::string& encoded, RunInterpreter* interpreter,
+                                                    std::string* identity) {
+    const json parsed = json::parse(encoded, nullptr, false);
+    if (!parsed.is_object()) return false;
+    const auto path = parsed.find("path");
+    const auto source = parsed.find("source");
+    const auto version = parsed.find("version");
+    const auto id = parsed.find("identity");
+    if (path == parsed.end() || !path->is_string() || source == parsed.end() || !source->is_string() ||
+        version == parsed.end() || !version->is_string() || id == parsed.end() || !id->is_string())
+        return false;
+    interpreter->path = path->get<std::string>();
+    interpreter->source = source->get<std::string>();
+    interpreter->version = version->get<std::string>();
+    *identity = id->get<std::string>();
+    return true;
+}
+
 // What the registry keeps with a parked invocation: the review the policy
 // just computed for it.
 ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
     std::lock_guard<std::mutex> lock(review_mutex);
-    if (last_review.first != invocation_key(inv)) {
-        if (inv.name == "run.start") {
-            // The card names the interpreter that a start uses now. The approval holds only while that choice
-            // stays the same, and a start never runs on another interpreter than the card named.
-            ModelRunner* runner = model_runner.load();
-            if (!runner) return {};
-            const std::string named = runner->interpreter().path;
-            return ApprovalContent(nullptr, [this, named] {
-                ModelRunner* now = model_runner.load();
-                return now && now->interpreter().path == named;
-            });
-        }
+    const std::string key = invocation_key(inv);
+    ApprovalContent out;
+    if (last_review.first == key) {
+        out = std::move(last_review.second);
+        last_review = {};
+    } else {
         const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
                                    inv.name == "instrument.remove" || inv.name == "instrument.save" ||
                                    replaces_document(inv.name);
         if (needs_binding) return ApprovalContent(nullptr, [] { return false; });
-        return {};
     }
-    ApprovalContent out = std::move(last_review.second);
-    last_review = {};
+    if (inv.name == "run.start") {
+        // The card names the interpreter that a start uses now. The approval holds only while
+        // that full choice (path, source, version, symlink target, and pyvenv.cfg) stays the same,
+        // in both cached-review and uncached-review paths, and a start never runs on another
+        // interpreter than the card named.
+        ModelRunner* runner = model_runner.load();
+        if (!runner) return ApprovalContent(nullptr, [] { return false; });
+        const RunInterpreter named = runner->interpreter();
+        const std::string identity = run_interpreter_identity(named.path);
+        parked_run_interpreters.emplace_back(key, named);
+        while (parked_run_interpreters.size() > 256) parked_run_interpreters.pop_front();
+        auto prev_validate = std::move(out.validate);
+        out.validate = [this, named, identity, prev = std::move(prev_validate)] {
+            if (prev && !prev()) return false;
+            ModelRunner* now = model_runner.load();
+            if (!now) return false;
+            const RunInterpreter current = now->interpreter();
+            return current == named && run_interpreter_identity(current.path) == identity;
+        };
+        out.digest = encode_reviewed_run_interpreter(named, identity);
+    }
     return out;
+}
+
+std::optional<RunInterpreter> Session::pending_run_interpreter(const std::string& approval_id) const {
+    std::lock_guard<std::mutex> lock(impl_->review_mutex);
+    const auto it = impl_->pending_run_interpreters.find(approval_id);
+    if (it == impl_->pending_run_interpreters.end()) return std::nullopt;
+    return it->second;
 }
 
 std::optional<Session::Impl::Reviewed> Session::Impl::take_reviewed(const CommandInvocation& inv) {

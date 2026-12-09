@@ -9,6 +9,7 @@
 // sends the checkpoint or the stop action, and answers at once.
 #include <caliper_builder/session/runner_commands.h>
 
+#include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/loaders/paths.h>
 
 #include "names_gen.h"
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -333,13 +335,17 @@ Error start_source(const json& args, const std::string& workspace, RunStartReque
     return {};
 }
 
-CommandOutput start(const json& args, ModelRunner& runner, const std::string& workspace, bool approved) {
+CommandOutput start(const json& args, ModelRunner& runner, const std::string& workspace, bool approved,
+                    const std::optional<RunInterpreter>& reviewed_interpreter,
+                    const std::optional<std::string>& reviewed_interpreter_identity) {
     RunStartRequest req;
     if (Error e = start_source(args, workspace, &req)) return CommandOutput::fail(std::move(e));
     if (Error e = args_arg(args, &req.args)) return CommandOutput::fail(std::move(e));
     if (Error e = params_arg(args, &req.params)) return CommandOutput::fail(std::move(e));
     if (Error e = id_arg(args, &req.id)) return CommandOutput::fail(std::move(e));
     if (!approved) return CommandOutput::fail(not_approved("run.start"));
+    req.reviewed_interpreter = reviewed_interpreter;
+    req.reviewed_interpreter_identity = reviewed_interpreter_identity;
     RunEntry entry;
     if (Error e = runner.start(req, &entry)) return CommandOutput::fail(std::move(e));
     return CommandOutput::ok(json{{"run", run_entry_json(entry)}});
@@ -526,6 +532,43 @@ std::string run_params_text(const json& params) {
     return out;
 }
 
+std::string run_interpreter_identity(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    const fs::path canon = fs::canonical(p, ec);
+    if (ec) return {};
+    std::string material = canon.u8string();
+    material.push_back('\0');
+    const fs::path cfg = p.parent_path().parent_path() / "pyvenv.cfg";
+    std::error_code cfg_ec;
+    if (fs::is_regular_file(cfg, cfg_ec) && !cfg_ec) {
+        const fs::path cfg_canon = fs::canonical(cfg, cfg_ec);
+        material += "cfg:";
+        if (!cfg_ec) material += cfg_canon.u8string();
+        material.push_back('\0');
+        std::ifstream in(cfg, std::ios::binary);
+        if (in) {
+            constexpr std::size_t kMaxCfgBytes = 65536;
+            std::string buf(kMaxCfgBytes, '\0');
+            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+            buf.resize(static_cast<std::size_t>(in.gcount()));
+            material += buf;
+            if (!in.eof()) {
+                std::error_code sz_ec;
+                const auto sz = fs::file_size(cfg, sz_ec);
+                if (!sz_ec) {
+                    material.push_back('\0');
+                    material += std::to_string(sz);
+                }
+            }
+        }
+    } else {
+        material += "nocfg";
+    }
+    return command_sha256_hex(material);
+}
+
 namespace {
 // One sentence, or two when someone other than Caliper chose the interpreter.
 std::string interpreter_text(const RunInterpreter* interpreter) {
@@ -615,7 +658,8 @@ json run_entry_json(const RunEntry& e) {
 }
 
 CommandOutput runner_command(const CommandContext& context, ModelRunner* runner, const std::string& workspace,
-                             bool approved) {
+                             bool approved, const std::optional<RunInterpreter>& reviewed_interpreter,
+                             const std::optional<std::string>& reviewed_interpreter_identity) {
     const std::string& name = context.invocation.name;
     // Run forking arrives with the Training Debugger; refuse at the entry point while keeping the fork path intact.
     if (name == "run.fork") return CommandOutput::fail(fork_unavailable());
@@ -634,7 +678,8 @@ CommandOutput runner_command(const CommandContext& context, ModelRunner* runner,
         if (name == "run.start" || name == "run.fork") {
             // The same reasons as the policy's, before the approval counts.
             if (Error e = runner_precheck(context.invocation, runner, workspace)) return CommandOutput::fail(std::move(e));
-            if (name == "run.start") return start(args, *runner, workspace, approved);
+            if (name == "run.start")
+                return start(args, *runner, workspace, approved, reviewed_interpreter, reviewed_interpreter_identity);
             return fork(args, *runner, approved);
         }
         if (name == "run.stop") return stop(args, *runner);

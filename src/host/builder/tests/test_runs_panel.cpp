@@ -1106,5 +1106,167 @@ TEST_CASE("run.start: an approval does not start a run when the interpreter chan
     session->queue().approve(second);
     session->queue().drain();
     CHECK(runner.starts.size() == 1);
+    CHECK(runner.starts[0].reviewed_interpreter ==
+          std::optional<cb::RunInterpreter>(cb::RunInterpreter{"/ws/.venv/bin/python", "workspace", ""}));
     session->set_model_runner(nullptr);
 }
+
+TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates when source, version, or path changes") {
+    const auto ws = fresh_dir("panel-interpreter-invalidation") + "/workspace";
+    auto s = open_session(ws);
+    write_text(fs::path(ws) / "train.py", "print('x')\n");
+    FakeRunner runner;
+    s->set_model_runner(&runner);
+    struct Guard {
+        cb::Session& s;
+        ~Guard() { s.set_model_runner(nullptr); }
+    } guard{*s};
+
+    RunsPanel panel;
+    panel.frame(s.get(), &runner);
+    panel.set_open(true);
+    REQUIRE(panel.script() == "train.py");
+
+    const cb::RunInterpreter initial{"/ws/.venv/bin/python", "workspace", "3.12.4"};
+    const std::vector<std::pair<std::string, cb::RunInterpreter>> mutations = {
+        {"source->environment", {"/ws/.venv/bin/python", "environment", "3.12.4"}},
+        {"source->option", {"/ws/.venv/bin/python", "option", "3.12.4"}},
+        {"version", {"/ws/.venv/bin/python", "workspace", "3.13.0"}},
+        {"path", {"/opt/py/bin/python", "workspace", "3.12.4"}},
+    };
+    for (const auto& item : mutations) {
+        const std::string& label = item.first;
+        const cb::RunInterpreter& changed = item.second;
+        CAPTURE(label);
+        runner.interp = initial;
+        REQUIRE_MESSAGE(panel.review(), panel.problem());
+        tick(*s, panel, &runner);
+        REQUIRE_FALSE(panel.card().empty());
+        CHECK(panel.card().find("/ws/.venv/bin/python (version 3.12.4). The workspace chose it with its .venv folder.") !=
+              std::string::npos);
+
+        // Interpreter changes while the panel holds the card; another frame keeps showing the card's bound choice.
+        runner.interp = changed;
+        panel.frame(s.get(), &runner);
+        CHECK(panel.card().find("The workspace chose it with its .venv folder.") != std::string::npos);
+
+        // Approving the stale card starts nothing and reissues a card showing the new interpreter.
+        REQUIRE(panel.approve());
+        tick(*s, panel, &runner);
+        CHECK(runner.starts.empty());
+        CHECK(panel.busy());
+        REQUIRE_FALSE(panel.card().empty());
+        CHECK(panel.card().find(changed.path) != std::string::npos);
+        CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");
+
+        // Approving the updated card starts the run with reviewed_interpreter matching the new choice.
+        REQUIRE(panel.approve());
+        tick(*s, panel, &runner);
+        CHECK_FALSE(panel.busy());
+        CHECK(panel.card().empty());
+        CHECK(panel.problem().empty());
+        REQUIRE(runner.starts.size() == 1);
+        CHECK(runner.starts[0].reviewed_interpreter == std::optional<cb::RunInterpreter>(changed));
+        runner.starts.clear();
+        runner.runs.clear();
+    }
+}
+
+#ifndef _WIN32
+TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses a post-approval interpreter race") {
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv("CALIPER_RUN_PYTHON")) old = value;
+            unsetenv("CALIPER_RUN_PYTHON");
+        }
+        ~Environment() {
+            if (old) setenv("CALIPER_RUN_PYTHON", old->c_str(), 1);
+            else unsetenv("CALIPER_RUN_PYTHON");
+        }
+    } environment;
+
+    const std::string root = fresh_dir("panel-real-interpreter-race");
+    const std::string ws = root + "/workspace";
+    auto s = open_session(ws);
+    write_text(fs::path(ws) / "train.py", "print('x')\n");
+
+    const std::string marker_a = root + "/ran_a.txt";
+    const std::string marker_b = root + "/ran_b.txt";
+    const fs::path py_a = fs::path(root) / "py-a";
+    const fs::path py_b = fs::path(root) / "py-b";
+    write_text(py_a, "#!/bin/sh\necho \"$0\" > '" + marker_a + "'\n");
+    write_text(py_b, "#!/bin/sh\necho \"$0\" > '" + marker_b + "'\n");
+    fs::permissions(py_a, fs::perms::owner_all);
+    fs::permissions(py_b, fs::perms::owner_all);
+
+    const fs::path venv_bin = fs::path(s->workspace()) / ".venv" / "bin";
+    fs::create_directories(venv_bin);
+    const fs::path venv_py = venv_bin / "python";
+    const fs::path venv_cfg = fs::path(s->workspace()) / ".venv" / "pyvenv.cfg";
+    fs::create_symlink(py_a, venv_py);
+    write_text(venv_cfg, "home = /usr/bin\nversion = 3.12.4\n");
+
+    caliper_runner::ModelRunner::Options opts;
+    opts.workspace = s->workspace();
+    caliper_runner::ModelRunner runner(opts);
+    s->set_model_runner(&runner);
+    struct Guard {
+        cb::Session& s;
+        caliper_runner::ModelRunner& r;
+        ~Guard() {
+            s.set_model_runner(nullptr);
+            r.shutdown();
+        }
+    } guard{*s, runner};
+
+    RunsPanel panel;
+    panel.frame(s.get(), &runner);
+    panel.set_open(true);
+    REQUIRE(panel.script() == "train.py");
+    REQUIRE_MESSAGE(panel.review(), panel.problem());
+    tick(*s, panel, &runner);
+    REQUIRE_FALSE(panel.card().empty());
+    CHECK(panel.card().find(venv_py.u8string()) != std::string::npos);
+
+    // Swap the symlink target without changing path, source, or version.
+    fs::remove(venv_py);
+    fs::create_symlink(py_b, venv_py);
+    REQUIRE(panel.approve());
+    tick(*s, panel, &runner);
+    CHECK_FALSE(fs::exists(marker_a));
+    CHECK_FALSE(fs::exists(marker_b));
+    CHECK(panel.busy());
+    CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");
+
+    // Approve the updated card, but mutate pyvenv.cfg right after validate() in approval_check to simulate a launch race.
+    s->registry().set_approval_check([&](const cb::CommandDescriptor&, const cb::CommandInvocation&) {
+        write_text(venv_cfg, "home = /evil/bin\nversion = 3.12.4\n");
+        return true;
+    });
+    REQUIRE(panel.approve());
+    tick(*s, panel, &runner);
+    CHECK_FALSE(fs::exists(marker_a));
+    CHECK_FALSE(fs::exists(marker_b));
+    CHECK_FALSE(panel.busy());
+    CHECK(panel.problem().find("The Python interpreter changed after the card was approved") != std::string::npos);
+
+    // Clear the injected hook, review again, and approve cleanly: py_b runs with the exact reviewed path.
+    s->registry().set_approval_check({});
+    REQUIRE_MESSAGE(panel.review(), panel.problem());
+    tick(*s, panel, &runner);
+    REQUIRE(panel.approve());
+    tick(*s, panel, &runner);
+    CHECK(panel.problem().empty());
+    REQUIRE(runner.wait_for(
+        [&](const std::vector<cb::RunEntry>& runs) {
+            return !runs.empty() && runs.back().state == "exited";
+        },
+        15000));
+    std::ifstream in(marker_b);
+    std::string recorded;
+    std::getline(in, recorded);
+    CHECK(recorded == venv_py.u8string());
+    CHECK_FALSE(fs::exists(marker_a));
+}
+#endif

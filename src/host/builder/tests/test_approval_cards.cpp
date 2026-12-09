@@ -6,6 +6,7 @@
 #include "builder/approval_cards.h"
 
 #include "blueprint_test_workspace.h"
+#include "runs_panel_fake_runner.h"
 
 #include <caliper_builder/commands/queue.h>
 #include <caliper_builder/commands/registry.h>
@@ -757,4 +758,91 @@ TEST_CASE("approval cards: the card of run.start names the interpreter and who c
           std::string::npos);
     CHECK(text({}).find("It runs with the Python") == std::string::npos);   // an unknown choice adds no line
     CHECK(approval_run_text(start, "") == text({}));
+}
+
+TEST_CASE("approval cards: a cached or pending run.start card keeps its bound interpreter and invalidates on path, source, or version change") {
+    Rig r("run-start-interpreter");
+    std::ofstream(r.ws + "/train.py") << "print('x')\n";
+    runs_panel_test::FakeRunner runner;
+    r.s->set_model_runner(&runner);
+    struct Guard {
+        caliper_builder::Session& s;
+        ~Guard() { s.set_model_runner(nullptr); }
+    } guard{*r.s};
+
+    const caliper_builder::RunInterpreter initial{"/ws/.venv/bin/python", "workspace", "3.12.4"};
+    const std::vector<std::pair<std::string, caliper_builder::RunInterpreter>> mutations = {
+        {"source->environment", {"/ws/.venv/bin/python", "environment", "3.12.4"}},
+        {"source->option", {"/ws/.venv/bin/python", "option", "3.12.4"}},
+        {"version", {"/ws/.venv/bin/python", "workspace", "3.13.0"}},
+        {"path", {"/opt/py/bin/python", "workspace", "3.12.4"}},
+    };
+
+    // Cached card path (wait_for_approval = true): card shows the initial interpreter, then interpreter changes
+    // before approval. Approving starts nothing and reissues a card naming the updated interpreter.
+    for (const auto& item : mutations) {
+        const std::string& label = item.first;
+        const caliper_builder::RunInterpreter& changed = item.second;
+        CAPTURE(label);
+        runner.interp = initial;
+        auto fut = r.submit("run.start", {{"script", "train.py"}}, CommandOrigin::mcp);
+        r.frame();
+        const ApprovalCard first = r.only();
+        CHECK(first.loss.find("/ws/.venv/bin/python (version 3.12.4). The workspace chose it with its .venv folder.") !=
+              std::string::npos);
+
+        runner.interp = changed;
+        REQUIRE(r.cards->approve(first.id));
+        r.frame();
+        CHECK_FALSE(ready(fut));
+        CHECK(runner.starts.empty());
+        const ApprovalCard reissued = r.only();
+        CHECK(reissued.id != first.id);
+        CHECK(reissued.state == ApprovalState::waiting);
+        CHECK(reissued.loss.find(changed.path) != std::string::npos);
+        if (changed.source == "environment")
+            CHECK(reissued.loss.find("CALIPER_RUN_PYTHON") != std::string::npos);
+        else if (changed.source == "option")
+            CHECK(reissued.loss.find("app option") != std::string::npos);
+        if (!changed.version.empty())
+            CHECK(reissued.loss.find("(version " + changed.version + ")") != std::string::npos);
+
+        REQUIRE(r.cards->approve(reissued.id));
+        r.frame();
+        REQUIRE(ready(fut));
+        CHECK(fut.get().ok);
+        REQUIRE(runner.starts.size() == 1);
+        CHECK(runner.starts[0].reviewed_interpreter == std::optional<caliper_builder::RunInterpreter>(changed));
+        runner.starts.clear();
+        r.frame(ApprovalCards::kKeepDecided + 0.1);
+        CHECK(r.cards->cards().empty());
+    }
+
+    // Uncached card path (interpreter mutates after park but before ApprovalCards::sync builds the card,
+    // and wait_for_approval = false): the card still shows the parked interpreter, and approving yields conflict.
+    runner.interp = initial;
+    CommandInvocation inv;
+    inv.name = "run.start";
+    inv.origin = CommandOrigin::api;
+    inv.args = {{"script", "train.py"}};
+    caliper_builder::SubmitOptions unheld;
+    unheld.wait_for_approval = false;
+    auto parked = r.s->queue().submit(inv, unheld);
+    r.s->queue().drain();
+    REQUIRE(ready(parked));
+    REQUIRE(parked.get().error.code == "command.needs_approval");
+
+    // Mutate interpreter BEFORE the card is even read by ApprovalCards.
+    runner.interp = {"/ws/.venv/bin/python", "environment", "3.12.4"};
+    r.cards->sync(r.s.get(), false, r.now += 0.2);
+    const ApprovalCard shown = r.only();
+    CHECK(shown.loss.find("The workspace chose it with its .venv folder.") != std::string::npos);
+    CHECK(shown.loss.find("CALIPER_RUN_PYTHON") == std::string::npos);
+
+    REQUIRE(r.cards->approve(shown.id));
+    r.frame();
+    CHECK(runner.starts.empty());
+    const ApprovalCard settled = r.only();
+    CHECK(settled.state == ApprovalState::conflict);
+    CHECK(settled.error == "history.conflict");
 }

@@ -1,6 +1,7 @@
 // The runs panel of Hosted Runs (runs_panel.h, design/hosted-runs.md).
 #include "builder/runs_panel.h"
 
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "ui_piece/ui_imgui.h"
@@ -606,14 +607,27 @@ void RunsPanel::frame(cb::Session* session, cb::ModelRunner* runner, bool busy,
 void RunsPanel::read_card() {
     // The session parks a start or a fork on its card for every origin
     // (design/hosted-runs.md, Review Card); the panel shows that card.
+    const std::string previous_approval = !decided_approval_.empty() ? decided_approval_ : card_approval_;
     card_.clear();
     card_approval_.clear();
     for (const cb::PendingApproval& p : session_->registry().pending_approvals()) {
         if (p.invocation.id != sent_id_ || p.approval == decided_approval_) continue;
+        if (!previous_approval.empty() && previous_approval != p.approval) {
+            if (const std::optional<cb::CommandResult> prior = session_->queue().approval_outcome(previous_approval);
+                prior && prior->error.code == caliper_codes::kCommandNeedsApproval && prior->approval == p.approval) {
+                problem_ = "The Python interpreter changed before the run started. Review the updated card.";
+            }
+            if (decided_approval_ == previous_approval) decided_approval_.clear();
+        }
         card_approval_ = p.approval;
-        // The interpreter is the runner's own choice now, so the card names the one that a start would use.
-        const cb::RunInterpreter interpreter =
-            runner_ && p.invocation.name == "run.start" ? runner_->interpreter() : cb::RunInterpreter{};
+        // Show the interpreter bound to this approval card so the card text matches what approval authorizes.
+        cb::RunInterpreter interpreter;
+        if (p.invocation.name == "run.start") {
+            if (const std::optional<cb::RunInterpreter> pinned = session_->pending_run_interpreter(p.approval))
+                interpreter = *pinned;
+            else if (runner_)
+                interpreter = runner_->interpreter();
+        }
         card_ = cb::run_card_text(p.invocation, card_script_, &interpreter);
         return;
     }

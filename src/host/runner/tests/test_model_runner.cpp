@@ -2058,3 +2058,160 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
     unsetenv(caliper_env::kRunPython);
     CHECK(cr::runner_interpreter(options, &error, true).source != "workspace");
 }
+
+#ifndef _WIN32
+TEST_CASE("runner: ModelRunner::start enforces reviewed_interpreter and launches its exact path when valid") {
+    Workspace w("reviewed-interpreter-enforce");
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv(caliper_env::kRunPython)) old = value;
+            unsetenv(caliper_env::kRunPython);
+        }
+        ~Environment() {
+            if (old) setenv(caliper_env::kRunPython, old->c_str(), 1);
+            else unsetenv(caliper_env::kRunPython);
+        }
+    } environment;
+
+    const std::string marker_a = w.ws + "/ran_a.txt";
+    const std::string marker_b = w.ws + "/ran_b.txt";
+    const fs::path py_a = fs::path(w.ws) / "py-a";
+    const fs::path py_b = fs::path(w.ws) / "py-b";
+    std::ofstream(py_a) << "#!/bin/sh\necho \"$0\" > '" << marker_a << "'\n";
+    std::ofstream(py_b) << "#!/bin/sh\necho \"$0\" > '" << marker_b << "'\n";
+    fs::permissions(py_a, fs::perms::owner_all);
+    fs::permissions(py_b, fs::perms::owner_all);
+
+    fs::create_directories(w.ws + "/.venv/bin");
+    const std::string venv_python = w.ws + "/.venv/bin/python";
+    const std::string venv_cfg = w.ws + "/.venv/pyvenv.cfg";
+    fs::create_symlink(py_a, venv_python);
+    std::ofstream(venv_cfg) << "home = /usr/bin\nversion = 3.12.4\n";
+
+    cr::ModelRunner::Options options;
+    options.workspace = w.ws;
+    cr::ModelRunner runner(options);
+    struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
+
+    const cb::RunInterpreter reviewed = runner.interpreter();
+    const std::string reviewed_identity = cb::run_interpreter_identity(reviewed.path);
+    REQUIRE(reviewed.path == venv_python);
+    REQUIRE(reviewed.source == "workspace");
+    REQUIRE(reviewed.version == "3.12.4");
+    REQUIRE_FALSE(reviewed_identity.empty());
+
+    // Matching reviewed_interpreter succeeds and runs the exact reviewed path.
+    {
+        cb::RunStartRequest req = w.start({});
+        req.id = "match-ok";
+        req.reviewed_interpreter = reviewed;
+        req.reviewed_interpreter_identity = reviewed_identity;
+        cb::RunEntry entry;
+        REQUIRE_MESSAGE(!runner.start(req, &entry), "matching reviewed_interpreter should launch");
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));
+        CHECK(read_file(marker_a) == venv_python + "\n");
+        fs::remove(marker_a);
+    }
+
+    // Source changes from workspace to environment (same path and version): refused cleanly.
+    {
+        setenv(caliper_env::kRunPython, venv_python.c_str(), 1);
+        cb::RunStartRequest req = w.start({});
+        req.id = "source-env-refused";
+        req.reviewed_interpreter = reviewed;
+        cb::RunEntry entry;
+        const cb::Error err = runner.start(req, &entry);
+        CHECK(err.code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/source-env-refused"));
+        CHECK_FALSE(fs::exists(marker_a));
+        unsetenv(caliper_env::kRunPython);
+    }
+
+    // Version changes in pyvenv.cfg (same path and source): refused cleanly.
+    {
+        std::ofstream(venv_cfg) << "home = /usr/bin\nversion = 3.13.0\n";
+        cb::RunStartRequest req = w.start({});
+        req.id = "version-refused";
+        req.reviewed_interpreter = reviewed;
+        cb::RunEntry entry;
+        const cb::Error err = runner.start(req, &entry);
+        CHECK(err.code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/version-refused"));
+        CHECK_FALSE(fs::exists(marker_a));
+        std::ofstream(venv_cfg) << "home = /usr/bin\nversion = 3.12.4\n";
+    }
+
+    // Path mismatch: refused cleanly.
+    {
+        cb::RunStartRequest req = w.start({});
+        req.id = "path-refused";
+        req.reviewed_interpreter = cb::RunInterpreter{"/other/python", "workspace", "3.12.4"};
+        cb::RunEntry entry;
+        const cb::Error err = runner.start(req, &entry);
+        CHECK(err.code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/path-refused"));
+        CHECK_FALSE(fs::exists(marker_a));
+    }
+
+    // Symlink target swap (same path, source, and version): refused via reviewed_interpreter_identity.
+    {
+        fs::remove(venv_python);
+        fs::create_symlink(py_b, venv_python);
+        cb::RunStartRequest req = w.start({});
+        req.id = "symlink-refused";
+        req.reviewed_interpreter = reviewed;
+        req.reviewed_interpreter_identity = reviewed_identity;
+        cb::RunEntry entry;
+        const cb::Error err = runner.start(req, &entry);
+        CHECK(err.code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/symlink-refused"));
+        CHECK_FALSE(fs::exists(marker_a));
+        CHECK_FALSE(fs::exists(marker_b));
+        fs::remove(venv_python);
+        fs::create_symlink(py_a, venv_python);
+    }
+
+    // pyvenv.cfg home change (same path, source, and version): refused via reviewed_interpreter_identity.
+    {
+        std::ofstream(venv_cfg) << "home = /evil/bin\nversion = 3.12.4\n";
+        cb::RunStartRequest req = w.start({});
+        req.id = "pyvenv-home-refused";
+        req.reviewed_interpreter = reviewed;
+        req.reviewed_interpreter_identity = reviewed_identity;
+        cb::RunEntry entry;
+        const cb::Error err = runner.start(req, &entry);
+        CHECK(err.code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/pyvenv-home-refused"));
+        CHECK_FALSE(fs::exists(marker_a));
+        std::ofstream(venv_cfg) << "home = /usr/bin\nversion = 3.12.4\n";
+    }
+
+    // Source changes from workspace to option (separate runner with options.python set): refused cleanly.
+    {
+        cr::ModelRunner::Options opt_opts = options;
+        opt_opts.python = venv_python;
+        cr::ModelRunner opt_runner(opt_opts);
+        struct OptGuard { cr::ModelRunner& r; ~OptGuard() { r.shutdown(); } } opt_guard{opt_runner};
+        cb::RunStartRequest req = w.start({});
+        req.id = "source-option-refused";
+        req.reviewed_interpreter = reviewed;
+        cb::RunEntry entry;
+        const cb::Error err = opt_runner.start(req, &entry);
+        CHECK(err.code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/source-option-refused"));
+        CHECK_FALSE(fs::exists(marker_a));
+    }
+
+    // Direct unreviewed start (reviewed_interpreter == std::nullopt) continues to launch normally.
+    {
+        cb::RunStartRequest req = w.start({});
+        req.id = "unreviewed-ok";
+        cb::RunEntry entry;
+        REQUIRE(!runner.start(req, &entry));
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));
+        CHECK(read_file(marker_a) == venv_python + "\n");
+    }
+    CHECK(runner.running_pids().empty());
+}
+#endif

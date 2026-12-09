@@ -777,9 +777,9 @@ namespace {
 // The version that the pyvenv.cfg beside a virtual environment's bin folder records, or "". It reads a file and
 // starts no process.
 std::string venv_version(const std::string& python) {
-    std::error_code ec;
     const fs::path cfg = fs::u8path(python).parent_path().parent_path() / "pyvenv.cfg";
     std::ifstream in(cfg);
+    std::string fallback;
     for (std::string line; std::getline(in, line);) {
         const auto eq = line.find('=');
         if (eq == std::string::npos) continue;
@@ -788,9 +788,11 @@ std::string venv_version(const std::string& python) {
             const auto e = s.find_last_not_of(" \t\r");
             return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
         };
-        if (trim(line.substr(0, eq)) == "version") return trim(line.substr(eq + 1));
+        const std::string key = trim(line.substr(0, eq));
+        if (key == "version") return trim(line.substr(eq + 1));
+        if (key == "version_info" && fallback.empty()) fallback = trim(line.substr(eq + 1));
     }
-    return {};
+    return fallback;
 }
 }  // namespace
 
@@ -803,8 +805,9 @@ cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::
     const char* env = std::getenv(caliper_env::kRunPython);
     if (!options.python.empty()) out.source = "option";
     else if (env && *env) out.source = "environment";
-    else if (python == (fs::u8path(options.workspace) / ".venv" / "bin" / "python").u8string() ||
-             python == (fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe").u8string())
+    else if (!shipped &&
+             (python == (fs::u8path(options.workspace) / ".venv" / "bin" / "python").u8string() ||
+              python == (fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe").u8string()))
         out.source = "workspace";
     else out.source = "managed";
     return out;
@@ -821,7 +824,7 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
 #endif
         std::error_code ec;
-        if (!shipped && fs::exists(venv, ec)) return venv.u8string();
+        if (!shipped && fs::is_regular_file(venv, ec)) return venv.u8string();
         const std::string managed = caliper::managed_python_executable();
         if (!managed.empty()) return managed;
     }
@@ -1038,8 +1041,19 @@ std::vector<cb::RunEntry> ModelRunner::list_locked(std::unique_lock<std::mutex>&
 cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
     std::string py_error;
-    const std::string python = runner_python(s.options, &py_error, request.shipped);
-    if (python.empty()) return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
+    const cb::RunInterpreter chosen = runner_interpreter(s.options, &py_error, request.shipped);
+    if (request.reviewed_interpreter) {
+        const bool identity_mismatch =
+            request.reviewed_interpreter_identity &&
+            cb::run_interpreter_identity(chosen.path) != *request.reviewed_interpreter_identity;
+        if (chosen != *request.reviewed_interpreter || identity_mismatch) {
+            return fail(caliper_codes::kHistoryConflict,
+                        "The Python interpreter changed after the card was approved, so the run did not start.");
+        }
+    }
+    if (chosen.path.empty())
+        return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
+    const std::string& python = chosen.path;
     std::vector<cb::Event> events;
     {
         std::lock_guard<std::mutex> lock(s.m);

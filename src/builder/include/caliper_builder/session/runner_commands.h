@@ -93,7 +93,17 @@ struct RunInterpreter {
     std::string path;     // absolute; empty when the runner finds none
     std::string source;   // "managed", "option", "environment" or "workspace"
     std::string version;  // read from the pyvenv.cfg of its virtual environment; empty when not known
+
+    bool operator==(const RunInterpreter& other) const {
+        return path == other.path && source == other.source && version == other.version;
+    }
+    bool operator!=(const RunInterpreter& other) const { return !(*this == other); }
 };
+
+// Canonical symlink target and pyvenv.cfg digest for an interpreter path on disk, so an
+// approval invalidates if the target binary or pyvenv.cfg changes while path, source, and
+// version appear unchanged. Empty when `path` is empty or does not exist on disk.
+std::string run_interpreter_identity(const std::string& path);
 
 // The card text of run.start, run.fork and run.stop (design/hosted-runs.md,
 // Review Card), the one source of the agent's card and of the runs panel's:
@@ -124,6 +134,12 @@ struct RunStartRequest {
     // The app's own start of a script that it shipped, unchanged: the runner then picks the interpreter without
     // the workspace and keeps the workspace off the import path. Commands never set it.
     bool shipped = false;
+    // The interpreter named on the review card when run.start went through approval; empty for
+    // unreviewed internal, shipped, or Allow all starts. When set, ModelRunner::start() refuses
+    // if the current choice no longer matches.
+    std::optional<RunInterpreter> reviewed_interpreter;
+    // On-disk symlink target and pyvenv.cfg identity captured alongside reviewed_interpreter.
+    std::optional<std::string> reviewed_interpreter_identity;
 };
 
 // The most interventions of a fork, and the byte limit of all their points
@@ -156,7 +172,8 @@ public:
     // The same list, or nothing when the runner is busy, so that a frame never waits on its lock.
     virtual std::optional<std::vector<RunEntry>> try_list() { return list(); }
     // Starts the script as a managed run; *out is the new run, in the state
-    // starting. Fails with run.bad_id, run.exists or run.start_failed.
+    // starting. Fails with run.bad_id, run.exists, run.start_failed, or
+    // history.conflict when reviewed_interpreter no longer matches.
     virtual Error start(const RunStartRequest& request, RunEntry* out) = 0;
     // Asks the parent for a checkpoint and starts the fork when it comes, or
     // with `step` starts the fork at once from the parent's newest kept
@@ -194,9 +211,13 @@ public:
 // invocation's name. `runner` is the session's model runner, or null, which
 // answers command.not_available. `workspace` is the session's canonical
 // workspace folder. `approved` says whether the person approved this start or
-// fork on its card; the handler refuses a start or a fork without it.
+// fork on its card; the handler refuses a start or a fork without it. When a
+// start went through a review card, `reviewed_interpreter` (and optionally
+// `reviewed_interpreter_identity`) passes the reviewed choice to the runner.
 CommandOutput runner_command(const CommandContext& context, ModelRunner* runner, const std::string& workspace,
-                             bool approved);
+                             bool approved,
+                             const std::optional<RunInterpreter>& reviewed_interpreter = std::nullopt,
+                             const std::optional<std::string>& reviewed_interpreter_identity = std::nullopt);
 
 // Why a start or a fork would be refused before anything runs: no runner, a
 // script outside the workspace, bad parameters or id, the person's script

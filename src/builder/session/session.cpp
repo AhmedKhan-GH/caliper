@@ -287,7 +287,18 @@ CommandOutput Session::Impl::run_cmd(const CommandContext& ctx) {
 // every origin (design/hosted-runs.md, Review Card).
 CommandOutput Session::Impl::runner_cmd(const CommandContext& ctx) {
     const bool approved = !starts_run(ctx.invocation.name) || run_approved(ctx.invocation);
-    return runner_command(ctx, model_runner.load(), workspace, approved);
+    std::optional<RunInterpreter> reviewed_interpreter;
+    std::optional<std::string> reviewed_identity;
+    if (ctx.invocation.name == "run.start" && ctx.approved_digest) {
+        RunInterpreter interpreter;
+        std::string identity;
+        if (!decode_reviewed_run_interpreter(*ctx.approved_digest, &interpreter, &identity))
+            return fail(caliper_codes::kHistoryConflict,
+                        "The reviewed Python interpreter record is invalid, so the run did not start.");
+        reviewed_interpreter = std::move(interpreter);
+        reviewed_identity = std::move(identity);
+    }
+    return runner_command(ctx, model_runner.load(), workspace, approved, reviewed_interpreter, reviewed_identity);
 }
 
 CommandOutput Session::Impl::events_wait(const CommandContext& ctx) { return events_wait_command(ctx, *events); }
@@ -460,6 +471,25 @@ CommandOutput Session::Impl::intervene_cmd(const CommandContext& ctx) {
 // commands that the journal does not record, such as run commands. The
 // person approves and denies; a park and a withdrawal are the caller's.
 void Session::Impl::approval_event(const PendingApproval& p, std::string_view state) {
+    if (p.invocation.name == "run.start") {
+        std::lock_guard<std::mutex> lock(review_mutex);
+        if (state == "pending") {
+            const std::string key = invocation_key(p.invocation);
+            for (auto it = parked_run_interpreters.rbegin(); it != parked_run_interpreters.rend(); ++it) {
+                if (it->first != key) continue;
+                pending_run_interpreters[p.approval] = it->second;
+                pending_run_interpreter_order.push_back(p.approval);
+                parked_run_interpreters.erase(std::next(it).base());
+                while (pending_run_interpreter_order.size() > 256) {
+                    pending_run_interpreters.erase(pending_run_interpreter_order.front());
+                    pending_run_interpreter_order.pop_front();
+                }
+                break;
+            }
+        } else {
+            pending_run_interpreters.erase(p.approval);
+        }
+    }
     Event e;
     e.kind = EventKind::approval;
     const bool person = state == "approved" || state == "denied";
