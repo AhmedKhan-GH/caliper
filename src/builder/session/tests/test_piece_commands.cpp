@@ -967,7 +967,9 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         {"pool_and_channel_detail", 1},
         {"dense_layer_response", 1},
         {"morph_boundary_stage", 3},
+        {"morph_boundary_stage", 4},
         {"morph_digit_selector", 2},
+        {"morph_digit_selector", 3},
         {"digit_draw_pad", 4},
         {"conv_layer_maps", 2},
         {"pool_and_channel_detail", 2},
@@ -1036,7 +1038,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
         mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
-        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
+        mnist_ws / "instruments" / "decision_boundary" / "decision_boundary.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_robustness" / "spatial_robustness.blueprint.toml",
     };

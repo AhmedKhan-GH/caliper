@@ -33,7 +33,7 @@ from class_separation_instrument import (  # noqa: E402
     stop_proc,
 )
 
-TABS = ("digit_occlusion", "stroke_evidence", "morph", "spatial_robustness", "class_separation")
+TABS = ("digit_occlusion", "stroke_evidence", "decision_boundary", "spatial_robustness", "class_separation")
 # The first five live passes recorded publications up to 6.10 seconds after a switch.
 # Ten seconds is an observation window estimate and carries no readiness requirement.
 OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}

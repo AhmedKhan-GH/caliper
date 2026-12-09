@@ -42,7 +42,7 @@ std::vector<float> affine_row(const float* x, double dx, double dy, double degre
 // Every reply comes from the piece's actual normalized input buffer.
 void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::UiCommandCall& call) {
     if (call.name != "run.eval") return;
-    // The probes send a float buffer. The Morph stage sends a number array.
+    // The probes send a float buffer. The Decision Boundary stage sends a number array.
     std::vector<float> input;
     if (call.buffers.count("values")) {
         const auto& bytes = *call.buffers.at("values");
@@ -105,7 +105,7 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
     live.set_tensor("live:eval.classification", make_f32_tensor({static_cast<int64_t>(rows), 795}, paired));
     live.set_tensor("live:eval.input", make_f32_tensor({static_cast<int64_t>(rows), 28, 28}, input));
     live.set_tensor("live:eval.probs", make_f32_tensor({static_cast<int64_t>(rows), 10}, probs));
-    // Morph also reads the logits and the fc1 values of each row. The logits are log probabilities, and the fc1
+    // Decision Boundary also reads the logits and the fc1 values of each row. The logits are log probabilities, and the fc1
     // values follow the scores of the row.
     std::vector<float> logits(rows * 10);
     std::vector<float> fc1(rows * 128);
@@ -178,7 +178,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
     const Spec specs[] = {
         {"class_separation", "class_projection", .50, .41, .66, .56},
         {"stroke_evidence", "conv_layers", .12, .32, .40, .48},
-        {"morph", "morph_stage", .35, .49, .65, .49},
+        {"decision_boundary", "morph_stage", .35, .49, .65, .49},
         {"digit_occlusion", "probe_stage", .24, .52, .33, .58},
         {"spatial_robustness", "landscape", .55, .30, .60, .36},
     };
@@ -201,10 +201,10 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
         } else if (std::string(spec.name) == "spatial_robustness") {
             seed_spatial_robustness_history(s.history(), bp->blueprint);
             s.values().set_cursor(s.history().cursor());
-        } else if (std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph") {
+        } else if (std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "decision_boundary") {
             // The gallery classifier evaluates the model at checkpoint 40.
             s.history().append_view("live:loss", 40, live->read("live:loss", {}).tensor, true);
-            if (std::string(spec.name) == "morph") {
+            if (std::string(spec.name) == "decision_boundary") {
                 const auto meta = live->read("live:program.probe_digit_meta", {});
                 s.history().append_view("live:program.probe_digit_meta", 40, meta.tensor);
             }
@@ -225,7 +225,7 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
             } else if (std::string(spec.name) != "spatial_robustness") {
                 gestures[0]["expect_linked_change"] = true;
             }
-            if (std::string(spec.name) == "morph") {
+            if (std::string(spec.name) == "decision_boundary") {
                 gestures[0]["x"] = size.first * (0.28 + 0.72 * .35);
                 gestures[0]["y"] = 230;
                 gestures[0]["x2"] = size.first * (0.28 + 0.72 * .65);
@@ -275,11 +275,11 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                     CHECK(contains_str(frame["changed_panels"], "probe_scores"));
                 if (target == "conv_layers")
                     CHECK(contains_str(frame["changed_panels"], "pool_inspector"));
-                if (std::string(spec.name) == "morph")
+                if (std::string(spec.name) == "decision_boundary")
                     CHECK(contains_str(frame["changed_panels"], "digit_selector"));
             }
         }
-        const bool evaluates = std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "morph" ||
+        const bool evaluates = std::string(spec.panel) == "probe_stage" || std::string(spec.name) == "decision_boundary" ||
                                std::string(spec.name) == "spatial_robustness";
         const std::string png = render_blueprint_png(c, s, ws, bp->blueprint, 960, 600, evaluates ? 160 : 4,
             evaluates ? std::function<void(const caliper_ui::UiCommandCall&)>([&](const auto& call) { evaluate_gallery_batch(*live, call); })

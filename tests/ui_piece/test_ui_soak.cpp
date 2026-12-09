@@ -400,7 +400,7 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
 TEST_CASE("Morph bars use only the matching endpoint label") {
     HeadlessImGui ui;
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/4/ui.luau";
     std::string source = read_file_text(path);
     const auto call = source.find("class_bars.draw(0, 0, cw, bars_h,");
     REQUIRE(call != std::string::npos);
@@ -440,7 +440,7 @@ TEST_CASE("Morph sweep completes when the input view retains one image") {
     HeadlessImGui ui;
     caliper_ui::UiPanelHost host;
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/4/ui.luau";
     host.set_piece("morph", "morph", read_file_text(path));
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     auto in = make_exemplar_input("morph_boundary_stage");
@@ -472,7 +472,7 @@ TEST_CASE("Morph rail cancellation restores alpha before the press") {
     HeadlessImGui ui;
     ImGui::GetIO().ConfigInputTrickleEventQueue = false;
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/4/ui.luau";
     std::string source = read_file_text(path);
     const auto point = source.find("local lp = canvas.local_pointer()");
     REQUIRE(point != std::string::npos);
@@ -516,7 +516,7 @@ namespace {
 // last scored image, the model step of the shown curve and the number of samples of the shown curve.
 std::string probed_morph_source(bool probe_recompute = false) {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
-        "examples/mnist/pieces/morph_boundary_stage/3/ui.luau";
+        "examples/mnist/pieces/morph_boundary_stage/4/ui.luau";
     std::string source = read_file_text(path);
     auto replace_once = [&](const std::string& from, const std::string& to) {
         const auto at = source.find(from);
@@ -1310,7 +1310,7 @@ TEST_CASE("Morph keeps identical layout rectangles before and after scan with no
 
         const auto hero_scan = find_widget(out_scan.widgets, "canvas", "hero_stage");
         const auto film_scan = find_widget(out_scan.widgets, "canvas", "filmstrip");
-        const auto plot_scan = find_widget(out_scan.widgets, "plot", "Class Probabilities Across Morph");
+        const auto plot_scan = find_widget(out_scan.widgets, "plot", "Class Probabilities Across Blend");
         const auto prog_scan = find_kind(out_scan.widgets, "progress_bar");
         const double cite_before_scan = in.states.at("cite_avail_before").get<double>();
         const double cite_after_scan = in.states.at("cite_avail_after").get<double>();
@@ -1345,7 +1345,7 @@ TEST_CASE("Morph keeps identical layout rectangles before and after scan with no
 
         const auto hero_done = find_widget(out_done.widgets, "canvas", "hero_stage");
         const auto film_done = find_widget(out_done.widgets, "canvas", "filmstrip");
-        const auto plot_done = find_widget(out_done.widgets, "plot", "Class Probabilities Across Morph");
+        const auto plot_done = find_widget(out_done.widgets, "plot", "Class Probabilities Across Blend");
         const auto bars_done = find_widget(out_done.widgets, "canvas", "prob_bars");
         const double cite_before_done = in.states.at("cite_avail_before").get<double>();
         const double cite_after_done = in.states.at("cite_avail_after").get<double>();
@@ -1398,9 +1398,10 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         std::string version = "1";
         if (probe) version = "7";
         else if (piece == "digit_draw_pad") version = "4";
-        else if (name == "morph_boundary_stage") version = "3";
+        else if (name == "morph_boundary_stage") version = "4";
+        else if (name == "morph_digit_selector") version = "3";
         else if (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response"
-                 || name == "morph_digit_selector" || name == "mnist_probe_scores") version = "2";
+                 || name == "mnist_probe_scores") version = "2";
         const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
 

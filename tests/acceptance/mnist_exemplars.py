@@ -94,8 +94,8 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         return fill
 
     alpha = state["morph_alpha"]
-    _, scores = s.until("Morph initial scores", lambda: matching_scores(alpha), 30)
-    previous_bars = capture("morph-initial", alpha)
+    _, scores = s.until("Decision Boundary initial scores", lambda: matching_scores(alpha), 30)
+    previous_bars = capture("decision-boundary-initial", alpha)
     check_bars(previous_bars, scores)
 
     for name in ("rail", "plot"):
@@ -105,16 +105,16 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
             s.until("MNIST child stopped", lambda: subprocess.check_output(
                 ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
             (work / (name + "-go")).touch()
-            s.until(f"Morph {name} gesture", (work / (name + "-done")).is_file, 30)
+            s.until(f"Decision Boundary {name} gesture", (work / (name + "-done")).is_file, 30)
             alpha = panel()["states"]["morph_alpha"]
             assert alpha != previous_alpha and matching_scores(alpha) is None
-            bars = capture(f"morph-{name}-pending", alpha)
+            bars = capture(f"decision-boundary-{name}-pending", alpha)
             np.testing.assert_array_equal(bars, previous_bars)
         finally:
             os.kill(pid, signal.SIGCONT)
-        reply_step, scores = s.until(f"Morph {name} scores", lambda: matching_scores(alpha), 30)
+        reply_step, scores = s.until(f"Decision Boundary {name} scores", lambda: matching_scores(alpha), 30)
         assert reply_step == paused_step
-        previous_bars = capture(f"morph-{name}-settled", alpha)
+        previous_bars = capture(f"decision-boundary-{name}-settled", alpha)
         fill = check_bars(previous_bars, scores)
 
     os.kill(pid, signal.SIGSTOP)
@@ -122,8 +122,8 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         s.until("MNIST child stopped", lambda: subprocess.check_output(
             ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
         s.call("state_set", {"id": "digit_b", "value": (state["digit_b"] + 1) % 80})
-        s.until("Morph pair reset", lambda: panel()["states"].get("flip_alpha") == -1.0, 30)
-        bars = chart_pixels(capture_pixels("morph-pair-pending"))
+        s.until("Decision Boundary pair reset", lambda: panel()["states"].get("flip_alpha") == -1.0, 30)
+        bars = chart_pixels(capture_pixels("decision-boundary-pair-pending"))
         # The progress bar can use these rows after a reset. The old class colors must clear.
         assert np.any(fill) and not np.any(np.all(bars[fill] == previous_bars[fill], axis=-1)), (
             "Old scores remain after the pair change"
@@ -139,7 +139,7 @@ def check_morph_frames(s: Session, replay: list[dict]) -> dict:
              {"op": "move", **plot}, {"op": "down", **plot}, {"op": "up"}, {"op": "wait"}]
     response = s.mcp.call("blueprint_check", {"width": 960, "height": 600, "gestures": replay + steps})
     if response.get("isError"):
-        raise Fail(f"Morph frame replay failed: {response['content'][0].get('text')}")
+        raise Fail(f"Decision Boundary frame replay failed: {response['content'][0].get('text')}")
     frames = [block for block in response["content"] if block["type"] == "image"][-len(steps):]
 
     def view(index):
@@ -148,7 +148,7 @@ def check_morph_frames(s: Session, replay: list[dict]) -> dict:
         # Read the blend interior and the bright vertical cursor in the probability plot.
         region = pixels[400:426, 470:930]
         cursor = ((region.min(axis=2) > 180) & (np.ptp(region, axis=2) < 25)).sum(axis=0)
-        assert cursor.max() >= len(region) / 2, "Morph plot cursor missing"
+        assert cursor.max() >= len(region) / 2, "Decision Boundary plot cursor missing"
         return pixels[114:178, 411:476], np.argmax(cursor)
 
     for before, gesture, after in ((0, 1, 2), (5, 6, 7)):
@@ -179,7 +179,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     specs = [
         ("class_separation", "class_projection", .784, .472, .66, .56),   # the handle of class 2 at 1440x900
         ("stroke_evidence", "conv_layers", .12, .32, .40, .48),
-        ("morph", "morph_stage", .35, .49, .65, .49),
+        ("decision_boundary", "morph_stage", .35, .49, .65, .49),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
         ("spatial_robustness", "landscape", .18, .48, .22, .48),
     ]
@@ -196,7 +196,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             required = {
                 "class_separation": ["labels", "logits", "trajectory"],
                 "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
-                "morph": ["bank", "meta", "eval_probs"],
+                "decision_boundary": ["bank", "meta", "eval_probs"],
             }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
             def sources_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -257,18 +257,18 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                 s.call("state_set", {"id": "probe_digit", "value": 511})
                 s.pace(1)
                 s.until("last probe digit", lambda: scan_complete(511), 120)
-            if name == "morph":
-                def morph_ready():
+            if name == "decision_boundary":
+                def decision_boundary_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
                     tensor = data.get("tensors", {}).get("eval_result")
                     return (data.get("states", {}).get("flip_alpha", -1) >= -.25
                             and tensor is not None and tensor["shape"] == [1, 795])
                 try:
-                    s.until("Morph sweep and live scores", morph_ready, 90)
+                    s.until("Decision Boundary sweep and live scores", decision_boundary_ready, 90)
                 except Fail as error:
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}
                     shapes = {key: tensor.get("shape") for key, tensor in data.get("tensors", {}).items()}
-                    capture = s.capture("morph-readiness-failure")
+                    capture = s.capture("decision-boundary-readiness-failure")
                     raise Fail(f"{error}. States {data.get('states')}, sources {shapes}, "
                                f"UI piece {data.get('ui_piece')}, capture {capture}") from error
                 check_morph_scores(s, ws, s.run_step(run))
@@ -277,7 +277,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             if name == "class_separation":
                 gestures[0].pop("expect_linked_change")
                 gestures.append({"op": "key", "key": "End", "expect_linked_change": True})
-            elif name == "morph":
+            elif name == "decision_boundary":
                 gestures[0].update(x=1440 * (.28 + .72 * .35), y=230,
                                    x2=1440 * (.28 + .72 * .65), y2=230)
             elif name == "stroke_evidence":
@@ -290,13 +290,13 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                     replay[0]["fx"], replay[0]["fy"] = (.707, .539) if width == 960 else (.784, .472)
                 elif name == "stroke_evidence" and width == 1440:
                     replay[0].update(fy=.25, fy2=.25)
-                elif name == "morph":
+                elif name == "decision_boundary":
                     replay[0].update(x=width * (.28 + .72 * .35), x2=width * (.28 + .72 * .65))
                 elif name == "spatial_robustness" and width == 960:
                     replay[0].update(fy=.46, fy2=.46)
                 elif panel == "probe_stage" and width == 960:
                     replay[0].update(fy=.48, fy2=.54)
-                if name == "morph" and width == 960:
+                if name == "decision_boundary" and width == 960:
                     check = check_morph_frames(s, replay)
                 else:
                     check = s.call("blueprint_check", {"width": width, "height": height, "gestures": replay})

@@ -173,11 +173,11 @@ MNIST_SHOTS: tuple[dict[str, str], ...] = (
         ),
     },
     {
-        "poster": "site/assets/examples/mnist-morph.jpg",
-        "instrument": "Morph",
-        "caption": "4 \u2192 9 blend near \u03b1* = 0.54.",
+        "poster": "site/assets/examples/mnist-decision-boundary.jpg",
+        "instrument": "Decision Boundary",
+        "caption": "4 \u2192 9 at \u03b1* = 0.54.",
         "alt": (
-            "Morph in Caliper App at step 400 of MNIST training, with the Morph alpha slider "
+            "Decision Boundary in Caliper App at step 400 of MNIST training, with the blend slider "
             "held at 0.5487 near the 0.5385 flip point where the prediction crosses from digit 4 "
             "to digit 9."
         ),

@@ -168,8 +168,8 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->default_instrument == "class_separation");
     REQUIRE(it->part_names.size() == 5u);
     CHECK(it->part_names.front() == "Class Separation");
-    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "digit_occlusion", "morph", "spatial_robustness", "stroke_evidence"});
-    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Digit Occlusion", "Morph", "Spatial Robustness", "Stroke Evidence"});
+    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "decision_boundary", "digit_occlusion", "spatial_robustness", "stroke_evidence"});
+    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Decision Boundary", "Digit Occlusion", "Spatial Robustness", "Stroke Evidence"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -253,8 +253,8 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     // Instrument id stroke_evidence and workspace piece stroke_evidence coexist without collision.
     require_regular_non_symlink(ws / "pieces" / "stroke_evidence" / "1" / "piece.toml");
     require_regular_non_symlink(ws / "pieces" / "stroke_evidence" / "1" / "ui.luau");
-    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.caliper.toml");
-    require_regular_non_symlink(ws / "instruments" / "morph" / "morph.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "decision_boundary" / "decision_boundary.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "decision_boundary" / "decision_boundary.blueprint.toml");
 
     for (const std::string name : {"digit_occlusion", "spatial_robustness"}) {
         require_regular_non_symlink(ws / "instruments" / name / (name + ".caliper.toml"));
@@ -527,6 +527,45 @@ TEST_CASE("demo update: an edited Spatial Invariance folder stays as the person'
     CHECK(folder_bytes(f.ws / "instruments/spatial_invariance") == before);
     CHECK(fs::exists(f.ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml"));
     CHECK(removed_ids(f.ws).count("spatial_invariance") == 0);
+}
+
+// Morph became Decision Boundary: the instrument ID and its folder follow the display name.
+static void write_decision_boundary_rename_bundles(RetireFixture& f) {
+    write_text_file(f.first / "instruments/morph/morph.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.morph\"\nname = \"Morph\"\n");
+    write_text_file(f.first / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# morph\n");
+    write_text_file(f.second / "instruments/decision_boundary/decision_boundary.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.decision-boundary\"\nname = \"Decision Boundary\"\n");
+    write_text_file(f.second / "instruments/decision_boundary/decision_boundary.blueprint.toml",
+                    "caliper_blueprint = 4\n# decision boundary\n");
+}
+
+TEST_CASE("demo update: the unchanged Morph folder is deleted and Decision Boundary is published") {
+    RetireFixture f("rename_db_unchanged");
+    write_decision_boundary_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/morph"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
+    CHECK(fs::exists(f.ws / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("morph") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/decision_boundary"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+}
+
+TEST_CASE("demo update: an edited Morph folder stays as the person's instrument and Decision Boundary is published") {
+    RetireFixture f("rename_db_edited");
+    write_decision_boundary_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/morph") == before);
+    CHECK(fs::exists(f.ws / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("morph") == 0);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/decision_boundary"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
 }
 
 TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {
@@ -919,15 +958,15 @@ TEST_CASE("demo update: the removed list drops an id when its folder exists agai
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
 }
 
-TEST_CASE("demo update: the real Morph returns after a build that removed it, and an edited copy stays the person's") {
+TEST_CASE("demo update: the real Decision Boundary returns after a build that removed it, and an edited copy stays the person's") {
     const fs::path repo_mnist = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples" / "mnist";
-    REQUIRE(fs::exists(repo_mnist / "instruments/morph/morph.blueprint.toml"));
+    REQUIRE(fs::exists(repo_mnist / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
     for (const bool edited : {false, true}) {
-        TempDir tmp(edited ? "morph_return_edited" : "morph_return");
-        // The build that removed Morph: the bundle of this repository without its instrument and its pieces.
-        const fs::path without = tmp.path / "without-morph";
+        TempDir tmp(edited ? "decision_boundary_return_edited" : "decision_boundary_return");
+        // The build that removed Decision Boundary: the bundle of this repository without its instrument and its pieces.
+        const fs::path without = tmp.path / "without-decision-boundary";
         fs::copy(repo_mnist, without, fs::copy_options::recursive);
-        fs::remove_all(without / "instruments/morph");
+        fs::remove_all(without / "instruments/decision_boundary");
         std::vector<fs::path> morph_pieces;
         for (const auto& entry : fs::directory_iterator(without / "pieces"))
             if (entry.path().filename().string().rfind("morph_", 0) == 0) morph_pieces.push_back(entry.path());
@@ -946,32 +985,35 @@ TEST_CASE("demo update: the real Morph returns after a build that removed it, an
             INFO(err);
             return done;
         };
-        // The person's build before the cut has Morph, then the removing build, then this build.
+        // The person's build before the cut has Decision Boundary, then the removing build, then this build.
         REQUIRE(publish(repo_mnist));
-        REQUIRE(fs::exists(ws / "instruments/morph/morph.blueprint.toml"));
-        if (edited) write_text_file(ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
-        const auto edited_bytes = edited ? folder_bytes(ws / "instruments/morph") : std::map<std::string, std::string>{};
+        REQUIRE(fs::exists(ws / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+        if (edited)
+            write_text_file(ws / "instruments/decision_boundary/decision_boundary.blueprint.toml",
+                            "caliper_blueprint = 4\n# my decision boundary\n");
+        const auto edited_bytes =
+            edited ? folder_bytes(ws / "instruments/decision_boundary") : std::map<std::string, std::string>{};
         REQUIRE(publish(without));
         if (edited) {
-            CHECK(folder_bytes(ws / "instruments/morph") == edited_bytes);
+            CHECK(folder_bytes(ws / "instruments/decision_boundary") == edited_bytes);
             CHECK(removed_ids(ws).empty());
         } else {
-            CHECK_FALSE(fs::exists(ws / "instruments/morph"));
-            CHECK(removed_ids(ws).count("morph") == 1u);
+            CHECK_FALSE(fs::exists(ws / "instruments/decision_boundary"));
+            CHECK(removed_ids(ws).count("decision_boundary") == 1u);
         }
         notes.clear();
         REQUIRE(publish(repo_mnist));
-        // Morph is not in the removed list any more, and a later update does not delete it.
-        CHECK_FALSE(removed_ids(ws).count("morph"));
+        // Decision Boundary is not in the removed list any more, and a later update does not delete it.
+        CHECK_FALSE(removed_ids(ws).count("decision_boundary"));
         REQUIRE(publish(repo_mnist));
-        CHECK_FALSE(removed_ids(ws).count("morph"));
+        CHECK_FALSE(removed_ids(ws).count("decision_boundary"));
         for (const auto& note : notes) CHECK(note.first != "demo instrument deleted");
         if (edited) {
-            CHECK(folder_bytes(ws / "instruments/morph") == edited_bytes);
+            CHECK(folder_bytes(ws / "instruments/decision_boundary") == edited_bytes);
         } else {
-            CHECK(read_text_file(ws / "instruments/morph/morph.blueprint.toml") ==
-                  read_text_file(repo_mnist / "instruments/morph/morph.blueprint.toml"));
-            CHECK(lists_folder(bundled_list(ws), "instruments/morph"));
+            CHECK(read_text_file(ws / "instruments/decision_boundary/decision_boundary.blueprint.toml") ==
+                  read_text_file(repo_mnist / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+            CHECK(lists_folder(bundled_list(ws), "instruments/decision_boundary"));
             for (const char* piece : {"morph_boundary_stage", "morph_digit_selector"})
                 CHECK(fs::exists(ws / "pieces" / piece));
         }

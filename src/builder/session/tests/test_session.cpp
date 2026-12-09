@@ -1571,3 +1571,129 @@ TEST_CASE("a restart after a demo update deleted the instrument of an edited ope
     CHECK(f.s->open_blueprint()->text == edited);
     CHECK(f.s->open_blueprint()->dirty);
 }
+
+TEST_CASE("a restart after a demo update renamed Morph to Decision Boundary migrates the open document and history cleanly") {
+    auto write_instrument = [](const std::string& ws, const std::string& id, const std::string& manifest_id,
+                               const std::string& title) -> std::pair<std::string, std::string> {
+        const std::string manifest = "[instrument]\nid = \"" + manifest_id + "\"\nname = \"" + title +
+                                     "\"\nversion = \"0.1.0\"\nkind = \"blueprint\"\nblueprint = \"" + id +
+                                     ".blueprint.toml\"\n";
+        const std::string bp = "caliper_blueprint = 4\n\n[instrument]\ntitle = \"" + title + "\"\n";
+        write_text(ws + "/instruments/" + id + "/" + id + ".caliper.toml", manifest);
+        write_text(ws + "/instruments/" + id + "/" + id + ".blueprint.toml", bp);
+        return {manifest, bp};
+    };
+
+    {
+        Fixture f("restore-renamed-morph-open");
+        const auto [other_m, other_b] = write_instrument(f.ws, "other", "ai.caliperapp.other", "Other");
+        write_instrument(f.ws, "morph", "ai.caliperapp.morph", "Morph");
+        ok(*f.s, "instrument.open", {{"id", "other"}});
+        ok(*f.s, "instrument.open", {{"id", "morph"}});
+        REQUIRE(f.s->open_blueprint());
+        REQUIRE(f.s->open_blueprint()->id == std::optional<std::string>("morph"));
+        f.s.reset();
+
+        fs::remove_all(fs::path(f.ws) / "instruments/morph");
+        const auto [db_m, db_b] =
+            write_instrument(f.ws, "decision_boundary", "ai.caliperapp.decision-boundary", "Decision Boundary");
+        write_text(f.ws + "/.caliper-bundled-files.json",
+                   json{{".caliper-removed/morph", command_sha256_hex("morph")},
+                        {"instruments/other/other.caliper.toml", command_sha256_hex(other_m)},
+                        {"instruments/other/other.blueprint.toml", command_sha256_hex(other_b)},
+                        {"instruments/decision_boundary/decision_boundary.caliper.toml", command_sha256_hex(db_m)},
+                        {"instruments/decision_boundary/decision_boundary.blueprint.toml", command_sha256_hex(db_b)}}
+                       .dump());
+
+        std::vector<std::string> notes;
+        SessionOptions options;
+        options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+        f.reopen(std::move(options));
+        CHECK(notes.empty());
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("decision_boundary"));
+        CHECK(f.s->open_blueprint()->path ==
+              std::optional<std::string>("instruments/decision_boundary/decision_boundary.blueprint.toml"));
+        CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Decision Boundary"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.undo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("other"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.redo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("decision_boundary"));
+        CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Decision Boundary"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+    }
+
+    {
+        Fixture f("restore-renamed-morph-history");
+        const auto [other_m, other_b] = write_instrument(f.ws, "other", "ai.caliperapp.other", "Other");
+        write_instrument(f.ws, "morph", "ai.caliperapp.morph", "Morph");
+        ok(*f.s, "instrument.open", {{"id", "morph"}});
+        ok(*f.s, "instrument.open", {{"id", "other"}});
+        f.s.reset();
+
+        fs::remove_all(fs::path(f.ws) / "instruments/morph");
+        const auto [db_m, db_b] =
+            write_instrument(f.ws, "decision_boundary", "ai.caliperapp.decision-boundary", "Decision Boundary");
+        write_text(f.ws + "/.caliper-bundled-files.json",
+                   json{{".caliper-removed/morph", command_sha256_hex("morph")},
+                        {"instruments/other/other.caliper.toml", command_sha256_hex(other_m)},
+                        {"instruments/other/other.blueprint.toml", command_sha256_hex(other_b)},
+                        {"instruments/decision_boundary/decision_boundary.caliper.toml", command_sha256_hex(db_m)},
+                        {"instruments/decision_boundary/decision_boundary.blueprint.toml", command_sha256_hex(db_b)}}
+                       .dump());
+
+        std::vector<std::string> notes;
+        SessionOptions options;
+        options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+        f.reopen(std::move(options));
+        CHECK(notes.empty());
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("other"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.undo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("decision_boundary"));
+        CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Decision Boundary"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.redo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("other"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+    }
+
+    {
+        Fixture f("restore-renamed-morph-edited");
+        write_instrument(f.ws, "morph", "ai.caliperapp.morph", "Morph");
+        ok(*f.s, "instrument.open", {{"id", "morph"}});
+        ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+        const auto edited = f.s->open_blueprint()->text;
+        f.s.reset();
+
+        fs::remove_all(fs::path(f.ws) / "instruments/morph");
+        const auto [db_m, db_b] =
+            write_instrument(f.ws, "decision_boundary", "ai.caliperapp.decision-boundary", "Decision Boundary");
+        write_text(f.ws + "/.caliper-bundled-files.json",
+                   json{{".caliper-removed/morph", command_sha256_hex("morph")},
+                        {"instruments/decision_boundary/decision_boundary.caliper.toml", command_sha256_hex(db_m)},
+                        {"instruments/decision_boundary/decision_boundary.blueprint.toml", command_sha256_hex(db_b)}}
+                       .dump());
+
+        std::vector<std::string> notes;
+        SessionOptions options;
+        options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+        f.reopen(std::move(options));
+        CHECK(notes.empty());
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("morph"));
+        CHECK(f.s->open_blueprint()->text == edited);
+        CHECK(f.s->open_blueprint()->dirty);
+    }
+}
