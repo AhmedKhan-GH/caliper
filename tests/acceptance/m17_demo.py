@@ -7,8 +7,7 @@ It runs in the hidden app on one hallmark instrument from the built-in MNIST dem
    workspace with .caliper-bundled-files.json and remembers it as the last demo workspace. It
    verifies that the selected instrument is a read-only bundled original that instrument.save cannot
    overwrite.
-2. It restarts the app with no explicit workspace so Caliper App automatically reopens the last
-   demo workspace. It copies the instrument, opens the copy, applies one hand edit (origin ui,
+2. It opens the installed demo workspace with its command script. It copies the instrument, opens the copy, applies one hand edit (origin ui,
    through the command script), waits for live MNIST data in the copy, and applies one agent turn
    of three edits (origin mcp, one turn id).
 3. It stops the app with SIGTERM, starts it again with no explicit workspace, and verifies
@@ -625,8 +624,10 @@ def drive(a) -> dict:
             {"name": "instrument.open", "args": {"id": copy_id}},
             {"name": "panel.patch", "args": {"id": hand_panel, "patch": {"title": hand_title}}},
         ]) + "\n", encoding="utf-8")
+        # Workspace switching clears command scripts. Select the installed workspace
+        # at launch for the scripted edit. The recovery launch below has no workspace argument.
         app = first = App(a, work, dict(env, CALIPER_COMMAND_SCRIPT=str(script), CALIPER_COMMAND_RESULTS=str(results)),
-                          [], "first", budget)
+                          ["--workspace", str(ws)], "first", budget)
         first.wait_ready()
 
         def script_done():
