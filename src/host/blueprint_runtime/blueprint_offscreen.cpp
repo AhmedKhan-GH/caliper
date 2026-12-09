@@ -16,6 +16,7 @@
 #include "renderer/host_renderer.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_frame_diagnostics.h"
 #include "ui_piece/ui_vm.h"
 
 #if defined(__APPLE__)
@@ -41,7 +42,6 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -56,34 +56,6 @@ namespace {
 // The canvas whose atlas sternbild::fonts() points into, when one loaded the
 // house faces itself.
 BlueprintOffscreen* g_font_owner = nullptr;
-
-std::string format_budget_ms(double ms) {
-    char buf[64];
-    if (ms > 0.0 && ms < 0.001) {
-        std::snprintf(buf, sizeof buf, "%.6g", ms);
-        return buf;
-    }
-    std::snprintf(buf, sizeof buf, "%.3f", ms);
-    std::string s(buf);
-    if (const std::size_t dot = s.find('.'); dot != std::string::npos) {
-        while (s.size() > dot + 2 && s.back() == '0') s.pop_back();
-    }
-    return s;
-}
-
-std::string format_measured_ms(double ms) {
-    char buf[64];
-    if (ms > 0.0 && ms < 0.01) {
-        std::snprintf(buf, sizeof buf, "%.4f", ms);
-        std::string s(buf);
-        if (const std::size_t dot = s.find('.'); dot != std::string::npos) {
-            while (s.size() > dot + 3 && s.back() == '0') s.pop_back();
-        }
-        return s;
-    }
-    std::snprintf(buf, sizeof buf, "%.2f", ms);
-    return buf;
-}
 }  // namespace
 
 // The caller's contexts, put back on destruction.
@@ -377,6 +349,17 @@ caliper_builder::CommandOutput panel_render_output(const PanelPng& png) {
 }
 
 namespace {
+
+bool describe_settle_warning(std::vector<BlueprintCheckLint>& lint, const char* kind, const std::string& id,
+                             double frame_ms, double cap_ms) {
+    for (auto& finding : lint) {
+        if (finding.code != caliper_codes::kPieceUiLintSlowFrame) continue;
+        finding.message = caliper_ui::slow_frame_warning(kind, id, "settle", frame_ms, cap_ms);
+        finding.severity = "warning";
+        return true;
+    }
+    return false;
+}
 
 void push_unique_str(std::vector<std::string>& dst, std::string value) {
     if (value.empty()) return;
@@ -1597,22 +1580,29 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         // while > quality cap (16 ms or declared [ui].frame_ms) emits piece.ui_lint_slow_frame.
         if (pr.runtime_error.empty()) {
             if (pr.frame_ms > caliper_ui::limits::kRunawayFrameMs) {
-                pr.runtime_error = std::string(caliper_codes::kProgramUiOverTime) +
-                                   ": panel settle frame time " + format_measured_ms(pr.frame_ms) +
-                                   " ms exceeded runaway guard " +
-                                   format_budget_ms(caliper_ui::limits::kRunawayFrameMs) + " ms";
+                char fbuf[192];
+                std::snprintf(
+                    fbuf,
+                    sizeof fbuf,
+                    "%s: panel frame time %.2f ms exceeded runaway guard %.1f ms",
+                    caliper_codes::kProgramUiOverTime,
+                    pr.frame_ms,
+                    caliper_ui::limits::kRunawayFrameMs);
+                pr.runtime_error = fbuf;
             } else if (pr.frame_ms > pr.frame_ms_cap) {
-                panel_slow_frame_ms[panel.id] = pr.frame_ms;
-                const std::string msg = "Panel '" + panel.id + "' settle frame rendered in " +
-                                        format_measured_ms(pr.frame_ms) + " ms, exceeding its " +
-                                        format_budget_ms(pr.frame_ms_cap) +
-                                        " ms quality frame budget (below the " +
-                                        format_budget_ms(caliper_ui::limits::kRunawayFrameMs) +
-                                        " ms runaway guard); draw less in a frame, or move the work into a program.";
+                char lbuf[224];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Panel '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget (below the %.0f ms runaway guard).",
+                    panel.id.c_str(),
+                    pr.frame_ms,
+                    pr.frame_ms_cap,
+                    caliper_ui::limits::kRunawayFrameMs);
                 pr.lint.push_back(BlueprintCheckLint{
                     caliper_codes::kPieceUiLintSlowFrame,
-                    msg,
-                    "panel." + panel.id, 0, 0, "warning"});
+                    lbuf,
+                    "panel." + panel.id, 0, 0});
             }
         }
 
@@ -1656,6 +1646,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         for (const std::string& nv : pr.nan_sources) push_unique_str(out.nan_values, panel.id + ": " + nv);
         for (const std::string& ct : pr.clipped_text) push_unique_str(out.clipped_text, panel.id + ": " + ct);
         for (const std::string& ot : pr.overlapping_text) push_unique_str(out.overlapping_text, panel.id + ": " + ot);
+        if (describe_settle_warning(pr.lint, "Panel", panel.id, pr.frame_ms, pr.frame_ms_cap)) {
+            panel_slow_frame_ms[panel.id] = pr.frame_ms;
+        }
         for (const auto& l : pr.lint) out.lint.push_back(l);
         out.panels.push_back(std::move(pr));
     }
@@ -1737,21 +1730,29 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
 
         if (cr.runtime_error.empty()) {
             if (cr.frame_ms > caliper_ui::limits::kRunawayFrameMs) {
-                cr.runtime_error = std::string(caliper_codes::kProgramUiOverTime) +
-                                   ": control settle frame time " + format_measured_ms(cr.frame_ms) +
-                                   " ms exceeded runaway guard " +
-                                   format_budget_ms(caliper_ui::limits::kRunawayFrameMs) + " ms";
+                char fbuf[192];
+                std::snprintf(
+                    fbuf,
+                    sizeof fbuf,
+                    "%s: control frame time %.2f ms exceeded runaway guard %.1f ms",
+                    caliper_codes::kProgramUiOverTime,
+                    cr.frame_ms,
+                    caliper_ui::limits::kRunawayFrameMs);
+                cr.runtime_error = fbuf;
             } else if (cr.frame_ms > cr.frame_ms_cap) {
-                const std::string msg = "Control '" + control.id + "' settle frame rendered in " +
-                                        format_measured_ms(cr.frame_ms) + " ms, exceeding its " +
-                                        format_budget_ms(cr.frame_ms_cap) +
-                                        " ms quality frame budget (below the " +
-                                        format_budget_ms(caliper_ui::limits::kRunawayFrameMs) +
-                                        " ms runaway guard); draw less in a frame, or move the work into a program.";
+                char lbuf[224];
+                std::snprintf(
+                    lbuf,
+                    sizeof lbuf,
+                    "Control '%s' rendered in %.2f ms, exceeding its %.1f ms quality frame budget (below the %.0f ms runaway guard).",
+                    control.id.c_str(),
+                    cr.frame_ms,
+                    cr.frame_ms_cap,
+                    caliper_ui::limits::kRunawayFrameMs);
                 cr.lint.push_back(BlueprintCheckLint{
                     caliper_codes::kPieceUiLintSlowFrame,
-                    msg,
-                    "control." + control.id, 0, 0, "warning"});
+                    lbuf,
+                    "control." + control.id, 0, 0});
             }
         }
         for (const std::string& ct : cr.clipped_text) {
@@ -1773,6 +1774,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         }
         for (const std::string& ct : cr.clipped_text) push_unique_str(out.clipped_text, control.id + ": " + ct);
         for (const std::string& ot : cr.overlapping_text) push_unique_str(out.overlapping_text, control.id + ": " + ot);
+        describe_settle_warning(cr.lint, "Control", control.id, cr.frame_ms, cr.frame_ms_cap);
         for (const auto& l : cr.lint) out.lint.push_back(l);
         out.controls.push_back(std::move(cr));
     }
@@ -2034,13 +2036,12 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             panel_res.frame_ms = std::max(panel_res.frame_ms, uo->frame_ms);
                             frame_cap = std::min(frame_cap, panel_res.frame_ms_cap);
                         }
-                        auto replay_finding = [&](const char* code, const std::string& message,
-                                                  const char* severity = "error") {
+                        auto replay_finding = [&](const char* code, const std::string& message) {
                             const auto where = "panel." + p.id;
                             const bool exists = std::any_of(out.lint.begin(), out.lint.end(), [&](const auto& item) {
                                 return item.code == code && item.where == where && item.message == message;
                             });
-                            if (!exists) out.lint.push_back({code, message, where, 0, 0, severity});
+                            if (!exists) out.lint.push_back({code, message, where, 0, 0});
                         };
                         for (const auto& text : uo->clipped_text) {
                             push_unique_str(out.clipped_text, p.id + ": " + text);
@@ -2050,60 +2051,34 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             push_unique_str(out.overlapping_text, p.id + ": " + text);
                             replay_finding(caliper_codes::kPieceUiLintTextOverlap, text);
                         }
-                        const bool has_host_error = !uo->error.ok();
-                        if (has_host_error) {
-                            const std::string err_str = uo->error.code + ": " + uo->error.message;
-                            push_unique_str(out.runtime_errors, p.id + ": " + err_str);
-                            for (PanelCheckResult& panel_res : out.panels) {
-                                if (panel_res.id == p.id && panel_res.runtime_error.empty()) {
-                                    panel_res.runtime_error = err_str;
-                                }
-                            }
-                        } else if (uo->frame_ms > caliper_ui::limits::kRunawayFrameMs) {
-                            const std::string err_str =
-                                std::string(caliper_codes::kProgramUiOverTime) + ": panel replay frame time " +
-                                format_measured_ms(uo->frame_ms) + " ms exceeded runaway guard " +
-                                format_budget_ms(caliper_ui::limits::kRunawayFrameMs) + " ms";
-                            const std::string over_time_prefix =
-                                p.id + ": " + std::string(caliper_codes::kProgramUiOverTime);
-                            const bool already_over_time = std::any_of(
-                                out.runtime_errors.begin(), out.runtime_errors.end(), [&](const std::string& re) {
-                                    return re.rfind(over_time_prefix, 0) == 0;
-                                });
-                            if (!already_over_time) {
-                                push_unique_str(out.runtime_errors, p.id + ": " + err_str);
-                            }
-                            for (PanelCheckResult& panel_res : out.panels) {
-                                if (panel_res.id == p.id && panel_res.runtime_error.empty()) {
-                                    panel_res.runtime_error = err_str;
-                                }
-                            }
-                        } else if (uo->frame_ms > frame_cap) {
-                            const std::string msg =
-                                "Panel '" + p.id + "' replay frame rendered in " +
-                                format_measured_ms(uo->frame_ms) + " ms, exceeding its " +
-                                format_budget_ms(frame_cap) + " ms quality frame budget (below the " +
-                                format_budget_ms(caliper_ui::limits::kRunawayFrameMs) +
-                                " ms runaway guard); draw less in a frame, or move the work into a program.";
-                            const std::string where = "panel." + p.id;
-                            auto& worst_ms = panel_slow_frame_ms[p.id];
-                            auto existing = std::find_if(
-                                out.lint.begin(), out.lint.end(), [&](const BlueprintCheckLint& item) {
-                                    return item.code == caliper_codes::kPieceUiLintSlowFrame && item.where == where;
-                                });
-                            if (existing == out.lint.end()) {
+                        if (uo->error.ok() && !uo->partial_frame && uo->frame_ms > frame_cap) {
+                            double& worst_ms = panel_slow_frame_ms[p.id];
+                            if (uo->frame_ms > worst_ms) {
                                 worst_ms = uo->frame_ms;
-                                out.lint.push_back({caliper_codes::kPieceUiLintSlowFrame, msg, where, 0, 0, "warning"});
-                            } else if (uo->frame_ms > worst_ms) {
-                                worst_ms = uo->frame_ms;
-                                existing->message = msg;
-                                existing->severity = "warning";
+                                BlueprintCheckLint warning{
+                                    caliper_codes::kPieceUiLintSlowFrame,
+                                    caliper_ui::slow_frame_warning("Panel", p.id, "replay", worst_ms, frame_cap),
+                                    "panel." + p.id, 0, 0, "warning"};
+                                auto existing = std::find_if(out.lint.begin(), out.lint.end(), [&](const auto& item) {
+                                    return item.code == warning.code && item.where == warning.where;
+                                });
+                                if (existing == out.lint.end()) out.lint.push_back(std::move(warning));
+                                else *existing = std::move(warning);
                             }
                         }
                         if (uo->partial_frame) {
                             out.lint.push_back(BlueprintCheckLint{caliper_codes::kBlueprintLintPartialFrame,
                                 "Gesture replay found an incomplete view frame.", "panel." + p.id, 0, 0});
                             return false;
+                        }
+                    }
+                    if (uo && !uo->error.ok()) {
+                        const std::string err_str = uo->error.code + ": " + uo->error.message;
+                        push_unique_str(out.runtime_errors, p.id + ": " + err_str);
+                        for (PanelCheckResult& panel_res : out.panels) {
+                            if (panel_res.id == p.id && panel_res.runtime_error.empty()) {
+                                panel_res.runtime_error = err_str;
+                            }
                         }
                     }
                 }
