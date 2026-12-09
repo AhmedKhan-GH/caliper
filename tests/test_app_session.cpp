@@ -35,6 +35,7 @@
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/mcp/loopback_http.h>
 #include <caliper_builder/operators/operators.h>
+#include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
@@ -1697,6 +1698,86 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
         }
     }
     CHECK(saw_slow_warning);
+
+    // A staged blueprint whose panel exceeds the 100 ms runaway guard in session_blueprint fallback
+    // emits program.ui_over_time as a runtime error (NOT a warning), keeps ok == false, and stays staged.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Runaway Fallback"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    seam->panel_frame_ms.store(120.0);
+    const cb::CommandResult runaway = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(runaway.ok);
+    CHECK(runaway.result["ok"] == false);
+    CHECK(runaway.result["staged"] == true);
+    CHECK(runaway.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    REQUIRE_FALSE(runaway.result["runtime_errors"].empty());
+    CHECK(runaway.result["runtime_errors"].dump().find("program.ui_over_time") != std::string::npos);
+    CHECK(runaway.result["runtime_errors"].dump().find("120.00 ms") != std::string::npos);
+    REQUIRE(runaway.result["panels"].size() == 1);
+    CHECK(runaway.result["panels"][0]["runtime_error"].get<std::string>().find("program.ui_over_time") !=
+          std::string::npos);
+    CHECK(runaway.result["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+
+    // Sub-tenth declared UI quality budget (0.05 ms) formats accurately in session_blueprint fallback.
+    {
+        cb::blueprint::Piece piece;
+        piece.name = "subtenth_fallback";
+        piece.version = 1;
+        piece.ui = cb::blueprint::Ui{0.05};
+        piece.files["ui.luau"] =
+            "return { draw = function(_ctx: UiContext) "
+            "canvas.begin('c', 120, 80) "
+            "local nx, _ny, d = canvas.drag('h', 20, 20) "
+            "if d.changed then state.set('v', nx) end "
+            "canvas.rect_filled(4, 4, 40, 20, theme.accent) "
+            "canvas.finish() end }\n";
+        piece.hash = cb::programs::piece_hash(piece);
+
+        cb::blueprint::Blueprint bp;
+        bp.version = cb::blueprint::kFormatVersion;
+        bp.instrument.title = "Subtenth Fallback";
+        cb::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = cb::blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+        cb::blueprint::Panel panel;
+        panel.id = "main";
+        panel.primitive = cb::blueprint::Primitive::ui;
+        panel.title = "Main";
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+        cb::blueprint::Program prog;
+        prog.id = "main_ui";
+        prog.panel = "main";
+        prog.piece = cb::blueprint::PieceRef{piece.name, piece.version, piece.hash,
+                                             cb::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+
+        seam->panel_frame_ms.store(0.25);
+        const cb::CommandResult sub = call(
+            s, inv("blueprint.check", {{"text", cb::blueprint::to_toml(bp)}}, cb::CommandOrigin::agent));
+        REQUIRE(sub.ok);
+        CHECK(sub.result["ok"] == true);
+        bool saw_sub = false;
+        for (const auto& item : sub.result["lint"]) {
+            if (item["code"] == "piece.ui_lint_slow_frame") {
+                saw_sub = true;
+                CHECK(item["severity"] == "warning");
+                const std::string msg = item["message"].get<std::string>();
+                CHECK(msg.find("0.25 ms") != std::string::npos);
+                CHECK(msg.find("0.05 ms") != std::string::npos);
+                CHECK(msg.find("0.1 ms") == std::string::npos);
+            }
+        }
+        CHECK(saw_sub);
+    }
 }
 
 TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whether a panel has the focus") {

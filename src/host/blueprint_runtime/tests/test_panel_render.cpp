@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1725,7 +1726,9 @@ return {
                 found_slow_lint = true;
                 CHECK(l.value("severity", "") == "warning");
                 const std::string msg = l.value("message", "");
-                CHECK(msg.find("0.1 ms") != std::string::npos);
+                CHECK(msg.find("0.05 ms") != std::string::npos);
+                CHECK(msg.find("0.1 ms") == std::string::npos);
+                CHECK(msg.find("settle") != std::string::npos);
                 CHECK(msg.find("draw less in a frame, or move the work into a program") != std::string::npos);
             }
         }
@@ -1772,6 +1775,126 @@ return {draw = function(_ctx: UiContext) ui.text("Frame") end}
         CHECK(r["ok"] == false);
         CHECK_FALSE(r["runtime_errors"].empty());
         CHECK(r["runtime_errors"].dump().find("program.ui_over_time") != std::string::npos);
+    }
+
+    struct PhasedUiClock {
+        caliper_ui::UiClock::Now previous = caliper_ui::UiClock::override_now();
+        std::chrono::steady_clock::time_point time{};
+        std::size_t calls = 0;
+        std::size_t switch_at = std::numeric_limits<std::size_t>::max();
+        int first_tick_ms = 0;
+        int second_tick_ms = 0;
+
+        PhasedUiClock(int first_ms, int second_ms, std::size_t switch_call)
+            : switch_at(switch_call), first_tick_ms(first_ms), second_tick_ms(second_ms) {
+            caliper_ui::UiClock::override_now() = [this] {
+                const auto current = time;
+                const int step = (calls < switch_at) ? first_tick_ms : second_tick_ms;
+                ++calls;
+                time += std::chrono::milliseconds(step);
+                return current;
+            };
+        }
+        ~PhasedUiClock() { caliper_ui::UiClock::override_now() = std::move(previous); }
+    };
+
+    // 5. Replay frame above the 100 ms runaway guard emits program.ui_over_time even when VM execution succeeds.
+    {
+        const std::string bp = make_ui_bp("replay_runaway_no_vm_err", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 240, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(8, 8, 80, 40, theme.accent)
+        canvas.text(12, 60, "Replay", theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau", 16.0);
+        std::size_t settle_calls = 0;
+        {
+            PhasedUiClock probe(1, 1, std::numeric_limits<std::size_t>::max());
+            const json settle_only = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+            REQUIRE(settle_only["ok"] == true);
+            REQUIRE(settle_only["runtime_errors"].empty());
+            REQUIRE(settle_only["lint"].empty());
+            settle_calls = probe.calls;
+            REQUIRE(settle_calls > 0);
+        }
+        ok(s, "blueprint.new", {{"title", "Replay Runaway"}, {"staged", true}});
+        ok(s, "blueprint.set_text", {{"text", bp}, {"staged", true}});
+        CHECK(s.open_blueprint_staged());
+        PhasedUiClock clock(1, 50, settle_calls);
+        const json gestures = json::array({{{"op", "wait"}, {"frames", 2}}});
+        const json r = ok(s, "blueprint.check", {{"width", 640}, {"height", 480}, {"gestures", gestures}});
+        INFO("replay_runaway=", r.dump());
+        CHECK(r["ok"] == false);
+        CHECK(r["staged"] == true);
+        CHECK(r["revealed"] == false);
+        CHECK(s.open_blueprint_staged());
+        REQUIRE_FALSE(r["runtime_errors"].empty());
+        const std::string err_dump = r["runtime_errors"].dump();
+        CHECK(err_dump.find("program.ui_over_time") != std::string::npos);
+        CHECK(err_dump.find("panel replay frame time") != std::string::npos);
+        CHECK(r["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+    }
+
+    // 6. Slower replay sample replaces settle slow-frame warning and names the replay phase.
+    {
+        const std::string bp = make_ui_bp("replay_slower_than_settle", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 240, 120)
+        local nx, _ny, drag = canvas.drag("h", 40, 40)
+        if drag.changed then state.set("v", math.floor(nx)) end
+        canvas.rect_filled(8, 8, 80, 40, theme.accent)
+        canvas.text(12, 60, "Slower Replay", theme.text, { size = 14 })
+        canvas.finish()
+    end,
+}
+)luau", 4.0);
+        std::size_t settle_calls = 0;
+        double settle_frame_ms = 0.0;
+        {
+            PhasedUiClock probe(5, 5, std::numeric_limits<std::size_t>::max());
+            const json settle_only = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+            REQUIRE(settle_only["ok"] == true);
+            REQUIRE(settle_only["panels"].size() == 1);
+            settle_frame_ms = settle_only["panels"][0]["frame_ms"].get<double>();
+            REQUIRE(settle_frame_ms > 4.0);
+            REQUIRE(settle_frame_ms < 30.0);
+            REQUIRE(settle_only["lint"].size() == 1);
+            CHECK(settle_only["lint"][0]["message"].get<std::string>().find("settle") != std::string::npos);
+            settle_calls = probe.calls;
+            REQUIRE(settle_calls > 0);
+        }
+        PhasedUiClock clock(5, 15, settle_calls);
+        const json gestures = json::array({{{"op", "wait"}, {"frames", 2}}});
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}, {"gestures", gestures}});
+        INFO("replay_slower_than_settle=", r.dump());
+        CHECK(r["ok"] == true);
+        CHECK(r["runtime_errors"].empty());
+        REQUIRE(r["panels"].size() == 1);
+        const double worst_frame_ms = r["panels"][0]["frame_ms"].get<double>();
+        CHECK(worst_frame_ms > settle_frame_ms);
+        CHECK(worst_frame_ms >= 40.0);
+        bool found_replay_slow = false;
+        for (const auto& l : r["lint"]) {
+            if (l.value("code", "") == "piece.ui_lint_slow_frame") {
+                found_replay_slow = true;
+                CHECK(l.value("severity", "") == "warning");
+                const std::string msg = l.value("message", "");
+                CHECK(msg.find("replay") != std::string::npos);
+                CHECK(msg.find("4.0 ms") != std::string::npos);
+                char expected_ms[32];
+                std::snprintf(expected_ms, sizeof expected_ms, "%.2f ms", worst_frame_ms);
+                CHECK(msg.find(expected_ms) != std::string::npos);
+            }
+        }
+        CHECK(found_replay_slow);
     }
 
     s.set_host(nullptr);
