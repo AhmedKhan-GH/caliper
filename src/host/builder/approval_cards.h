@@ -181,7 +181,9 @@ struct ApprovalCard {
     std::string name;     // the command
     std::string origin;   // the origin's name: agent, mcp, api
     std::string who, what, loss;
-    bool review = false;                  // the pending approval carries a review
+    std::string detail;                   // full unclipped detail text shown in the Details popup when !review
+    std::vector<std::string> body_lines;  // explicit lines shown in the card body when !review (interpreter first for run.start)
+    bool review = false;                  // the pending approval carries a diff review
     std::vector<WidgetDiffLine> diff;     // the compact diff of the review
     std::string full_diff;                // its unified diff of the canonical TOML
     std::vector<std::string> warnings;    // the validator's warnings, "code: message"
@@ -332,6 +334,8 @@ struct ApprovalCardShape {
     bool decided = false;     // an outcome line and no buttons
     bool rules = false;       // a row of the two rule answers above the buttons
     std::string what_command; // the rule key a rule names, for the rule labels (permission_rule_key())
+    bool details = false;     // full details popup button ("Details") when !review
+    int body_lines = 1;       // body lines when !review (1 by default; multi-line for run.start)
 };
 
 struct ApprovalLayoutInput {
@@ -352,7 +356,7 @@ struct ApprovalCardLayout {
     int diff_shown = 0;       // compact lines shown; the rest fold into "+N"
     bool diff_folded = false;
     WidgetRect warnings;      // empty when none or no room
-    WidgetRect approve, deny, diff;   // the buttons; empty when decided (diff: without a review)
+    WidgetRect approve, deny, diff;   // the buttons; empty when decided (diff: Diff for review, Details for detail card)
     WidgetRect session, always;       // the rule answers, a row above; empty without rules
 };
 
@@ -387,6 +391,26 @@ const char* approval_approve_label(bool rules);
 const char* approval_session_label();
 std::string approval_session_label(const std::string& rule);
 std::string approval_always_label(const std::string& rule);
+
+// The label of the detail popup button ("Diff", "Details", or "" when none).
+const char* approval_detail_label(bool review, bool details);
+
+// One row in the "+N" overflow popup: exposes the card's summary lines and full
+// unclipped detail text (interpreter path and source, or full diff) before approval.
+struct ApprovalOverflowItem {
+    std::string id;
+    std::string who;
+    std::string what;
+    std::vector<std::string> summary_lines;
+    std::string detail;
+    const char* detail_label = nullptr;   // "Diff", "Details", or nullptr
+    bool is_diff = false;
+    std::optional<std::chrono::milliseconds> time_left;
+    bool enabled = false;
+};
+
+// The waiting cards formatted for the "+N" overflow menu.
+std::vector<ApprovalOverflowItem> approval_overflow_items(const ApprovalCards& cards);
 
 // The layout input of the cards for a window.
 ApprovalLayoutInput approval_layout_input(const ApprovalCards& cards, float width, float window_h);

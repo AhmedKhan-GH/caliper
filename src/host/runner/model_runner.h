@@ -49,8 +49,10 @@ public:
     struct Options {
         std::string workspace;                 // the canonical workspace folder
         // The interpreter: an absolute path, or a name on the PATH. "" uses
-        // $CALIPER_RUN_PYTHON, else <workspace>/.venv's, else python3.
+        // $CALIPER_RUN_PYTHON, else <workspace>/.venv's, else Caliper's managed Python, else python3 on PATH.
         std::string python;
+        // Source tag when `python` is set (for example, "demo"); empty defaults to "option".
+        std::string python_source;
         // Workspace-specific values, such as an installed demo's model caches.
         std::vector<std::pair<std::string, std::string>> environment;
         double start_limit_s = 120.0;          // the wait for a link file, and for a fork's checkpoint

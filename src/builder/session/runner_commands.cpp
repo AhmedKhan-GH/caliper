@@ -20,10 +20,13 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <system_error>
 #include <utility>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace caliper_builder {
 
@@ -532,6 +535,16 @@ std::string run_params_text(const json& params) {
     return out;
 }
 
+std::string run_interpreter_source_text(const std::string& source) {
+    if (source == "workspace") return "The workspace chose it with its .venv folder.";
+    if (source == "demo") return "The demo environment chose it.";
+    if (source == "option") return "The app option for the run Python chose it.";
+    if (source == "environment") return "The environment variable CALIPER_RUN_PYTHON chose it.";
+    if (source == "managed") return "Caliper chose its managed Python.";
+    if (source == "path") return "The PATH lookup for python3 chose it.";
+    return {};
+}
+
 std::string run_interpreter_identity(const std::string& path) {
     if (path.empty()) return {};
     std::error_code ec;
@@ -541,44 +554,144 @@ std::string run_interpreter_identity(const std::string& path) {
     std::string material = canon.u8string();
     material.push_back('\0');
     const fs::path cfg = p.parent_path().parent_path() / "pyvenv.cfg";
-    std::error_code cfg_ec;
-    if (fs::is_regular_file(cfg, cfg_ec) && !cfg_ec) {
-        const fs::path cfg_canon = fs::canonical(cfg, cfg_ec);
-        material += "cfg:";
-        if (!cfg_ec) material += cfg_canon.u8string();
+#ifndef _WIN32
+    auto append_stat = [&](const char* tag, const struct stat& st) {
+        material += tag;
+        material += ':';
+        material += std::to_string(static_cast<unsigned long long>(st.st_mode));
+        material += ':';
+        material += std::to_string(static_cast<unsigned long long>(st.st_dev));
+        material += ':';
+        material += std::to_string(static_cast<unsigned long long>(st.st_ino));
+        material += ':';
+        material += std::to_string(static_cast<long long>(st.st_size));
+        material += ':';
+#ifdef __APPLE__
+        material += std::to_string(static_cast<long long>(st.st_mtimespec.tv_sec));
+        material += '.';
+        material += std::to_string(static_cast<long long>(st.st_mtimespec.tv_nsec));
+        material += ':';
+        material += std::to_string(static_cast<long long>(st.st_ctimespec.tv_sec));
+        material += '.';
+        material += std::to_string(static_cast<long long>(st.st_ctimespec.tv_nsec));
+#else
+        material += std::to_string(static_cast<long long>(st.st_mtim.tv_sec));
+        material += '.';
+        material += std::to_string(static_cast<long long>(st.st_mtim.tv_nsec));
+        material += ':';
+        material += std::to_string(static_cast<long long>(st.st_ctim.tv_sec));
+        material += '.';
+        material += std::to_string(static_cast<long long>(st.st_ctim.tv_nsec));
+#endif
         material.push_back('\0');
-        std::ifstream in(cfg, std::ios::binary);
-        if (in) {
-            constexpr std::size_t kMaxCfgBytes = 65536;
-            std::string buf(kMaxCfgBytes, '\0');
-            in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-            buf.resize(static_cast<std::size_t>(in.gcount()));
-            material += buf;
-            if (!in.eof()) {
-                std::error_code sz_ec;
-                const auto sz = fs::file_size(cfg, sz_ec);
-                if (!sz_ec) {
-                    material.push_back('\0');
-                    material += std::to_string(sz);
-                }
+    };
+    const std::string p_str = p.string();
+    struct stat p_lst {};
+    if (::lstat(p_str.c_str(), &p_lst) != 0) return {};
+    append_stat("exe_l", p_lst);
+    if (S_ISLNK(p_lst.st_mode)) {
+        std::error_code sym_ec;
+        const fs::path target = fs::read_symlink(p, sym_ec);
+        material += "exe_sym:";
+        if (!sym_ec) material += target.u8string();
+        material.push_back('\0');
+    } else {
+        material += "exe_nosym";
+        material.push_back('\0');
+    }
+    struct stat p_st {};
+    if (::stat(p_str.c_str(), &p_st) != 0) return {};
+    append_stat("exe_s", p_st);
+
+    const std::string cfg_str = cfg.string();
+    struct stat cfg_lst {};
+    if (::lstat(cfg_str.c_str(), &cfg_lst) == 0) {
+        if (S_ISREG(cfg_lst.st_mode)) {
+            append_stat("cfg_reg", cfg_lst);
+        } else if (S_ISLNK(cfg_lst.st_mode)) {
+            append_stat("cfg_lnk", cfg_lst);
+            std::error_code sym_ec;
+            const fs::path target = fs::read_symlink(cfg, sym_ec);
+            material += "cfg_sym:";
+            if (!sym_ec) material += target.u8string();
+            material.push_back('\0');
+            struct stat cfg_st {};
+            if (::stat(cfg_str.c_str(), &cfg_st) == 0 && S_ISREG(cfg_st.st_mode)) {
+                append_stat("cfg_tgt", cfg_st);
             }
+        } else {
+            append_stat("cfg_other", cfg_lst);
         }
     } else {
         material += "nocfg";
     }
+#else
+    auto append_meta = [&](const char* tag, const fs::path& item, const fs::file_status& st) {
+        std::error_code mec;
+        material += tag;
+        material += ':';
+        material += std::to_string(static_cast<int>(st.type()));
+        if (fs::is_regular_file(st)) {
+            const auto sz = fs::file_size(item, mec);
+            material += ':';
+            material += mec ? std::string("?") : std::to_string(static_cast<unsigned long long>(sz));
+            mec.clear();
+            const auto mt = fs::last_write_time(item, mec);
+            material += ':';
+            material += mec ? std::string("?") : std::to_string(static_cast<long long>(mt.time_since_epoch().count()));
+        }
+        material.push_back('\0');
+    };
+    const fs::file_status p_lst = fs::symlink_status(p, ec);
+    if (ec || !fs::exists(p_lst)) return {};
+    append_meta("exe_l", p, p_lst);
+    if (fs::is_symlink(p_lst)) {
+        std::error_code sym_ec;
+        const fs::path target = fs::read_symlink(p, sym_ec);
+        material += "exe_sym:";
+        if (!sym_ec) material += target.u8string();
+        material.push_back('\0');
+    } else {
+        material += "exe_nosym";
+        material.push_back('\0');
+    }
+    const fs::file_status p_st = fs::status(p, ec);
+    if (ec || !fs::exists(p_st)) return {};
+    append_meta("exe_s", p, p_st);
+
+    std::error_code cfg_ec;
+    const fs::file_status cfg_lst = fs::symlink_status(cfg, cfg_ec);
+    if (!cfg_ec && fs::exists(cfg_lst)) {
+        if (fs::is_regular_file(cfg_lst)) {
+            append_meta("cfg_reg", cfg, cfg_lst);
+        } else if (fs::is_symlink(cfg_lst)) {
+            append_meta("cfg_lnk", cfg, cfg_lst);
+            std::error_code sym_ec;
+            const fs::path target = fs::read_symlink(cfg, sym_ec);
+            material += "cfg_sym:";
+            if (!sym_ec) material += target.u8string();
+            material.push_back('\0');
+            const fs::file_status cfg_st = fs::status(cfg, cfg_ec);
+            if (!cfg_ec && fs::is_regular_file(cfg_st)) append_meta("cfg_tgt", cfg, cfg_st);
+        } else {
+            append_meta("cfg_other", cfg, cfg_lst);
+        }
+    } else {
+        material += "nocfg";
+    }
+#endif
     return command_sha256_hex(material);
 }
 
 namespace {
-// One sentence, or two when someone other than Caliper chose the interpreter.
+// One sentence naming the interpreter path and version, plus a second sentence naming who chose it.
 std::string interpreter_text(const RunInterpreter* interpreter) {
     if (!interpreter || interpreter->path.empty()) return {};
     std::string out = " It runs with the Python at " + shown(interpreter->path);
     if (!interpreter->version.empty()) out += " (version " + shown(interpreter->version) + ")";
     out += ".";
-    if (interpreter->source == "workspace") out += " The workspace chose it with its .venv folder.";
-    else if (interpreter->source == "option") out += " The app option for the run Python chose it.";
-    else if (interpreter->source == "environment") out += " The environment variable CALIPER_RUN_PYTHON chose it.";
+    const std::string who_chose = run_interpreter_source_text(interpreter->source);
+    if (!who_chose.empty()) out += " " + who_chose;
     return out;
 }
 }  // namespace

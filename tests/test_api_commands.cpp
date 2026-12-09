@@ -484,6 +484,11 @@ struct StartRecorder final : caliper_builder::ModelRunner {
     std::vector<caliper_builder::RunEntry> runs;
     std::vector<caliper_builder::RunStartRequest> starts;
     std::vector<caliper_builder::RunForkRequest> forks;
+    caliper_builder::RunInterpreter interp;
+    caliper_builder::RunInterpreter interpreter() override {
+        std::lock_guard<std::mutex> g(mu);
+        return interp;
+    }
     std::vector<caliper_builder::RunEntry> list() override {
         std::lock_guard<std::mutex> g(mu);
         return runs;
@@ -590,6 +595,7 @@ TEST_CASE("api commands: the browser session runs the person's instrument page, 
 TEST_CASE("api commands: approval.decide from the browser session approves and denies a parked run start") {
     SessionApp app;
     StartRecorder runner;
+    runner.interp = {"/ws/.venv/bin/python", "workspace", "3.12.4"};
     fs::create_directories(app.root / "workspace" / "scripts");
     std::ofstream(app.root / "workspace" / "scripts" / "train.py") << "print('train')\n";
     app.session->set_model_runner(&runner);
@@ -603,15 +609,43 @@ TEST_CASE("api commands: approval.decide from the browser session approves and d
     const std::string first = parked["error"]["approval"].get<std::string>();
     CHECK(app.pending_approval("run.start", "ui") == first);
     CHECK(runner.started() == 0);
+    // Before deciding, the browser session can read the pending review snapshot including interpreter and card text.
+    {
+        const Response look = read_response(send_request(port, "GET", "/v0/approvals/" + first, bearer("ui")));
+        REQUIRE(look.status == 200);
+        const json body = look.value();
+        CHECK(body["state"] == "pending");
+        CHECK(body["name"] == "run.start");
+        CHECK(body["origin"] == "ui");
+        REQUIRE(body["review"].is_object());
+        CHECK(body["review"]["interpreter"] ==
+              json{{"path", "/ws/.venv/bin/python"}, {"source", "workspace"}, {"version", "3.12.4"}});
+        CHECK(body["review"]["card"].get<std::string>().find("/ws/.venv/bin/python (version 3.12.4). The workspace "
+                                                             "chose it with its .venv folder.") != std::string::npos);
+    }
     const json approve = command(port, "approval.decide", {{"approval", first}, {"decision", "approve"}}, "ui");
     REQUIRE(approve["ok"] == true);
     CHECK(approve["result"]["decision"] == "approve");
     CHECK(decided_outcome(port, first)["ok"] == true);
     CHECK(runner.started() == 1);
 
+    {
+        std::lock_guard<std::mutex> g(runner.mu);
+        runner.interp = {"/usr/bin/python3", "path", ""};
+    }
     const json again = command(port, "run.start", start, "ui");
     REQUIRE(error_code(again) == "command.needs_approval");
     const std::string second = again["error"]["approval"].get<std::string>();
+    {
+        const Response look = read_response(send_request(port, "GET", "/v0/approvals/" + second, bearer("ui")));
+        REQUIRE(look.status == 200);
+        const json body = look.value();
+        REQUIRE(body["review"].is_object());
+        CHECK(body["review"]["interpreter"] == json{{"path", "/usr/bin/python3"}, {"source", "path"}});
+        CHECK_FALSE(body["review"]["interpreter"].contains("version"));
+        CHECK(body["review"]["card"].get<std::string>().find("The PATH lookup for python3 chose it.") !=
+              std::string::npos);
+    }
     REQUIRE(command(port, "approval.decide", {{"approval", second}, {"decision", "deny"}}, "ui")["ok"] == true);
     CHECK(decided_outcome(port, second)["error"]["code"] == "command.denied");
     CHECK(runner.started() == 1);

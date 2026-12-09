@@ -100,38 +100,50 @@ bool Session::Impl::decode_reviewed_run_interpreter(const std::string& encoded, 
 // What the registry keeps with a parked invocation: the review the policy
 // just computed for it.
 ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
-    std::lock_guard<std::mutex> lock(review_mutex);
     const std::string key = invocation_key(inv);
-    ApprovalContent out;
-    if (last_review.first == key) {
-        out = std::move(last_review.second);
-        last_review = {};
-    } else {
-        const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
-                                   inv.name == "instrument.remove" || inv.name == "instrument.save" ||
-                                   replaces_document(inv.name);
-        if (needs_binding) return ApprovalContent(nullptr, [] { return false; });
-    }
+    std::optional<RunInterpreter> named;
+    std::string identity;
     if (inv.name == "run.start") {
-        // The card names the interpreter that a start uses now. The approval holds only while
-        // that full choice (path, source, version, symlink target, and pyvenv.cfg) stays the same,
-        // in both cached-review and uncached-review paths, and a start never runs on another
-        // interpreter than the card named.
+        // Resolve the interpreter choice and metadata identity before locking review_mutex.
         ModelRunner* runner = model_runner.load();
         if (!runner) return ApprovalContent(nullptr, [] { return false; });
-        const RunInterpreter named = runner->interpreter();
-        const std::string identity = run_interpreter_identity(named.path);
-        parked_run_interpreters.emplace_back(key, named);
-        while (parked_run_interpreters.size() > 256) parked_run_interpreters.pop_front();
+        named = runner->interpreter();
+        identity = run_interpreter_identity(named->path);
+    }
+    ApprovalContent out;
+    {
+        std::lock_guard<std::mutex> lock(review_mutex);
+        if (last_review.first == key) {
+            out = std::move(last_review.second);
+            last_review = {};
+        } else {
+            const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
+                                       inv.name == "instrument.remove" || inv.name == "instrument.save" ||
+                                       replaces_document(inv.name);
+            if (needs_binding) return ApprovalContent(nullptr, [] { return false; });
+        }
+        if (named) {
+            parked_run_interpreters.emplace_back(key, *named);
+            while (parked_run_interpreters.size() > 256) parked_run_interpreters.pop_front();
+        }
+    }
+    if (named) {
+        // The card names the interpreter that a start uses now. The approval holds only while
+        // that full choice (path, source, version, symlink target, and pyvenv.cfg metadata) stays
+        // the same, in both cached-review and uncached-review paths, and a start never runs on
+        // another interpreter than the card named.
+        json interp{{"path", named->path}, {"source", named->source}};
+        if (!named->version.empty()) interp["version"] = named->version;
+        out.review = {{"interpreter", std::move(interp)}, {"card", run_card_text(inv, "", &*named)}};
         auto prev_validate = std::move(out.validate);
-        out.validate = [this, named, identity, prev = std::move(prev_validate)] {
+        out.validate = [this, bound = *named, identity, prev = std::move(prev_validate)] {
             if (prev && !prev()) return false;
             ModelRunner* now = model_runner.load();
             if (!now) return false;
             const RunInterpreter current = now->interpreter();
-            return current == named && run_interpreter_identity(current.path) == identity;
+            return current == bound && run_interpreter_identity(current.path) == identity;
         };
-        out.digest = encode_reviewed_run_interpreter(named, identity);
+        out.digest = encode_reviewed_run_interpreter(*named, identity);
     }
     return out;
 }

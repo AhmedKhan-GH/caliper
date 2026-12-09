@@ -1131,6 +1131,9 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
     const std::vector<std::pair<std::string, cb::RunInterpreter>> mutations = {
         {"source->environment", {"/ws/.venv/bin/python", "environment", "3.12.4"}},
         {"source->option", {"/ws/.venv/bin/python", "option", "3.12.4"}},
+        {"source->demo", {"/ws/.venv/bin/python", "demo", "3.12.4"}},
+        {"source->managed", {"/ws/.venv/bin/python", "managed", "3.12.4"}},
+        {"source->path", {"/ws/.venv/bin/python", "path", "3.12.4"}},
         {"version", {"/ws/.venv/bin/python", "workspace", "3.13.0"}},
         {"path", {"/opt/py/bin/python", "workspace", "3.12.4"}},
     };
@@ -1157,6 +1160,8 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
         CHECK(panel.busy());
         REQUIRE_FALSE(panel.card().empty());
         CHECK(panel.card().find(changed.path) != std::string::npos);
+        const std::string expected_source = cb::run_interpreter_source_text(changed.source);
+        if (!expected_source.empty()) CHECK(panel.card().find(expected_source) != std::string::npos);
         CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");
 
         // Approving the updated card starts the run with reviewed_interpreter matching the new choice.
@@ -1258,11 +1263,15 @@ TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses
     REQUIRE(panel.approve());
     tick(*s, panel, &runner);
     CHECK(panel.problem().empty());
+    // Wait bound derived from ModelRunner::Options::start_limit_s (registry/limits.toml
+    // [limit.runner_start_limit_s], 120 s), bounded below the 300 s ctest suite timeout in
+    // src/host/builder/runs_panel.cmake; acts only as a hang guard for the one-line shell fixture's exit.
+    const int child_exit_wait_ms = static_cast<int>(caliper_runner::ModelRunner::Options{}.start_limit_s * 1000.0);
     REQUIRE(runner.wait_for(
         [&](const std::vector<cb::RunEntry>& runs) {
             return !runs.empty() && runs.back().state == "exited";
         },
-        15000));
+        child_exit_wait_ms));
     std::ifstream in(marker_b);
     std::string recorded;
     std::getline(in, recorded);

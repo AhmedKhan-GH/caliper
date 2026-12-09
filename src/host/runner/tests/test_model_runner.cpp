@@ -16,6 +16,7 @@
 // Every wait timeout in this file (runner.wait_for, child->wait, PassGate,
 // and the poll loops) is a hang guard that stops a stuck test, not a speed
 // bar.
+#include "../../../app_paths.h"
 #include "../../../caliper_codes.gen.h"
 #include "../../env_gen.h"
 #include "runner/child_process.h"
@@ -52,6 +53,7 @@
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace cb = caliper_builder;
@@ -2037,6 +2039,10 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
     CHECK(chosen.path == venv_python);
     CHECK(chosen.source == "workspace");
     CHECK(chosen.version == "3.12.4");
+    // Wait bound derived from ModelRunner::Options::start_limit_s (registry/limits.toml
+    // [limit.runner_start_limit_s], 120 s), bounded below the 300 s ctest suite timeout in
+    // src/host/runner/runner.cmake; acts only as a hang guard for the one-line shell fixture's exit.
+    const int child_exit_wait_ms = static_cast<int>(cr::ModelRunner::Options{}.start_limit_s * 1000.0);
     {
         cr::ModelRunner runner(options);
         struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
@@ -2045,21 +2051,111 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
         request.id = "named";
         cb::RunEntry entry;
         REQUIRE(!runner.start(request, &entry));
-        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));   // hang guard
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), child_exit_wait_ms));
         CHECK(read_file(marker) == venv_python + "\n");   // the start ran exactly the named interpreter
     }
-    // The other sources.
+    // The other configured sources: environment, option, and demo.
     setenv(caliper_env::kRunPython, venv_python.c_str(), 1);
     CHECK(cr::runner_interpreter(options, &error, false).source == "environment");
     options.python = venv_python;
     CHECK(cr::runner_interpreter(options, &error, false).source == "option");
+    options.python_source = "demo";
+    CHECK(cr::runner_interpreter(options, &error, false).source == "demo");
+    options.python_source.clear();
     // A shipped start skips the workspace choice, so the card for it would not name the .venv.
     options.python.clear();
     unsetenv(caliper_env::kRunPython);
     CHECK(cr::runner_interpreter(options, &error, true).source != "workspace");
+
+    // Managed and PATH fallback sources (tested deterministically via set_app_data_dir_override and PATH).
+    struct DataAndPathGuard {
+        std::optional<std::string> old_path;
+        DataAndPathGuard() {
+            if (const char* v = std::getenv("PATH")) old_path = v;
+        }
+        ~DataAndPathGuard() {
+            caliper::set_app_data_dir_override("");
+            if (old_path) setenv("PATH", old_path->c_str(), 1);
+            else unsetenv("PATH");
+        }
+    } data_path_guard;
+
+    const std::string managed_data = w.ws + "/managed-data";
+    fs::create_directories(managed_data + "/venv/bin");
+    const std::string managed_py = managed_data + "/venv/bin/python";
+    std::ofstream(managed_py) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(managed_py, fs::perms::owner_all);
+    std::ofstream(managed_data + "/venv/pyvenv.cfg") << "home = /usr/bin\nversion = 3.12.7\n";
+    caliper::set_app_data_dir_override(managed_data);
+    {
+        const cb::RunInterpreter managed = cr::runner_interpreter(options, &error, true);
+        CHECK(managed.path == managed_py);
+        CHECK(managed.source == "managed");
+        CHECK(managed.version == "3.12.7");
+    }
+
+    const std::string empty_data = w.ws + "/empty-data";
+    const std::string fake_path_bin = w.ws + "/fake-path-bin";
+    fs::create_directories(empty_data);
+    fs::create_directories(fake_path_bin);
+    const std::string path_py = fake_path_bin + "/python3";
+    std::ofstream(path_py) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(path_py, fs::perms::owner_all);
+    caliper::set_app_data_dir_override(empty_data);
+    setenv("PATH", fake_path_bin.c_str(), 1);
+    {
+        const cb::RunInterpreter from_path = cr::runner_interpreter(options, &error, true);
+        CHECK(from_path.path == path_py);
+        CHECK(from_path.source == "path");
+        CHECK(from_path.version.empty());
+    }
 }
 
 #ifndef _WIN32
+TEST_CASE("runner: pyvenv.cfg FIFO and oversized file never block runner_interpreter or identity checks") {
+    Workspace w("pyvenv-nonblocking");
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv(caliper_env::kRunPython)) old = value;
+            unsetenv(caliper_env::kRunPython);
+        }
+        ~Environment() {
+            if (old) setenv(caliper_env::kRunPython, old->c_str(), 1);
+            else unsetenv(caliper_env::kRunPython);
+        }
+    } environment;
+
+    fs::create_directories(w.ws + "/.venv/bin");
+    const std::string venv_python = w.ws + "/.venv/bin/python";
+    const std::string venv_cfg = w.ws + "/.venv/pyvenv.cfg";
+    std::ofstream(venv_python) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(venv_python, fs::perms::owner_all);
+
+    // Place a named pipe (FIFO) at .venv/pyvenv.cfg with no writer: open() without O_NONBLOCK would hang forever.
+    REQUIRE(::mkfifo(venv_cfg.c_str(), 0600) == 0);
+    cr::ModelRunner::Options options;
+    options.workspace = w.ws;
+    std::string error;
+    const cb::RunInterpreter fifo_choice = cr::runner_interpreter(options, &error, false);
+    CHECK(fifo_choice.path == venv_python);
+    CHECK(fifo_choice.source == "workspace");
+    CHECK(fifo_choice.version.empty());
+    const std::string fifo_identity = cb::run_interpreter_identity(venv_python);
+    CHECK_FALSE(fifo_identity.empty());
+    fs::remove(venv_cfg);
+
+    // A regular pyvenv.cfg larger than the 4096-byte read cap stops at the cap and never reads unbounded content.
+    {
+        std::ofstream out(venv_cfg, std::ios::binary);
+        out << std::string(5000, ' ') << "\nversion = 3.99.9\n";
+    }
+    const cb::RunInterpreter big_choice = cr::runner_interpreter(options, &error, false);
+    CHECK(big_choice.path == venv_python);
+    CHECK(big_choice.source == "workspace");
+    CHECK(big_choice.version.empty());
+}
+
 TEST_CASE("runner: ModelRunner::start enforces reviewed_interpreter and launches its exact path when valid") {
     Workspace w("reviewed-interpreter-enforce");
     struct Environment {
@@ -2101,6 +2197,11 @@ TEST_CASE("runner: ModelRunner::start enforces reviewed_interpreter and launches
     REQUIRE(reviewed.version == "3.12.4");
     REQUIRE_FALSE(reviewed_identity.empty());
 
+    // Wait bound derived from ModelRunner::Options::start_limit_s (registry/limits.toml
+    // [limit.runner_start_limit_s], 120 s), bounded below the 300 s ctest suite timeout in
+    // src/host/runner/runner.cmake; acts only as a hang guard for the one-line shell fixture's exit.
+    const int child_exit_wait_ms = static_cast<int>(cr::ModelRunner::Options{}.start_limit_s * 1000.0);
+
     // Matching reviewed_interpreter succeeds and runs the exact reviewed path.
     {
         cb::RunStartRequest req = w.start({});
@@ -2109,7 +2210,7 @@ TEST_CASE("runner: ModelRunner::start enforces reviewed_interpreter and launches
         req.reviewed_interpreter_identity = reviewed_identity;
         cb::RunEntry entry;
         REQUIRE_MESSAGE(!runner.start(req, &entry), "matching reviewed_interpreter should launch");
-        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), child_exit_wait_ms));
         CHECK(read_file(marker_a) == venv_python + "\n");
         fs::remove(marker_a);
     }
@@ -2209,7 +2310,7 @@ TEST_CASE("runner: ModelRunner::start enforces reviewed_interpreter and launches
         req.id = "unreviewed-ok";
         cb::RunEntry entry;
         REQUIRE(!runner.start(req, &entry));
-        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), child_exit_wait_ms));
         CHECK(read_file(marker_a) == venv_python + "\n");
     }
     CHECK(runner.running_pids().empty());

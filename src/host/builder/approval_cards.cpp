@@ -89,6 +89,52 @@ std::string upper(std::string s) {
     return s;
 }
 
+// Single-line field value for card details: keeps printable bytes verbatim and
+// replaces control characters so paths cannot forge extra lines.
+std::string clean_detail_field(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c < 0x20 || c == 0x7f) {
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "\\x%02x", (unsigned)c);
+            out += buf;
+        } else {
+            out.push_back((char)c);
+        }
+    }
+    return out;
+}
+
+void populate_run_start_details(ApprovalCard& c, const cb::CommandInvocation& inv, const std::string& script,
+                                const cb::RunInterpreter& interpreter) {
+    const std::string action = cb::run_card_text(inv, script, nullptr);
+    const std::string who_chose = cb::run_interpreter_source_text(interpreter.source);
+    c.body_lines.clear();
+    if (!interpreter.path.empty()) {
+        std::string py_line = "Python: " + clean_detail_field(interpreter.path);
+        if (!interpreter.version.empty()) py_line += " (version " + clean_detail_field(interpreter.version) + ")";
+        c.body_lines.push_back(std::move(py_line));
+        if (!who_chose.empty()) c.body_lines.push_back(who_chose);
+        if (!action.empty()) c.body_lines.push_back(action);
+    } else if (!c.loss.empty()) {
+        c.body_lines.push_back(c.loss);
+    }
+    std::string detail;
+    if (!interpreter.path.empty()) {
+        detail += "Python: " + clean_detail_field(interpreter.path) + "\n";
+        if (!interpreter.version.empty()) detail += "Version: " + clean_detail_field(interpreter.version) + "\n";
+        if (!interpreter.source.empty()) {
+            detail += "Source: " + clean_detail_field(interpreter.source);
+            if (!who_chose.empty()) detail += " (" + who_chose + ")";
+            detail += "\n";
+        }
+    }
+    if (!action.empty()) detail += action;
+    else if (!c.loss.empty()) detail += c.loss;
+    c.detail = std::move(detail);
+}
+
 }  // namespace
 
 // ---- one card -----------------------------------------------------------------------------
@@ -401,17 +447,26 @@ ApprovalCard SessionApprovals::card(const cb::PendingApproval& p) {
         }
         cb::RunInterpreter interpreter;
         if (inv.name == "run.start") {
-            if (const std::optional<cb::RunInterpreter> pinned = s.pending_run_interpreter(p.approval))
+            if (const std::optional<cb::RunInterpreter> pinned = s.pending_run_interpreter(p.approval)) {
                 interpreter = *pinned;
-            else if (runner)
+            } else if (p.review.is_object() && p.review.contains("interpreter") && p.review["interpreter"].is_object()) {
+                const json& it = p.review["interpreter"];
+                interpreter.path = str_arg(it, "path");
+                interpreter.source = str_arg(it, "source");
+                interpreter.version = str_arg(it, "version");
+            } else if (runner) {
                 interpreter = runner->interpreter();
+            }
         }
         c.loss = approval_run_text(inv, script, &interpreter);
+        if (inv.name == "run.start") populate_run_start_details(c, inv, script, interpreter);
     }
     c.invocation = inv;
     c.rule = cb::permission_rule_key(inv);
     c.rules = s.approval_offers_rules(inv);
-    if (!p.review.is_object()) return c;
+    const bool diff_review =
+        p.review.is_object() && (p.review.contains("diff") || p.review.contains("warnings"));
+    if (!diff_review) return c;
     c.review = true;
     c.loss.clear();
     if (const auto d = p.review.find("diff"); d != p.review.end() && d->is_string()) c.full_diff = d->get<std::string>();
@@ -646,6 +701,7 @@ constexpr const char* kAllowOnce = "Allow once";
 constexpr const char* kAllowSession = "Allow always for this session";
 constexpr const char* kDeny = "Deny";
 constexpr const char* kDiff = "Diff";
+constexpr const char* kDetails = "Details";
 constexpr const char* kLabel = "APPROVALS";
 constexpr const char* kTimeSample = "0:00";
 
@@ -688,10 +744,16 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
     for (int i = 0; i < shown; ++i) rules = rules || in.cards[(size_t)i].rules;
     for (int i = 0; i < shown; ++i) {
         const ApprovalCardShape& c = in.cards[(size_t)i];
-        if (c.decided || !c.review) continue;
-        lines = std::max(lines, std::min(c.diff_lines, m.max_diff_lines));
-        any_multi = any_multi || c.diff_lines > 1;
-        warn = warn || c.warnings;
+        if (c.decided) continue;
+        if (c.review) {
+            lines = std::max(lines, std::min(c.diff_lines, m.max_diff_lines));
+            any_multi = any_multi || c.diff_lines > 1;
+            warn = warn || c.warnings;
+        } else if (c.body_lines > 1) {
+            const int want = std::min(c.body_lines, m.max_diff_lines);
+            lines = std::max(lines, want);
+            any_multi = any_multi || want > 1;
+        }
     }
     auto card_h = [&](int body, bool w) {
         return m.gap + m.line + m.line * (float)body + (w ? m.line : 0.0f) + m.gap + m.button + m.gap +
@@ -737,7 +799,7 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
         }
         cl.what = {what_x, y, std::max(0.0f, what_r - what_x), m.line};
         y += m.line;
-        // The body: the compact diff, folding past `lines`, or one line.
+        // The body: the compact diff, folding past `lines`, explicit body lines, or one line.
         if (c.review && !c.decided) {
             if (c.diff_lines <= lines) {
                 cl.diff_shown = c.diff_lines;
@@ -747,27 +809,32 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
             }
             const int rows = std::max(1, cl.diff_shown + (cl.diff_folded ? 1 : 0));
             cl.body = {ix, y, iw, m.line * (float)rows};
+        } else if (!c.decided && c.body_lines > 1) {
+            const int rows = std::max(1, std::min(c.body_lines, lines));
+            cl.body = {ix, y, iw, m.line * (float)rows};
         } else {
             cl.body = {ix, y, iw, m.line};
         }
         y += m.line * (float)lines;
         if (warn && c.warnings && !c.decided) cl.warnings = {ix, y, iw, m.line};
-        // The buttons on the card's last row: Approve, Deny, and Diff at the
+        // The buttons on the card's last row: Approve, Deny, and Diff or Details at the
         // right end; when they do not fit, they share the row.
         if (!c.decided) {
             const float by = cl.card.bottom() - m.gap - m.button;
+            const bool has_detail = c.review || c.details;
+            const char* detail_label = approval_detail_label(c.review, c.details);
             float aw = button_w(c.rules ? kAllowOnce : kApprove), dw = button_w(kDeny),
-                  fw = c.review ? button_w(kDiff) : 0.0f;
-            const float need = aw + m.gap + dw + (c.review ? m.gap + fw : 0.0f);
+                  fw = has_detail ? button_w(detail_label) : 0.0f;
+            const float need = aw + m.gap + dw + (has_detail ? m.gap + fw : 0.0f);
             if (need > iw) {
-                const int k = c.review ? 3 : 2;
+                const int k = has_detail ? 3 : 2;
                 const float each = std::floor((iw - m.gap * (float)(k - 1)) / (float)k);
                 aw = dw = each;
-                fw = c.review ? each : 0.0f;
+                fw = has_detail ? each : 0.0f;
             }
             cl.approve = {ix, by, aw, m.button};
             cl.deny = {cl.approve.right() + m.gap, by, dw, m.button};
-            if (c.review) cl.diff = {std::max(cl.deny.right() + m.gap, ix + iw - fw), by, fw, m.button};
+            if (has_detail) cl.diff = {std::max(cl.deny.right() + m.gap, ix + iw - fw), by, fw, m.button};
             // The rule answers in a row of their own above: for this session,
             // then always; they share the row when both do not fit.
             if (c.rules) {
@@ -787,6 +854,47 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
 
 const char* approval_approve_label(bool rules) { return rules ? kAllowOnce : kApprove; }
 const char* approval_session_label() { return kAllowSession; }
+const char* approval_detail_label(bool review, bool details) { return review ? kDiff : details ? kDetails : ""; }
+
+std::vector<ApprovalOverflowItem> approval_overflow_items(const ApprovalCards& cards) {
+    std::vector<ApprovalOverflowItem> out;
+    for (const ApprovalCard& c : cards.cards()) {
+        if (c.state != ApprovalState::waiting && c.state != ApprovalState::deciding) continue;
+        ApprovalOverflowItem item;
+        item.id = c.id;
+        item.who = c.who;
+        item.what = c.what;
+        item.time_left = c.time_left;
+        item.enabled = c.state == ApprovalState::waiting;
+        if (c.review) {
+            item.is_diff = true;
+            item.detail = c.full_diff;
+            item.detail_label = kDiff;
+            if (!c.diff.empty()) {
+                const WidgetDiffLine& first = c.diff.front();
+                std::string line = first.key;
+                if (first.kind == WidgetDiffLine::Kind::removed) line += ": " + first.before + " -> unset";
+                else if (first.kind == WidgetDiffLine::Kind::added) line += ": " + first.after;
+                else if (!first.before.empty() || !first.after.empty())
+                    line += ": " + first.before + " -> " + first.after;
+                if (c.diff.size() > 1) line += " (+" + std::to_string(c.diff.size() - 1) + ")";
+                item.summary_lines.push_back(std::move(line));
+            }
+        } else {
+            if (!c.body_lines.empty()) {
+                item.summary_lines = c.body_lines;
+            } else if (!c.loss.empty()) {
+                item.summary_lines.push_back(c.loss);
+            }
+            if (!c.detail.empty()) {
+                item.detail = c.detail;
+                item.detail_label = kDetails;
+            }
+        }
+        out.push_back(std::move(item));
+    }
+    return out;
+}
 
 namespace {
 
@@ -829,6 +937,8 @@ ApprovalLayoutInput approval_layout_input(const ApprovalCards& cards, float widt
         s.decided = c.state != ApprovalState::waiting && c.state != ApprovalState::deciding;
         s.rules = c.rules && !s.decided;
         s.what_command = c.rule.empty() ? c.name : c.rule;
+        s.details = !c.review && !c.detail.empty();
+        s.body_lines = c.body_lines.empty() ? 1 : (int)c.body_lines.size();
         in.cards.push_back(std::move(s));
     }
     return in;
@@ -914,6 +1024,22 @@ bool card_button(const BlueprintLook& L, ImDrawList* dl, const ImRect& b, const 
     return clicked;
 }
 
+void draw_detail_lines(const BlueprintLook& L, const std::string& text, float lh) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float mono_h = card_text_extent(L.mono, L.mono_size, "Ag").y;
+    const float x = ImGui::GetCursorScreenPos().x;
+    size_t start = 0;
+    while (start < text.size()) {
+        const size_t end = text.find('\n', start);
+        const std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        start = end == std::string::npos ? text.size() : end + 1;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        card_draw_text(dl, L.mono, L.mono_size, ImVec2(x, p.y + (lh - mono_h) * 0.5f), L.text, line);
+        const float lw = std::max(1.0f, std::ceil(card_text_extent(L.mono, L.mono_size, line).x));
+        ImGui::Dummy(ImVec2(lw, lh));
+    }
+}
+
 }  // namespace
 
 #endif  // CALIPER_WITH_BUILDER
@@ -930,8 +1056,9 @@ struct ApprovalTray::Impl {
     double now = 0.0;
     bool started = false;
     bool closed = false;
-    std::string diff_open;   // the card whose full diff is open
-    std::string pointed;     // the card the side chat points at, until pointed_until
+    std::string diff_open;        // the card whose full diff or details popup is open
+    std::string more_detail_open; // the card whose full diff or details are expanded in "+N"
+    std::string pointed;          // the card the side chat points at, until pointed_until
     double pointed_until = 0.0;
     int drawn_waiting = 0;   // the waiting cards of the last frame's strip at its full height (shown_waiting())
 
@@ -1010,6 +1137,16 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
         }
     } else if (c.review) {
         draw_compact_diff(dl, L, body, c.diff, cl.diff_shown, cl.diff_folded);
+    } else if (!c.body_lines.empty()) {
+        const float row_h = std::round(20.0f * s);
+        const int max_rows = std::max(1, (int)std::floor((body.GetHeight() + 0.5f) / std::max(1.0f, row_h)));
+        const int count = std::min((int)c.body_lines.size(), max_rows);
+        for (int i = 0; i < count; ++i) {
+            const float ry = body.Min.y + (float)i * row_h;
+            const ImRect row(ImVec2(body.Min.x, ry), ImVec2(body.Max.x, ry + row_h));
+            card_draw_text(dl, L.ui, L.ui_size, ImVec2(row.Min.x, mid(row, ui_h)), i == 0 ? L.text : L.secondary,
+                           card_fit_text(L.ui, L.ui_size, c.body_lines[(size_t)i], row.GetWidth()));
+        }
     } else if (!c.loss.empty()) {
         card_draw_text(dl, L.ui, L.ui_size, ImVec2(body.Min.x, mid(body, ui_h)), L.text,
                        card_fit_text(L.ui, L.ui_size, c.loss, body.GetWidth()));
@@ -1038,7 +1175,8 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
         if (!cl.always.empty() &&
             card_button(L, dl, rr(cl.always, o), approval_always_label(rule).c_str(), false, enabled))
             cards.allow_always(c.id, true);
-        if (!cl.diff.empty() && card_button(L, dl, rr(cl.diff, o), kDiff, false, true, diff_open == c.id)) {
+        const char* detail_label = approval_detail_label(c.review, !c.detail.empty());
+        if (!cl.diff.empty() && card_button(L, dl, rr(cl.diff, o), detail_label, false, true, diff_open == c.id)) {
             diff_open = diff_open == c.id ? std::string() : c.id;
             if (!diff_open.empty()) ImGui::OpenPopup("##approval.diff");
         }
@@ -1056,8 +1194,9 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
     }
     const float s = L.text_scale;
     const float lh = std::round(20.0f * s);
+    const std::string& body_text = c->review ? c->full_diff : c->detail;
     int n = 1;
-    for (char ch : c->full_diff) n += ch == '\n';
+    for (char ch : body_text) n += ch == '\n';
     const ImVec2 display = ImGui::GetMainViewport()->Size;
     const float w = std::min(display.x - 2.0f * std::round(8.0f * s), std::max(card.GetWidth(), std::round(560.0f * s)));
     const float h = std::min(std::floor((float)n * lh + 3.0f * std::round(20.0f * s)), std::floor(display.y * 0.6f));
@@ -1077,7 +1216,8 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
         ImGui::Dummy(ImVec2(1.0f, lh));
         if (ImGui::BeginChild("##approval.diff.text", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
-            draw_unified_diff(L, c->full_diff, lh);
+            if (c->review) draw_unified_diff(L, c->full_diff, lh);
+            else draw_detail_lines(L, c->detail, lh);
             for (const std::string& warning : c->warnings) {
                 const ImVec2 q = ImGui::GetCursorScreenPos();
                 card_draw_text(ImGui::GetWindowDrawList(), L.ui, L.small_size, q, L.secondary, warning);
@@ -1099,46 +1239,80 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
     if (ImGui::BeginPopup("##approval.more")) {
         const float s = L.text_scale;
         const float lh = std::round(24.0f * s);
+        const float sub_h = std::round(18.0f * s);
+        const float gap = std::round(6.0f * s);
         const BlueprintLook& look = L;
+        const std::vector<ApprovalOverflowItem> items = approval_overflow_items(cards);
         float who_col = std::round(110.0f * s);
-        for (const ApprovalCard& c : cards.cards()) {
-            if (c.state != ApprovalState::waiting && c.state != ApprovalState::deciding) continue;
-            const std::string who = upper(c.who);
+        for (const ApprovalOverflowItem& item : items) {
+            const std::string who = upper(item.who);
             who_col = std::max(who_col, std::ceil(sternbild::text_tracked_width(look.ui, look.small_size, who.c_str(),
                                                                                 tracking(look))) +
                                             std::round(12.0f * s));
         }
-        for (const ApprovalCard& c : cards.cards()) {
-            if (c.state != ApprovalState::waiting && c.state != ApprovalState::deciding) continue;
-            ImGui::PushID(c.id.c_str());
+        const float bw = std::round(84.0f * s);
+        const float bh = std::round(22.0f * s);
+        const float row_w = who_col + std::round(360.0f * s) + 3.0f * bw + 2.0f * gap;
+        const ImVec2 display = ImGui::GetMainViewport()->Size;
+        for (const ApprovalOverflowItem& item : items) {
+            ImGui::PushID(item.id.c_str());
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const float small_h = card_text_extent(look.ui, look.small_size, "Ag").y;
             const float ui_h = card_text_extent(look.ui, look.ui_size, "Ag").y;
-            const std::string who = upper(c.who);
+            const std::string who = upper(item.who);
             sternbild::text_tracked(dl, look.ui, look.small_size, ImVec2(p.x, std::round(p.y + (lh - small_h) * 0.5f)),
                                     look.secondary, who.c_str(), tracking(look));
             const float wx = p.x + who_col;
             card_draw_text(dl, look.ui, look.ui_size, ImVec2(wx, p.y + (lh - ui_h) * 0.5f), look.text,
-                           card_fit_text(look.ui, look.ui_size, c.what, std::round(300.0f * s)));
+                           card_fit_text(look.ui, look.ui_size, item.what, std::round(300.0f * s)));
             const float tx = wx + std::round(310.0f * s);
             card_draw_text(dl, look.mono, look.mono_size, ImVec2(tx, p.y + (lh - ui_h) * 0.5f), look.faint,
-                           time_text(c.time_left));
-            const float bw = std::round(84.0f * s), bh = std::round(22.0f * s), by = p.y + (lh - bh) * 0.5f;
+                           time_text(item.time_left));
+            const float by = p.y + (lh - bh) * 0.5f;
             const float bx = tx + std::round(50.0f * s);
-            const bool enabled = c.state == ApprovalState::waiting;
-            if (card_button(look, dl, ImRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh)), kApprove, true, enabled))
-                cards.approve(c.id);
-            if (card_button(look, dl, ImRect(ImVec2(bx + bw + std::round(6.0f * s), by),
-                                             ImVec2(bx + 2.0f * bw + std::round(6.0f * s), by + bh)),
-                            kDeny, false, enabled))
-                cards.deny(c.id);
+            const bool expanded = more_detail_open == item.id;
+            if (item.detail_label &&
+                card_button(look, dl, ImRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh)), item.detail_label, false, true,
+                            expanded))
+                more_detail_open = expanded ? std::string() : item.id;
+            const float ax = bx + bw + gap;
+            if (card_button(look, dl, ImRect(ImVec2(ax, by), ImVec2(ax + bw, by + bh)), kApprove, true, item.enabled))
+                cards.approve(item.id);
+            const float dx = ax + bw + gap;
+            if (card_button(look, dl, ImRect(ImVec2(dx, by), ImVec2(dx + bw, by + bh)), kDeny, false, item.enabled))
+                cards.deny(item.id);
+            // Show summary lines (interpreter path/source, loss, or diff preview) before Approve.
+            const float summary_w = std::max(std::round(240.0f * s), row_w - who_col);
+            float y = p.y + lh;
+            for (size_t i = 0; i < item.summary_lines.size(); ++i) {
+                card_draw_text(dl, look.ui, look.small_size, ImVec2(wx, std::round(y + (sub_h - small_h) * 0.5f)),
+                               i == 0 ? look.text : look.secondary,
+                               card_fit_text(look.ui, look.small_size, item.summary_lines[i], summary_w));
+                y += sub_h;
+            }
             ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(bx + 2.0f * bw + std::round(6.0f * s) - p.x, lh));
+            ImGui::Dummy(ImVec2(row_w, y - p.y));
+            if (more_detail_open == item.id && !item.detail.empty()) {
+                int detail_lines = 1;
+                for (char ch : item.detail) detail_lines += ch == '\n';
+                const float dlh = std::round(18.0f * s);
+                const float detail_h =
+                    std::min(std::floor((float)detail_lines * dlh + std::round(16.0f * s)), std::floor(display.y * 0.35f));
+                const float detail_w = std::min(row_w, std::max(std::round(360.0f * s), display.x - std::round(32.0f * s)));
+                if (ImGui::BeginChild("##approval.more.detail", ImVec2(detail_w, detail_h), ImGuiChildFlags_Borders,
+                                      ImGuiWindowFlags_HorizontalScrollbar)) {
+                    if (item.is_diff) draw_unified_diff(look, item.detail, dlh);
+                    else draw_detail_lines(look, item.detail, dlh);
+                }
+                ImGui::EndChild();
+            }
             ImGui::PopID();
         }
-        if (cards.waiting() == 0) ImGui::CloseCurrentPopup();
+        if (items.empty()) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
+    } else {
+        more_detail_open.clear();
     }
     ImGui::PopStyleColor(2);
 }

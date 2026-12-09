@@ -91,7 +91,7 @@ std::string run_params_text(const nlohmann::json& params);
 // The Python interpreter that the model runner chooses for a start, as it chooses it now.
 struct RunInterpreter {
     std::string path;     // absolute; empty when the runner finds none
-    std::string source;   // "managed", "option", "environment" or "workspace"
+    std::string source;   // "workspace", "demo", "option", "environment", "managed", or "path"
     std::string version;  // read from the pyvenv.cfg of its virtual environment; empty when not known
 
     bool operator==(const RunInterpreter& other) const {
@@ -100,9 +100,13 @@ struct RunInterpreter {
     bool operator!=(const RunInterpreter& other) const { return !(*this == other); }
 };
 
-// Canonical symlink target and pyvenv.cfg digest for an interpreter path on disk, so an
-// approval invalidates if the target binary or pyvenv.cfg changes while path, source, and
-// version appear unchanged. Empty when `path` is empty or does not exist on disk.
+// One sentence naming who chose the interpreter for `source`, or "" when unknown.
+std::string run_interpreter_source_text(const std::string& source);
+
+// Metadata-only identity digest for an interpreter path and its sibling pyvenv.cfg on disk
+// (canonical path, symlink target, file type, size, modification time, and POSIX device/inode),
+// using zero open() calls so it never blocks on a FIFO or reads unbounded files. Empty when
+// `path` is empty or does not exist on disk.
 std::string run_interpreter_identity(const std::string& path);
 
 // The card text of run.start, run.fork and run.stop (design/hosted-runs.md,
@@ -116,9 +120,9 @@ std::string run_interpreter_identity(const std::string& path);
 // card. A parameter name with '=' and a string value that reads as a number,
 // true or false are in quotes too. The handlers refuse what passes the
 // limits above, so nothing is cut. "" for any other command. A start of a
-// script or of local inference also names the interpreter, with its path and
-// version, and says who chose it when it is not the managed Python; `interpreter`
-// is null or has no path when the runner is not known.
+// script or of local inference also names the interpreter, with its path,
+// version, and who chose it; `interpreter` is null or has no path when the
+// runner is not known.
 std::string run_card_text(const CommandInvocation& invocation, const std::string& script,
                           const RunInterpreter* interpreter = nullptr);
 

@@ -18,6 +18,10 @@
 #include <filesystem>
 #include <future>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
 using namespace caliper_builder;
 using namespace session_test;
 using nlohmann::json;
@@ -831,7 +835,7 @@ TEST_CASE("runner commands: RunInterpreter compares all three fields and tracks 
     write_text(cfg.string(), "home = /usr/bin\nversion = 3.12.4\n");
     const std::string id_cfg_a = run_interpreter_identity(link.string());
     CHECK(id_cfg_a != id_no_cfg);
-    write_text(cfg.string(), "home = /alt/bin\nversion = 3.12.4\n");
+    write_text(cfg.string(), "home = /alternate/bin\nversion = 3.12.4\n");
     const std::string id_cfg_b = run_interpreter_identity(link.string());
     CHECK(id_cfg_b != id_cfg_a);
 
@@ -840,6 +844,14 @@ TEST_CASE("runner commands: RunInterpreter compares all three fields and tracks 
     std::filesystem::create_symlink(py_b, link);
     const std::string id_link_b = run_interpreter_identity(link.string());
     CHECK(id_link_b != id_cfg_b);
+
+    // Replacing pyvenv.cfg with a FIFO never blocks and changes the identity.
+    std::filesystem::remove(cfg);
+    REQUIRE(::mkfifo(cfg.c_str(), 0600) == 0);
+    const std::string id_fifo = run_interpreter_identity(link.string());
+    CHECK_FALSE(id_fifo.empty());
+    CHECK(id_fifo != id_link_b);
+    std::filesystem::remove(cfg);
 #endif
 }
 
@@ -955,6 +967,8 @@ TEST_CASE("runner commands: reviewed run.start passes the parked interpreter and
     // the handler still receives the parked interpreter and identity so ModelRunner::start can catch the race.
     std::filesystem::remove(link);
     std::filesystem::create_symlink(py_a, link);
+    const std::string restored_identity = run_interpreter_identity(link.string());
+    REQUIRE_FALSE(restored_identity.empty());
     const CommandResult parked_race = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::agent, "");
     REQUIRE(parked_race.error.code == "command.needs_approval");
     f.s->registry().set_approval_check([&](const CommandDescriptor&, const CommandInvocation&) {
@@ -966,6 +980,71 @@ TEST_CASE("runner commands: reviewed run.start passes the parked interpreter and
     REQUIRE(race_res.ok);
     REQUIRE(f.runner.starts.size() == 1);
     CHECK(f.runner.starts[0].reviewed_interpreter == std::optional<RunInterpreter>(pinned));
-    CHECK(f.runner.starts[0].reviewed_interpreter_identity == std::optional<std::string>(expected_identity));
+    CHECK(f.runner.starts[0].reviewed_interpreter_identity == std::optional<std::string>(restored_identity));
 #endif
+}
+
+TEST_CASE("runner commands: stale run.start approval never launches after switching MCP mode to Allow all") {
+    Fixture f("runner_stale_allow_all");
+    const RunInterpreter initial{"/ws/.venv/bin/python", "workspace", "3.12.4"};
+    const RunInterpreter changed{"/opt/other/bin/python", "environment", "3.13.0"};
+    f.runner.interp = initial;
+
+    // Park a held MCP run.start while mode is Ask.
+    CommandInvocation inv;
+    inv.name = "run.start";
+    inv.args = {{"script", "scripts/train.py"}};
+    inv.origin = CommandOrigin::mcp;
+    std::future<CommandResult> held = f.s->queue().submit(inv);
+    f.s->queue().drain();
+    REQUIRE(f.s->registry().pending_approvals().size() == 1);
+    const std::string stale_id = f.s->registry().pending_approvals()[0].approval;
+
+    // Interpreter changes AND the person switches MCP mode to Allow all before approving the stale card.
+    f.runner.interp = changed;
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
+    f.s->queue().approve(stale_id);
+    f.s->queue().drain();
+
+    // The stale approval must NOT launch a run on the changed interpreter; it ends with history.conflict.
+    REQUIRE(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const CommandResult outcome = held.get();
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.code == caliper_codes::kHistoryConflict);
+    CHECK(f.runner.starts.empty());
+    CHECK(f.s->registry().pending_approvals().empty());
+
+    // A brand-new MCP run.start still follows Allow all and launches normally.
+    const CommandResult fresh = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::mcp, "");
+    REQUIRE(fresh.ok);
+    REQUIRE(f.runner.starts.size() == 1);
+}
+
+TEST_CASE("runner commands: pending approval review JSON for run.start includes the interpreter snapshot and card") {
+    Fixture f("runner_pending_review_json");
+    f.runner.interp = {"/ws/.venv/bin/python", "workspace", "3.12.4"};
+    const CommandResult parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    REQUIRE(f.s->registry().pending_approvals().size() == 1);
+    const PendingApproval p = f.s->registry().pending_approvals()[0];
+    REQUIRE(p.review.is_object());
+    REQUIRE(p.review.contains("interpreter"));
+    CHECK(p.review["interpreter"] ==
+          json{{"path", "/ws/.venv/bin/python"}, {"source", "workspace"}, {"version", "3.12.4"}});
+    CHECK(p.review["card"].get<std::string>() == run_card_text(p.invocation, "", &f.runner.interp));
+    const json wire = pending_approval_to_json(p);
+    CHECK(wire["review"]["interpreter"] == p.review["interpreter"]);
+    CHECK(wire["review"]["card"] == p.review["card"]);
+    f.s->registry().cancel_pending();
+
+    // When version is empty, it is omitted from review.interpreter.
+    f.runner.interp = {"/usr/bin/python3", "path", ""};
+    const CommandResult parked_no_ver =
+        send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked_no_ver.error.code == "command.needs_approval");
+    const PendingApproval p2 = f.s->registry().pending_approvals().at(0);
+    REQUIRE(p2.review.is_object());
+    CHECK(p2.review["interpreter"] == json{{"path", "/usr/bin/python3"}, {"source", "path"}});
+    CHECK_FALSE(p2.review["interpreter"].contains("version"));
+    CHECK(p2.review["card"].get<std::string>().find("The PATH lookup for python3 chose it.") != std::string::npos);
 }
