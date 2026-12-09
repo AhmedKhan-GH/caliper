@@ -3,8 +3,29 @@
 #include "builder/app_session.h"
 #include "caliper_codes.gen.h"
 #include "instrument_loader.h"
+#include "net/json.h"
 
 namespace caliper_host {
+
+std::string launch_pending_json(const std::string& id, const std::string& version, const std::string& status,
+                                const std::string& note) {
+    caliper_net::Json j = caliper_net::Json::object();
+    j.set("id", id);
+    j.set("version", version);
+    j.set("status", status);
+    j.set("already_open", false);
+    j.set("note", note);
+    return j.dump();
+}
+
+std::string launched_json(const std::string& id, const std::string& version, bool already_open) {
+    caliper_net::Json j = caliper_net::Json::object();
+    j.set("id", id);
+    j.set("version", version);
+    j.set("status", "ACTIVE");
+    j.set("already_open", already_open);
+    return j.dump();
+}
 
 LaunchOutcome launch_library(const InstrumentEntry& entry, bool on_page, const std::function<bool()>& open_page) {
     const auto& id = entry.manifest.id;

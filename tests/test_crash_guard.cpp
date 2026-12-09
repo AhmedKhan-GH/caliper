@@ -1,7 +1,11 @@
 #include <doctest/doctest.h>
+#include "builder/app_session.h"
+#include "caliper_codes.gen.h"
 #include "crash_guard.h"
 #include "instrument_loader.h"
+#include "instrument_process/launch.h"
 #include "job_system.h"
+#include "net/json.h"
 #include "test_temp.h"
 #include <caliper/fixture_host.h>
 #include <caliper/services/jobs_v1.h>
@@ -591,23 +595,29 @@ TEST_CASE("loader: a configured process host never falls back to the app process
     CHECK(loader.at(instrument).instance == nullptr);
 }
 
+namespace {
+
+struct StalledCleanup final : caliper_surface::Session {
+    void poll(InstrumentEntry& entry) override {
+        if (exited) entry.status = InstrumentStatus::Ready;
+    }
+    void draw(InstrumentEntry&, const CaliperFrameInfo&) override {}
+    void close_page() override { closing = true; }
+    bool stop(InstrumentEntry&) override {
+        if (exited) return false;
+        stopped = true;
+        return true;
+    }
+    bool reaped() override { return exited && services_closed; }
+    bool waiting() const override { return waiting_for_frame; }
+    bool captures_escape() const override { return false; }
+    bool closing = false, stopped = false, exited = false, services_closed = true;
+    bool waiting_for_frame = false;
+};
+
+}  // namespace
+
 TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
-    struct StalledCleanup final : caliper_surface::Session {
-        void poll(InstrumentEntry& entry) override {
-            if (exited) entry.status = InstrumentStatus::Ready;
-        }
-        void draw(InstrumentEntry&, const CaliperFrameInfo&) override {}
-        void close_page() override { closing = true; }
-        bool stop(InstrumentEntry&) override {
-            if (exited) return false;
-            stopped = true;
-            return true;
-        }
-        bool reaped() override { return exited && services_closed; }
-        bool waiting() const override { return false; }
-        bool captures_escape() const override { return false; }
-        bool closing = false, stopped = false, exited = false, services_closed = true;
-    };
     InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
     StalledCleanup* child = nullptr;
     loader.set_process_factory([&](InstrumentEntry&) {
@@ -662,4 +672,51 @@ TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
         CHECK_FALSE(loader.close_processes_for_quit());
         CHECK_FALSE(loader.stop_process(id));
     }
+}
+
+TEST_CASE("loader: launch refuses a faulted host until child reap and service completion") {
+    InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
+    loader.set_process_factory([](InstrumentEntry&) {
+        auto session = std::make_unique<StalledCleanup>();
+        session->waiting_for_frame = true;
+        return session;
+    });
+    loader.scan(CALIPER_TEST_FIXTURES_DIR);
+    const int index = loader.find("ai.caliperapp.test.throwing");
+    REQUIRE(index >= 0);
+    REQUIRE(loader.launch(index, {}));
+    InstrumentEntry& entry = loader.at(index);
+    REQUIRE(entry.process);
+    auto& previous = static_cast<StalledCleanup&>(*entry.process);
+    entry.status = InstrumentStatus::Quarantined;
+    entry.process_fault = true;
+    previous.waiting_for_frame = false;
+    previous.services_closed = false;
+
+    int open_page_calls = 0;
+    const auto open_page = [&] {
+        ++open_page_calls;
+        return loader.launch(index, {});
+    };
+    for (bool child_reaped : {false, true}) {
+        CAPTURE(child_reaped);
+        previous.exited = child_reaped;
+        const LaunchOutcome refused = launch_library(entry, false, open_page);
+        CHECK(refused.status == 409);
+        CHECK(refused.body == "The previous instrument process is still closing.");
+        CHECK(refused.code == caliper_codes::kAppLaunchRefused);
+        REQUIRE(open_page_calls == 0);
+    }
+
+    // The launch can proceed after cleanup, before the next loader poll.
+    previous.services_closed = true;
+    const LaunchOutcome launched = launch_library(entry, false, open_page);
+    REQUIRE_MESSAGE(launched.status == 200, launched.body);
+    CHECK(open_page_calls == 1);
+    caliper_net::Json reply;
+    std::string error;
+    REQUIRE_MESSAGE(caliper_net::Json::parse(launched.body.data(), launched.body.size(), &reply, &error), error);
+    const auto* status = reply.find("status");
+    REQUIRE(status);
+    CHECK(status->as_string() == "PENDING");
 }
