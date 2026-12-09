@@ -1912,7 +1912,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     fs::copy_file(build_dir / "test-rebuilt/libthrowing.dylib", replacement);
     fs::rename(replacement, fs::path(fixtures) / "libthrowing.dylib");
     const auto restart = launch(throwing);
-    REQUIRE(restart.status == 200);
+    REQUIRE_MESSAGE(restart.status == 200, restart.body);
     const Json reply = parse_json(restart.body);
     CHECK(reply.find("status")->as_string() == "PENDING");
     REQUIRE(reaches(throwing, "ACTIVE"));
