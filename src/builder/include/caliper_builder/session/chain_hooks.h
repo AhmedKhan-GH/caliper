@@ -31,6 +31,9 @@ struct ChainContext {
     bool cursor_live = true;
 };
 
+// The source id selected by a slot or entity reference.
+Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx, std::string* out);
+
 // The named arrays of geometry that an operator gives: "height", "x", "y"
 // for `surface`, "positions" and "values" for `path`.
 using GeometryArrays = std::map<std::string, TensorData>;

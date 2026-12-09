@@ -19,6 +19,7 @@
 
 #include <caliper_builder/session/event.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/control.h>
@@ -42,6 +43,7 @@ struct BlueprintLiveHost {
     caliper_builder::ValueStore* values = nullptr;
     caliper_builder::StepHistorySource* history = nullptr;
     const caliper_builder::blueprint::Blueprint* blueprint = nullptr;
+    caliper_builder::DataSources* sources = nullptr;
 };
 
 // Records a pick of a scene panel in the session's values (the panel's last
@@ -58,6 +60,10 @@ float blueprint_control_height(const caliper_builder::blueprint::Control& contro
 // "· queued" or "· running" while the action waits or runs.
 // The action target appears only in the tooltip.
 // A button bound to run:pause reads "Pause", or "Resume" when the run is paused.
+// Why the controls that bind the run (the Pause and Resume button, the action buttons) cannot act now, or "". For
+// tests; the draw uses the same function.
+std::string blueprint_run_control_disabled_reason(const BlueprintLiveHost& host, const caliper_builder::RunState& state);
+
 std::string blueprint_button_label(const caliper_builder::blueprint::Control& control, const caliper_builder::RunState& state);
 
 // Draws one control into `rect` of the current window: its title and its

@@ -29,9 +29,9 @@
  *     checked, as a one-pass program is.
  *   - Sizes: every count, side, stride and byte size is bounded before
  *     allocation, in 64-bit arithmetic that cannot wrap.
- *   - Time and memory: one run of all passes is one submit under the time
- *     watchdog and the timeout of caliper_producer_run(), and the resources,
- *     counters and bound tensors stay inside memory_limit_bytes.
+ *   - Time and memory: one run of all passes is one submit, whose GPU time
+ *     the caller compares with time_limit_ms to set the program's rate, and
+ *     the resources, counters and bound tensors stay inside memory_limit_bytes.
  * On a platform without the Metal runtime, both functions answer
  * CALIPER_PRODUCER_UNSUPPORTED with the code "program.unavailable".
  */
@@ -104,7 +104,7 @@ typedef struct caliper_producer_derive_desc {
     const caliper_producer_param* params;
     const char* const* param_types;   /* "f32", "i32" or "u32" for each param, in order       */
     size_t param_count;               /* at most 16                                           */
-    double time_limit_ms;             /* all passes of one run                                */
+    double time_limit_ms;             /* all passes of one run; 0 when the piece states none  */
     uint64_t memory_limit_bytes;      /* resources and bound tensors                          */
     const uint8_t* input_unbound;     /* NULL, or a flag for each input: 1 for an optional    */
                                       /* tensor input that the program leaves unbound, with   */
@@ -127,7 +127,8 @@ caliper_producer_status caliper_producer_compile_derive(caliper_producer* runtim
  * above the texels, gives a version without texels (count 0, sides 0). A
  * buffer of narrow elements (u8, u16) gives its words as `count` (words 1)
  * and its valid elements as `elements`, with `narrow` 1. The buffer stays valid until the next
- * caliper_producer_run(), caliper_producer_remove() or caliper_producer_destroy(). */
+ * caliper_producer_run(), caliper_producer_remove() or caliper_producer_destroy().
+ * A failed pass invalidates the native resource until the next successful pass. */
 caliper_producer_status caliper_producer_read_resource(caliper_producer* runtime, uint32_t program, const char* resource,
                                                        caliper_producer_output* out, caliper_producer_error* error);
 

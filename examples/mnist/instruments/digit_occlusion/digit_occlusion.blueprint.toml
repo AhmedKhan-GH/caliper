@@ -16,7 +16,8 @@ catalog = "live:eval.classification"
 [[source]]
 id = "loss"
 catalog = "live:loss"
-history = 64
+# Keep as many loss points as panel.data lists cursor steps (kViewerCursorStepsMax).
+history = 4096
 
 [[source]]
 id = "images_0"
@@ -202,7 +203,7 @@ bind = { loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 =
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 3, hash = "sha256:5d906a91e026ee91d27566525fd28a3b10b7513fc99d6400ae76a8d4ab5da946" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 5, hash = "sha256:98de8fdf752010b5d5dab6e066adfcaf3958e517a5424b50c96ae16e166a6f24" }
 
 [[panel]]
 id = "probe_scores"

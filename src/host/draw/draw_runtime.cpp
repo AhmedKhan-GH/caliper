@@ -42,6 +42,16 @@ constexpr std::uint32_t kWindowFrames = 30;      // frames in a row over draw.fr
 // the driver ended stops any piece.
 constexpr double kTimeoutMs = 1000.0;
 constexpr double kHeavyMs = 250.0;
+// The frames in the medians of a draw half without frame_ms: the smallest odd median that one slow
+// frame cannot move (python/caliper/_programs.py, PACED_SAMPLES).
+constexpr std::size_t kPacedSamples = 3;
+
+double median_of(const std::deque<double>& xs) {
+    std::vector<double> s(xs.begin(), xs.end());
+    std::sort(s.begin(), s.end());
+    const std::size_t n = s.size();
+    return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2.0;
+}
 constexpr std::uint32_t kLateFrames = 3;
 constexpr std::uint64_t kMiB = 1ull << 20;
 constexpr std::uint32_t kFallbackColormaps = 4;   // the rows of colormap@1: viridis, magma, rdbu, greys
@@ -535,6 +545,7 @@ void stop(DrawRuntime::Impl& m, const char* code, const std::string& message, in
 void warn(DrawRuntime::Impl& m, const char* code, const std::string& message, int pass, std::string where = {}) {
     m.status.warning = refusal(code, message, where.empty() ? (pass >= 0 ? pass_where(std::size_t(pass)) : "draw")
                                                             : where);
+    m.slower_than_panel = false;
     m.status.pass = pass;
     m.status.entry.clear();
     if (pass >= 0 && m.piece.draw && std::size_t(pass) < m.piece.draw->passes.size()) {
@@ -547,6 +558,7 @@ void clear_warning(DrawRuntime::Impl& m) {
     if (m.status.warning.ok()) return;
     m.status.warning = Verdict{};
     m.panel_warned = false;
+    m.slower_than_panel = false;
     if (m.status.error.ok()) {
         m.status.pass = -1;
         m.status.entry.clear();
@@ -1253,7 +1265,7 @@ Verdict DrawRuntime::install(const caliper_builder::blueprint::Piece& piece, con
             return refuse(refusal(cp::kProgramBadPass, "A pass with pick writes target \"host\" only.",
                                   pass_where(k) + ".pick"));
 
-    m.status.frame_limit_ms = std::min(pl::kFrameMsMax, draw.frame_ms.value_or(pl::kFrameMsDefault));
+    m.status.frame_limit_ms = draw.frame_ms ? std::min(pl::kFrameMsMax, *draw.frame_ms) : 0.0;   // 0: no wish
     m.status.memory_limit_bytes =
         std::uint64_t(std::min(pl::kDrawMemoryMbMax, draw.memory_mb.value_or(pl::kDrawMemoryMbDefault))) * kMiB;
 
@@ -1504,6 +1516,9 @@ void DrawRuntime::remove() {
     m.late_frames = 0;
     m.heavy_frames = 0;
     m.heavy_ms = 0;
+    m.recent_gpu_ms.clear();
+    m.interval_ms.clear();
+    m.slower_than_panel = false;
 }
 
 // ---- resources ---------------------------------------------------------------------------
@@ -1687,6 +1702,10 @@ bool DrawRuntime::encode(std::vector<caliper_gfx::Frame>* frames, const FrameInp
     m.status.instances = 0;
     if (!m.installed || frames == nullptr) return false;
     if (m.status.state != DrawState::compiled && m.status.state != DrawState::running) return false;
+    if (in.dt_s > 0) {          // the measured interval between the frames that the panel asks for
+        m.interval_ms.push_back(in.dt_s * 1000.0);
+        while (m.interval_ms.size() > kPacedSamples) m.interval_ms.pop_front();
+    }
     if (m.late) return false;   // nothing piles up behind a frame that is not done
     if (!target.color || target.width == 0 || target.height == 0) return false;
     for (const Impl::Slot& s : m.slots)
@@ -1932,7 +1951,7 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
             m.heavy_ms = 0;
         }
         if (m.heavy_ms > kTimeoutMs) {
-            if (m.status.warning.ok())
+            if (m.status.warning.ok() || m.slower_than_panel)
                 warn(m, cp::kProgramDrawOverTime,
                      prefix + (m.heavy_frames == 1
                                    ? what + " took " + fmt_ms(gpu_ms) + " ms of GPU time, above 1 s"
@@ -1992,6 +2011,32 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     if (e.pass < 0) {
         if (gpu_ms < 0) return;
         record_window(gpu_ms);
+        if (limit <= 0) {
+            // A draw half without a stated frame_ms has no wish of its own. It warns when it draws less
+            // often than its panel asks: when the median GPU time of its last kPacedSamples frames is
+            // longer than the median measured interval between the panel's frames. The heavy-frame
+            // rule above has its own condition for recovery.
+            m.recent_gpu_ms.push_back(gpu_ms);
+            while (m.recent_gpu_ms.size() > kPacedSamples) m.recent_gpu_ms.pop_front();
+            const bool measured = m.recent_gpu_ms.size() >= kPacedSamples && m.interval_ms.size() >= kPacedSamples;
+            const double draw_ms = measured ? median_of(m.recent_gpu_ms) : 0.0;
+            const double interval = measured ? median_of(m.interval_ms) : 0.0;
+            const bool behind = measured && draw_ms > interval;
+            const bool recovered = m.slower_than_panel ? measured && !behind : gpu_ms <= kHeavyMs;
+            if (recovered) {
+                m.over = 0;
+                if (!m.panel_warned) clear_warning(m);
+            }
+            if (behind && m.status.warning.ok()) {
+                warn(m, cp::kProgramDrawOverTime,
+                     prefix + "its draw passes took a median of " + fmt_ms(draw_ms) +
+                         " ms of GPU time a frame, longer than the " + fmt_ms(interval) +
+                         " ms between the frames of its panel, thus it draws less often than its panel asks",
+                     -1);
+                m.slower_than_panel = true;
+            }
+            return;
+        }
         if (gpu_ms <= limit) {
             m.over = 0;
             if (!m.panel_warned) clear_warning(m);
@@ -2018,7 +2063,7 @@ void DrawRuntime::frame_done(double gpu_ms, double wall_ms) {
     }
     if (any_measured) record_window(total);
     const std::string code = m.measure_code;
-    if (code == cp::kProgramDrawOverTime && m.measure_message.empty() && total <= limit) {
+    if (code == cp::kProgramDrawOverTime && m.measure_message.empty() && (limit <= 0 || total <= limit)) {
         m.over = 0;   // the time came back under the limit while it measured
         if (!m.panel_warned) clear_warning(m);
         return;

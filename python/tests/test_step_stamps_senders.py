@@ -52,3 +52,69 @@ def test_a_kept_value_has_the_step_it_was_taken_at(server, ctl):
                 assert _programs._VIEWS["ring"] is server.ring    # the passes of the cadence took them
                 assert all(now > step for step, now in kept), kept
     run(go())
+
+
+def test_series_points_carry_their_own_steps_under_slow_report_rate(server, ctl, monkeypatch):
+    """Under a slow CONTROLS report rate and a fast training pace, each float and tensor series
+    value reaches a timelines viewer with the exact step of its caliper.series call, while a viewer
+    without timelines receives the same values with no stamps."""
+    from caliper import _controls as C
+    monkeypatch.setattr(C, "RUN_REPORT_S", 3600.0)
+
+    def body(_i):
+        step_val = float(ctl.n)
+        caliper.series(step_val, "f_loss")
+        caliper.series(torch.tensor(step_val), "t_loss")
+
+    async def collect_series(viewer, name, count):
+        vals = []
+        stamps = []
+        frames = 0
+        while len(vals) < count:
+            m = await viewer.expect(w.Series, lambda m: m.view == name)
+            frames += 1
+            chunk = m.values.array().tolist()
+            assert m.start == len(vals), (name, m.start, len(vals))
+            vals.extend(chunk)
+            if m.stamps is not None:
+                assert m.stamp is None
+                arr = m.stamps.array()
+                assert arr.shape == (len(chunk), 2)
+                stamps.extend(arr.tolist())
+            else:
+                assert m.stamp is None
+                stamps.append(None)
+        return vals, stamps, frames
+
+    async def go():
+        async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES]) as v_tl, \
+                Viewer(server, caps=CAPS) as v_plain:
+            assert w.CAP_TIMELINES in v_tl.welcome.capabilities
+            # Step 0 before the first caliper.step() call records step 0.
+            caliper.series(0.0, "f_loss")
+            caliper.series(torch.tensor(0.0), "t_loss")
+            for viewer in (v_tl, v_plain):
+                await viewer.expect(w.Views, lambda m: {"f_loss", "t_loss"} <= {x["name"] for x in m.views})
+                await viewer.send(w.Subscribe(1, "f_loss", 1))
+                await viewer.send(w.Subscribe(2, "t_loss", 2))
+            with Loop(body=body, delay=0.0005):
+                target = 40
+                tl_f, tl_f_stamps, _ = await collect_series(v_tl, "f_loss", target)
+                tl_t, tl_t_stamps, _ = await collect_series(v_tl, "t_loss", target)
+                pl_f, pl_f_stamps, _ = await collect_series(v_plain, "f_loss", target)
+                pl_t, pl_t_stamps, _ = await collect_series(v_plain, "t_loss", target)
+
+            for label, vals, stamps in (("f_loss", tl_f, tl_f_stamps), ("t_loss", tl_t, tl_t_stamps)):
+                assert len(stamps) == len(vals) and all(s is not None for s in stamps), (label, stamps[:5])
+                assert vals[:target] == [float(k) for k in range(target)], (label, vals[:10])
+                assert [s[0] for s in stamps[:target]] == list(range(target)), (label, stamps[:10])
+                assert all(s[1] > 0 for s in stamps[:target]), (label, stamps[:5])
+
+            assert pl_f[:target] == [float(k) for k in range(target)]
+            assert pl_t[:target] == [float(k) for k in range(target)]
+            assert all(s is None for s in pl_f_stamps)
+            assert all(s is None for s in pl_t_stamps)
+            controls_seen = [m for m in v_tl.seen if isinstance(m, w.Controls)]
+            assert len(controls_seen) <= 3, controls_seen
+
+    run(go())

@@ -33,11 +33,13 @@ struct TempDir {
     }
 };
 
-json run(caliper_builder::Session& s, const std::string& name, json args = json::object()) {
+json run(caliper_builder::Session& s, const std::string& name, json args = json::object(),
+         const std::string& preview = {}) {
     caliper_builder::CommandInvocation inv;
     inv.name = name;
     inv.args = std::move(args);
     inv.origin = caliper_builder::CommandOrigin::ui;
+    inv.preview = preview;
     auto r = s.invoke(std::move(inv));
     INFO(name << ": " << r.error.code << " at " << r.error.where << ": " << r.error.message);
     REQUIRE(r.ok);
@@ -51,6 +53,144 @@ int entry_of(const InstrumentLoader& L, const std::string& id) {
 }
 
 } // namespace
+
+TEST_CASE("a restored instrument adopts only a verified bundled replacement") {
+    TempDir t("bundled-refresh");
+    const auto demos = (t.path / "demos").string();
+    const auto source = t.path / "bundle";
+    const auto rel = fs::path("instruments/meter/meter.blueprint.toml");
+    auto blueprint_text = [](const std::string& title) {
+        return "# Bundled file\ncaliper_blueprint = 4\n[instrument]\ntitle = '" + title + "'\n";
+    };
+    fs::create_directories((source / rel).parent_path());
+    std::ofstream(source / "demo.toml") << "caliper_demo = 1\n";
+    std::ofstream(source / rel.parent_path() / "meter.caliper.toml")
+        << "[instrument]\nid = 'test.meter'\nname = 'Meter'\nversion = '1.0.0'\n"
+           "kind = 'blueprint'\nblueprint = 'meter.blueprint.toml'\n";
+    std::ofstream(source / rel) << blueprint_text("Original");
+    BuiltInDemo demo;
+    demo.id = "meter";
+    demo.source_dir = source.string();
+    std::string workspace, error;
+    auto publish = [&] {
+        REQUIRE_MESSAGE(materialize_demo_workspace(demo, demos, &workspace, &error), error);
+    };
+    publish();
+    auto open = [&] {
+        auto opened = caliper_builder::Session::open(workspace);
+        REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+        REQUIRE(opened.session);
+        return std::move(opened.session);
+    };
+    auto session = open();
+    run(*session, "blueprint.new", {{"title", "Previous document"}});
+    run(*session, "instrument.open", {{"id", "meter"}});
+    REQUIRE_FALSE(session->open_blueprint()->dirty);
+    const auto before = session->registry().history_snapshot();
+
+    bool updated = false;
+    bool dirty = true;
+    bool staged = false;
+    bool redo_edit = false;
+    bool has_preview = false;
+    std::string instrument = "meter";
+    std::string title = "Original";
+    SUBCASE("two updates and another launch preserve the document identity and undo and redo") {
+        session.reset();
+        std::ofstream(source / rel) << blueprint_text("Intermediate");
+        publish();
+        std::ofstream(source / rel) << blueprint_text("Updated");
+        publish();
+        publish();
+        updated = true;
+        dirty = false;
+        title = "Updated";
+    }
+    SUBCASE("a draft stays open") {
+        run(*session, "blueprint.set_text", {{"text", blueprint_text("Draft")}});
+        title = "Draft";
+    }
+    SUBCASE("an undone edit stays available for redo") {
+        run(*session, "blueprint.set_text", {{"text", blueprint_text("Redone draft")}});
+        run(*session, "history.undo");
+        REQUIRE_FALSE(session->open_blueprint()->dirty);
+        redo_edit = true;
+    }
+    SUBCASE("a staged draft keeps the visible blueprint") {
+        run(*session, "blueprint.set_text", {{"text", blueprint_text("Staged draft")}, {"staged", true}});
+        REQUIRE(session->open_blueprint_staged());
+        staged = true;
+        title = "Staged draft";
+    }
+    SUBCASE("a saved copy stays open") {
+        run(*session, "instrument.copy", {{"from", "meter"}, {"id", "my_meter"}});
+        run(*session, "instrument.open", {{"id", "my_meter"}});
+        instrument = "my_meter";
+        dirty = false;
+    }
+    SUBCASE("an open preview keeps its base and edits") {
+        run(*session, "preview.begin", {{"id", "work"}});
+        run(*session, "panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Note"}}}}, "work");
+        has_preview = true;
+    }
+    SUBCASE("an external edit after a verified update stays an external edit") {
+        session.reset();
+        std::ofstream(source / rel) << blueprint_text("Updated");
+        publish();
+        std::ofstream(fs::path(workspace) / rel) << blueprint_text("External edit");
+        updated = true;
+    }
+    SUBCASE("a checkpoint of different bytes cannot adopt a verified replacement") {
+        std::ofstream(fs::path(workspace) / rel) << blueprint_text("External baseline");
+        run(*session, "instrument.open", {{"id", "meter"}});
+        REQUIRE_FALSE(session->open_blueprint()->dirty);
+        std::ofstream(fs::path(workspace) / rel) << blueprint_text("Original");
+        title = "External baseline";
+    }
+    SUBCASE("new bytes left by an interrupted update do not prove the old draft was stock") {
+        std::ofstream(fs::path(workspace) / rel) << blueprint_text("Updated");
+    }
+    SUBCASE("an update skips a locally changed file") {
+        std::ofstream(fs::path(workspace) / rel) << blueprint_text("External edit");
+    }
+    session.reset();
+    if (!updated) {
+        std::ofstream(source / rel) << blueprint_text("Updated");
+        publish();
+    }
+    session = open();
+    const auto restored = session->open_blueprint();
+    REQUIRE(restored);
+    CHECK(restored->id == instrument);
+    CHECK(restored->dirty == dirty);
+    CHECK(restored->blueprint.instrument.title == title);
+    CHECK(session->open_blueprint_staged() == staged);
+    if (staged) CHECK(session->displayed_open_blueprint()->blueprint.instrument.title == "Original");
+    if (redo_edit) {
+        run(*session, "history.redo");
+        CHECK(session->open_blueprint()->blueprint.instrument.title == "Redone draft");
+        CHECK(session->open_blueprint()->dirty);
+    }
+    if (has_preview) {
+        const auto preview = session->preview("work");
+        REQUIRE(preview.error.ok());
+        CHECK(preview.blueprint.blueprint.instrument.title == "Original");
+        CHECK(preview.blueprint.blueprint.find_panel("note"));
+        CHECK(preview.edits == 1);
+    }
+    if (title == "Updated") {
+        const auto after = session->registry().history_snapshot();
+        REQUIRE(after.can_undo());
+        CHECK(after.undo_stack().back().id == before.undo_stack().back().id);
+        CHECK(after.undo_stack().size() == before.undo_stack().size());
+        CHECK(session->displayed_open_blueprint()->text == restored->text);
+        run(*session, "history.undo");
+        CHECK(session->open_blueprint()->blueprint.instrument.title == "Previous document");
+        run(*session, "history.redo");
+        CHECK(session->open_blueprint()->text == restored->text);
+        CHECK_FALSE(session->open_blueprint()->dirty);
+    }
+}
 
 TEST_CASE("a demo update preserves the local piece version and the hash pin of a saved copy") {
     TempDir t("demo-update");

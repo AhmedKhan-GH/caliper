@@ -3,7 +3,7 @@
 
 It starts the hidden app with no script and caliper-mcp as a child over stdio, copies python/caliper/examples/mnist.py
 and tests/hosted_runs/infer.py into a throwaway workspace, and sends tests/hosted_runs/transcript.jsonl through the MCP
-tools. The model runner of the app starts, forks and stops the scripts. The driver waits on events and on
+tools. The model runner of the app starts and stops the scripts, and the driver checks that run_fork refuses in the beta. The driver waits on events and on
 published state, never for a fixed time. Without a window and without the network. Exit code 0 passes,
 77 skips (no app, no torch, no Metal), 1 fails.
 
@@ -11,7 +11,6 @@ usage: driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <d
                  [--capture-dir <dir>] [--transcript <file>] [--limit-s 280]
 """
 import argparse
-import array
 import base64
 import json
 import os
@@ -29,10 +28,10 @@ META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
         "io.modelcontextprotocol/clientInfo": {"name": "hosted-runs-check", "version": "1"}}
 # The decisions the person gives at the cards, through the app's test seam. Each line decides the oldest
-# waiting card of its command: two starts and their stops, one fork and the edits of the blueprint.
-APPROVALS = (["approve blueprint.new mcp", "approve source.add mcp", "approve source.add mcp",
+# waiting card of its command: two starts and their stops, and the edits of the blueprint.
+APPROVALS = (["approve blueprint.new mcp", "approve source.add mcp",
               "approve panel.create mcp"]
-             + ["approve run.start mcp"] * 2 + ["approve run.fork mcp"] + ["approve run.stop mcp"] * 3)
+             + ["approve run.start mcp"] * 2 + ["approve run.stop mcp"] * 2)
 
 
 class Fail(Exception):
@@ -167,63 +166,6 @@ class Check:
                 raise Fail(f"the step of {run} did not grow: {first} then {step}")
             self.pace(1)
 
-    def child_steps(self, run, factor, limit=60):
-        """Waits on the step that the run reports, until it is `factor` times the first step seen."""
-        end = time.monotonic() + limit
-        first = None
-        while True:
-            step = self.mcp.body("run_state", {"run": run}).get("step")
-            if step is not None:
-                first = step if first is None else first
-                if step >= factor * first:
-                    return first, step
-            if time.monotonic() > end:
-                raise Fail(f"the step of {run} did not reach {factor} times {first}: {step}")
-            self.pace(1)
-
-    def loss_gap(self, panel, fork, parent, margin, after=150):
-        """The fork learns more slowly: `after` steps past its start, its loss is higher than its parent's
-        by the factor `margin`. Its line also spans a third of the plot's width or more. The check waits
-        until the panel's data of both runs reaches that step, so a slow machine compares the same step
-        as a fast one."""
-        def series(lines, binding):
-            l = lines.get(binding)
-            if not l:
-                raise Fail(f"panel {panel} has no line {binding}: {list(lines)}")
-            out = []
-            for k in ("x", "y"):
-                v = array.array("d")
-                v.frombytes(base64.b64decode(l[k]["base64"]))
-                out.append(list(v))
-            return out
-        end = time.monotonic() + 120
-        while True:
-            r = self.mcp.call("panel_data", {"panel": panel})
-            lines = {l["binding"]: l
-                     for l in ((r.get("structuredContent") or {}).get("data") or {}).get("lines", [])}
-            fx, fy = series(lines, fork)
-            px, py = series(lines, parent)
-            if len(fx) >= 2 and len(px) >= 2 and min(fx[-1], px[-1]) >= fx[0] + after:
-                break
-            if time.monotonic() > end:
-                raise Fail(f"panel {panel}: the lines did not reach {after} steps past the fork's start: "
-                           f"fork {fx[:1]}..{fx[-1:]}, parent {px[:1]}..{px[-1:]}")
-            self.pace(1)
-        common = fx[0] + after
-
-        def at(xs, ys):
-            return ys[min(range(len(xs)), key=lambda i: abs(xs[i] - common))]
-        f_loss, p_loss = at(fx, fy), at(px, py)
-        lo, hi = min(fx[0], px[0]), max(fx[-1], px[-1])
-        share = (fx[-1] - fx[0]) / (hi - lo)
-        if share < 1 / 3:
-            raise Fail(f"the fork's line spans {share:.2f} of the plot's width, less than a third")
-        if f_loss < margin * p_loss:
-            raise Fail(f"at step {common:.0f} the fork's loss {f_loss:.3f} is not {margin} times "
-                       f"the parent's {p_loss:.3f}")
-        return {"step": common, "fork_loss": round(f_loss, 3), "parent_loss": round(p_loss, 3),
-                "fork_share_of_width": round(share, 2)}
-
     def panel_has_lines(self, panel, count, limit=90):
         end = time.monotonic() + limit
         last = None
@@ -265,15 +207,6 @@ class Check:
             self.pids.update(found)
             self.result[name] = sorted(self.pids)
             return
-        if "steps_factor" in s:
-            w = self.sub(s["steps_factor"])
-            first, now = self.child_steps(w["run"], w["factor"])
-            self.result[name] = {"first": first, "later": now}
-            return
-        if "loss_gap" in s:
-            w = self.sub(s["loss_gap"])
-            self.result[name] = self.loss_gap(w["panel"], w["fork"], w["parent"], w["margin"])
-            return
         if "panel_has_lines" in s:
             w = s["panel_has_lines"]
             self.result[name] = self.panel_has_lines(w["panel"], w["lines"])
@@ -292,25 +225,27 @@ class Check:
                 out.write_bytes(base64.b64decode(img["data"]))
                 self.result["capture"] = str(out)
             return
-        if name == "source_b":   # the run that the app does not show
-            runs = self.runs()
-            shown = next((i for i, r in runs.items() if r.get("attached")), None)
-            others = [i for i, r in runs.items() if r.get("managed") and i != shown]
-            if shown is None or len(others) != 1:
-                raise Fail(f"{name}: expected one attached run and one other, got {json.dumps(runs)[:400]}")
-            self.ctx["other"] = others[0]
-            self.result["attached"] = shown
         args = self.sub(dict(s.get("arguments", {})))
+        if "expect_error" in s:
+            r = self.mcp.call(s["tool"], args)
+            if not r.get("isError"):
+                raise Fail(f"{name}: expected error from {s['tool']}, got {json.dumps(r)[:600]}")
+            err = json.loads(r["content"][0]["text"]).get("error", {})
+            for k, v in s["expect_error"].items():
+                if err.get(k) != v:
+                    raise Fail(f"{name}: error {k} is {err.get(k)!r}, expected {v!r}")
+            self.result[name] = err
+            return
         body = self.mcp.body(s["tool"], args)
         if "expect_run" in s:
             run = body.get("run", {})
             for k, v in s["expect_run"].items():
                 if run.get(k) != v:
                     raise Fail(f"{name}: run {k} is {run.get(k)!r}, expected {v!r}")
-            if s["tool"] == "run_fork":
-                self.ctx["child"] = run["id"]
         if "expect_runs" in s:
             runs = {r["id"]: r for r in body.get("runs", [])}
+            if s.get("expect_exact_runs") and set(runs) != set(self.sub(s["expect_runs"])):
+                raise Fail(f"{name}: run_list has {sorted(runs)}, expected {sorted(self.sub(s['expect_runs']))}")
             for rid, want in self.sub(s["expect_runs"]).items():
                 got = runs.get(rid)
                 if not got:

@@ -40,6 +40,7 @@ inline constexpr const char* kUserRunId = "user";
 inline constexpr const char* kRunScriptRefused = caliper_codes::kRunScriptRefused;  // outside the workspace, or not a file
 inline constexpr const char* kRunBadId = caliper_codes::kRunBadId;                  // not [a-z0-9-]{1,40}
 inline constexpr const char* kRunExists = caliper_codes::kRunExists;                // a run of this id exists in the workspace
+inline constexpr const char* kRunForkUnavailable = caliper_codes::kRunForkUnavailable;  // forking arrives with the Training Debugger
 inline constexpr const char* kRunNotFound = caliper_codes::kRunNotFound;            // no run of this id
 inline constexpr const char* kRunNotReady = caliper_codes::kRunNotReady;            // no connection yet, or the run ended
 inline constexpr const char* kRunNotManaged = caliper_codes::kRunNotManaged;        // `user` where a managed run is needed
@@ -109,6 +110,9 @@ struct RunStartRequest {
     std::vector<std::string> args;
     nlohmann::json params = nlohmann::json::object();
     std::string id;              // empty: the runner chooses one from the script's name
+    // The app's own start of a script that it shipped, unchanged: the runner then picks the interpreter without
+    // the workspace and keeps the workspace off the import path. Commands never set it.
+    bool shipped = false;
 };
 
 // The most interventions of a fork, and the byte limit of all their points

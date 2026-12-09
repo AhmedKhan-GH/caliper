@@ -186,6 +186,7 @@ struct Outgoing {
 struct SeriesDelta {
     uint64_t start = 0;
     std::vector<float> values;
+    std::vector<int64_t> steps;   // empty when unstamped, else values.size() entries
 };
 
 struct NetView {
@@ -221,6 +222,8 @@ struct NetView {
     // Frame thread only (series).
     id<MTLBuffer> ring = nil;
     uint64_t      ring_total = 0;
+    std::vector<int64_t> step_ring;
+    bool          has_series_steps = false;
 };
 
 class NetSourceImpl final : public NetSource {
@@ -588,6 +591,23 @@ public:
         return cadences_;
     }
 
+    bool series_steps(const std::string& name, uint64_t first, size_t count, std::vector<int64_t>* out) override {
+        if (!out) return false;
+        NetView* v = nullptr;
+        for (auto& candidate : frame_views_)
+            if (candidate->name == name) {
+                v = candidate.get();
+                break;
+            }
+        if (!v || v->kind != CALIPER_LIVE_KIND_SERIES || !v->has_series_steps || v->step_ring.size() != kSeriesRing)
+            return false;
+        if (first + count > v->ring_total || (v->ring_total > kSeriesRing && first < v->ring_total - kSeriesRing))
+            return false;
+        out->resize(count);
+        for (size_t i = 0; i < count; ++i) (*out)[i] = v->step_ring[(first + i) % kSeriesRing];
+        return true;
+    }
+
     bool data_view_of(uint64_t key, Json* resolved, Json* offer) override {
         NetView* v = find(key);
         if (!v) return false;
@@ -734,11 +754,17 @@ private:
             if (v.ring == nil) return false;
             float* r = (float*)[v.ring contents];
             for (uint64_t i = 0; i < M; ++i) r[i] = NAN;
+            v.step_ring.assign(M, INT64_MIN);
         }
         float* ring = (float*)[v.ring contents];
         // Gaps read as NaN, overlaps replace values (live_series_ring.h).
         uint64_t copied = 0;
         for (const SeriesDelta& d : deltas) {
+            const uint64_t prev_total = v.ring_total;
+            if (!d.steps.empty()) v.has_series_steps = true;
+            if (v.has_series_steps)
+                series_step_ring_apply(v.step_ring.data(), M, prev_total, d.start,
+                                       d.steps.empty() ? nullptr : d.steps.data(), d.values.size());
             series_ring_apply(ring, M, &v.ring_total, d.start, d.values.data(), d.values.size());
             copied += d.values.size() * sizeof(float);
         }
@@ -765,6 +791,7 @@ private:
         out->slot = 0;
         out->seq = seq;
         out->stamp_ns = stamp;
+        out->step = (v.has_series_steps && v.ring_total > 0) ? v.step_ring[(v.ring_total - 1) % M] : INT64_MIN;
         return true;
     }
 
@@ -1743,9 +1770,26 @@ private:
         }
         SeriesDelta delta;
         delta.start = s.start;
-        delta.values.resize(s.values.size / sizeof(float));
-        std::memcpy(delta.values.data(), s.values.data, delta.values.size() * sizeof(float));
-        const uint64_t end = s.start + delta.values.size();
+        const size_t count = s.values.size / sizeof(float);
+        delta.values.resize(count);
+        std::memcpy(delta.values.data(), s.values.data, count * sizeof(float));
+        if (timelines_listed_) {
+            if (s.stamps && s.stamps->is(CALIPER_NET_DTYPE_I64, 2) &&
+                (size_t)s.stamps->shape[0] == count && s.stamps->shape[1] >= 1) {
+                const size_t width = (size_t)s.stamps->shape[1];
+                delta.steps.resize(count, INT64_MIN);
+                for (size_t i = 0; i < count; ++i) {
+                    int64_t step = INT64_MIN;
+                    std::memcpy(&step, s.stamps->data + i * width * sizeof(int64_t), sizeof step);
+                    if (step != CALIPER_NET_STAMP_ABSENT) delta.steps[i] = step;
+                }
+            } else if (s.stamp && s.stamp->is(CALIPER_NET_DTYPE_I64, 1) && s.stamp->shape[0] >= 1) {
+                int64_t step = INT64_MIN;
+                std::memcpy(&step, s.stamp->data, sizeof step);
+                delta.steps.assign(count, step == CALIPER_NET_STAMP_ABSENT ? INT64_MIN : step);
+            }
+        }
+        const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);
         v.series_stamp = s.stamp_ns;
         v.pending_end = std::max(v.pending_end, end);

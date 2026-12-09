@@ -717,7 +717,7 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.camera_conflict` | `src/builder/include/caliper_builder/programs/pieces.h` | Two programs in the same scene panel require incompatible camera modes. |
 | `program.compile_failed` | `src/builder/include/caliper_builder/programs/sandbox.h` | The `caliper-wgsl` compiler fails to parse, validate, or translate the WGSL shader. |
 | `program.compiler_unavailable` | `src/builder/include/caliper_builder/programs/sandbox.h` | This build omits `caliper-wgsl`, so local WGSL compilation cannot run. |
-| `program.device_lost` | `src/builder/include/caliper_builder/programs/sandbox.h` | The GPU device resets during a producer compute pass and halts all programs. |
+| `program.device_lost` | `src/builder/include/caliper_builder/programs/sandbox.h` | The process lost the GPU device during a pass (Metal: access revoked or device removed); the runtime stops every program, and the library runs them again on a new runtime. |
 | `program.directive_not_allowed` | `src/builder/include/caliper_builder/programs/sandbox.h` | A WGSL source contains a forbidden `enable`, `requires`, or `diagnostic` directive. |
 | `program.draw_over_memory` | `src/builder/include/caliper_builder/programs/pieces.h` | The draw half of a piece exceeds the declared `draw.memory_mb` GPU memory limit. |
 | `program.draw_over_time` | `src/builder/include/caliper_builder/programs/pieces.h` | The draw half exceeds `draw.frame_ms` for 30 consecutive frames or stays late. |
@@ -735,16 +735,16 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.not_found` | `src/builder/include/caliper_builder/programs/sandbox.h` | No program with the requested ID exists in the open blueprint. |
 | `program.output_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | A one-pass program output declaration disagrees with WGSL storage slots or output kind. |
 | `program.over_budget` | `src/builder/include/caliper_builder/programs/sandbox.h` | Program compute passes exceed the training-time overhead budget at the cadence cap. |
+| `program.slow_pass` | `python/caliper/_programs_cadence.py` | A program's median pass takes longer than its stated `time_ms`, thus it runs at a lower rate and keeps running. |
 | `program.over_limits` | `src/builder/include/caliper_builder/programs/sandbox.h` | A GPU program exceeds count, workgroup, parameter, time, or memory declaration limits. |
 | `program.over_memory` | `src/builder/include/caliper_builder/programs/sandbox.h` | Producer program outputs and tensors exceed `memory_mb` or the runtime memory budget. |
-| `program.over_time` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer compute pass exceeds the `time_ms` budget and stops. |
 | `program.over_web_limits` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece pass exceeds WebGPU default limits for slots, textures, stage variables, or workgroups. |
 | `program.params_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | The declared `params` names or types disagree with `struct Params` in WGSL. |
+| `program.pass_failed` | `src/host/producer/producer.mm` | The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass. |
 | `program.reserved_name` | `src/builder/include/caliper_builder/programs/pieces.h` | Piece WGSL declares an identifier that starts with `caliper_`, `Caliper`, `CALIPER_`, or contains `__`. |
 | `program.resource_too_large` | `src/builder/include/caliper_builder/programs/pieces.h` | A published resource version exceeds the declared byte or dimension cap of the piece resource. |
 | `program.resources_unavailable` | `src/builder/include/caliper_builder/programs/pieces.h` | The attached producer does not announce the wire `resources` capability required by pieces. |
 | `program.target_cycle` | `src/builder/include/caliper_builder/programs/pieces.h` | A draw pass reads the render target it writes, or reads an unwritten offscreen target. |
-| `program.timeout` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer GPU compute pass times out and halts all programs on the runtime. |
 | `program.too_large` | `src/builder/include/caliper_builder/programs/sandbox.h` | The program WGSL source exceeds the 64 KiB maximum byte limit. |
 | `program.ui_error` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export. |
 | `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
@@ -816,6 +816,7 @@ Codes under `run.*` originate from `src/builder/include/caliper_builder/session/
 | `run.bad_value` | `src/builder/include/caliper_builder/session/run_control.h` | The value for `run.set_param` has the wrong type, is non-finite, or is not an allowed choice. |
 | `run.control_not_allowed` | `src/builder/include/caliper_builder/session/run_control.h` | The live viewer connection does not permit run control commands. |
 | `run.exists` | `src/builder/include/caliper_builder/session/runner_commands.h` | A managed run with the requested ID already exists under `runs/` in the workspace. |
+| `run.fork_unavailable` | `src/builder/include/caliper_builder/session/runner_commands.h` | The Training Debugger adds run forks. Until then, run.fork refuses. |
 | `run.no_step` | `src/builder/include/caliper_builder/session/run_control.h` | The attached script does not reach step 1 yet and cannot pause or step. |
 | `run.not_attached` | `src/builder/include/caliper_builder/session/run_control.h` | No live training or inference script attaches to Caliper App. |
 | `run.not_found` | `src/builder/include/caliper_builder/session/runner_commands.h` | No managed or user run exists with the requested run ID. |

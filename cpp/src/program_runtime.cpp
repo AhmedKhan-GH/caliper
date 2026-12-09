@@ -1,6 +1,7 @@
 // program_runtime.cpp: lazy dlopen loader for libcaliper_producer.dylib and
 // GPU program manager for Caliper::Caliper.
 #include "program_runtime.h"
+#include "program_rate.h"
 
 #include "caliper_codes.gen.h"
 #include "net/net_sender.h"
@@ -14,7 +15,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -37,7 +40,6 @@ namespace wire = caliper_net::wire;
 
 namespace {
 
-constexpr double kProgramDefaultTimeMs = 4.0;
 constexpr uint64_t kProgramDefaultMemoryMb = 64;
 constexpr int kReaperPollMs = 10;
 constexpr size_t kPieceMaxPasses = 8;
@@ -58,7 +60,7 @@ struct ProducerApi {
     caliper_producer_status (*rebind)(caliper_producer*, uint32_t, uint32_t, uint32_t,
                                       caliper_producer_error*) = nullptr;
     caliper_producer_status (*run)(caliper_producer*, const uint32_t*, size_t, const caliper_producer_frame*,
-                                   double, caliper_producer_pass*, caliper_producer_error*) = nullptr;
+                                   caliper_producer_pass*, caliper_producer_error*) = nullptr;
     caliper_producer_status (*read_output)(caliper_producer*, uint32_t, const char*, caliper_producer_output*,
                                            caliper_producer_error*) = nullptr;
     caliper_producer_status (*set_params)(caliper_producer*, uint32_t, const caliper_producer_param*, size_t,
@@ -282,7 +284,10 @@ struct ProgramRecord {
 
     // Limits & runtime state
     uint32_t every_min = 1;
-    double time_ms = kProgramDefaultTimeMs;
+    double time_ms = 0.0;           // the stated limits.time_ms: the wish for a pass's GPU time; 0: none
+    std::deque<double> pass_ms;     // the GPU times of its last kPacedSamples passes (program_rate.h)
+    uint32_t slow_every = 1;        // its own rate: one pass in slow_every, from pass_ms and time_ms
+    Json warning;                   // program.slow_pass while slow_every is above 1
     uint64_t memory_mb = kProgramDefaultMemoryMb;
     uint32_t handle = 0;
     bool compiled = false;
@@ -291,9 +296,27 @@ struct ProgramRecord {
     std::map<std::string, StorageKey> bound_keys;
     uint64_t runs = 0;
     int64_t last_step = -1;
+    int64_t last_attempt = -1;
+    uint64_t failed_passes = 0;
+    Json last_failure;
     double last_pass_ms = -1.0;
     uint64_t memory_bytes = 0;
     std::chrono::steady_clock::time_point installed_at = std::chrono::steady_clock::now();
+
+    double median_pass_ms() const { return median_of(pass_ms); }
+
+    bool has_error(std::string_view code) const {
+        const auto* current = error.find("code");
+        return current && current->is_string() && current->as_string() == code;
+    }
+
+    void gpu_failure(Json diagnostic) {
+        uint64_t occurrence = 0;
+        if (const auto* previous = last_failure.find("occurrence")) previous->get_u64(&occurrence);
+        error = diagnostic;
+        last_failure = std::move(diagnostic);
+        last_failure.set("occurrence", occurrence + 1);
+    }
 
     Json to_status_json() const {
         Json o = Json::object();
@@ -301,10 +324,12 @@ struct ProgramRecord {
         o.set("kind", kind);
         o.set("state", state);
         if (is_piece && piece_pin.is_object()) o.set("piece", piece_pin);
-        o.set("every", static_cast<uint64_t>(every_min));
+        o.set("every", static_cast<uint64_t>(std::max(every_min, slow_every)));
         o.set("every_min", static_cast<uint64_t>(every_min));
         if (last_pass_ms >= 0.0) o.set("last_pass_ms", last_pass_ms);
         else o.set("last_pass_ms", Json());
+        if (!pass_ms.empty()) o.set("median_pass_ms", median_pass_ms());
+        else o.set("median_pass_ms", Json());
         o.set("last_cost_ms", Json());
         o.set("step_ms", Json());
         o.set("overhead_share", Json());
@@ -312,10 +337,14 @@ struct ProgramRecord {
         if (last_step >= 0) o.set("last_step", static_cast<uint64_t>(last_step));
         else o.set("last_step", Json());
         o.set("runs", runs);
+        if (last_failure.is_object()) {
+            o.set("failed_passes", failed_passes);
+            o.set("last_failure", last_failure);
+        }
         o.set("memory_bytes", memory_bytes);
         o.set("memory_limit_bytes", memory_mb << 20);
         o.set("error", error.is_object() ? error : Json());
-        o.set("warning", Json());
+        o.set("warning", warning.is_object() ? warning : Json());
         o.set("sha256", sha256);
         return o;
     }
@@ -346,10 +375,39 @@ Json make_prog_error(const std::string& code, const std::string& message, uint32
                      uint32_t column = 0) {
     Json e = Json::object();
     e.set("code", code);
-    e.set("message", message.size() > CALIPER_NET_TEXT_MAX ? message.substr(0, CALIPER_NET_TEXT_MAX) : message);
+    size_t length = std::min(message.size(), size_t(CALIPER_NET_TEXT_MAX));
+    if (length < message.size()) {
+        while (length > 0 && (static_cast<unsigned char>(message[length]) & 0xc0) == 0x80) --length;
+    }
+    e.set("message", message.substr(0, length));
     e.set("line", static_cast<uint64_t>(line));
     e.set("column", static_cast<uint64_t>(column));
     return e;
+}
+
+// A program whose median pass takes longer than its stated time_ms runs at a lower rate (own_every,
+// program_rate.h), as a browser gives a page whose frame work runs long fewer frames; a slow pass
+// does not stop it here. It is warned only when that rate is below the one its every gives it.
+// Without a stated time_ms it has no wish and keeps its rate.
+void note_pass_time(ProgramRecord& p) {
+    if (p.last_pass_ms >= 0.0) {
+        p.pass_ms.push_back(p.last_pass_ms);
+        while (p.pass_ms.size() > kPacedSamples) p.pass_ms.pop_front();
+    }
+    const uint32_t every = own_every(p.pass_ms, p.time_ms, CALIPER_NET_PROGRAM_EVERY_MAX);
+    const double median = p.pass_ms.empty() ? 0.0 : p.median_pass_ms();
+    p.slow_every = every;
+    if (every > p.every_min) {
+        char text[320];
+        std::snprintf(text, sizeof text,
+                      "The program runs at a lower rate: one pass in %u, because its median pass of %.2f ms is "
+                      "above its limits.time_ms of %g ms. It continues to run, and its rate comes back when its "
+                      "passes are faster.",
+                      static_cast<unsigned>(every), median, p.time_ms);
+        p.warning = make_prog_error(caliper_codes::kProgramSlowPass, text);
+    } else {
+        p.warning = Json();
+    }
 }
 
 bool valid_sha256_pin(const std::string& h) {
@@ -774,38 +832,30 @@ struct ProgramManager::Impl {
     std::map<std::string, ProgramRecord> programs;
     std::vector<std::string> program_order;
     std::vector<uint32_t> pending_remove_handles;
-    std::vector<std::shared_ptr<const void>> abandoned_owners;
     uint64_t split_version = 0;
     bool shutting_down = false;
 
-    void reap_abandoned_locked() {
-        if (!abandoned_owners.empty() && g_loaded.load(std::memory_order_acquire) && g_api.reaping &&
-            g_api.reaping() == 0) {
-            abandoned_owners.clear();
-        }
-    }
-
-    void abandon_runtime_locked(const std::string& code, const std::string& msg) {
+    // A lost device invalidates the runtime and its imports. Live compute programs wait for
+    // compilation if the replacement exists, or stop if its creation fails.
+    void lose_runtime_locked(const std::string& msg) {
+        if (rt) g_api.destroy(rt);
+        rt = nullptr;
+        imports.clear();
+        newest_import.clear();
+        pending_remove_handles.clear();
+        const bool recovered = ensure_runtime_locked(nullptr);
         for (auto& [pid, p] : programs) {
-            if (p.state == "compiled" || p.state == "running") {
-                p.state = "stopped";
-                p.error = make_prog_error(code, msg);
+            if (p.is_piece && !p.has_derive) continue;
+            if (p.state == "waiting" || p.state == "compiled" || p.state == "running") {
+                p.state = recovered ? "waiting" : "stopped";
+                p.gpu_failure(make_prog_error(caliper_codes::kProgramDeviceLost, msg));
+                p.warning = Json();
             }
             p.compiled = false;
             p.handle = 0;
             p.bound_handles.clear();
             p.bound_keys.clear();
         }
-        for (auto& [h, rec] : imports) {
-            if (rec.owner) abandoned_owners.push_back(std::move(rec.owner));
-        }
-        imports.clear();
-        newest_import.clear();
-        pending_remove_handles.clear();
-        if (rt && g_loaded.load(std::memory_order_acquire)) {
-            g_api.destroy(rt);
-        }
-        rt = nullptr;
     }
 
     bool ensure_runtime_locked(Json* err_out) {
@@ -1119,7 +1169,7 @@ struct ProgramManager::Impl {
             p.memory_bytes = pst.memory_bytes;
         }
         if (p.state != "running") p.state = "compiled";
-        p.error = Json();
+        if (!p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
         release_unused_imports_locked();
     }
 
@@ -1331,7 +1381,7 @@ void ProgramManager::on_program(ConnId conn, const wire::Program& msg) {
                             for (const auto& [k, v] : updates) p.params[k] = v;
                             p.pending_params.clear();
                             p.params_dirty = false;
-                            p.error = Json();
+                            if (!p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
                         } else {
                             const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
                             const std::string text = pe.message ? pe.message : "set_params refused";
@@ -1394,7 +1444,6 @@ void ProgramManager::run_at_step(int64_t step) {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (impl_->shutting_down) return;
-        impl_->reap_abandoned_locked();
         if (impl_->programs.empty() && impl_->pending_remove_handles.empty()) return;
         sync_fn = impl_->pre_sync;
     }
@@ -1410,7 +1459,6 @@ void ProgramManager::run_at_step(int64_t step) {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         if (impl_->shutting_down) return;
-        impl_->reap_abandoned_locked();
         broadcast = impl_->cbs.broadcast;
         if (!impl_->pending_remove_handles.empty() && impl_->rt) {
             for (uint32_t h : impl_->pending_remove_handles) g_api.remove(impl_->rt, h);
@@ -1500,7 +1548,7 @@ void ProgramManager::run_at_step(int64_t step) {
                     g_api.set_params(impl_->rt, p.handle, c_params.data(), c_params.size(), &pe);
                 if (pst == CALIPER_PRODUCER_OK) {
                     for (const auto& [k, v] : p.pending_params) p.params[k] = v;
-                    p.error = Json();
+                    if (!p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
                 } else {
                     const std::string code = pe.code ? pe.code : caliper_codes::kProgramParamsMismatch;
                     const std::string text = pe.message ? pe.message : "set_params refused";
@@ -1511,7 +1559,8 @@ void ProgramManager::run_at_step(int64_t step) {
                 p.pending_params.clear();
                 p.params_dirty = false;
             }
-            if (p.last_step >= 0 && step - p.last_step < static_cast<int64_t>(p.every_min)) continue;
+            if (p.last_attempt >= 0 && step - p.last_attempt < static_cast<int64_t>(std::max(p.every_min, p.slow_every)))
+                continue;
 
             due_ids.push_back(p.id);
         }
@@ -1530,23 +1579,38 @@ void ProgramManager::run_at_step(int64_t step) {
                 caliper_producer_frame frame{};
                 frame.step = step;
                 frame.time_s = std::chrono::duration<double>(now - p.installed_at).count();
-                frame.every = p.every_min;
+                frame.every = std::max(p.every_min, p.slow_every);   // its own rate after slow passes
 
                 caliper_producer_pass pass{};
                 caliper_producer_error pe{};
                 const uint32_t handle = p.handle;
-                const caliper_producer_status run_st = g_api.run(impl_->rt, &handle, 1, &frame, 0.0, &pass, &pe);
+                p.last_attempt = step;
+                const caliper_producer_status run_st = g_api.run(impl_->rt, &handle, 1, &frame, &pass, &pe);
                 state_changed = true;
                 if (run_st != CALIPER_PRODUCER_OK) {
-                    const std::string code = pe.code ? pe.code : caliper_codes::kProgramTimeout;
+                    const std::string code = pe.code ? pe.code : caliper_codes::kProgramUnavailable;
                     const std::string msg = pe.message ? pe.message : "GPU program run failed.";
                     g_api.error_free(&pe);
-                    if (run_st == CALIPER_PRODUCER_TIMEOUT) {
-                        impl_->abandon_runtime_locked(code, msg);
+                    if (run_st == CALIPER_PRODUCER_DEVICE_LOST) {
+                        ++p.failed_passes;
+                        impl_->lose_runtime_locked(msg);
                         break;
                     }
                     p.state = "stopped";
                     p.error = make_prog_error(code, msg);
+                    continue;
+                }
+                if (pass.failed) {
+                    // The driver ended the pass's command buffer with an error: a failed pass, not
+                    // a run. The program keeps running and runs again at its next pass.
+                    caliper_producer_program_status fst{};
+                    std::string text = "The GPU ended a pass of " + p.id +
+                                       " with an error. The program runs again at its next pass.";
+                    if (g_api.read_status(impl_->rt, p.handle, &fst) == CALIPER_PRODUCER_OK && fst.last_failure)
+                        text = fst.last_failure;
+                    ++p.failed_passes;
+                    p.state = "running";
+                    p.gpu_failure(make_prog_error(caliper_codes::kProgramPassFailed, text));
                     continue;
                 }
 
@@ -1556,14 +1620,16 @@ void ProgramManager::run_at_step(int64_t step) {
                     p.last_step = pst.last_step;
                     p.last_pass_ms = pst.last_pass_ms;
                     p.memory_bytes = pst.memory_bytes;
+                    note_pass_time(p);
                     if (pst.state == CALIPER_PRODUCER_RUNNING) p.state = "running";
                     else if (pst.state == CALIPER_PRODUCER_STOPPED) {
                         p.state = "stopped";
-                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramOverTime,
-                                                  "Program stopped by runtime watchdog.");
+                        p.error = make_prog_error(pst.stop_code ? pst.stop_code : caliper_codes::kProgramUnavailable,
+                                                  "The runtime stopped the program.");
                     }
                 }
                 if (p.state != "running") continue;
+                if (p.has_error(caliper_codes::kProgramPassFailed)) p.error = Json();
 
                 // Copy outputs out of shared Metal storage while lock is held.
                 if (p.is_piece) {
@@ -1727,10 +1793,6 @@ void ProgramManager::shutdown() {
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
         impl_->shutting_down = true;
-        for (auto& o : impl_->abandoned_owners) {
-            if (o) keep_owners.push_back(std::move(o));
-        }
-        impl_->abandoned_owners.clear();
         for (auto& [h, rec] : impl_->imports) {
             if (rec.owner) keep_owners.push_back(std::move(rec.owner));
         }
@@ -1757,7 +1819,7 @@ void ProgramManager::shutdown() {
     }
     if (!keep_owners.empty() && g_loaded.load(std::memory_order_acquire) && g_api.reaping &&
         g_api.reaping() > 0) {
-        // Keep imported Metal buffers alive until the GPU driver finishes any timed-out pass.
+        // Keep imported Metal buffers alive until the GPU ends any pass of a destroyed runtime.
         std::thread([owners = std::move(keep_owners)]() mutable {
             while (g_api.reaping() > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(kReaperPollMs));

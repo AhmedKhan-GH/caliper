@@ -309,7 +309,9 @@ struct AtlasTextureHolds {
     void release(ImTextureData* texture, int unique_id) {
         for (auto it = textures.begin(); it != textures.end(); ++it) {
             if (it->texture != texture || it->unique_id != unique_id || --it->holds > 0) continue;
-            if (it->deferred && context && atlas && atlas->TexList.contains(texture) && texture->UniqueID == unique_id)
+            // ImGui unregisters and can free the atlas before it runs the shutdown hooks.
+            if (it->deferred && context && context->FontAtlases.contains(atlas) &&
+                atlas->TexList.contains(texture) && texture->UniqueID == unique_id)
                 texture->WantDestroyNextFrame = true;
             textures.erase(it);
             return;
@@ -1565,8 +1567,12 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
         }
     }
     if (gate.unavailable) {
+        // The page's run decides what a source without data means: a run to wait for, or a run that ended without it.
+        const auto* run = caliper_host::LoadingRun::snapshot();
+        const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
         draw_load_surface(rect_min, rect_max,
-                          {caliper::source_gate_title(gate), caliper::source_gate_detail(gate), 0, 0, false, true}, look);
+                          {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
+                          look);
         return;
     }
     // Standalone gates (including WebAssembly mounts) live in their panel's ImGui window.
@@ -2718,7 +2724,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         adjusted_input->source_resolver = {};
         adjusted_input->step = source_input->step;
         adjusted_input->source_revision = source_input->source_revision;
-        bound_sources = source_input->bound_sources;
+        adjusted_input->bound_sources = source_input->bound_sources;
+        bound_sources = adjusted_input->bound_sources;
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
@@ -2763,6 +2770,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             &impl_->image_pool,
             vlim);
         backend_out->defer_key_mask_commit = true;
+        backend_out->set_control_chrome(active_input->control_chrome);
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)
@@ -2915,6 +2923,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate.total += out.missing_sources.size();
         out.source_gate.missing = out.missing_sources.front();
         out.source_gate.unavailable = true;
+        out.source_gate.fault = true;
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend);
         impl_->image_pool.end_frame(true, false);
@@ -2993,6 +3002,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         } else {
             out.partial_frame = true;
             out.source_gate.unavailable = true;
+            out.source_gate.fault = true;
             out.source_gate.missing = "View Frame Cache Unavailable";
             unwind_attempt(*backend);
             hold_frame();

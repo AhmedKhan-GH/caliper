@@ -44,13 +44,6 @@ void read_stage(Document& d, const json& stage) {
     d.displayed_saved_text = stage.at("displayed_saved_text").get<std::string>();
 }
 
-void display_working_document(Document& d) {
-    d.displayed_blueprint = d.blueprint;
-    d.displayed_instrument_id = d.instrument_id;
-    d.displayed_path = d.path;
-    d.displayed_saved_text = d.saved_text;
-}
-
 }  // namespace
 
 json document_fields(const Document& d) {
@@ -187,7 +180,7 @@ void Session::Impl::bind_document_undo() {
         Document restored = *doc;
         restored.blueprint = read_blueprint(fields.at(undo ? "before" : "after"));
         if (restored.staged) read_stage(restored, fields.at(undo ? "before_stage" : "after_stage"));
-        else display_working_document(restored);
+        else restored.display_working();
         doc = std::make_shared<Document>(std::move(restored));
         return {};
     });
@@ -208,7 +201,7 @@ UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merg
     edit_document();
     if (set_staged.has_value()) {
         if (*set_staged && !doc->staged) {
-            display_working_document(*doc);
+            doc->display_working();
             doc->staged = true;
             doc->staged_origin = stage_origin;
         } else if (!*set_staged) {
@@ -216,7 +209,7 @@ UndoRecord Session::Impl::change_blueprint(blueprint::Blueprint after, bool merg
         }
     }
     doc->blueprint = std::move(after);
-    if (!doc->staged) display_working_document(*doc);
+    if (!doc->staged) doc->display_working();
     fields["after_stage"] = stage_fields(*doc);
     return {UndoRecord::kBlueprintChange, std::move(fields)};
 }

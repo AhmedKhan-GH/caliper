@@ -106,14 +106,13 @@ Then return to Home and open the demo under **Projects**.
 The row shows **Ready**, **Not installed**, **Needs model download**, **Installing**, or **Update required**.
 If an installation differs from the registry pin or lacks launch files, click **Update** before launch.
 Caliper opens the demo workspace, installs its pieces, and opens its default instrument.
-Approve the run review card to start its Python program.
+Caliper App starts only the shipped MNIST demo, thus it starts no run of an installed demo. The Launch button opens the instrument and shows a notice with the path of the demo's script. Run that script with the Python of the demo's virtual environment, and Caliper App attaches to it.
 
-**Stable Diffusion** opens **Model 3D** and captures all 51 U-Net evaluations with DAAM maps.
+**Stable Diffusion** opens **Model 3D**. Its script capture.py, in the scripts folder of the demo repository and run with the arguments `--with-daam --no-export` from that repository folder, captures all 51 U-Net evaluations with DAAM maps.
 Open **Word Attribution** from **Instruments** during or after that capture to inspect the retained steps.
 Both instruments share one capture in the workspace session.
-**Fine-Tune** starts 200 steps, with a sample every 50 steps and a fork at step 100.
-Its review card includes the fork learning rate of `1e-3`.
-The parent retains checkpoint 100, and the scheduled fork waits for that exact checkpoint.
+**Fine-Tune** attaches to the run of the script finetune.py, in the caliper_diffusion package of the demo repository, with the arguments `--steps 200 --sample-every 50`.
+Forking a run is not available in this version. The Training Debugger (M23) restores the scheduled fork at step 100.
 
 Installed instruments have the **Demo** tag in the Instruments list.
 Their runs use the demo's virtual environment, cache paths from `env.sh`, and license receipt from `demo.json`.

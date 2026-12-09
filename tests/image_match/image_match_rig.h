@@ -348,7 +348,7 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
     caliper_producer_pass pass{};
     // This harness checks pixels. Allow cold CI drivers to complete the pass
     // within a bounded wait while retaining the piece's execution-time limit.
-    if (caliper_producer_run(rt, &program, 1, &frame, 5000, &pass, &e) != CALIPER_PRODUCER_OK) return failed("run");
+    if (caliper_producer_run(rt, &program, 1, &frame, &pass, &e) != CALIPER_PRODUCER_OK) return failed("run");
     for (const cs::Resource& r : piece.resources) {
         if (!r.publish) continue;
         caliper_producer_output o{};

@@ -2816,7 +2816,7 @@ TEST_CASE("live/controls: why a control is off, and what a checkpoint unlocks") 
     for (const char* op : {"pause", "resume", "step", "set", "run"}) CHECK(rc.why_not(op).empty());
     src.controls_now(CALIPER_NET_RUN_FINISHED, 0.001);
     rc.update(&src, 5);
-    const std::string finished = "The run finished. Start a new run or fork this run.";
+    const std::string finished = "The run finished. Start a new run.";
     for (const char* op : {"pause", "resume", "step", "set", "intervene", "interpret"}) {
         CHECK(rc.why_not(op) == finished);
     }
@@ -3168,6 +3168,104 @@ const std::string kShaA(64, 'a'), kShaB(64, 'b');
 
 }  // namespace
 
+TEST_CASE("live/programs: a failed pass and a lost device each give the change failed once") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);   // compiled
+
+    // A failed pass: the program keeps running with the error of that pass.
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    auto ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].id == "img");
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).state == "running");
+    CHECK(sync.records().at(0).error_code == "program.pass_failed");
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // the same error again: no new event
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // a good pass clears it without an event
+
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.params_mismatch")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());
+
+    // A lost device: the program waits to compile again on a new runtime, then compiles.
+    link.answers.push_back(state(std::nullopt, {item("img", "waiting", kShaA, "program.device_lost")}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).error_code == "program.device_lost");
+    link.answers.push_back(state(std::nullopt, {item("img", "compiled", kShaA)}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "compiled");
+}
+
+TEST_CASE("live/programs: a recovered GPU pass still reports its failure and repeat failures stay distinct") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t count : {1, 2}) {
+        auto failed = item("img", "running", kShaA, "program.pass_failed");
+        const auto diagnostic = *failed.find("error");
+        failed.set("failed_passes", count);
+        failed.set("last_failure", diagnostic);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("failed_passes", count);
+        recovered.set("last_failure", diagnostic);
+        if (count == 1) link.answers.push_back(state(std::nullopt, {failed}));
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("message"));
+        CHECK(changes[0].failure.find("message")->as_string() == "why");
+        CHECK(sync.records().at(0).error_code.empty());
+    }
+}
+
+TEST_CASE("live/programs: a second device loss reports a peer failure after recovery") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t occurrence : {1, 2}) {
+        auto lost = item("img", "waiting", kShaA, "program.device_lost");
+        auto failure = *lost.find("error");
+        failure.set("occurrence", occurrence);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("last_failure", failure);
+        recovered.set("failed_passes", uint64_t{0});
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("code"));
+        CHECK(changes[0].failure.find("code")->as_string() == "program.device_lost");
+    }
+}
+
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {
     caliper_live::ProgramSync sync;
     FakeProgramLink link;
@@ -3217,7 +3315,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     sync.poll(link);
     CHECK(link.sent.size() == 2);
     link.ep = 2;                          // a new connection: the script told nothing yet
-    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.over_time"),
+    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.device_lost"),
                                                 item("zombie", "running", kShaA)}));
     sync.poll(link);
     // a still runs (stopped) with the same source: not sent again; b goes again; the
@@ -3227,7 +3325,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     CHECK((link.sent[3].id == "zombie" && link.sent[3].op == CALIPER_NET_PROGRAM_REMOVE));
     auto r = sync.records();
     CHECK(r.at(0).state == "stopped");
-    CHECK(r.at(0).error_code == "program.over_time");
+    CHECK(r.at(0).error_code == "program.device_lost");
     CHECK(r.at(0).line == 3);
     auto ch = sync.take_changes();
     REQUIRE(ch.size() == 1);
@@ -4177,6 +4275,39 @@ TEST_CASE("live/controls: run.eval keeps one request in flight and one waiting f
     CHECK(source.sent.size() == 5);
 }
 
+TEST_CASE("live/controls: an owned evaluation poll reports a refusal after acknowledgment") {
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+
+    Json params = eval_of(1, "full", "canvas");
+    params.set("eval_id", std::string(32, 'a'));
+    const auto submitted = controls.interpret("run.eval", params, 0);
+    const auto request = request_of(submitted);
+    CHECK(submitted.find("pending")->as_bool());
+    REQUIRE(source.sent.size() == 1);
+
+    // A producer that accepts the transport request can still refuse its evaluation.
+    source.reply(request, CALIPER_NET_STATUS_ERROR);
+    source.replies.back().op = CALIPER_NET_OP_INTERPRET;
+    source.replies.back().error_code = caliper_codes::kInterpretBadRequest;
+    source.replies.back().error_message = "The producer does not support this evaluation format.";
+    controls.update(&source, 1);
+    const auto polled = controls.interpret("run.eval", Json::object(), request);
+    REQUIRE(polled.find("error"));
+    CHECK(polled.find("error")->find("code")->as_string() == caliper_codes::kInterpretBadRequest);
+    CHECK(source.sent.size() == 1);
+
+    Json evidence = eval_of(1, "scores", "evidence");
+    evidence.set("eval_id", std::string(32, 'b'));
+    evidence.set("parent_eval_id", std::string(32, 'a'));
+    const auto scored = controls.interpret("run.eval", evidence, 0);
+    REQUIRE_FALSE(scored.find("error"));
+    CHECK(scored.find("pending")->as_bool());
+    REQUIRE(source.sent.size() == 2);
+    CHECK(*source.sent.back().value.find("params") == evidence);
+}
+
 TEST_CASE("live/controls: an unkeyed run.eval and a keyed run.eval do not replace each other") {
     ScriptedSource source;
     caliper_live::RunControls controls;
@@ -4361,4 +4492,71 @@ TEST_CASE("live/net: read-only connection without WELCOME control still sends ru
     });
     CHECK(sent_method == "run.eval");
     caliper_core_shutdown(core);
+}
+
+TEST_CASE("live/net: stamped series deltas fill per-value steps and view step while unstamped series do not") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> cleanup(core, &caliper_core_shutdown);
+
+    {
+        FakeProducer plain;
+        plain.start();
+        REQUIRE(caliper_core_live_attach_url(core, plain.url().c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return plain.call([](FakeProducer& f) { return f.sub_of.count("loss"); }) == 1; }));
+        plain.call([](FakeProducer& f) {
+            f.append({1.0f, 2.0f, 3.0f});
+            return 0;
+        });
+        REQUIRE(poll_until(core, [&] { return values(core, "loss").size() == 3; }));
+        std::vector<int64_t> steps;
+        REQUIRE(caliper_live_stream(core) != nullptr);
+        CHECK_FALSE(caliper_live_stream(core)->series_steps("loss", 0, 3, &steps));
+        CHECK(view_info(core, "loss").step == INT64_MIN);
+        caliper_core_live_detach(core);
+    }
+
+    FakeProducer p;
+    Json step = Json::object(), time_tl = Json::object();
+    step.set("name", "step");
+    step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+    time_tl.set("name", "time");
+    time_tl.set("kind", CALIPER_NET_TIMELINE_TIME);
+    p.timelines = Json::array();
+    p.timelines.push(step);
+    p.timelines.push(time_tl);
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_TIMELINES};
+    p.start();
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.count("loss"); }) == 1; }));
+
+    p.call([](FakeProducer& f) {
+        auto send_delta = [&](uint64_t start, uint64_t total, const std::vector<float>& vals,
+                              const std::vector<int64_t>& stamps) {
+            wire::Series s;
+            s.sub = f.sub_of.at("loss");
+            s.view = "loss";
+            s.start = start;
+            s.total = total;
+            s.stamp_ns = 1000;
+            s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()},
+                                           vals.data(), vals.size() * sizeof(float));
+            s.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)vals.size(), 2},
+                                           stamps.data(), stamps.size() * sizeof(int64_t));
+            f.send(s);
+        };
+        send_delta(0, 3, {10.0f, 20.0f, 30.0f}, {0, 100, 1, 200, 4, 400});
+        send_delta(2, 4, {35.0f, 40.0f}, {5, 500, 8, 800});
+        send_delta(6, 8, {70.0f, 80.0f}, {CALIPER_NET_STAMP_ABSENT, 900, 12, 1200});
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return values(core, "loss").size() == 8; }));
+
+    std::vector<int64_t> steps;
+    REQUIRE(caliper_live_stream(core) != nullptr);
+    REQUIRE(caliper_live_stream(core)->series_steps("loss", 0, 8, &steps));
+    CHECK(steps == std::vector<int64_t>{0, 1, 5, 8, INT64_MIN, INT64_MIN, INT64_MIN, 12});
+    CHECK(view_info(core, "loss").step == 12);
 }

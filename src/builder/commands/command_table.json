@@ -14189,7 +14189,7 @@
         ],
         "type": "object"
       },
-      "brief": "Forks a managed Python run from a checkpoint and waits for approval unless allowed.",
+      "brief": "Refuses until the Training Debugger arrives.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -14334,7 +14334,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs."
+      "summary": "Refuses until the Training Debugger arrives."
     },
     {
       "agents": true,
@@ -14880,7 +14880,7 @@
                   "type": "string"
                 },
                 "change": {
-                  "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, refused by a check, or stopped by a limit.",
+                  "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, failed on a pass, refused by a check, or stopped by a limit.",
                   "enum": [
                     "state",
                     "param",
@@ -14890,6 +14890,7 @@
                     "intervene",
                     "compiled",
                     "warned",
+                    "failed",
                     "refused",
                     "stopped",
                     "live",
@@ -15364,7 +15365,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -15457,7 +15458,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -16160,7 +16161,7 @@
                 "type": "integer"
               },
               "time_ms": {
-                "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops.",
+                "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop.",
                 "maximum": 50,
                 "minimum": 0.01,
                 "type": "number"
@@ -16594,7 +16595,7 @@
                     ]
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops.",
+                    "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": [
@@ -17035,7 +17036,7 @@
                     "type": "integer"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops.",
+                    "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -17539,7 +17540,7 @@
                   "description": "The last error, or null.",
                   "properties": {
                     "code": {
-                      "description": "A stable code, such as program.over_time.",
+                      "description": "A stable code, such as program.device_lost.",
                       "type": "string"
                     },
                     "column": {
@@ -17582,6 +17583,11 @@
                     "null"
                   ]
                 },
+                "failed_passes": {
+                  "description": "The number of passes that the GPU driver ended with an error.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "host": {
                   "description": "Where it runs: script for a program in the attached script, viewer for the draw half of a piece, none when nothing runs it.",
                   "enum": [
@@ -17613,6 +17619,42 @@
                     "null"
                   ]
                 },
+                "last_failure": {
+                  "additionalProperties": false,
+                  "description": "The latest GPU failure, when present.",
+                  "properties": {
+                    "code": {
+                      "description": "A stable code, such as program.pass_failed.",
+                      "type": "string"
+                    },
+                    "column": {
+                      "description": "The column in the source, or 0.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "description": "The line in the source, or 0.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "description": "The diagnostic text for the failed pass.",
+                      "type": "string"
+                    },
+                    "occurrence": {
+                      "description": "The number of GPU failures that affected this program.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "line",
+                    "column"
+                  ],
+                  "type": "object"
+                },
                 "last_pass_ms": {
                   "description": "The GPU time of the last pass or frame in milliseconds, or null.",
                   "type": [
@@ -17624,6 +17666,14 @@
                   "description": "The script's step of the last pass, or null.",
                   "type": [
                     "integer",
+                    "null"
+                  ]
+                },
+                "median_pass_ms": {
+                  "description": "The median GPU time of the last 3 passes in milliseconds, or null.",
+                  "minimum": 0,
+                  "type": [
+                    "number",
                     "null"
                   ]
                 },
@@ -17689,7 +17739,7 @@
                   "type": "object"
                 },
                 "runs": {
-                  "description": "The count of passes.",
+                  "description": "The number of successful passes.",
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -17759,6 +17809,7 @@
                 "every",
                 "every_min",
                 "last_pass_ms",
+                "median_pass_ms",
                 "last_cost_ms",
                 "step_ms",
                 "overhead_share",
@@ -17880,7 +17931,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -17973,7 +18024,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -19088,7 +19139,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -19181,7 +19232,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -20173,7 +20224,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -20266,7 +20317,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"

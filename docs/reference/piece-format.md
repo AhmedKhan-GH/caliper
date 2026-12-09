@@ -185,7 +185,7 @@ The manifest validator in `src/builder/programs/piece_checks.cpp` checks every p
 | `kInstancesMax` | `4,194,304` | Piece limit |
 | `kVerticesMax` | `65,536` | vertices of one instance |
 | `kWorkgroupsMax` | `65,535` | each of three dispatch counts |
-| `kFrameMsDefault` | `4.0` | GPU time of the draw half in one frame |
+| `kFrameMsDefault` | `4.0` | \[ui\].frame_ms when absent; \[draw\] has none |
 | `kFrameMsMax` | `16.0` | Piece limit |
 | `kDrawMemoryMbDefault` | `64` | resources, draw buffers and targets in the viewer |
 | `kDrawMemoryMbMax` | `512` | Piece limit |

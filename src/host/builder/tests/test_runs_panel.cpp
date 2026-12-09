@@ -9,6 +9,8 @@
 // when a check fails.
 #include "builder/runs_panel.h"
 #include "builder/demo_launch.h"
+#include "pages/load_progress.h"
+#include <caliper_builder/source_gate.h>
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
@@ -97,10 +99,9 @@ struct HeadlessUi {
 
 }  // namespace
 
-TEST_CASE("demo launch: shared instruments review one run and execute its approved fork") {
+TEST_CASE("demo launch: an installed demo starts no run here, and its approved fork is still executed") {
     const auto ws = fresh_dir("demo-launch");
     write_text(fs::path(ws) / "capture.py", "print('capture')\n");
-    auto session = open_session(ws);
     struct ScheduledRunner : FakeRunner {
         bool checkpoint_ready = false;
         cb::Error fork(const cb::RunForkRequest& r, cb::RunEntry* out) override {
@@ -108,9 +109,6 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
             return FakeRunner::fork(r, out);
         }
     } runner;
-    session->set_model_runner(&runner);
-    RunsPanel panel;
-    panel.frame(session.get(), &runner);
     caliper_host::BuiltInDemo demo;
     demo.demo_dir = ws;
     caliper_host::DemoRunSpec run;
@@ -122,17 +120,27 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     run.fork_step = 100;
     run.fork_params_json = R"({"lr":0.001})";
     demo.runs = {run};
-    REQUIRE(caliper_host::review_demo_run(demo, "model", panel, runner));
-    tick(*session, panel, &runner);
+    // The launch of an installed demo starts nothing: code runs only through the shipped demo and an approved request.
+    CHECK(caliper_host::start_demo_run(demo, ws, runner, true));
     CHECK(runner.starts.empty());
-    CHECK(panel.card().find("fork_step=100") != std::string::npos);
-    CHECK(panel.card().find("fork_lr=0.001") != std::string::npos);
-    REQUIRE(panel.approve());
-    tick(*session, panel, &runner);
-    REQUIRE(runner.starts.size() == 1);
-    CHECK(runner.starts[0].args == run.args);
-    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner));
-    CHECK(runner.starts.size() == 1);
+    // The pages say so, with the path of the demo's script, until a run is attached.
+    demo.source_dir = ws + "/repo";
+    caliper_host::DemoScriptCheck check;
+    CHECK(check.notice(demo, ws, false) ==
+          "Caliper App starts only the shipped MNIST demo. Run this demo's script with Python, and Caliper App "
+          "attaches to it. The script is " + ws + "/repo/capture.py.");
+    CHECK(check.notice(demo, ws, true).empty());
+    caliper_host::BuiltInDemo without_runs = demo;
+    without_runs.runs.clear();
+    CHECK(check.notice(without_runs, ws, false).empty());
+    // A parent that was approved elsewhere still gets its scheduled fork.
+    cb::RunStartRequest parent;
+    parent.script = "capture.py";
+    parent.id = "capture-1";
+    parent.args = run.args;
+    parent.params = json{{"fork_id", "capture-2"}, {"fork_step", 100}, {"fork_lr", 0.001}};
+    cb::RunEntry started;
+    REQUIRE(!runner.start(parent, &started));
     std::set<std::string> attempted;
     runner.runs[0].state = "running";
     runner.runs[0].step = 99;
@@ -150,12 +158,280 @@ TEST_CASE("demo launch: shared instruments review one run and execute its approv
     CHECK(runner.forks[0].params["lr"] == 0.001);
     CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
     CHECK(runner.forks.size() == 1);
-    runner.runs[0].state = "exited";
-    std::string restored;
-    REQUIRE(caliper_host::review_demo_run(demo, "words", panel, runner,
-        [&](const std::string& id) { restored = id; }));
-    CHECK(restored == "capture-1");
-    CHECK(runner.starts.size() == 1);
+}
+
+namespace {
+
+// A built-in demo as it ships: the app's copy of the run script, and the workspace copy made from it.
+struct ShippedDemo {
+    std::string source, ws;
+    FakeRunner runner;
+    caliper_host::DemoScriptCheck check;
+    caliper_host::BuiltInDemo demo;
+    explicit ShippedDemo(const std::string& name) {
+        source = fresh_dir(name + "-app");
+        ws = fresh_dir(name + "-ws");
+        write_text(fs::path(source) / "mnist.py", "print('shipped')\n");
+        write_text(fs::path(ws) / "mnist.py", "print('shipped')\n");
+        demo.id = "mnist";
+        demo.source_dir = source;
+        demo.run_script = "mnist.py";
+        demo.run_args = {"--mode", "app", "--steps", "400"};
+    }
+    bool launch(bool by_person = true, std::string* error = nullptr) {
+        return caliper_host::start_demo_run(demo, ws, runner, by_person, error);
+    }
+    void set_run(std::size_t at, const std::string& state) {
+        runner.runs[at].managed = true;
+        runner.runs[at].state = state;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo launch: the unchanged shipped demo starts directly, with the app's script and arguments") {
+    ShippedDemo d("demo-direct");
+    std::string error;
+    REQUIRE(d.launch(true, &error));
+    CHECK(error.empty());
+    REQUIRE(d.runner.starts.size() == 1);
+    const auto& start = d.runner.starts[0];
+    CHECK(start.shipped);
+    CHECK(start.script == "mnist.py");
+    CHECK(start.script_path == (fs::path(d.ws) / "mnist.py").u8string());
+    CHECK(start.args == d.demo.run_args);
+    CHECK_FALSE(d.check.changed(d.demo, d.ws));
+    CHECK(d.check.notice(d.demo, d.ws, false).empty());
+}
+
+TEST_CASE("demo launch: the script has the shipped bytes at the moment the run starts") {
+    // The compare and the start are one call on one thread. A runner that reads the script inside start()
+    // sees the bytes that were compared, and no edit comes between the two.
+    struct CheckingRunner : FakeRunner {
+        std::string seen;
+        cb::Error start(const cb::RunStartRequest& r, cb::RunEntry* out) override {
+            std::ifstream in(r.script_path, std::ios::binary);
+            seen.assign(std::istreambuf_iterator<char>(in), {});
+            return FakeRunner::start(r, out);
+        }
+    } runner;
+    ShippedDemo d("demo-compare-start");
+    REQUIRE(caliper_host::start_demo_run(d.demo, d.ws, runner, true));
+    REQUIRE(runner.starts.size() == 1);
+    CHECK(runner.seen == "print('shipped')\n");
+}
+
+TEST_CASE("demo launch: a new run starts after the earlier one ended, and none while one is live") {
+    ShippedDemo d("demo-restart");
+    REQUIRE(d.launch());
+    REQUIRE(d.runner.starts.size() == 1);
+    d.set_run(0, "running");
+    REQUIRE(d.launch());   // a live run: the instrument shows it, and nothing starts
+    CHECK(d.runner.starts.size() == 1);
+    for (const char* live : {"starting", "paused"}) {
+        d.set_run(0, live);
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.size() == 1);
+    }
+    std::size_t expected = 1;
+    for (const char* ended : {"finished", "failed", "stopped", "exited"}) {
+        d.set_run(d.runner.runs.size() - 1, ended);
+        for (auto& run : d.runner.runs) run.managed = true;
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.size() == ++expected);   // a new run each time
+        d.runner.runs.back().state = ended;
+    }
+    CHECK(d.runner.runs.size() == expected);   // the earlier runs stay in the list
+}
+
+TEST_CASE("demo launch: a changed, missing or linked script starts nothing, says so, and an attached run clears it") {
+    {
+        ShippedDemo d("demo-edited");
+        write_text(fs::path(d.ws) / "mnist.py", "print('edited')\n");
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.empty());
+        CHECK(d.check.changed(d.demo, d.ws));
+        CHECK(d.check.notice(d.demo, d.ws, false) ==
+              "The demo script was changed. Caliper App starts only the shipped script. "
+              "Run your script with Python, and Caliper App attaches to it.");
+        CHECK(d.check.notice(d.demo, d.ws, true).empty());   // a run that the app attached to clears it
+        write_text(fs::path(d.ws) / "mnist.py", "print('shipped')\n");   // the person undoes the edit
+        CHECK_FALSE(d.check.changed(d.demo, d.ws));
+        CHECK(d.check.notice(d.demo, d.ws, false).empty());
+        CHECK(d.launch());
+        CHECK(d.runner.starts.size() == 1);
+    }
+    {
+        ShippedDemo d("demo-missing");
+        fs::remove(fs::path(d.ws) / "mnist.py");
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.empty());
+        CHECK_FALSE(d.check.notice(d.demo, d.ws, false).empty());
+    }
+    {
+        ShippedDemo d("demo-linked");
+        write_text(fs::path(d.ws) / "other.py", "print('shipped')\n");
+        fs::remove(fs::path(d.ws) / "mnist.py");
+        fs::create_symlink(fs::path(d.ws) / "other.py", fs::path(d.ws) / "mnist.py");
+        REQUIRE(d.launch());
+        CHECK(d.runner.starts.empty());
+        CHECK_FALSE(d.check.notice(d.demo, d.ws, false).empty());
+    }
+    {
+        ShippedDemo d("demo-agent");   // not the person's own launch: nothing starts, though the script is unchanged
+        REQUIRE(d.launch(false));
+        CHECK(d.runner.starts.empty());
+    }
+    {
+        ShippedDemo d("demo-no-workspace");   // before the first launch no workspace exists, so no note
+        fs::remove_all(d.ws);
+        CHECK_FALSE(d.check.changed(d.demo, d.ws));
+    }
+}
+
+TEST_CASE("demo launch: an agent run.start raises a card, Approve starts the run, Cancel starts nothing") {
+    for (const bool approve : {true, false}) {
+        const auto ws = fresh_dir(approve ? "agent-approve" : "agent-cancel");
+        write_text(fs::path(ws) / "mnist.py", "print('x')\n");
+        auto session = open_session(ws);
+        FakeRunner runner;
+        session->set_model_runner(&runner);
+        cb::CommandInvocation inv;
+        inv.name = "run.start";
+        inv.origin = cb::CommandOrigin::agent;
+        inv.args = json{{"script", "mnist.py"}};
+        cb::SubmitOptions options;
+        options.wait_for_approval = false;
+        auto answer = session->queue().submit(inv, options);
+        session->queue().drain();
+        const cb::CommandResult result = answer.get();
+        CHECK_FALSE(result.ok);
+        CHECK(result.error.code == "command.needs_approval");
+        CHECK(runner.starts.empty());   // nothing runs before the person decides
+        const auto waiting = session->registry().pending_approvals();
+        REQUIRE(waiting.size() == 1);
+        if (approve) session->queue().approve(waiting[0].approval);
+        else session->queue().deny(waiting[0].approval);
+        session->queue().drain();
+        CHECK(session->registry().pending_approvals().empty());   // the card goes
+        if (approve) {
+            REQUIRE(runner.starts.size() == 1);
+            CHECK_FALSE(runner.starts[0].shipped);   // an ordinary start, never a shipped one
+        } else {
+            CHECK(runner.starts.empty());
+        }
+        session->set_model_runner(nullptr);
+    }
+}
+
+TEST_CASE("demo launch: shipped registry schedules no fork and attached user runs never fork") {
+    const auto empty_dir = fresh_dir("demo-shipped-catalog");
+    std::vector<caliper_host::DemoSpec> catalog;
+    std::string source;
+    std::string error;
+    REQUIRE_MESSAGE(caliper_host::load_demo_catalog(&catalog, &source, &error, "", empty_dir), error);
+    CHECK(source == "built-in");
+    REQUIRE_FALSE(catalog.empty());
+
+    bool saw_stable_diffusion = false;
+    bool saw_finetune = false;
+    for (const auto& entry : catalog) {
+        for (const auto& spec : entry.runs) {
+            CHECK(spec.fork_id.empty());
+            CHECK(spec.fork_step == 0);
+            CHECK(spec.fork_params_json == "{}");
+            if (entry.id == "stable-diffusion" && spec.id == "finetune-1") saw_finetune = true;
+        }
+        if (entry.id == "stable-diffusion") {
+            saw_stable_diffusion = true;
+            CHECK(entry.summary.find("fork") == std::string::npos);
+        }
+    }
+    CHECK(saw_stable_diffusion);
+    CHECK(saw_finetune);
+
+    // Load BuiltInDemo records through the same path the app uses, plus any built-in demos with runs.
+    std::vector<caliper_host::BuiltInDemo> shipped = caliper_host::discover_external_demos(empty_dir, catalog);
+    for (const auto& entry : catalog) {
+        if (entry.kind != "external" && !entry.runs.empty()) {
+            caliper_host::BuiltInDemo demo;
+            demo.id = entry.id;
+            demo.title = entry.title;
+            demo.summary = entry.summary;
+            demo.runs = entry.runs;
+            shipped.push_back(std::move(demo));
+        }
+    }
+    REQUIRE_FALSE(shipped.empty());
+
+    FakeRunner runner;
+    for (const auto& demo : shipped) {
+        for (const auto& spec : demo.runs) {
+            cb::RunEntry managed;
+            managed.id = spec.id;
+            managed.managed = true;
+            managed.state = "running";
+            managed.script = spec.script;
+            managed.step = std::max<std::uint64_t>(100, spec.fork_step);
+            if (!spec.fork_id.empty()) {
+                managed.params["fork_id"] = spec.fork_id;
+                managed.params["fork_step"] = spec.fork_step;
+                const json fork_params = json::parse(spec.fork_params_json);
+                for (const auto& [key, value] : fork_params.items()) managed.params["fork_" + key] = value;
+            } else {
+                managed.params = json{{"fork_id", "finetune-2"}, {"fork_step", 100}, {"fork_lr", 0.001}};
+            }
+            runner.runs.push_back(std::move(managed));
+        }
+    }
+
+    cb::RunEntry attached_user;
+    attached_user.id = cb::kUserRunId;
+    attached_user.managed = false;
+    attached_user.attached = true;
+    attached_user.state = "running";
+    attached_user.script = "src/caliper_diffusion/finetune.py";
+    attached_user.step = 100;
+    runner.runs.push_back(attached_user);
+
+    std::set<std::string> attempted;
+    for (const auto& demo : shipped) {
+        CHECK(caliper_host::advance_demo_forks(demo, runner, attempted).empty());
+    }
+    CHECK(runner.forks.empty());
+    CHECK(runner.starts.empty());
+    CHECK(attempted.empty());
+
+    // Even when a demo spec carries fork fields, an attached user run without approved fork params never forks.
+    caliper_host::BuiltInDemo synthetic_demo;
+    synthetic_demo.id = "stable-diffusion";
+    caliper_host::DemoRunSpec synthetic_spec;
+    synthetic_spec.id = "finetune-1";
+    synthetic_spec.script = "src/caliper_diffusion/finetune.py";
+    synthetic_spec.fork_id = "finetune-2";
+    synthetic_spec.fork_step = 100;
+    synthetic_spec.fork_params_json = R"({"lr":0.001})";
+    synthetic_demo.runs.push_back(synthetic_spec);
+
+    // Case 1: attached user run with the app's kUserRunId ("user").
+    FakeRunner attach_runner;
+    attach_runner.runs.push_back(attached_user);
+    std::set<std::string> attach_attempted;
+    CHECK(caliper_host::advance_demo_forks(synthetic_demo, attach_runner, attach_attempted).empty());
+    CHECK(attach_runner.forks.empty());
+    CHECK(attach_runner.starts.empty());
+    CHECK(attach_attempted.empty());
+
+    // Case 2: attached user run with the same id as the spec ("finetune-1"), so the result does not rest on id mismatch.
+    cb::RunEntry attached_same_id = attached_user;
+    attached_same_id.id = synthetic_spec.id;
+    FakeRunner same_id_runner;
+    same_id_runner.runs.push_back(attached_same_id);
+    std::set<std::string> same_id_attempted;
+    CHECK(caliper_host::advance_demo_forks(synthetic_demo, same_id_runner, same_id_attempted).empty());
+    CHECK(same_id_runner.forks.empty());
+    CHECK(same_id_runner.starts.empty());
+    CHECK(same_id_attempted.empty());
 }
 
 TEST_CASE("demo launch: saved run folders do not collide with the next session") {
@@ -358,7 +634,7 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     CHECK(runner.starts[0].params == values);
 
     // The fork's field holds the parent's parameters as the card writes them
-    // (by name), and a fork with them unchanged runs with the same values.
+    // (by name), and submitting it through run.fork refuses in the beta.
     runner.runs[0].state = "running";
     panel.frame(s.get(), &runner);
     panel.begin_fork("train-1");
@@ -366,12 +642,10 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     CHECK(panel.params() == field);
     REQUIRE_MESSAGE(panel.review(), panel.problem());
     tick(*s, panel, &runner);
-    CHECK(panel.card() == "Fork the run train-1 at its next checkpoint, with the parameters " + field +
-                              ". The fork runs train.py as Python code beside its parent.");
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].params == values);
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
+    CHECK(runner.forks.empty());
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
 }
 
 TEST_CASE("runs panel: the suggested id and the workspace's scripts") {
@@ -604,17 +878,13 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     panel.set_params("lr=0.01");
     REQUIRE(panel.review());
     tick(*s, panel, &runner);
-    CHECK(panel.card() == "Fork the run train-1 at its next checkpoint, with the parameters lr=0.01. The fork runs "
-                          "scripts/train.py as Python code beside its parent.");
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
     CHECK(runner.forks.empty());
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE(runner.forks.size() == 1);
-    CHECK(runner.forks[0].parent == "train-1");
-    CHECK(runner.forks[0].params == json{{"lr", 0.01}});
-    CHECK(runner.forks[0].id == "train-2");
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    panel.cancel_fork();
     CHECK(panel.fork_of().empty());
-    CHECK(panel.last_run() == "train-2");
+    CHECK(panel.last_run() == "train-1");
 
     // Stop: at once, with the default limit.
     REQUIRE(panel.stop("train-1"));
@@ -656,9 +926,10 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     CHECK(runner.starts.size() == 2);
 
     const std::vector<std::string> shown = panel.visible_text();
-    for (const char* t : {"Runs", "Id", "State", "Script", "Parent", "Step", "Detail", "train-1", "train-2", "STARTING",
+    for (const char* t : {"Runs", "Id", "State", "Script", "Parent", "Step", "Detail", "train-1",
                           "RUNNING", "stopping", "Start", "Parameters"})
         CHECK_MESSAGE(std::find(shown.begin(), shown.end(), std::string(t)) != shown.end(), t);
+    CHECK(std::find(shown.begin(), shown.end(), std::string("train-2")) == shown.end());
     s->set_model_runner(nullptr);
 }
 
@@ -732,21 +1003,73 @@ TEST_CASE("runs panel: a run and its fork over the model runner, from the start 
     panel.set_params("lr=0.01");
     REQUIRE(panel.review());
     tick(*s, panel, &runner);
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    REQUIRE_MESSAGE(panel.problem().empty(), panel.problem());
-    const std::string fork = panel.last_run();
-    CHECK(fork == "stand-in-run-2");
-    REQUIRE(state_is(fork, "running"));
+    CHECK(panel.card().empty());
+    CHECK(s->registry().pending_approvals().empty());
+    CHECK(panel.problem() == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    panel.cancel_fork();
     panel.frame(s.get(), &runner);
-    REQUIRE(panel.runs().size() == 2);
-    CHECK(panel.runs()[1].parent == base);
+    REQUIRE(panel.runs().size() == 1);
+    CHECK(panel.runs()[0].id == base);
 
-    REQUIRE(panel.stop(fork));
-    tick(*s, panel, &runner);
     REQUIRE(panel.stop(base));
     tick(*s, panel, &runner);
-    CHECK(state_is(fork, "exited"));
     CHECK(state_is(base, "exited"));
     CHECK(runner.running_pids().empty());
+}
+
+TEST_CASE("run banners: the page notices offer only what this version has") {
+    for (const char* state : {"paused", "finished", "exited", "failed"}) {
+        const auto banner = caliper_host::run_action(state);
+        REQUIRE(banner);
+        CHECK(banner->title.find("Run") == 0);
+        CHECK(banner->detail.find("fork") == std::string::npos);
+    }
+    CHECK(caliper_host::run_action("finished")->detail == "Scrub the retained steps, or start a new run.");
+}
+
+TEST_CASE("source gate: a source without data waits for the run, and only a fault or an ended run is unavailable") {
+    caliper::SourceGate gate;
+    gate.total = 1;
+    gate.unavailable = true;
+    gate.missing = "probe_logits";
+    using caliper::RunPhase;
+    // No run is attached: the person starts one.
+    CHECK(std::string(caliper::source_gate_title(gate, RunPhase::none)) == "Waiting for Data");
+    CHECK(caliper::source_gate_detail(gate, RunPhase::none) == "Run your script with Python, and Caliper App attaches to it.");
+    // A run goes on: the data comes.
+    CHECK(std::string(caliper::source_gate_title(gate, RunPhase::live)) == "Waiting for Data");
+    CHECK(caliper::source_gate_detail(gate, RunPhase::live) == "No data for the source probe_logits yet.");
+    // A run ended without the source.
+    CHECK(std::string(caliper::source_gate_title(gate, RunPhase::ended)) == "Source Unavailable");
+    CHECK(caliper::source_gate_detail(gate, RunPhase::ended) == "No data for the source probe_logits.");
+    // A fault never waits, whatever the run is.
+    gate.fault = true;
+    for (const RunPhase phase : {RunPhase::none, RunPhase::live, RunPhase::ended}) {
+        CHECK(std::string(caliper::source_gate_title(gate, phase)) == "Source Unavailable");
+        CHECK(caliper::source_gate_detail(gate, phase) == "No data for the source probe_logits.");
+    }
+    // The title of a gate that waits for sources is still the loading title, and no text offers a start.
+    caliper::SourceGate loading;
+    loading.total = 2;
+    CHECK(std::string(caliper::source_gate_title(loading, RunPhase::none)) == "View Loading");
+    for (const RunPhase phase : {RunPhase::none, RunPhase::live, RunPhase::ended})
+        CHECK(caliper::source_gate_detail(gate, phase).find("Start the run") == std::string::npos);
+}
+
+TEST_CASE("source gate: an attached run that has not ended is live, also before its first step") {
+    using caliper::RunPhase;
+    CHECK(caliper::run_phase(false, "") == RunPhase::none);
+    CHECK(caliper::run_phase(false, "running") == RunPhase::none);
+    CHECK(caliper::run_phase(true, "none") == RunPhase::live);   // an attached run before its first step
+    CHECK(caliper::run_phase(true, "") == RunPhase::live);
+    for (const char* state : {"starting", "running", "paused"}) CHECK(caliper::run_phase(true, state) == RunPhase::live);
+    for (const char* state : {"finished", "exited", "failed"}) CHECK(caliper::run_phase(true, state) == RunPhase::ended);
+}
+
+TEST_CASE("demo launch: the installed demo notice has its own page title") {
+    caliper_host::BuiltInDemo installed;
+    installed.demo_dir = "/demo";
+    caliper_host::BuiltInDemo shipped;
+    CHECK(caliper_host::DemoScriptCheck::notice_title(shipped) == "Demo Script Changed");
+    CHECK(caliper_host::DemoScriptCheck::notice_title(installed) == "Demo Not Started");
 }

@@ -157,6 +157,9 @@ struct Source {
     std::vector<Transform> transforms;       // the `transform` array
     std::optional<std::int64_t> history;     // version 1: the steps the app keeps, 0 to 65,536
     nlohmann::json x;
+    // Runtime projection of an evaluation reply. The authored catalog stays in the blueprint text.
+    std::string evaluation_catalog;
+    std::string evaluation_role;
 };
 
 // The value of one slot of `bind`: one binding, or a list (series.y only).
@@ -267,6 +270,7 @@ struct Blueprint {
     std::vector<StateVar> states;    // `state` (state.h)
     Provenance provenance;           // `provenance` (program.h); empty for the person's own blueprint
     nlohmann::json x;
+    std::string evaluation_owner;    // runtime only
 
     // The first source, panel or control with this id, or null.
     const Source* find_source(std::string_view id) const;

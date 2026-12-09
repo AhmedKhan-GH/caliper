@@ -693,3 +693,50 @@ TEST_CASE("draw: a waiting panel shows its progress overlay and error state") {
 }
 
 }  // TEST_SUITE("gpu")
+
+TEST_CASE("draw: the Slow badge comes from program.slow_pass on the program's panel and goes with it") {
+    namespace cs = caliper_builder::blueprint;
+    cs::Blueprint bp;
+    bp.version = cs::kFormatVersion;
+    cs::Panel world;
+    world.id = "world";
+    world.primitive = cs::Primitive::scene;
+    world.bind["scene"].bindings = {"live:model"};
+    bp.panels.push_back(world);
+    cs::Panel image;                              // shows the view program.heat through a source
+    image.id = "heat";
+    image.primitive = cs::Primitive::image;
+    image.bind["values"].bindings = {"heat_img"};
+    bp.panels.push_back(image);
+    cs::Source src;
+    src.id = "heat_img";
+    src.catalog = "live:program.heat";
+    bp.sources.push_back(src);
+
+    caliper_builder::ProgramStatus grid;           // a geometry output in the scene panel
+    grid.id = "grid";
+    grid.kind = "geometry";
+    grid.state = "running";
+    grid.panel = "world";
+    grid.median_pass_ms = 9.0;
+    caliper_builder::ProgramStatus heat;           // a pixels output, shown by the image panel
+    heat.id = "heat";
+    heat.kind = "pixels";
+    heat.state = "running";
+    heat.median_pass_ms = 51.0;
+    CHECK(slow_program_panels(bp, {grid, heat}).empty());   // no warning: no badge
+
+    grid.warning = caliper_builder::ProgramError{caliper_codes::kProgramSlowPass, "one pass in 3", 0, 0};
+    heat.warning = caliper_builder::ProgramError{caliper_codes::kProgramSlowPass, "one pass in 102", 0, 0};
+    auto slow = slow_program_panels(bp, {grid, heat});
+    REQUIRE(slow.size() == 2);
+    CHECK(slow.at("world") == doctest::Approx(9.0));
+    CHECK(slow.at("heat") == doctest::Approx(51.0));
+
+    heat.warning = caliper_builder::ProgramError{caliper_codes::kProgramOverBudget, "over budget", 0, 0};
+    grid.warning.reset();                          // the warning clears: so does the badge
+    CHECK(slow_program_panels(bp, {grid, heat}).empty());
+    grid.warning = caliper_builder::ProgramError{caliper_codes::kProgramSlowPass, "one pass in 3", 0, 0};
+    grid.state = "stopped";                        // only a running program has the badge
+    CHECK(slow_program_panels(bp, {grid, heat}).empty());
+}
