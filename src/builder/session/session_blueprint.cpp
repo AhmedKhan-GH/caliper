@@ -575,13 +575,14 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     bool panels_ready = true;
     for (const auto& p : panels) {
         if (!p.is_object()) continue;
-        if (p.value("loading", false) || p.value("partial_frame", false)) panels_ready = false;
+        const bool panel_incomplete = p.value("loading", false) || p.value("partial_frame", false);
+        if (panel_incomplete) panels_ready = false;
         const std::string pid = p.value("id", std::string());
         const double fms = p.value("frame_ms", 0.0);
         const std::string panel_runtime_error = p.value("runtime_error", std::string());
         const auto cap_it = panel_frame_caps.find(pid);
         const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : caliper_ui::limits::kQualityFrameMs;
-        if (panel_runtime_error.empty() && fms > cap) {
+        if (!panel_incomplete && panel_runtime_error.empty() && fms > cap) {
             const std::string where = "panel." + pid;
             bool already_linted = false;
             for (const auto& item : lint) {

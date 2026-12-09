@@ -1578,6 +1578,8 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
     public:
         std::atomic<bool> emit_blank_error{false};
         std::atomic<bool> emit_runtime_error{false};
+        std::atomic<bool> emit_loading{false};
+        std::atomic<bool> emit_partial_frame{false};
         std::atomic<double> panel_frame_ms{1.0};
         std::string png_b64;
         explicit LintSeam(std::string png) : png_b64(std::move(png)) {}
@@ -1601,6 +1603,8 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
                     {"height", height},
                     {"png_base64", png_b64},
                     {"frame_ms", fms},
+                    {"loading", emit_loading.load()},
+                    {"partial_frame", emit_partial_frame.load()},
                     {"runtime_error", error},
                     {"missing_sources", json::array()},
                     {"empty_sources", json::array()},
@@ -1742,6 +1746,38 @@ TEST_CASE("app session: blueprint.check reveals staged blueprint on design warni
         CHECK(message.find("120.0 ms") != std::string::npos);
     }
     CHECK(saw_long_draw);
+
+    // Incomplete (loading or partial_frame) panels block reveal and skip the session slow-frame warning fallback.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Incomplete Frame"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    seam->panel_frame_ms.store(120.0);
+    seam->emit_loading.store(true);
+    const cb::CommandResult loading_draw = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(loading_draw.ok);
+    CHECK(loading_draw.result["ok"] == false);
+    CHECK(loading_draw.result["staged"] == true);
+    CHECK(loading_draw.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    CHECK(loading_draw.result["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+
+    seam->emit_loading.store(false);
+    seam->emit_partial_frame.store(true);
+    const cb::CommandResult partial_draw = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(partial_draw.ok);
+    CHECK(partial_draw.result["ok"] == false);
+    CHECK(partial_draw.result["staged"] == true);
+    CHECK(partial_draw.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    CHECK(partial_draw.result["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+
+    seam->emit_loading.store(false);
+    seam->emit_partial_frame.store(false);
 
     // A declared UI quality budget of 0.0014 ms retains its value in the session fallback.
     {
