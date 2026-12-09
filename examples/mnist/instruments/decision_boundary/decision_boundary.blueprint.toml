@@ -1,8 +1,8 @@
 caliper_blueprint = 4
 
 [instrument]
-title = "Morph"
-description = "Morph one MNIST test digit into another and inspect where the prediction flips."
+title = "Decision Boundary"
+description = "Blend one MNIST test digit into another and inspect where the prediction flips."
 
 [[source]]
 id = "digit_bank"

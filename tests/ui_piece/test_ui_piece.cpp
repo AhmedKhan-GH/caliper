@@ -5782,7 +5782,7 @@ std::string compute_ui_piece_hash(
 
 }  // namespace
 
-TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Morph, Digit Occlusion, and Spatial Robustness instruments and workspace pieces compile and render headlessly") {
+TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Decision Boundary, Digit Occlusion, and Spatial Robustness instruments and workspace pieces compile and render headlessly") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);
@@ -5806,7 +5806,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Morph, Di
     const fs::path pieces_root = mnist_dir / "pieces";
     const fs::path class_separation_dir = mnist_dir / "instruments" / "class_separation";
     const fs::path stroke_evidence_dir = mnist_dir / "instruments" / "stroke_evidence";
-    const fs::path morph_dir = mnist_dir / "instruments" / "morph";
+    const fs::path decision_boundary_dir = mnist_dir / "instruments" / "decision_boundary";
 
     struct InstrumentCheck {
         const char* id;
@@ -5831,10 +5831,10 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Morph, Di
             5u,
         },
         {
-            "morph",
-            morph_dir / "morph.caliper.toml",
-            morph_dir / "morph.blueprint.toml",
-            "morph.blueprint.toml",
+            "decision_boundary",
+            decision_boundary_dir / "decision_boundary.caliper.toml",
+            decision_boundary_dir / "decision_boundary.blueprint.toml",
+            "decision_boundary.blueprint.toml",
             2u,
         },
         {"digit_occlusion", mnist_dir / "instruments/digit_occlusion/digit_occlusion.caliper.toml",
@@ -6390,7 +6390,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Morph, Di
     }
 }
 
-TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Morph pieces pass with zero findings while mnist_dashboard pieces are flagged") {
+TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pieces pass with zero findings while mnist_dashboard pieces are flagged") {
     namespace fs = std::filesystem;
     auto find_repo_root = []() -> fs::path {
         const fs::path file_path(__FILE__);

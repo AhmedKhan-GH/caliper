@@ -357,7 +357,7 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     for (std::size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.43f) * 0.6f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
 
-    // Morph digit atlas [280, 224] (10 rows x 8 cols of 28x28 synthetic digits) & metadata [80, 4].
+    // Decision Boundary digit atlas [280, 224] (10 rows x 8 cols of 28x28 synthetic digits) & metadata [80, 4].
     std::vector<float> bank(280 * 224, 0.0f);
     std::vector<float> meta(80 * 4, 0.0f);
     for (int d = 0; d < 10; ++d) {
@@ -379,7 +379,7 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     live->set_tensor("live:program.probe_digit_bank", make_f32_tensor({280, 224}, bank));
     live->set_tensor("live:program.probe_digit_meta", make_f32_tensor({80, 4}, meta));
 
-    // Eval tensors (digit 3 normalized for Stroke Evidence and Morph).
+    // Eval tensors (digit 3 normalized for Stroke Evidence and Decision Boundary).
     const std::vector<float> digit3 = synthetic_digit_image(3, 0);
     std::vector<float> eval_in(784, 0.0f);
     for (std::size_t i = 0; i < 784; ++i) eval_in[i] = (digit3[i] - 0.1307f) / 0.3081f;

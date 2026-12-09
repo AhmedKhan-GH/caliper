@@ -1032,7 +1032,7 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     const fs::path kGoodBlueprints[] = {
         mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
         mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
-        mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
+        mnist_ws / "instruments" / "decision_boundary" / "decision_boundary.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
         mnist_ws / "instruments" / "spatial_robustness" / "spatial_robustness.blueprint.toml",
     };
