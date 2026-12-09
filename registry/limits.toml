@@ -272,8 +272,8 @@ copies = [
 ]
 
 [limit.landing_activity_log_ring]
-summary = "Activity log line count shown on the landing screen of Caliper App."
-source = "Keeps the newest 500 activity lines for recent status display on the landing page."
+summary = "Event count that the Event Log of the Caliper App start screen keeps in memory."
+source = "Keeps the newest 500 events for the status bar and the Event Log window of the start screen."
 status = "active"
 class = "tuning"
 value = 500

@@ -168,7 +168,7 @@ TEST_CASE("the flags follow the design page") {
                                 "blueprint.validate", "blueprint.check", "source.add", "source.patch", "source.remove", "panel.create",
                                 "panel.patch", "panel.remove", "panel.render", "panel.data", "layout.place", "layout.set", "layout.lock",
                                 "preview.begin", "preview.diff", "preview.commit", "preview.discard",
-                                "instrument.save", "instrument.copy", "instrument.rename", "instrument.remove", "instrument.open", "capture.frame", "control.create", "control.patch",
+                                "instrument.open", "capture.frame", "control.create", "control.patch",
                                 "control.remove", "state.create", "state.patch", "state.remove", "state.set",
                                 "state.get", "control.set", "selection.set", "selection.get", "entity.set",
                                 "entity.remove", "annotation.set", "annotation.remove", "cursor.get", "cursor.set",

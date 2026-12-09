@@ -29,14 +29,30 @@ void ProjectTabs::refresh(const InstrumentLoader& loader, const BuiltInDemo* dem
     tabs_ = std::move(next);
 }
 
-std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<std::string, ImRect>& items) {
-    if (tabs_.empty() || (tabs_.size() == 1 && !tabs_.front().demo)) return {};
+ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, std::map<std::string, ImRect>& items,
+                                       const LandingScreen::SavedRows* rows, bool current_dirty, bool new_instrument) {
+    marks_.clear();
+    // A project with one instrument shows its tab too, as JetBrains, VS Code
+    // and Xcode show a single editor tab, so the "+" is always at hand.
+    if (tabs_.empty()) return {};
+    Request request;
     std::string target, visible;
+    // ImGui selects a tab on a right click, to mark its menu's target. The
+    // menu does not open the instrument (VS Code's tab menu acts on its tab
+    // and leaves the editor that shows), so the strip goes back to the
+    // current tab after it.
+    bool menu_click = false;
     if (current != last_current_) sync_selection_ = true;
     last_current_ = current;
     sternbild::control_bar_begin();
     if (ImGui::IsWindowAppearing()) sync_selection_ = true;
-    if (ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_TabListPopupButton)) {
+    // The active tab is marked in teal, the selection role, with its overline;
+    // bronze stays for a screen's one primary action. No tab list button: the
+    // strip scrolls its tabs when they overflow, and ⌘1–⌘9 reach the first nine.
+    ImGui::PushStyleColor(ImGuiCol_TabSelectedOverline, sternbild::col::caliper_teal);
+    const bool bar = ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll);
+    ImGui::PopStyleColor();
+    if (bar) {
         if (order_changed_) {
             // ImGui retains the old layout when a title change moves an existing tab.
             auto* bar = ImGui::GetCurrentContext()->CurrentTabBar;
@@ -47,14 +63,29 @@ std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<st
             const bool selected = tab.id == current;
             const bool enabled = tab.available && !busy;
             const auto label = tab.name + "###project-tab-" + tab.id;
-            ImGui::PushStyleColor(ImGuiCol_Text, sternbild::row_text(selected));
+            const LandingScreen::SavedRow* row = nullptr;
+            if (rows) {
+                const auto it = rows->find(tab.id);
+                if (it != rows->end()) row = &it->second;
+            }
+            const bool dirty = selected && current_dirty;
+            const bool read_only = row && row->read_only;
+            std::string marks;
+            if (row && row->original) marks = "Original";
+            if (dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
+            marks_[tab.id] = marks;
+            ImGui::PushStyleColor(ImGuiCol_Text, selected ? sternbild::col::caliper_teal_light : sternbild::col::parchment);
             ImGui::BeginDisabled(!enabled);
-            const auto flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+            ImGuiTabItemFlags flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+            if (dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
             if (ImGui::BeginTabItem(label.c_str(), nullptr, flags)) {
                 visible = tab.id;
                 ImGui::EndTabItem();
             }
             const bool clicked = ImGui::IsItemClicked();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup) &&
+                (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right)))
+                menu_click = true;
             ImGui::EndDisabled();
             ImGui::PopStyleColor();
             const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
@@ -64,15 +95,78 @@ std::string ProjectTabs::draw(const std::string& current, bool busy, std::map<st
             }
             if (!tab.available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s", tab.refusal.c_str());
+            else if (row && row->original)
+                ImGui::SetItemTooltip("%s", kOriginalNote);
+            // The tab's menu: the instrument's file actions, as the start
+            // screen's Inspector offered them, with their own dialogs and
+            // confirmations (instrument_actions.h); a tab not yet in the last
+            // list has them too, and the dialog refuses what its files do not allow.
+            ImGui::PushID(tab.id.c_str());
+            if (enabled && ImGui::BeginPopupContextItem("##tab_menu")) {
+                auto item = [&](const char* text, const char* name, LandingScreen::FileAction action) {
+                    if (ImGui::MenuItem(text)) {
+                        request.action = action;
+                        request.action_id = tab.id;
+                    }
+                    items[std::string("tab-menu:") + name] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                };
+                // Each item opens a dialog or asks first, so each ends with an
+                // ellipsis, and Remove stands apart (macOS menus: Finder, Xcode).
+                item("Open as Copy\xe2\x80\xa6", "open-copy", LandingScreen::FileAction::open_copy);
+                item("Duplicate\xe2\x80\xa6", "duplicate", LandingScreen::FileAction::duplicate);
+                if (!read_only) {
+                    item("Rename\xe2\x80\xa6", "rename", LandingScreen::FileAction::rename);
+                    ImGui::Separator();
+                    item("Remove\xe2\x80\xa6", "remove", LandingScreen::FileAction::remove);
+                }
+                sternbild::menu_end();
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
             const bool picked_from_list = !sync_selection_ && visible == tab.id && !current.empty();
             if (enabled && !selected && (clicked || picked_from_list)) target = tab.id;
+        }
+        // New Instrument at the strip's end (VS Code, JetBrains, Chrome).
+        if (new_instrument) {
+            ImGui::BeginDisabled(busy);
+            if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
+                request.new_instrument = true;
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("New Instrument");
+            items["tab:new"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
         ImGui::EndTabBar();
     }
     // Restore the displayed tab while the command or the save question is pending.
-    sync_selection_ = !target.empty() || busy || (!current.empty() && visible != current);
+    sync_selection_ = menu_click || !target.empty() || busy || (!current.empty() && visible != current);
     sternbild::control_bar_end();
-    return target;
+    request.open = target;
+    return request;
+}
+
+std::string ProjectTabs::first_available() const {
+    for (const auto& tab : tabs_)
+        if (tab.available) return tab.id;
+    return {};
+}
+
+bool ProjectTabs::has(const std::string& id) const {
+    return std::any_of(tabs_.begin(), tabs_.end(), [&](const Tab& tab) { return tab.id == id; });
+}
+
+bool ProjectTabs::available(const std::string& id) const {
+    return std::any_of(tabs_.begin(), tabs_.end(), [&](const Tab& tab) { return tab.id == id && tab.available; });
+}
+
+std::string ProjectTabs::ids() const {
+    std::string out;
+    for (const auto& tab : tabs_) out += (out.empty() ? "" : ",") + tab.id;
+    return out;
+}
+
+std::string ProjectTabs::marks(const std::string& id) const {
+    const auto it = marks_.find(id);
+    return it == marks_.end() ? std::string() : it->second;
 }
 
 std::string ProjectTabs::shortcut(const std::string& current) const {

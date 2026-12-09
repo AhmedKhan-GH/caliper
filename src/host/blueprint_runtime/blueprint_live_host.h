@@ -44,6 +44,9 @@ struct BlueprintLiveHost {
     caliper_builder::StepHistorySource* history = nullptr;
     const caliper_builder::blueprint::Blueprint* blueprint = nullptr;
     caliper_builder::DataSources* sources = nullptr;
+    // The newest evaluation fields already drawn for this instrument and cursor.
+    BoundEvaluationFields* bound_evaluations = nullptr;
+    bool hold_evaluations = false;
 };
 
 // Records a pick of a scene panel in the session's values (the panel's last

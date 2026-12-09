@@ -75,6 +75,23 @@ TEST_CASE("an agent's overwrite of a saved instrument shows the content it would
     CHECK(f.saved_file() == f.open_text());
 }
 
+TEST_CASE("an agent in Ask mode cannot name a draft through instrument.save") {
+    Fixture f("content-review-named-save");
+    ok(*f.s, "blueprint.new", {{"title", "Draft"}});
+    CHECK(f.s->agent_mode(AgentPrincipal::chat) == AgentMode::ask);
+    CommandInvocation save;
+    save.name = "instrument.save";
+    save.args = {{"id", "named"}, {"title", "Renamed"}};
+    save.origin = kAgent;
+    save.client = "chat";
+    CHECK(f.s->invoke(save).error.code == "command.invalid_args");
+    save.args.erase("title");
+    save.instrument_save_title = "Renamed";
+    CHECK(f.s->invoke(save).error.code == "command.invalid_args");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Draft");
+    CHECK_FALSE(std::filesystem::exists(f.ws + "/instruments/named"));
+}
+
 TEST_CASE("an overwrite approved after the open blueprint changed writes nothing the person did not see") {
     Fixture f("content-review-race");
     f.retitle("Shown");

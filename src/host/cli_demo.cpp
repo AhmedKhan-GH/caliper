@@ -183,8 +183,8 @@ bool check_caliper_min(const DemoSpec& demo, const std::string& host_version, st
                          (host_maj == req_maj && host_min == req_min && host_pat < req_pat);
     if (too_old) {
         if (error) {
-            *error = "demo '" + demo.id + "' requires Caliper " + demo.caliper_min +
-                     " or newer (this host is " + actual_ver + ")";
+            *error = "demo '" + demo.id + "' requires host compatibility version " + demo.caliper_min +
+                     " or newer (this Caliper App has " + actual_ver + ")";
         }
         return false;
     }

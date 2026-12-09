@@ -68,7 +68,8 @@ namespace {
 // The label of ⌘O in the page bar, and what the page says of it while the
 // open blueprint has unsaved changes.
 constexpr const char* kBrowserLabel = "Open in browser";
-constexpr const char* kBrowserNote = "the browser shows the saved dashboard";
+constexpr const char* kNewInstrumentLabel = "New Instrument";
+constexpr const char* kBrowserNote = "the browser shows the saved instrument";
 
 // The data of the open blueprint's panels through the session, kept off the
 // session while its worker runs a long command (AppSession::worker_busy()):
@@ -93,8 +94,10 @@ public:
     }
 
     cb::DataSources* frame_sources() override {
-        return app_.worker_busy() ? nullptr : inner_.frame_sources();
+        return frame_held() ? nullptr : inner_.frame_sources();
     }
+
+    bool frame_held() const override { return app_.worker_busy(); }
 
     // A panel's served generation (live views, feed channels, metrics), the
     // last one read while a worker runs, so that a frame never waits on it.
@@ -283,6 +286,9 @@ struct BlueprintPage::Impl {
     std::optional<LoadProgress> opening_progress;
     bool layout_locked = false;
     std::string clicked_tab, tab_target;
+    std::function<void()> new_instrument;   // set_new_instrument()
+    std::string project_name;               // set_project_name()
+    bool no_instruments = false;            // the project has no saved instrument (its tabs are empty)
     std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
     std::shared_future<cb::CommandResult> tab_navigation;
     bool group_panel_loading = false;
@@ -316,7 +322,7 @@ struct BlueprintPage::Impl {
     // ⌘O Open in browser (set_open_in_browser()), and its last refusal.
     std::function<std::string(const std::string&)> open_in_browser;
     std::string browser_why;
-    std::string browser_given;   // the saved dashboard whose link went out
+    std::string browser_given;   // the saved instrument whose link went out
     std::string status_note;     // a fact of the app that the status bar says beside the page's own
     // The names of a catalog source's dims, for the builder's Properties.
     std::function<std::vector<std::string>(const std::string&)> dim_names;
@@ -803,8 +809,8 @@ struct BlueprintPage::Impl {
     // ⌘O Open in browser: disabled, with the reason, while there is nothing
     // the browser's page can show.
     std::string browser_disabled() const {
-        if (from_file) return "the browser shows the workspace's saved dashboards";
-        if (saved_id.empty()) return "save the dashboard first";
+        if (from_file) return "the browser shows the workspace's saved instruments";
+        if (saved_id.empty()) return "save the instrument first";
         return {};
     }
     void open_browser() {
@@ -860,7 +866,7 @@ struct BlueprintPage::Impl {
             if (sternbild::key_button("esc", "Home")) home = true;
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
-            ImGui::TextUnformatted(has_blueprint ? title.c_str() : "");
+            ImGui::TextUnformatted(has_blueprint ? title.c_str() : project_name.c_str());
             ImGui::PopStyleColor();
             if (command_open) draw_command_input();
 #ifdef __APPLE__
@@ -880,7 +886,12 @@ struct BlueprintPage::Impl {
             const float bw = browser ? ImGui::CalcTextSize(okey).x + ImGui::CalcTextSize(kBrowserLabel).x + 32.0f +
                                            ImGui::GetStyle().ItemSpacing.x
                                      : 0.0f;
-            const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - sternbild::metric::pad;
+            // F3 New Instrument, first of the keys at the right end.
+            const bool make = new_instrument && !from_file;
+            const float nw = make ? ImGui::CalcTextSize("F3").x + ImGui::CalcTextSize(kNewInstrumentLabel).x + 32.0f +
+                                        ImGui::GetStyle().ItemSpacing.x
+                                  : 0.0f;
+            const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - nw - sternbild::metric::pad;
             // The builder's items after the title, in the room the right end
             // leaves (only ⌘B Build when it is short); none for a foreign
             // instrument's file, which the builder does not edit.
@@ -890,6 +901,10 @@ struct BlueprintPage::Impl {
                 ImGui::SameLine();
             }
             if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
+            if (make) {
+                if (sternbild::key_button("F3", kNewInstrumentLabel)) new_instrument();
+                items["page:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            }
             browser_rect[2] = browser_rect[3] = 0.0f;
             if (browser) {
                 const std::string off = browser_disabled();
@@ -897,7 +912,7 @@ struct BlueprintPage::Impl {
                 const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
                 browser_rect[0] = a.x, browser_rect[1] = a.y, browser_rect[2] = b.x - a.x, browser_rect[3] = b.y - a.y;
                 // Why the last try did not reach the browser, or, with unsaved
-                // changes, that the browser shows the saved dashboard.
+                // changes, that the browser shows the saved instrument.
                 if (off.empty() && ImGui::IsItemHovered()) {
                     if (!browser_why.empty()) ImGui::SetTooltip("%s", browser_why.c_str());
                     else if (dirty) ImGui::SetTooltip("%s", kBrowserNote);
@@ -978,6 +993,24 @@ struct BlueprintPage::Impl {
     }
 
     // The blueprint over the work area the strips leave this frame.
+    void draw_no_instruments(const ImRect& area) {
+        const char* sentence = "This project has no instruments.";
+        ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui);
+        const ImVec2 text = ImGui::CalcTextSize(sentence);
+        const ImVec2 button = sternbild::solid_button_size(kNewInstrumentLabel);
+        const float block_h = text.y + sternbild::metric::gap + button.y;
+        const float top = std::floor(area.Min.y + std::max(0.0f, (area.GetHeight() - block_h) * 0.5f));
+        ImGui::SetCursorScreenPos(ImVec2(std::floor(area.Min.x + (area.GetWidth() - text.x) * 0.5f), top));
+        ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
+        ImGui::TextUnformatted(sentence);
+        ImGui::PopStyleColor();
+        ImGui::SetCursorScreenPos(ImVec2(std::floor(area.Min.x + (area.GetWidth() - button.x) * 0.5f),
+                                         top + text.y + sternbild::metric::gap));
+        if (sternbild::solid_button(kNewInstrumentLabel)) new_instrument();
+        items["empty:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        ImGui::PopFont();
+    }
+
     void draw_blueprint() {
         ImRect area = work_area();
         if (area.GetWidth() < 1.0f || area.GetHeight() < 1.0f) return;
@@ -995,6 +1028,26 @@ struct BlueprintPage::Impl {
         ImGui::PopStyleVar(3);
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
             load.cover(area, load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr));
+            ImGui::End();
+            return;
+        }
+        // Entered while a long command or another process holds the session:
+        // the page cannot read the open document yet, so it shows the loading
+        // cover until it can, and then the instrument in one step, never a
+        // page without its instrument.
+        if (open && !from_file && app && !has_blueprint && !journal_read && app->worker_busy()) {
+            items["load:cover"] = area;
+            load.cover(area, load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr));
+            ImGui::End();
+            return;
+        }
+        // A project with no instrument: one sentence and one action, New
+        // Instrument (VS Code opens an empty folder with its start actions,
+        // JetBrains an empty project with no editor). Until the page has read
+        // a new instrument, it keeps this last complete frame, and it changes
+        // to the instrument in one step, never through a blank frame.
+        if (open && !from_file && !has_blueprint && no_instruments && new_instrument) {
+            draw_no_instruments(area);
             ImGui::End();
             return;
         }
@@ -1381,9 +1434,24 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         it = it->first == "menu:remove" ? std::next(it) : im.items.erase(it);
     r.home = im.draw_bars(renderer_name, tray, &clicked_command);
     im.clicked_tab.clear();
-    if (prompt && im.has_blueprint && !im.from_file)
-        im.clicked_tab = prompt->instruments.tabs.draw(im.instrument_id,
-            prompt->waiting() || prompt->instruments.active() || im.request.valid() || im.tab_navigation.valid(), im.items);
+    im.no_instruments = prompt && prompt->instruments.tabs.empty();
+    if (prompt && !im.from_file) {
+        const bool busy =
+            prompt->waiting() || prompt->instruments.active() || im.request.valid() || im.tab_navigation.valid();
+        const ProjectTabs::Request tabs = prompt->instruments.tabs.draw(
+            im.instrument_id, busy, im.items, prompt->instruments.saved_rows(session), im.has_blueprint && im.dirty,
+            (bool)im.new_instrument);
+        im.clicked_tab = tabs.open;
+        // A tab menu's file action goes through the same actions, dialogs and
+        // confirmations as the start screen's Inspector had them.
+        if (tabs.action) prompt->instruments.act(*tabs.action, tabs.action_id, *prompt);
+        if (tabs.new_instrument && im.new_instrument) im.new_instrument();
+    }
+    // F3 New Instrument, unless a text field has the keyboard or a popup is open.
+    if (im.new_instrument && !im.from_file && ImGui::IsKeyPressed(ImGuiKey_F3, false) &&
+        !ImGui::GetIO().WantTextInput &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+        im.new_instrument();
     im.draw_blueprint();
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
@@ -1413,7 +1481,7 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
     // its Escape (a drag, the text editor, a source's focus) before the
     // page's (a panel's focus, then Home).
     if (im.builder && im.has_blueprint && !im.from_file && !im.widget_open() && im.builder->keys(escape)) escape = false;
-    // ⌫ or Delete on the focused panel of the dashboard page (in build mode
+    // ⌫ or Delete on the focused panel of the instrument page (in build mode
     // the pane's keys take it), unless a text field, the command input or
     // the inline prompt has the keyboard.
     if (!im.building() && !im.focused.empty() && !im.command_open && !ImGui::GetIO().WantTextInput &&
@@ -1507,6 +1575,10 @@ void BlueprintPage::set_save_copy(std::function<bool(const std::string&, std::fu
 void BlueprintPage::set_open_in_browser(std::function<std::string(const std::string&)> open) {
     impl_->open_in_browser = std::move(open);
 }
+
+void BlueprintPage::set_new_instrument(std::function<void()> make) { impl_->new_instrument = std::move(make); }
+
+void BlueprintPage::set_project_name(std::string name) { impl_->project_name = std::move(name); }
 
 void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const std::string&)> names) {
     impl_->dim_names = std::move(names);
@@ -1690,7 +1762,9 @@ void BlueprintPage::leave() {
     impl_->instrument_id.clear();
 }
 
-const std::string& BlueprintPage::title() const { return impl_->title; }
+const std::string& BlueprintPage::title() const {
+    return impl_->has_blueprint || impl_->project_name.empty() ? impl_->title : impl_->project_name;
+}
 
 const std::string& BlueprintPage::instrument_id() const {
     if (impl_->has_blueprint && impl_->app) impl_->refresh(*impl_->app);
@@ -1790,6 +1864,8 @@ void BlueprintPage::set_agent_settings(AgentSettings*) {}
 bool BlueprintPage::widget_action(const std::string&) { return false; }
 void BlueprintPage::set_save_copy(std::function<bool(const std::string&, std::function<void()>)>) {}
 void BlueprintPage::set_open_in_browser(std::function<std::string(const std::string&)>) {}
+void BlueprintPage::set_new_instrument(std::function<void()>) {}
+void BlueprintPage::set_project_name(std::string) {}
 void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const std::string&)>) {}
 void BlueprintPage::set_live_core(std::function<CaliperCore*()>) {}
 void BlueprintPage::set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()>) {}
