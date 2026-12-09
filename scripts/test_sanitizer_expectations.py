@@ -433,6 +433,41 @@ EXTRA_LINE
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(se.main(["tsan", str(e_path), str(j_path), "--reports-dir", str(t_dir)]), 1)
 
+    def test_ubsan_blank_line_before_summary_keeps_summary_in_same_block(self):
+        report_with_blank_before_summary = (
+            "/work/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1421:38: runtime error: "
+            "1.2766e+19 is outside the range of representable values of type 'long long'\n"
+            "    #0 0x00010bf73ad8 in luaC_step(lua_State*, bool) lgc.cpp:1477\n"
+            "    #5 0x00010b1b31c0 in caliper_ui::(anonymous namespace)::call_draw_protected(lua_State*) ui_vm.cpp:2052\n"
+            "    #35 0x000180546b94  (<unknown module>)\n"
+            "\n"
+            "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /work/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1421:38 \n"
+            "/work/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1423:54: runtime error: "
+            "signed integer overflow: 9223372036854775807 + 56816 cannot be represented in type 'int64_t' (aka 'long long')\n"
+            "    #0 0x00010bf73bfc in luaC_step(lua_State*, bool) lgc.cpp:1477\n"
+            "    #5 0x00010b1b31c0 in caliper_ui::(anonymous namespace)::call_draw_protected(lua_State*) ui_vm.cpp:2052\n"
+            "    #35 0x000180546b94  (<unknown module>)\n"
+            "\n"
+            "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /work/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1423:54 \n"
+        )
+        blocks = se._parse_report_blocks(report_with_blank_before_summary)
+        self.assertEqual(len(blocks), 2)
+        for kind, _head, block_text in blocks:
+            self.assertEqual(kind, "ubsan")
+            self.assertIn("SUMMARY: UndefinedBehaviorSanitizer:", block_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            r_dir = Path(tmp, "reports")
+            r_dir.mkdir()
+            (r_dir / "asan.500").write_text(report_with_blank_before_summary, encoding="utf-8")
+            deliberate, unexpected_reports = se.review_reports("asan", r_dir, repo=REPO_ROOT)
+        self.assertEqual(deliberate, [])
+        self.assertEqual(len(unexpected_reports), 2)
+        for fn, _head, frame, block_text in unexpected_reports:
+            self.assertEqual(fn, "asan.500")
+            self.assertEqual(frame, "src/host/ui_piece/ui_vm.cpp:2052")
+            self.assertIn("SUMMARY: UndefinedBehaviorSanitizer:", block_text)
+
     def test_colocated_unexpected_reports_before_and_after_known_blocks_fail(self):
         green_junit = '<?xml version="1.0"?><testsuite tests="1"><testcase name="good" status="run"><system-out>ok</system-out></testcase></testsuite>'
         unexpected_variants = (

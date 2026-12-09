@@ -85,6 +85,41 @@ class SanitizeSummaryTest(unittest.TestCase):
         self.assertIn("-1.84467e+19 is outside the range of representable values of type 'long long'", kind)
         self.assertEqual(loc, "src/host/ui_piece/ui_vm.cpp:2052")
 
+    def test_colocated_unknown_ubsan_fatal_tsan_and_check_failed_reports(self):
+        combined = (
+            "/work/caliper/caliper/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1421:38: runtime error: "
+            "1.2766e+19 is outside the range of representable values of type 'long long'\n"
+            "    #0 0x105992200 in luaC_step(lua_State*, bool) lgc.cpp:1477\n"
+            "    #5 0x104cc1000 in caliper_ui::UiVm::tick() ui_vm.cpp:2052\n"
+            "\n"
+            "SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /work/caliper/caliper/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1421:38\n"
+            "<unknown>: runtime error: null pointer passed as argument 1\n"
+            "    #0 0x104000100 in caliper_ui::UiVm::frame() ui_vm.cpp:4650\n"
+            "FATAL: ThreadSanitizer: unexpected memory mapping 0x100000000-0x200000000\n"
+            "==101==AddressSanitizer CHECK failed: asan_allocator.cpp:123 \"((ptr)) != (0)\"\n"
+            "    #0 0x104000200 in DOCTEST_ANON_FUNC_12() test_image_wav.cpp:102\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "asan.500").write_text(combined, encoding="utf-8")
+            rows = ss.summarize_dir(Path(tmp), repo=REPO_ROOT)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(sum(count for count, _, _ in rows), 4)
+        by_loc = {loc: kind for _, kind, loc in rows}
+        self.assertIn("src/host/ui_piece/ui_vm.cpp:2052", by_loc)
+        self.assertTrue(by_loc["src/host/ui_piece/ui_vm.cpp:2052"].startswith("lgc.cpp:1421:38: runtime error:"))
+        self.assertEqual(
+            by_loc["src/host/ui_piece/ui_vm.cpp:4650"],
+            "<unknown>: runtime error: null pointer passed as argument 1",
+        )
+        self.assertEqual(
+            by_loc["third-party ?"],
+            "FATAL: ThreadSanitizer: unexpected memory mapping -",
+        )
+        self.assertEqual(
+            by_loc["src/builder/loaders/tests/test_image_wav.cpp:102"],
+            'AddressSanitizer CHECK failed: asan_allocator.cpp:123 "((ptr)) != (0)"',
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

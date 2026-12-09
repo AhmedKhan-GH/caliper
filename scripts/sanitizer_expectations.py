@@ -482,7 +482,7 @@ def _parse_report_blocks(text: str) -> list[tuple[str, str, str]]:
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
         if not stripped:
-            if active_kind in ("ubsan", "orphan"):
+            if active_kind == "orphan":
                 flush()
             elif active_kind is not None:
                 active_lines.append(raw_line)

@@ -14,10 +14,15 @@ import sys
 from pathlib import Path
 
 REPO_ROOTS = ("src", "tests", "cpp", "examples", "python")
-REPORT_SPLIT = re.compile(
-    r"(?=WARNING: ThreadSanitizer|(?:==\d+==)?ERROR: AddressSanitizer|^[^\n]+:\d+:\d+: runtime error:)",
-    re.MULTILINE,
+REPORT_HEADER_BODY = (
+    r"(?:"
+    r"(?:==\d+==)?(?:WARNING|ERROR|FATAL): (?:AddressSanitizer|ThreadSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer|Sanitizer)\b"
+    r"|(?:==\d+==)?(?:AddressSanitizer|ThreadSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer|Sanitizer) CHECK failed:"
+    r"|.+?\bruntime error:\s+"
+    r")"
 )
+REPORT_HEADER = re.compile(rf"^{REPORT_HEADER_BODY}")
+REPORT_SPLIT = re.compile(rf"(?=^{REPORT_HEADER_BODY})", re.MULTILINE)
 FRAME_LINE = re.compile(r"^\s*#\d+\b(.*)$")
 PATH_LOC = re.compile(r"(?P<path>/[^\s:]+|\.\.[^\s:]+|(?:src|tests|cpp|examples|python)/[^\s:]+):(?P<line>\d+)")
 BASE_LOC = re.compile(r"\b(?P<base>[\w.+-]+\.(?:c|cc|cpp|cxx|m|mm|h|hpp)):(?P<line>\d+)\b")
@@ -114,12 +119,7 @@ def summarize_dir(root: Path, repo: Path | None = None) -> list[tuple[int, str, 
             if not block:
                 continue
             head = block.splitlines()[0].strip()
-            is_report = (
-                head.startswith("WARNING: ThreadSanitizer")
-                or bool(re.match(r"^(?:==\d+==)?ERROR: AddressSanitizer", head))
-                or bool(UBSAN_HEADER.match(head))
-            )
-            if not is_report:
+            if not REPORT_HEADER.match(head):
                 continue
             hm = UBSAN_HEADER.match(head)
             if hm:
@@ -130,7 +130,11 @@ def summarize_dir(root: Path, repo: Path | None = None) -> list[tuple[int, str, 
                 )
             else:
                 normalized_head = head
-            kind = re.sub(r"\(pid=\d+\)|0x[0-9a-f]+|on address \S+", "", normalized_head).strip()[:140]
+            kind = re.sub(
+                r"^==\d+==|\(pid=\d+\)|0x[0-9a-fA-F]+|on address \S+",
+                "",
+                normalized_head,
+            ).strip()[:140]
             loc = attribute_block(block, repo_files, basename_map)
             kinds[(kind, loc)] += 1
     return [(count, kind, loc) for (kind, loc), count in kinds.most_common()]
