@@ -8713,6 +8713,31 @@ TEST_CASE("ui_piece: Digit Occlusion v6 removes 28 px cover, supports live recta
     CHECK(input.states.at("cover_height") == 5);
     CHECK(input.states.at("cover_index") == 2);
 
+    // Dragging the corner handle past the right edge of the 28x28 digit keeps the press-time anchor without multi-frame drift.
+    input.states["probe_x"] = 11;
+    input.states["probe_y"] = 11;
+    frame();
+    backend.next_input = {};
+    backend.next_input.hovered = true;
+    backend.next_input.active = true;
+    backend.next_input.x = 16.0f * cell;
+    backend.next_input.y = backend.digit_top + 16.0f * cell;
+    backend.next_input.down.left = true;
+    backend.next_input.pressed.left = true;
+    frame();
+    for (int hold = 0; hold < 4; ++hold) {
+        backend.next_input.x = 30.0f * cell;
+        backend.next_input.y = backend.digit_top + 18.0f * cell;
+        backend.next_input.pressed.left = false;
+        backend.next_input.dragging = true;
+        frame();
+        CHECK(input.states.at("probe_x") == 9);
+        CHECK(input.states.at("probe_y") == 11);
+        CHECK(input.states.at("cover_width") == 19);
+        CHECK(input.states.at("cover_height") == 7);
+    }
+    backend.next_input = {};
+
     caliper_ui::UiVm scores_vm;
     REQUIRE_MESSAGE(scores_vm.load(scores_source), scores_vm.diagnostic().message);
     RecordingBackend scores_backend;

@@ -44,6 +44,8 @@ local palette = 1
 local last_seen_index = 3
 local last_seen_w = 6
 local last_seen_h = 6
+local size_anchor_x = -1
+local size_anchor_y = -1
 
 local function preset_index(w: number, h: number): number
     if w == h then
@@ -308,8 +310,10 @@ return {
             local top = theme.row_height
             local cell = size / 28
 
+            local ax = if size_anchor_x >= 0 then size_anchor_x else x
+            local ay = if size_anchor_y >= 0 then size_anchor_y else y
             canvas.push_transform()
-            canvas.translate(x * cell, top + y * cell)
+            canvas.translate(ax * cell, top + ay * cell)
             canvas.scale(cell)
             local rw, rh, size_drag = canvas.drag("cover_size", cover_w, cover_h, {
                 radius = math.max(theme.rule_width * 2, cell * 0.4),
@@ -318,6 +322,11 @@ return {
                 snap_x = 1, snap_y = 1,
             })
             canvas.pop_transform()
+            if size_drag.active then
+                if size_anchor_x < 0 then size_anchor_x, size_anchor_y = x, y end
+            else
+                size_anchor_x, size_anchor_y = -1, -1
+            end
             if size_drag.changed then
                 cover_w = math.clamp(math.floor(rw + 0.5), 1, 27)
                 cover_h = math.clamp(math.floor(rh + 0.5), 1, 27)
@@ -326,8 +335,8 @@ return {
                 total = map_w * map_h
                 lo_x, hi_x = 0, 28 - cover_w
                 lo_y, hi_y = 0, 28 - cover_h
-                x = math.clamp(x, lo_x, hi_x)
-                y = math.clamp(y, lo_y, hi_y)
+                x = math.clamp(ax, lo_x, hi_x)
+                y = math.clamp(ay, lo_y, hi_y)
                 local resized_key = string.format("occlusion:%d:%d:%d:%d", model_step, digit, cover_w, cover_h)
                 if resized_key ~= epoch then
                     epoch, scores, pending, next_case, completed = resized_key, {}, nil, 1, 0
