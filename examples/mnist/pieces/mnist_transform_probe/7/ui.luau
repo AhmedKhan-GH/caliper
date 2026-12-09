@@ -529,7 +529,12 @@ return {
             local second = size + gap
             local shown = shown_map
             local ptr = canvas.begin("probe_surface", if shown ~= nil then w else size, h)
-            canvas.text(0, 0, "Covered Digit", theme.text)
+            local left_title = "Covered Digit"
+            local left_title_w, _ = canvas.text_size(left_title)
+            if left_title_w > size then
+                left_title = "Digit"
+            end
+            canvas.text(0, 0, left_title, theme.text)
             local top = theme.row_height
             local cell = size / 28
 
@@ -604,15 +609,30 @@ return {
                 return
             end
 
-            local map_title = if map_mode == 1 then "Correct-Class Probability" else "Predicted Class"
-            local title_w, _ = canvas.text_size(map_title)
-            if map_mode == 1 and title_w > w - second then
-                map_title = "True-Class P"
-            end
-            canvas.text(second, 0, map_title, theme.text)
+            local prog_opts: CanvasTextOpts = { mono = true, size = theme.small_size, align_x = 1 }
+            local prog_txt = ""
+            local title_budget = w - second
             if completed < total then
-                canvas.text(second + size, 0, string.format("%d/%d", completed, total), theme.status_wait,
-                    { mono = true, size = theme.small_size, align_x = 1 })
+                prog_txt = string.format("%d/%d", completed, total)
+                local prog_w, _ = canvas.text_size(prog_txt, prog_opts)
+                title_budget = math.min(w - second, size - prog_w - theme.space_1)
+            end
+            local title_candidates: { string } = if map_mode == 1
+                then { "Correct-Class Probability", "True-Class P", "Prob." }
+                else { "Predicted Class", "Top Class", "Class" }
+            local map_title = ""
+            for _, cand in title_candidates do
+                local cw, _ = canvas.text_size(cand)
+                if cw <= title_budget then
+                    map_title = cand
+                    break
+                end
+            end
+            if #map_title > 0 then
+                canvas.text(second, 0, map_title, theme.text)
+            end
+            if completed < total then
+                canvas.text(second + size, 0, prog_txt, theme.status_wait, prog_opts)
                 local bar_y = top - theme.space_1
                 canvas.rect_filled(second, bar_y, size, theme.space_1, theme.plate)
                 if completed > 0 and total > 0 then

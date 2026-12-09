@@ -9348,6 +9348,9 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
         CAPTURE(lc.all_ten_classes);
 
         caliper_ui::UiLookColors look = base_look;
+        look.ui_size *= lc.text_scale;
+        look.small_size *= lc.text_scale;
+        look.mono_size *= lc.text_scale;
         look.text_scale = lc.text_scale;
 
         caliper_ui::UiPanelHost host;
@@ -9471,6 +9474,58 @@ TEST_CASE("ui_piece: Digit Occlusion v7 draws categorical predicted-class map wi
                       (cat_frame.clipped_text.empty() ? std::string() : cat_frame.clipped_text.front()));
         CHECK_MESSAGE(cat_frame.overlapping_text.empty(),
                       (cat_frame.overlapping_text.empty() ? std::string() : cat_frame.overlapping_text.front()));
+
+        // Trigger an in-flight 529-position rescan (completed < total while shown_map stays visible)
+        // and verify zero clip or overlap with the "N/529" counter in both Top Class and True-Class P modes.
+        hin.step = 21;
+        hin.cursor.step = hin.cursor.latest = 21;
+        hin.series["loss"] = {{20.0}, {0.11}};
+        hin.states["cover_width"] = 6;
+        hin.states["cover_height"] = 6;
+        const auto cat_rescan_start = draw_host();
+        REQUIRE(cat_rescan_start.commands.size() == 1u);
+        {
+            // Deliver one 32-row batch so completed == 32 (< 529) for multi-digit progress text ("32/529").
+            const auto& bytes = *cat_rescan_start.commands[0].buffers.at("values");
+            const std::size_t rows = bytes.size() / (784 * sizeof(float));
+            std::vector<double> values(rows * 795, 0.0);
+            for (std::size_t r = 0; r < rows; ++r) {
+                const std::size_t off = r * 795;
+                values[off] = 21.0;
+                std::array<float, 784> row_in{};
+                std::memcpy(row_in.data(), bytes.data() + r * 784 * sizeof(float), 784 * sizeof(float));
+                for (int i = 0; i < 784; ++i) {
+                    values[off + 1 + static_cast<std::size_t>(i)] = static_cast<double>(row_in[static_cast<std::size_t>(i)]);
+                }
+                values[off + 785 + 7] = 0.9;
+            }
+            hin.tensors["eval_result"] = {{static_cast<std::int64_t>(rows), 795}, "f32", std::move(values), false, ++generation};
+        }
+        const auto cat_rescan = draw_host();
+        CHECK(hin.states.at("completed") == 32);
+        CHECK_MESSAGE(cat_rescan.clipped_text.empty(),
+                      (cat_rescan.clipped_text.empty() ? std::string() : cat_rescan.clipped_text.front()));
+        CHECK_MESSAGE(cat_rescan.overlapping_text.empty(),
+                      (cat_rescan.overlapping_text.empty() ? std::string() : cat_rescan.overlapping_text.front()));
+
+        // Switch back to True-Class P while the 32/529 rescan is in flight and check layout there too.
+        const auto cat_map_seg = std::find_if(cat_rescan.widgets.begin(), cat_rescan.widgets.end(),
+                                              [](const auto& w) { return w.kind == "segmented" && w.label == "Map"; });
+        REQUIRE(cat_map_seg != cat_rescan.widgets.end());
+        io.MousePos = ImVec2(cat_map_seg->rect[0] + cat_map_seg->rect[2] * 0.20f,
+                             cat_map_seg->rect[1] + cat_map_seg->rect[3] * 0.50f);
+        draw_host();
+        io.MouseDown[0] = true;
+        draw_host();
+        io.MouseDown[0] = false;
+        draw_host();
+        io.MousePos = ImVec2(-1.0f, -1.0f);
+        const auto prob_rescan = draw_host();
+        CHECK(hin.states.at("completed") == 32);
+        CHECK_MESSAGE(prob_rescan.clipped_text.empty(),
+                      (prob_rescan.clipped_text.empty() ? std::string() : prob_rescan.clipped_text.front()));
+        CHECK_MESSAGE(prob_rescan.overlapping_text.empty(),
+                      (prob_rescan.overlapping_text.empty() ? std::string() : prob_rescan.overlapping_text.front()));
     }
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 }
