@@ -217,9 +217,7 @@ jobs:
       # availability is not guaranteed, so skips are accepted here, and the CTest summary step at the end of the
       # job lists them as not run, never as passed; a lane
       # that must have a GPU sets CALIPER_REQUIRE_GPU=1 to turn them into
-      # failures. builder_agent_py runs in its own step below, and the 9
-      # acceptance tests with dedicated skip-validation steps run in the Python
-      # and browser groups below so each suite runs once.
+      # failures. builder_agent_py and the acceptance tests below run in their own steps.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         name: Run CTest in parallel
@@ -711,8 +709,7 @@ jobs:
             echo "::error::Interpretation pieces parity, app side: exit $iapp, neither drawn nor skipped for lack of Metal"
             exit 1
           fi
-          test -s cmake-build-release/tests/interp_pieces/out/frames.bin
-          test -s cmake-build-release/tests/interp_pieces/out/plan.json
+          test -s cmake-build-release/tests/interp_pieces/out/frames.bin && test -s cmake-build-release/tests/interp_pieces/out/plan.json
           if [ ! -x "$HOME/emsdk/emsdk" ]; then
             git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
           fi
@@ -725,6 +722,37 @@ jobs:
           npm ci
           node build.mjs
           npx playwright install chromium-headless-shell
+      # The Viewer runs the real Python MNIST example on MPS, with the Python modules and Chromium above.
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && !inputs.nightly }}
+        name: Dashboard Viewer Acceptance
+        env:
+          CALIPER_REQUIRE_GPU: '1'
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
+          BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD_OUTCOME/$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success/success" ]; then
+            echo "::error::Dashboard Viewer prerequisites failed (build=$BUILD_OUTCOME, Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
+             "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
+             "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
+             python/caliper/_web/
+          log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" \
+              -R '^caliper_dashboard_viewer_acceptance$' --no-tests=error --output-on-failure -V --timeout 900 | tee "$log"
+          if grep -Eq 'caliper_dashboard_viewer_acceptance skipped:|\*\*\*(Skipped|Not Run)' "$log"; then
+            echo "::error::Dashboard Viewer acceptance was skipped"
+            exit 1
+          fi
+          if ! grep -Eq '^[[:space:]]*[0-9]+: caliper_dashboard_viewer_acceptance passed$' "$log"; then
+            echo "::error::Dashboard Viewer acceptance did not print caliper_dashboard_viewer_acceptance passed"
+            exit 1
+          fi
       - timeout-minutes: 45
         name: Browser Layout and Selection
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && (!inputs.nightly) }}
@@ -734,35 +762,6 @@ jobs:
           CALIPER_REQUIRE_PARITY_APP: '1'
           PLAYWRIGHT_HTML_OPEN: never
         run: npx playwright test --project=swiftshader --grep-invert @nightly --reporter=list test/interp_pieces.spec.ts
-      # The dashboard viewer uses the C++ Metal producer on the hosted runner.
-      - timeout-minutes: 45
-        if: ${{ !cancelled() && !inputs.nightly }}
-        name: Dashboard Viewer Acceptance
-        env:
-          CALIPER_REQUIRE_GPU: '1'
-          CALIPER_VIEWER_FORCE_CPP_PRODUCER: '1'
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-          PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
-          BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
-        run: |
-          set -euo pipefail
-          if [ "$BUILD_OUTCOME/$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success/success" ]; then
-            echo "::error::caliper_dashboard_viewer_acceptance prerequisites failed (build=$BUILD_OUTCOME, Python modules=$PYTHON_MODULES_OUTCOME, Browser Fixtures and Module=$BROWSER_FIXTURES_OUTCOME)"
-            exit 1
-          fi
-          cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
-             "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
-             "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
-             python/caliper/_web/
-          log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
-          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" -R '^caliper_dashboard_viewer_acceptance$' --no-tests=error --output-on-failure -V --timeout 900 | tee "$log"
-          if grep -Eq '^[[:space:]]*[0-9]+: caliper_dashboard_viewer_acceptance passed$' "$log"; then
-            echo "Dashboard viewer acceptance: RAN and passed"
-          else
-            echo "::error::Dashboard viewer acceptance: did not print caliper_dashboard_viewer_acceptance passed"
-            exit 1
-          fi
       - timeout-minutes: 45
         name: Pixel comparison of the app and the browser module
         id: pixel-parity

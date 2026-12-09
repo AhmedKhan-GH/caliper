@@ -413,11 +413,20 @@ The text is compared apart. The box of every string that the page draws is maske
 
 `web/test/blueprint-dashboard.spec.ts` checks the layout, the line names and colors and the control row of the MNIST probe instrument against a mock of the app. `web/test/blueprint-programs.spec.ts` clicks a digit column in the page. It checks the fields of the pick, the state that the `select` option of the panel writes in the page, the params that the linked program gets, the highlight of the picked column and that nothing goes to the app. It also checks that the programs give their labels, and that a `view_camera` of the panel starts the camera of the scene.
 
-`caliper_dashboard_viewer_acceptance` checks the Caliper instrument page with a managed MNIST run in the hidden app. The test uses `python/caliper/examples/mnist.py` when PyTorch MPS is available. The native helper trains the shared C++ MNIST CNN on the CPU and publishes the MNIST probe tensors from Metal buffers. The test uses this helper when MPS is unavailable or `CALIPER_VIEWER_FORCE_CPP_PRODUCER=1`.
+### Dashboard Viewer Acceptance
 
-The dashboard uses the workspace piece `digit_ring` and the inline piece `confusion_grid` in separate scene panels. The test waits for both derived outputs to change, then pauses the run. Headless Chromium opens the viewer link on Metal and SwiftShader. On each adapter, both panels must accept their updated input and draw a new frame. The test compares the accepted input with the app's resource and counts pixels in the task that draws the frame. Then the app opens another blueprint, and the page must report that the dashboard is no longer open in the app.
+`caliper_dashboard_viewer_acceptance` opens the app's Viewer link in headless Chromium. The hidden app manages a live run of `python/caliper/examples/mnist.py` on PyTorch MPS. The dashboard uses the workspace piece `digit_ring` in one scene panel and the inline piece `confusion_grid` in the other.
 
-The driver (`tests/programmable_graphics/viewer_driver.py`) exits with 0 on success, 1 on failure, or 77 if a prerequisite is unavailable. Prerequisites include Metal, torch, torchvision, Node with the web dependencies, and the WebAssembly views. With `CALIPER_REQUIRE_GPU=1`, the driver exits with 1 for a missing prerequisite.
+The test runs both browser projects, `webgpu` and `swiftshader`. In each project, both programs must run, and each panel must contain at least 500 pixels that differ from its background. The test counts those pixels in the same task as the module frame. After the app opens another blueprint, the test checks the saved dashboard's banner and panel states.
+
+The driver (`tests/programmable_graphics/viewer_driver.py`) needs the app, Caliper MCP, NumPy, PyTorch with MPS, torchvision, and the native sender and producer modules. It also needs Node, the web package dependencies, headless Chromium, and the WebAssembly views in `python/caliper/_web/`. The driver normally returns 77 if a prerequisite check finds a missing dependency. Broken imports, MPS probe errors, and browser driver errors fail the test.
+
+Use `CALIPER_REQUIRE_GPU=1` to fail on a missing prerequisite. The hosted macOS merge gate uses this setting, and a runner without PyTorch MPS fails the gate.
+
+```sh
+CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
+  -R '^caliper_dashboard_viewer_acceptance$' --no-tests=error --output-on-failure -V
+```
 
 ## Instrument Building Acceptance
 

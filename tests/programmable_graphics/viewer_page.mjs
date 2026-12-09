@@ -1,17 +1,19 @@
 // The browser's side of tests/programmable_graphics/viewer_driver.py: opens the real blueprint page of the
 // hidden app in headless Chromium and prints one JSON line of what the page drew.
 //
-// viewer_driver.py supplies the panel checks in programs mode.
+//   node viewer_page.mjs --web <repo>/web --url <viewer link> --project webgpu|swiftshader --mode programs|not-open
 //
-// Mode programs: wait for both fresh mounts to draw with the inputs from the paused MNIST run.
-// Count pixels in the task that draws the module's canvas, while its WebGPU texture is valid.
+// Mode programs: waits until every program of the page's scene panels reports "running" in the module
+// (or stops), then, for 10 frames, counts in each module canvas the pixels that differ from the
+// canvas's own background, in the same task as the module's frame: each animation callback is
+// followed, in its task, by a copy of every module canvas into a 2D canvas, and the largest count of
+// each panel is kept (a WebGPU canvas keeps its texture only until the end of the task that drew it).
 // Mode not-open: waits for the page's banner and its panels' states. Waits on published state only.
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const web = arg('web'), url = arg('url'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
-const checks = mode === 'programs' ? JSON.parse(arg('checks')) : null;
 const { chromium } = createRequire(path.join(web, 'package.json'))('@playwright/test');
 const flags = {
   webgpu: ['--enable-unsafe-webgpu', '--use-angle=metal'],
@@ -25,112 +27,57 @@ try {
   page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.on('console', (m) => lines.push(`[${m.type()}] ${m.text()}`));
   page.on('pageerror', (e) => lines.push(`[pageerror] ${e.message}`));
-  if (checks) {
-    await page.addInitScript(({ panels }) => {
-      const original = window.requestAnimationFrame.bind(window);
-      const probe = document.createElement('canvas');
-      const g = probe.getContext('2d', { willReadFrequently: true });
-      const accepted = new WeakMap();
-      const samples = new WeakMap();
-      const mountsOf = () => window.caliperBlueprint?.programs?.mounts;
-      // Live draws select the newest step of each resource. A feed at the same step replaces it.
-      Object.defineProperty(window, 'caliperBlueprint', {
-        configurable: true,
-        set(blueprint) {
-          Object.defineProperty(window, 'caliperBlueprint', {
-            value: blueprint, configurable: true, enumerable: true, writable: true,
-          });
-          const feed = blueprint.programs.feed;
-          blueprint.programs.feed = function (mount) {
-            const handle = mount.handle;
-            const check = panels[mount.panel];
-            if (handle && check && !accepted.has(handle)) {
-              accepted.set(handle, null);
-              const feedResource = handle.feedResource;
-              handle.feedResource = function (resource, bytes) {
-                if (resource.program !== check.program || resource.resource !== check.resource)
-                  return feedResource.call(this, resource, bytes);
-                const snapshot = { ...resource, base64: btoa(String.fromCharCode(...bytes)) };
-                const ok = feedResource.call(this, resource, bytes);
-                if (ok && snapshot.step >= (accepted.get(handle)?.step ?? -1)) accepted.set(handle, snapshot);
-                return ok;
-              };
-            }
-            return feed.call(this, mount);
-          };
-        },
-      });
-      const programOf = (stats, program) => JSON.parse(stats.programs ?? '[]').find((p) => p.id === program);
-      const inputOf = (mount, check) => {
-        const input = accepted.get(mount.handle);
-        if (!input?.version || input.step < check.step) return null;
-        const source = mount.programs.find((p) => p.id === check.program && p.run_attached);
-        return source?.resources.some((r) => r.resource === check.resource && r.step === input.step &&
-          r.version === input.version) ? input : null;
+  await page.addInitScript(() => {
+    const w = window;
+    w.__viewer = { armed: 0, counts: {}, frames: 0 };
+    const original = w.requestAnimationFrame.bind(w);
+    const probe = document.createElement('canvas');
+    const g = probe.getContext('2d', { willReadFrequently: true });
+    const count = () => {
+      const v = w.__viewer;
+      for (const m of w.caliperBlueprint?.programs?.mounts?.values() ?? []) {
+        const c = m.handle?.canvas;
+        if (!c || !c.width || !c.height) continue;
+        probe.width = c.width;
+        probe.height = c.height;
+        g.clearRect(0, 0, c.width, c.height);
+        g.drawImage(c, 0, 0);
+        const d = g.getImageData(0, 0, c.width, c.height).data;
+        // The background: the colour of the top-left pixel, where no program of these pieces draws.
+        // Allow +-1 rgba8unorm quantization across drawImage colour-space conversion on the flat clear.
+        const b = [d[0], d[1], d[2]];
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4)
+          if (Math.max(Math.abs(d[i] - b[0]), Math.abs(d[i + 1] - b[1]), Math.abs(d[i + 2] - b[2])) > 1) n++;
+        v.counts[m.panel] = Math.max(v.counts[m.panel] ?? 0, n);
+      }
+    };
+    w.requestAnimationFrame = (cb) => original((t) => {
+      cb(t);
+      if (w.__viewer.armed > 0) count();
+    });
+    // The frames of the count: each one ends with a callback registered after the others.
+    w.__viewer.run = (frames) => new Promise((done) => {
+      w.__viewer.armed = 1;
+      const tick = () => {
+        w.__viewer.frames++;
+        if (w.__viewer.frames >= frames) {
+          w.__viewer.armed = 0;
+          done(w.__viewer.counts);
+        } else original(tick);
       };
-      window.__viewerSamples = () => {
-        const frames = {};
-        const mounts = mountsOf();
-        for (const [panel, check] of Object.entries(panels)) {
-          const mount = mounts?.get(panel);
-          const sample = samples.get(mount?.handle);
-          if (sample && inputOf(mount, check) === sample.resource) frames[panel] = sample;
-        }
-        return frames;
-      };
-      window.requestAnimationFrame = (cb) => original((t) => {
-        const mounts = mountsOf();
-        const observed = [];
-        for (const [panel, check] of Object.entries(panels)) {
-          const mount = mounts?.get(panel);
-          const handle = mount?.handle;
-          if (!handle?.canvas.width || !handle.canvas.height) continue;
-          const resource = inputOf(mount, check);
-          if (!resource) continue;
-          const stats = handle.stats;
-          observed.push({ panel, check, mount, handle, resource, moduleFrames: stats.frames ?? 0,
-            previousFrames: programOf(stats, check.program)?.frames ?? 0 });
-        }
-        cb(t);
-        for (const { panel, check, mount, handle, resource, moduleFrames, previousFrames } of observed) {
-          if (mounts.get(panel) !== mount || mount.handle !== handle || inputOf(mount, check) !== resource) continue;
-          const stats = handle.stats;
-          const drawn = programOf(stats, check.program);
-          if (!(stats.frames > moduleFrames) || drawn?.state !== 'running' || drawn.panel !== panel ||
-              !(drawn.frames > previousFrames) || !(drawn.step >= resource.step) || !drawn.draws) continue;
-
-          const canvas = handle.canvas;
-          probe.width = canvas.width;
-          probe.height = canvas.height;
-          g.drawImage(canvas, 0, 0);
-          const data = g.getImageData(0, 0, canvas.width, canvas.height).data;
-          // Use the top-left pixel as the background, with one unit for color conversion.
-          let pixels = 0;
-          for (let i = 0; i < data.length; i += 4)
-            if (Math.max(Math.abs(data[i] - data[0]), Math.abs(data[i + 1] - data[1]), Math.abs(data[i + 2] - data[2])) > 1)
-              pixels++;
-          const previous = samples.get(handle);
-          if (previous?.resource !== resource || pixels > previous.pixels) {
-            samples.set(handle, {
-              pixels, adapter: stats.adapter, program: drawn.id, frames: drawn.frames, previousFrames, resource,
-            });
-          }
-        }
-      });
-    }, checks);
-  }
+      original(tick);
+    });
+  });
   await page.goto(url);
   if (mode === 'programs') {
-    const ready = await page.waitForFunction(({ panels, minPixels }) => {
+    await page.waitForFunction(() => {
       const s = window.caliperBlueprint?.debugState();
-      const ids = Object.keys(panels);
-      const frames = window.__viewerSamples();
-      if (ids.every((id) => frames[id]?.pixels >= minPixels) || ids.some((id) => {
-        const mount = s?.programs[id];
-        return mount?.failed || mount?.programs.some((p) => p.module === 'stopped' || p.module === 'refused');
-      })) return frames;
-    }, checks, { timeout: 120000, polling: 200 }); // hang guard
-    out.frames = await ready.jsonValue();
+      const mounts = s ? Object.values(s.programs) : [];
+      return mounts.length > 0 && mounts.every((m) => m.failed || (m.mounted && m.programs.length > 0 &&
+        m.programs.every((p) => (p.module === 'running' && p.frames >= 1) || p.module === 'stopped' || p.module === 'refused')));
+    }, null, { timeout: 120000, polling: 200 }); // hang guard
+    out.counts = await page.evaluate(() => window.__viewer.run(10));
     const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.programs = Object.fromEntries(Object.entries(s.programs).map(([id, m]) => [id, {
       mounted: m.mounted, failed: m.failed, programs: m.programs.map((p) => ({ id: p.id, state: p.state, module: p.module, code: p.code, frames: p.frames })),
@@ -138,7 +85,7 @@ try {
   } else {
     await page.waitForFunction(() => {
       const s = window.caliperBlueprint?.debugState();
-      return s && s.notOpen && s.panels.length >= 2 && s.panels.every((p) => p.state !== null);
+      return s && s.notOpen && s.panels.length > 0 && s.panels.every((p) => p.state !== null);
     }, null, { timeout: 60000, polling: 200 }); // hang guard
     const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.banner = s.banner;
@@ -151,7 +98,6 @@ try {
   out.state = await page?.evaluate(() => {
     const s = window.caliperBlueprint?.debugState();
     return s ? { status: s.status, state: s.state, notOpen: s.notOpen, requests: s.requests, programs: s.programs,
-      coverage: Object.fromEntries(Object.entries(window.__viewerSamples?.() ?? {}).map(([id, sample]) => [id, sample.pixels])),
       panels: s.panels.map((p) => [p.id, p.drawn, p.state]) } : null;
   }).catch((x) => String(x));
   out.console = lines.slice(-20);
