@@ -52,13 +52,15 @@ Caliper Py runs inside the training script, and Caliper App runs in its own proc
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/data-path-dark.svg">
-    <img src="docs/assets/readme/data-path-light.svg" width="100%" alt="The script passes a PyTorch MPS matrix directly to caliper.show. On the local route, torch.from_dlpack exposes a slot in a three-slot shared-memory ring to PyTorch without a copy. PyTorch copies the matrix into the slot on the GPU. Caliper App reads the slot in place. On the network route, the script first calls caliper.connect() to connect to the loopback hub. The sender reduces the snapshot on the GPU and copies it to host memory. The caliper serve hub relays it to Caliper Web over the /v3/stream WebSocket. Caliper Web draws the view with WebGPU or Canvas 2D.">
+    <img src="docs/assets/readme/data-path-light.svg" width="100%" alt="The script passes a PyTorch MPS matrix directly to caliper.show. On the local route, torch.from_dlpack exposes a slot in a three-slot shared-memory ring to PyTorch without a copy. PyTorch copies the matrix into the slot on the GPU. Caliper App reads the slot in place. On the network route, the script first calls caliper.connect() to connect to the loopback hub. The sender copies the snapshot to host memory. It can first reduce the data on the GPU. The caliper serve hub relays it to Caliper Web over the /v3/stream WebSocket. Caliper Web draws the view with WebGPU or Canvas 2D.">
   </picture>
 </p>
 
 On Apple Silicon, the script passes the PyTorch matrix directly to `caliper.show`. Caliper Py exposes a shared-memory slot to PyTorch with `torch.from_dlpack`. PyTorch copies the matrix into that slot on the GPU. Caliper App draws the view from the slot without a CPU copy. Most views use three slots, and a series uses one. Caliper App copies series values and histogram bins to CPU memory for plots. See [Live Sessions](docs/python/live-streaming.md) and [Zero-Copy Tensors](docs/python/zero-copy-tensors.md).
 
-For the network route, start `caliper serve` and call `caliper.connect()` in the script before you publish views. Caliper Py reduces each GPU snapshot on the device, then copies the result to host memory. The hub relays snapshots over WebSocket with the Caliper Net protocol. Caliper Web connects to `/v3/stream` and uses WebGPU or Canvas 2D to draw views. Open the viewer in a browser on the same machine because the hub listens only on `127.0.0.1`. See [Caliper Net](docs/reference/wire-protocol.md), [Hub Streams](docs/web/hub-streaming.md), and [System Architecture](docs/development/system-architecture.md).
+For the network route, start `caliper serve` and call `caliper.connect()` in the script before you publish views. Caliper Py reduces the matrix on the GPU when the data view requires it. A full `float32` matrix within the view budget can pass through unchanged. Caliper Py copies the snapshot to host memory.
+
+The hub relays the snapshot over WebSocket with the Caliper Net protocol. Caliper Web connects to `/v3/stream` and uses WebGPU or Canvas 2D to draw views. Open the viewer in a browser on the same machine because the hub listens only on `127.0.0.1`. See [Caliper Net](docs/reference/wire-protocol.md), [Hub Streams](docs/web/hub-streaming.md), and [System Architecture](docs/development/system-architecture.md).
 
 ## Platforms
 
@@ -84,17 +86,17 @@ Run this command in a terminal to install the latest release.
 curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
 ```
 
-The script installs Caliper App, links the `caliper` command in `~/.local/bin`, and adds that directory to `PATH` in `~/.zprofile`. It also creates a private Python 3.12 environment for Caliper Py. If `caliper` is unavailable in the current shell, open a new zsh login shell or run `~/.local/bin/caliper`. Run the script again to upgrade in place.
+The script installs Caliper App and creates a private Python 3.12 environment for Caliper Py. It links the `caliper` command in `~/.local/bin` and adds that directory to `PATH` in `~/.zprofile`. Open Caliper App after the script finishes. If `caliper` is unavailable in the current shell, open a new zsh login shell or run `~/.local/bin/caliper`. Run the script again to upgrade in place.
 
 ### Disk Image
 
-Download `Caliper-macos-arm64.dmg` from the [latest release](https://github.com/AhmedKhan-GH/caliper/releases/latest). Open the disk image and drag `Caliper.app` to Applications. Open Caliper App and complete First-Launch Setup to install the `caliper` command and its private Python environment.
+Download `Caliper-macos-arm64.dmg` from the [latest release](https://github.com/AhmedKhan-GH/caliper/releases/latest). Open the disk image and drag `Caliper.app` to Applications. Open Caliper App. For a fresh install, use **Install** for **caliper Command** and **Set Up** for **Private Python Environment** in **First-Launch Setup**. If you skip a step, complete it later in **Settings** (`⌘,`).
 
 `Caliper.app` and `Caliper-macos-arm64.dmg` carry ad-hoc code signatures. If macOS blocks the first open after a browser download, follow [First Open Without Signing](docs/introduction/installation.md#first-open-without-signing).
 
 ## Quickstart
 
-This script uses Caliper Py to show the first weight matrix and the loss of a small MNIST model as it trains.
+This script uses Caliper Py to show the first weight matrix and the loss of a small MNIST model as it trains. The app labels match a build of current `main`.
 
 ```python
 import torch
@@ -109,7 +111,7 @@ model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(784, 128),
 optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
 
 session = caliper.session()
-session.wait_attached(120)  # attach from Caliper App with F4
+session.wait_attached(120)  # F4 opens Sessions on Home
 
 for epoch in range(10):
     for x, y in loader:
@@ -131,19 +133,31 @@ caliper setup examples
 "$(caliper setup --python)" quickstart.py
 ```
 
-Open Caliper App and press `F4` (**Attach to process**) on Home. Select the session for `quickstart.py` and press Enter. The script allows two minutes to attach, the same wait as the [MNIST script in app mode](python/caliper/examples/mnist.py#L452). Training starts when you attach or when the wait ends. The views update when Caliper Py publishes new snapshots. See [Script Attachment](docs/python/script-attachment.md) and [Network Streaming](docs/python/network-streaming.md).
+Open Caliper App and go to Home. Press `F4` or select **Attach Session** in **Projects**. In **Sessions**, select `quickstart.py`, then select **Attach** or press Enter.
+
+The script allows two minutes to attach, the same wait as the [MNIST script in app mode](python/caliper/examples/mnist.py#L452). Training starts when you attach or when the wait ends. The views update when Caliper Py publishes new snapshots. See [Script Attachment](docs/python/script-attachment.md) and [Network Streaming](docs/python/network-streaming.md).
 
 ## Examples
 
+Use Caliper App and Caliper CLI from a build of current `main` for these demos.
+
 ### MNIST
 
-Use a build of Caliper App from current `main` for the five-instrument MNIST demo. On Home, select **MNIST** under **Projects**. If **Install Examples** appears, select it and wait for setup to finish. Select **Launch**. Caliper App opens Class Separation in the demo workspace and starts the bundled script.
+On Home, select **Demos**, then select **MNIST**. With the private Python environment, select **Install Examples** if it appears and wait for setup to finish. Select **Launch** in the Inspector. Caliper App opens Class Separation in the demo workspace and starts the unchanged bundled script. If the app reopens the demo at startup, select **Launch** on Home to start a run.
+
+For a source build, use a Python environment with Caliper Py from current `main` and the `caliper[examples]` dependencies. Set `CALIPER_RUN_PYTHON` to that interpreter when you start Caliper App from the repository root. See [Caliper Py Extensions and Caliper Viewer](docs/development/setup-and-build.md#caliper-py-extensions-and-caliper-viewer).
+
+```sh
+CALIPER_RUN_PYTHON=/path/to/venv/bin/python ./cmake-build-release/caliper
+```
 
 The demo includes five instruments. Class Separation, Stroke Evidence, Spatial Robustness, Morph, and Digit Occlusion share the run. See the [MNIST instrument guide](docs/examples/mnist.md#class-separation).
 
 #### Class Separation
 
-Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Grand Tour projection uses each digit's 10 softmax probabilities or centered logits. Drag a class axis to rotate the projection and inspect how the classes separate. Select a digit to see its 28 by 28 pixel image, class scores, and path across steps. Select a cell in the confusion matrix to inspect digits with the corresponding true and predicted classes. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
+Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Grand Tour projection uses each digit's 10 softmax probabilities or centered logits. Drag a class axis to rotate the projection and inspect how the classes separate.
+
+Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the digit's path across steps. Select a cell in the confusion matrix to inspect digits with the corresponding true and predicted classes. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
 
 <p align="center">
   <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation in Caliper App at step 400 of MNIST training. The left panel projects 512 test digits across 10 class axes with 95.1 percent accuracy and 25 errors. The right panel inspects digit 259, with true label 6 and prediction 0, above a 10x10 confusion matrix and the batch accuracy curve.">
@@ -181,21 +195,32 @@ Digit Occlusion scans a gray square across a test digit to show which regions af
 
 ### Stable Diffusion
 
-Use the `caliper` command from a build of current `main`. This command accepts the model license and installs the Stable Diffusion demo in `<app_data>/demos/stable-diffusion/`.
+Open **Demos** in **Settings**. Select **Install** beside **Stable Diffusion**, review the model license, and select **Accept & Install**. The CLI command below accepts the license and installs the demo in `<app_data>/demos/stable-diffusion/`.
 
 ```sh
 caliper demo install stable-diffusion --accept-license
 ```
 
-Start the capture with a viewer wait and keep the stream open after inference. While the stream is open, pass its printed URL to the launcher for **Model 3D** or **Word Attribution**. See the [Live Inference Stream procedure](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/424f29915e6b0a110e955c1e0fafe5385097c63b/README.md#live-inference-stream).
+On Home, select **Demos**, then select **Stable Diffusion**. If **Update** appears, select it before launch. Select **Launch** to open **Model 3D** in the demo workspace. Start inference separately in the demo environment. For the default macOS installation, run these commands.
+
+```sh
+. "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh"
+caliper-diffusion --live --with-daam --no-export --wait-viewer 30 --hold-seconds 60
+```
+
+Return to Home and press `F4`. Paste the printed stream URL into **Sessions** and select **Attach link** before the viewer wait ends. Return to Home and launch **Stable Diffusion** again. Use the workspace tabs to switch between **Model 3D** and **Word Attribution**.
 
 The 50-step Stable Diffusion 1.5 capture includes 51 U-Net evaluations. Model 3D shows 18 slabs for the input and U-Net activations, with a clean-image `x0` preview. Each slab shows its channel count and resolution. Use the scrub bar to select an evaluation. Word Attribution shows DAAM maps for the prompt words from the same capture.
+
+For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/424f29915e6b0a110e955c1e0fafe5385097c63b/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
 
 <p align="center">
   <img src="docs/assets/examples/stable-diffusion.jpg" width="100%" alt="Model 3D in Caliper App with the Stable Diffusion 1.5 U-Net. The view shows channel L2 norms on 18 slabs and shows 12 skip links. The scrub bar is at evaluation 51 of 51. The coral reef preview is at the lower left.">
 </p>
 
-The [examples page](https://ahmedkhan-gh.github.io/caliper/examples/) lists all examples. It also shows Circuit Trace, an external example for Gemma 2 2B with attribution graphs and feature steering.
+### Circuit Trace
+
+Circuit Trace shows attribution graphs and feature steering for Gemma 2 2B. Home shows its installation status under **Demos**. Use the CLI in the pinned Circuit Trace repository to start the view. See the [examples page](https://ahmedkhan-gh.github.io/caliper/examples/).
 
 ## Interfaces
 
@@ -223,7 +248,7 @@ Caliper Local is free and open source, and it runs on your own machine and GPU. 
 
 The [roadmap](docs/roadmap/milestones.md) gives each milestone with its scope and status. Milestones M0 to M14 and M16 are done. They include agent-built instruments, GPU programs, steering and intervention, live linked views, Caliper C++, the packaged install and the Stable Diffusion demo.
 
-The Beta is in progress on the MNIST demo. Its scope covers three hallmark instruments (Class Separation, Stroke Evidence, and Spatial Robustness), staged loading, the start screen, clean installation, and documentation. Caliper Web will become a second window on the session of Caliper App in M22 and M28. M29 will move UI piece scripts off the UI thread. As a result, a slow or runaway piece will not freeze the app. After the Beta, M23 Training Debugger will add checkpoints, rewind, and a fork from any recorded step.
+The Beta is in progress. The start screen in current `main` has sections for projects, demos, instruments, and sessions. The Beta covers Class Separation, Stroke Evidence, and Spatial Robustness, with staged loading, a clean install, and documentation. M22 and M28 cover Caliper Web as a second window on the app session. M29 will move UI piece scripts off the app's UI thread and add controls to stop and restart a piece. After the Beta, M23 Training Debugger will add checkpoint policies, rewind, and forks from recorded steps.
 
 ## Source Build
 
