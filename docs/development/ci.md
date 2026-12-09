@@ -65,9 +65,10 @@ The macOS merge lane adds Python, builder, and interpretability checks:
 - Verifies Rust tools and sets `CALIPER_WGSL_FROM_SOURCE=ON` to compile the runtime WGSL library.
 - Builds `_producer`, `_native`, and `_live` in `cmake-build-python` against `libcaliper_wgsl.a` and copies them into `python/caliper/`.
 - Runs `builder_agent_py` in its own CTest step with a 900 s timeout and fails if the suite skips.
-- Runs the MNIST acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, and `caliper_mnist_agent_acceptance`), and fails on any skip except a missing Metal device.
+- Runs the eight Python acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, `caliper_mnist_agent_acceptance`, and `caliper_mnist_ui_piece_acceptance`). Each step fails on any skip except when no Metal device exists.
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
+- Runs `caliper_dashboard_viewer_acceptance` after `Browser Fixtures and Module` prepares the `web/` dependencies, web bundle, headless Chromium, and WebAssembly views. The step copies the WebAssembly views into `python/caliper/_web/` and fails on any skip except when no Metal device exists.
 
 The nightly `macos-package` job in `.github/workflows/build.yml` runs on `macos-15`. It packages `Caliper.app`, `Caliper-cpp-macos-arm64.tar.gz`, the wheel, and `install.sh` with `scripts/package_macos.py`, then runs the clean-prefix packaged acceptance check (`scripts/acceptance_packaged_install.py`).
 

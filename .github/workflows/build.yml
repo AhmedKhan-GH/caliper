@@ -217,9 +217,9 @@ jobs:
       # availability is not guaranteed, so skips are accepted here, and the CTest summary step at the end of the
       # job lists them as not run, never as passed; a lane
       # that must have a GPU sets CALIPER_REQUIRE_GPU=1 to turn them into
-      # failures. builder_agent_py runs in its own step below, and the 7
-      # acceptance tests with dedicated skip-validation steps run in the Python group below
-      # (avoiding duplicate execution while keeping caliper_dashboard_viewer_acceptance here).
+      # failures. builder_agent_py runs in its own step below, and the 9
+      # acceptance tests with dedicated skip-validation steps run in the Python
+      # and browser groups below so each suite runs once.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         name: Run CTest in parallel
@@ -231,7 +231,7 @@ jobs:
             exit
           fi
           ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
-            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|piece_path|mnist_agent|mnist_ui_piece)_acceptance)$'
+            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
         uses: actions/upload-artifact@v7
@@ -733,6 +733,34 @@ jobs:
           CALIPER_REQUIRE_PARITY_APP: '1'
           PLAYWRIGHT_HTML_OPEN: never
         run: npx playwright test --project=swiftshader --grep-invert @nightly --reporter=list test/interp_pieces.spec.ts
+      # The dashboard viewer acceptance test on its own, after the Python modules, the WebAssembly
+      # views, the web bundle and headless Chromium are ready. It copies the WebAssembly views into
+      # python/caliper/_web so the app and viewer_driver.py find them. A skip because the runner has
+      # no Metal device for torch is accepted. Any other skip, and any outcome that is neither a pass
+      # nor a Metal skip, is a setup error.
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' && steps.fixtures.outcome == 'success' }}
+        name: Dashboard viewer acceptance test
+        run: |
+          set -o pipefail
+          cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
+             "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
+             "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
+             python/caliper/_web/
+          log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" -R '^caliper_dashboard_viewer_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
+          if grep -q "caliper_dashboard_viewer_acceptance passed" "$log"; then
+            echo "Dashboard viewer acceptance: RAN and passed"
+          elif grep -qE "caliper_dashboard_viewer_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
+            echo "Dashboard viewer acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -q "caliper_dashboard_viewer_acceptance skipped" "$log"; then
+            echo "::error::Dashboard viewer acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Dashboard viewer acceptance: neither passed nor skipped for lack of Metal"
+            exit 1
+          fi
       - timeout-minutes: 45
         name: Pixel comparison of the app and the browser module
         id: pixel-parity

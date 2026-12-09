@@ -12,7 +12,7 @@ Then the app opens another blueprint, and the page of the saved dashboard must s
 banner, and the state of each panel.
 
 Waits on events and published state only. Exit 0 passes, 77 skips (no app, no torch or Metal, no Node with the web
-package, no WebAssembly views), 1 fails.
+package, no WebAssembly views), 1 fails. Set CALIPER_REQUIRE_GPU=1 to turn skips into exit 1.
 
 usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--projects webgpu,swiftshader]
 """
@@ -206,7 +206,7 @@ def main():
         res = run(a)
     except Skip as e:
         print(f"caliper_dashboard_viewer_acceptance skipped: {e}")
-        return SKIP
+        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else SKIP
     except Fail as e:
         print(f"caliper_dashboard_viewer_acceptance FAILED: {e}")
         return 1
