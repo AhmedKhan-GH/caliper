@@ -1250,6 +1250,7 @@ if(NOT CALIPER_WITH_BUILDER AND (APPLE OR WIN32))
     if(Python3_Interpreter_FOUND)
         add_test(NAME caliper_no_builder_project
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_no_builder_project.py $<TARGET_FILE:caliper>)
-        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360)
+        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360
+            SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
     endif()
 endif()

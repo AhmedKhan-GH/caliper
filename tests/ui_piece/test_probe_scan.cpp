@@ -503,7 +503,7 @@ TEST_CASE("probe scan: after a change of digit no score, true class or wrong cou
     CHECK(p.backend.shows("Probe 9  /  True Class 7"));
     CHECK_FALSE(p.backend.shows("55 of 775"));
     CHECK_FALSE(p.backend.shows("Predicted 4"));
-    CHECK(p.backend.shows("Wrong grid points: \u2014"));
+    CHECK(p.backend.shows("Wrong grid points: \xe2\x80\x94"));
     CHECK(p.backend.shows("Scanning 0 of 13 up-down shifts"));
     CHECK(p.backend.progress_bars == 1);
 }
