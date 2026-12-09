@@ -24,6 +24,7 @@ on:
             'scripts/generate_examples_docs.py',
             'scripts/generate_packages_reference.py', 'scripts/check_doc_references.py',
             'scripts/test_doc_generators.py', 'scripts/ctest_summary.py', 'scripts/test_ctest_summary.py',
+            'tools/sanitizer-expectations.txt',
             'scripts/sanitizer_expectations.py', 'scripts/test_sanitizer_expectations.py',
             'tools/sanitize-summary.py', 'scripts/test_sanitize_summary.py',
             'scripts/test_check_doc_references.py',

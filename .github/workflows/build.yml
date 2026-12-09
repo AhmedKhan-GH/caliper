@@ -90,6 +90,7 @@ jobs:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
+        id: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
@@ -176,7 +177,7 @@ jobs:
       # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
       # of the job shows only the later compiles.
       - timeout-minutes: 45
-        if: always()
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
       # Every binary must say macOS 14.0 as its minimum (cmake/CaliperMacOSTarget.cmake).
       - timeout-minutes: 45
@@ -873,7 +874,7 @@ jobs:
         name: CTest summary
         run: python3 scripts/ctest_summary.py "$RUNNER_TEMP/ctest-junit"
       - timeout-minutes: 45
-        if: always()
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
       - timeout-minutes: 45
         if: ${{ !cancelled() }}

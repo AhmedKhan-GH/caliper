@@ -23,12 +23,12 @@ concurrency:
 # counts, and timeouts: build, then CPU suites, then GPU suites on the runner's Metal device.
 # tools/sanitizer-expectations.txt lists known main failures by sanitizer, test, file:line,
 # exact doctest TEST CASE, and diagnostic text. Any unlisted failure or unknown exception fails
-# the job. Both suite steps pass --reports-dir to scripts/sanitizer_expectations.py. Deliberate
-# crash-guard zero-page signals in test_crash_guard.cpp and the two known upstream third-party
-# UBSan findings (Luau 0.748 lgc.cpp and stb_image_write.h) are classified explicitly in the job
-# summary. Any unexpected child or main-process sanitizer report fails the job even when ctest
-# exits zero. The GPU suites step passes --require-gpu to require native Metal execution across
-# the core GPU and Blueprint Runtime shards.
+# the job. Both suite steps pass --reports-dir to scripts/sanitizer_expectations.py. Only deliberate
+# crash-guard zero-page signals in test_crash_guard.cpp are classified as expected test signals
+# under ASan. Any UBSan, TSan, or unexpected ASan report (including third-party undefined behavior)
+# fails the job even when ctest exits zero and retains its full stack and first Caliper frame in
+# the summary. The GPU suites step passes --require-gpu to verify native Metal execution in each
+# required GPU and Blueprint Runtime shard individually.
 #
 # The caches match the Build workflow: LibTorch, dependency archives, submodules, the uv cache of
 # the test Python, and sccache. sccache keys each object by the compiler, the flags, and the
@@ -44,7 +44,8 @@ jobs:
   scope:
     name: scope
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Hang guard matching the ubuntu-latest check job in .github/workflows/site.yml.
+    timeout-minutes: 5
     outputs:
       native: ${{ steps.decide.outputs.native }}
     steps:
@@ -92,16 +93,19 @@ jobs:
       - timeout-minutes: 45
         uses: actions/checkout@v7
       - timeout-minutes: 45
+        id: source_cache
         uses: ./.github/actions/source-cache
         with:
           mode: restore
       - timeout-minutes: 45
         run: brew install ninja uv
       - timeout-minutes: 45
+        id: submodule_cache
         uses: ./.github/actions/submodule-cache
         with:
           mode: restore
       - timeout-minutes: 45
+        id: submodules
         run: ./init-submodules.sh
       - timeout-minutes: 45
         uses: actions/cache@v6
@@ -109,6 +113,7 @@ jobs:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
+        id: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
@@ -154,7 +159,7 @@ jobs:
       # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
       # of the job shows only the later compiles.
       - timeout-minutes: 45
-        if: always()
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
       # sanitize.sh exits with the status of ctest, which counts the listed failures too. The check after it
       # verifies both the JUnit results and the sanitizer report directory.
@@ -190,7 +195,10 @@ jobs:
         run: |
           for suite in test-cpu test-gpu; do
             dir="cmake-build-$SANITIZER/sanitizer-reports-$suite"
-            [ -d "$dir" ] || continue
+            if [ ! -d "$dir" ]; then
+              echo "::error title=Sanitizer reports::Missing report directory $dir"
+              exit 1
+            fi
             {
               echo "### Sanitizer Reports, ${SANITIZER} ${suite}"
               echo
@@ -221,17 +229,17 @@ jobs:
           if-no-files-found: ignore
       # The free disk after the sanitizer build, which is several times larger than the release build.
       - timeout-minutes: 45
-        if: always()
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: |
           sccache --show-stats
           df -h "$GITHUB_WORKSPACE"
       - timeout-minutes: 45
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
       - timeout-minutes: 45
-        if: ${{ !cancelled() }}
+        if: ${{ success() && steps.submodule_cache.outcome == 'success' && steps.submodules.outcome == 'success' }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
