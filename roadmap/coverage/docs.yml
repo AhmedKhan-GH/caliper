@@ -17,6 +17,14 @@ entries:
   item: The --workspace option and the builder session that the app, caliper dev and caliper shot hold.
   ids:
   - SPC-06
+- page: docs/builder/saved-instruments.md
+  item: Copy of a bundled original, save, rename and remove of the copy, one undo step per agent turn, restart recovery
+    of the open blueprint and its undo history, and native library instruments in their own host process.
+  ids:
+  - SPC-55
+  - SPC-41
+  - AGT-20
+  - COR-22
 - page: docs/builder/workspace.md#blueprint-page
   item: Launching a blueprint-based instrument or opening a blueprint through a command shows the blueprint page.
   ids:
@@ -1753,11 +1761,7 @@ entries:
     M25 Library Completion.
   ids:
   - SPC-21
-  - SPC-41
   - SPC-54
-  - SPC-55
-  - AGT-20
-  - COR-22
   - REN-29
   - REN-30
   - RUN-10

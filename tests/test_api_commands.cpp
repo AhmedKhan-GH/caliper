@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <set>
 #include <string>
@@ -484,6 +485,11 @@ struct StartRecorder final : caliper_builder::ModelRunner {
     std::vector<caliper_builder::RunEntry> runs;
     std::vector<caliper_builder::RunStartRequest> starts;
     std::vector<caliper_builder::RunForkRequest> forks;
+    caliper_builder::RunInterpreter interp;
+    caliper_builder::RunInterpreter interpreter() override {
+        std::lock_guard<std::mutex> g(mu);
+        return interp;
+    }
     std::vector<caliper_builder::RunEntry> list() override {
         std::lock_guard<std::mutex> g(mu);
         return runs;
@@ -590,6 +596,9 @@ TEST_CASE("api commands: the browser session runs the person's instrument page, 
 TEST_CASE("api commands: approval.decide from the browser session approves and denies a parked run start") {
     SessionApp app;
     StartRecorder runner;
+    const fs::path python = app.root / "python fixture";
+    std::ofstream(python) << "# Interpreter fixture\n";
+    runner.interp = {python.u8string(), "workspace"};
     fs::create_directories(app.root / "workspace" / "scripts");
     std::ofstream(app.root / "workspace" / "scripts" / "train.py") << "print('train')\n";
     app.session->set_model_runner(&runner);
@@ -603,19 +612,69 @@ TEST_CASE("api commands: approval.decide from the browser session approves and d
     const std::string first = parked["error"]["approval"].get<std::string>();
     CHECK(app.pending_approval("run.start", "ui") == first);
     CHECK(runner.started() == 0);
+    // The browser session receives the reviewed interpreter before it makes a decision.
+    {
+        const Response look = read_response(send_request(port, "GET", "/v0/approvals/" + first, bearer("ui")));
+        REQUIRE(look.status == 200);
+        const json body = look.value();
+        CHECK(body["state"] == "pending");
+        CHECK(body["name"] == "run.start");
+        CHECK(body["origin"] == "ui");
+        REQUIRE(body["review"].is_object());
+        CHECK(body["review"] ==
+              json{{"interpreter", {{"path", python.u8string()}, {"source", "workspace"}}}});
+        CHECK(get(port, "/v0/approvals/" + first).value()["review"].is_null());
+    }
     const json approve = command(port, "approval.decide", {{"approval", first}, {"decision", "approve"}}, "ui");
     REQUIRE(approve["ok"] == true);
     CHECK(approve["result"]["decision"] == "approve");
     CHECK(decided_outcome(port, first)["ok"] == true);
     CHECK(runner.started() == 1);
 
+    {
+        std::lock_guard<std::mutex> g(runner.mu);
+        runner.interp = {"/usr/bin/python3", "path"};
+    }
     const json again = command(port, "run.start", start, "ui");
     REQUIRE(error_code(again) == "command.needs_approval");
     const std::string second = again["error"]["approval"].get<std::string>();
+    {
+        const Response look = read_response(send_request(port, "GET", "/v0/approvals/" + second, bearer("ui")));
+        REQUIRE(look.status == 200);
+        const json body = look.value();
+        REQUIRE(body["review"].is_object());
+        CHECK(body["review"]["interpreter"] == json{{"path", "/usr/bin/python3"}, {"source", "path"}});
+    }
     REQUIRE(command(port, "approval.decide", {{"approval", second}, {"decision", "deny"}}, "ui")["ok"] == true);
     CHECK(decided_outcome(port, second)["error"]["code"] == "command.denied");
     CHECK(runner.started() == 1);
     app.session->set_model_runner(nullptr);
+}
+
+TEST_CASE("api commands: browser review preserves interpreter path bytes") {
+    std::vector<caliper_builder::PendingApproval> pending(1);
+    auto& card = pending.front();
+    card.approval = "ap-1";
+    card.invocation.name = "run.start";
+    card.invocation.origin = caliper_builder::CommandOrigin::ui;
+    card.invocation.client = "browser";
+    card.invocation.session = "owner";
+    const auto review_for = [&](const std::string& session) {
+        const auto body = caliper_api::approval_state_json(card.approval, std::nullopt, pending, session);
+        return json::parse(body).at("review");
+    };
+
+    const std::string valid = "/ws/caf\xc3\xa9 path/python";
+    card.review = {{"interpreter", {{"path", valid}, {"source", "workspace"}}}};
+    CHECK(review_for("owner") == card.review);
+
+    const std::string bytes = "/ws/byte-\xff\\xff/python";
+    card.review["interpreter"]["path"] = bytes;
+    const std::string escaped = R"("/ws/byte-\xff\\xff/python")";
+    CHECK(caliper_builder::run_card_field_text(bytes) == escaped);
+    CHECK(review_for("owner") == json{{"interpreter", {{"path", escaped}, {"source", "workspace"}}}});
+    CHECK(review_for("other").is_null());
+    CHECK(card.review["interpreter"]["path"] == bytes);
 }
 
 TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and viewer tokens, and agents are not shown it") {
@@ -623,6 +682,7 @@ TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and v
     o.viewer_token = "api_viewer_token-0123456789abcdef";
     SessionApp app(o);
     StartRecorder runner;
+    runner.interp = {"/opt/python/bin/python", "option"};
     fs::create_directories(app.root / "workspace" / "scripts");
     std::ofstream(app.root / "workspace" / "scripts" / "train.py") << "print('train')\n";
     app.session->set_model_runner(&runner);
@@ -645,14 +705,24 @@ TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and v
     // The card still waits for the person, and nothing started.
     CHECK(app.pending_approval("run.start", "ui") == parked["error"]["approval"].get<std::string>());
     CHECK(runner.started() == 0);
-    // The browser session decides only its own session's starts: neither an
-    // agent's card nor the card of an earlier session.
+    // The browser cannot read the interpreter or decide across sessions or origins.
+    const auto lookup = [&](const std::string& approval) {
+        const Response r = read_response(send_request(port, "GET", "/v0/approvals/" + approval, bearer("ui")));
+        REQUIRE(r.status == 200);
+        return r.value();
+    };
     const int held = send_command(port, "run.start", {{"script", "scripts/train.py"}}, "mcp");
     const std::string agents = app.pending_approval("run.start", "mcp");
     REQUIRE_FALSE(agents.empty());
+    const json agent_card = lookup(agents);
+    CHECK(agent_card["state"] == "pending");
+    CHECK(agent_card["review"].is_null());
     CHECK(error_code(command(port, "approval.decide", {{"approval", agents}, {"decision", "approve"}}, "ui")) ==
           "command.not_allowed");
     open_browser_session(app);   // a new link and a new session end the first
+    const json old_card = lookup(decide["approval"].get<std::string>());
+    CHECK(old_card["state"] == "pending");
+    CHECK(old_card["review"].is_null());
     CHECK(error_code(command(port, "approval.decide", decide, "ui")) == "command.not_allowed");
     app.session->queue().deny(agents);
     CHECK(read_response(held).status == 200);

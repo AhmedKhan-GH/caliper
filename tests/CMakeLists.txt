@@ -259,7 +259,7 @@ add_executable(caliper_ui_tests
     ui_piece/test_robustness_chart.cpp
     test_sternbild_fonts.cpp)
 target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
+target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui Luau.VM doctest::doctest)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
@@ -1086,6 +1086,19 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>"
         --work "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-early-work" --early-finish --ctest)
     set_tests_properties(caliper_finished_stock_early_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    # The M17 demo script (docs/builder/saved-instruments.md): a copy of Class Separation with a hand
+    # edit and two agent turns, undo history across a clean SIGTERM restart, save, rename and remove,
+    # and the C++ MNIST instrument in its own host process ended from outside.
+    # Use the Class Separation driver's 240 s limit for test work. The 300 s CTest cap also covers
+    # Python startup and process cleanup.
+    add_test(NAME caliper_m17_demo_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/m17_demo.py"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/m17-demo-work" --instruments "${CMAKE_BINARY_DIR}/instruments"
+        --limit-s 240)
+    set_tests_properties(caliper_m17_demo_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
     # The packaged-app acceptance builds no wheel: it runs only when the cache names a staged Caliper.app

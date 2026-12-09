@@ -44,7 +44,7 @@ When the Training Debugger arrives, `run.fork` will take a managed run in the `r
 
 ## Review Cards
 
-A managed run executes Python code on your computer. As a result, `run.start` waits for your card in the approval tray in the modes Ask and Accept edits. No rule of a session and no saved rule removes this card. The mode Allow all runs it without a card. The mode Read only refuses it. The Training Debugger adds run forks. Until then, `run.fork` refuses with `run.fork_unavailable` and shows no card. The card shows the script, the arguments and the parameters. `run.stop` is a `run` command as in [Run Control and Events](run-control-and-events.md#approval-rules): it asks the origins `agent` and `mcp`, and a rule can allow it.
+A managed run executes Python code on your computer. As a result, `run.start` waits for your card in the approval tray in the modes Ask and Accept edits. No rule of a session and no saved rule removes this card. The mode Allow all runs it without a card. The mode Read only refuses it. The Training Debugger adds run forks. Until then, `run.fork` refuses with `run.fork_unavailable` and shows no card. The card shows the script, the arguments, the parameters, and the Python interpreter path and source. Caliper checks the selection and the executable’s file metadata at approval and immediately before launch. If either check detects a change or cannot verify the file, the run needs a new review. Caliper then passes the reviewed path to the operating system. `run.stop` is a `run` command as in [Run Control and Events](run-control-and-events.md#approval-rules): it asks the origins `agent` and `mcp`, and a rule can allow it.
 
 ## Logs and Files
 
@@ -63,6 +63,7 @@ When a heatmap or image view sends step stamps with one shape, the runner keeps 
 | Code | Cause |
 |---|---|
 | `command.not_available` | The session has no model runner |
+| `history.conflict` | Caliper detects a change to the reviewed Python interpreter or cannot verify the review data |
 | `run.script_refused` | The script is outside the workspace, or it is not a file |
 | `run.bad_id` | The id does not match `[a-z0-9-]{1,40}` |
 | `run.exists` | A run of this id exists in the workspace |

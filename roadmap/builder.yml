@@ -350,11 +350,11 @@ features:
 
   - id: SPC-41
     title: Undo Across Restarts
-    status: planned
+    status: shipped
     scope: supporting
-    summary: M17 (Saved Instruments) saves the undo history and stacked previews with the workspace to survive a restart.
+    summary: M17 saves the undo history and stacked previews with the workspace, thus Caliper App restores the open blueprint and its undo and redo steps after a restart or a crash.
     depends_on: [SPC-05]
-    docs: docs/roadmap/milestones.md#later-milestones
+    docs: docs/builder/saved-instruments.md#restart-recovery
     issue: null
 
   - id: SPC-42
@@ -476,9 +476,9 @@ features:
 
   - id: SPC-55
     title: Saved Instruments
-    status: planned
+    status: shipped
     scope: core
-    summary: M17 (Saved Instruments) adds commands that copy, rename, and remove saved instruments, keeps each bundled demo instrument as an original that a save cannot overwrite, and opens any exemplar as a saved copy in its demo workspace.
+    summary: M17 adds commands that copy, rename, and remove saved instruments, keeps each bundled demo instrument as an original that a save cannot overwrite, and opens any exemplar as a saved copy in its demo workspace.
     depends_on: [SPC-51]
-    docs: docs/roadmap/milestones.md#later-milestones
+    docs: docs/builder/saved-instruments.md
     issue: null

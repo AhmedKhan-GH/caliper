@@ -69,6 +69,12 @@ struct PendingApproval {
     nlohmann::json review;     // what the ApprovalReview gave, such as a blueprint edit's diff; null when none
 };
 
+inline bool browser_owns_run_approval(const PendingApproval& pending, const std::string& session) {
+    const auto& inv = pending.invocation;
+    return !session.empty() && inv.origin == CommandOrigin::ui && inv.client == "browser" &&
+           inv.session == session && (inv.name == "run.start" || inv.name == "run.fork");
+}
+
 // {"approval", "invocation", "summary", "requested_at", "review"}.
 nlohmann::json pending_approval_to_json(const PendingApproval& pending);
 

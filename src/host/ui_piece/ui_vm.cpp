@@ -45,6 +45,7 @@
 #include <vector>
 
 LUAU_FASTINT(DebugLuauTypeFunctionRuntimeHeapLimit)
+LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace caliper_ui {
 namespace {
@@ -4492,6 +4493,22 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         impl_->diagnostic = checked.diagnostic;
         return false;
     }
+
+    // Enable upstream Luau 0.748 heap-shrink GC fix once after static constructors complete:
+    // - Native targets compile src/host/ui_piece/ui_vm.cpp into caliper_ui_vm
+    //   (src/host/ui_piece/CMakeLists.txt).
+    // - WebAssembly compiles this identical src/host/ui_piece/ui_vm.cpp source into
+    //   caliper_view_layer (web/wasm/CMakeLists.txt), where
+    //   caliper_web::WebUiPieceController (web/wasm/src/web_ui_piece.h) hosts
+    //   caliper_ui::UiPanelHost -> UiVm::load.
+    // - lua_newstate immediately below is the sole lua_newstate / luaL_newstate call
+    //   site in the repository, so initializing DFFlag::LuauGcHeapShrinkFix once here
+    //   runs after all translation-unit static constructors (including Luau.VM
+    //   VM/src/lgc.cpp:24) complete on both targets without duplicate initialization.
+    static std::once_flag s_init_luau_gc_flags;
+    std::call_once(s_init_luau_gc_flags, []() {
+        DFFlag::LuauGcHeapShrinkFix.value = true;
+    });
 
     impl_->L = lua_newstate(&budgeted_alloc, &impl_->memory);
     if (!impl_->L) {

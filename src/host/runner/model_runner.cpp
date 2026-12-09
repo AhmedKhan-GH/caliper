@@ -773,10 +773,25 @@ private:
 
 // ---- the runner ------------------------------------------------------------
 
-std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {
+cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    // Resolve relative choices in the app's directory. Keep the symlink spelling for virtual environments.
+    const auto invocation_path = [error](const fs::path& path, const std::string& source) -> cb::RunInterpreter {
+        if (path.is_absolute()) return {path.u8string(), source};
+        std::error_code ec;
+        const fs::path absolute = fs::absolute(path, ec);
+        if (!ec && absolute.is_absolute()) return {absolute.u8string(), source};
+        if (error) *error = "Could not make the Python interpreter path absolute.";
+        return {};
+    };
     std::string configured = options.python;
-    if (configured.empty())
-        if (const char* e = std::getenv(caliper_env::kRunPython); e && *e) configured = e;
+    std::string source = options.python_source.empty() ? "option" : options.python_source;
+    if (configured.empty()) {
+        source = "path";
+        if (const char* env = std::getenv(caliper_env::kRunPython); env && *env) {
+            configured = env;
+            source = "environment";
+        }
+    }
     if (configured.empty()) {
 #ifdef _WIN32
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe";
@@ -784,15 +799,14 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
 #endif
         std::error_code ec;
-        if (!shipped && fs::exists(venv, ec)) return venv.u8string();
-        const std::string managed = caliper::managed_python_executable();
-        if (!managed.empty()) return managed;
+        if (!shipped && fs::exists(venv, ec)) return invocation_path(venv, "workspace");
+        if (const std::string managed = caliper::managed_python_executable(); !managed.empty())
+            return invocation_path(fs::u8path(managed), "managed");
     }
-    // An absolute path is used as it is, so that a virtual environment's
-    // interpreter keeps its environment.
+    // Keep an absolute invocation path so a virtual environment keeps its environment.
     if (!configured.empty() && fs::u8path(configured).is_absolute()) {
         std::error_code ec;
-        if (fs::is_regular_file(fs::u8path(configured), ec)) return configured;
+        if (fs::is_regular_file(fs::u8path(configured), ec)) return {configured, source};
         if (error) *error = "The Python interpreter " + configured + " is not a file.";
         return {};
     }
@@ -801,7 +815,11 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
         if (error) *error = py.error.message;
         return {};
     }
-    return py.path;
+    return invocation_path(fs::u8path(py.path), source);
+}
+
+std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    return runner_interpreter(options, error, shipped).path;
 }
 
 namespace {
@@ -952,6 +970,10 @@ std::string ModelRunner::frame(bool attached, const std::string& attached_link, 
     return next;
 }
 
+cb::RunInterpreter ModelRunner::interpreter() {
+    return runner_interpreter(state_->options, nullptr);
+}
+
 std::vector<cb::RunEntry> ModelRunner::list() {
     std::unique_lock<std::mutex> lock(state_->m);
     return list_locked(lock);
@@ -995,9 +1017,26 @@ std::vector<cb::RunEntry> ModelRunner::list_locked(std::unique_lock<std::mutex>&
 
 cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
+    const auto& reviewed = request.reviewed_interpreter;
     std::string py_error;
-    const std::string python = runner_python(s.options, &py_error, request.shipped);
-    if (python.empty()) return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
+    const std::string python = reviewed ? reviewed->path : runner_python(s.options, &py_error, request.shipped);
+    const auto interpreter_changed = [&] {
+        try {
+            return (!python.empty() && request.reviewed_interpreter_identity.empty()) ||
+                   runner_interpreter(s.options, &py_error, request.shipped) != *reviewed ||
+                   cb::run_interpreter_identity(python) != request.reviewed_interpreter_identity;
+        } catch (const fs::filesystem_error&) {
+            return true;
+        }
+    };
+    const auto conflict = [] {
+        return fail(caliper_codes::kHistoryConflict,
+                    "The Python interpreter changed before launch. Review the run again.");
+    };
+    if (python.empty()) {
+        if (reviewed && interpreter_changed()) return conflict();
+        return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
+    }
     std::vector<cb::Event> events;
     {
         std::lock_guard<std::mutex> lock(s.m);
@@ -1037,9 +1076,18 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
         run->output = (dir / "output.log").u8string();
 
         std::string err;
-        run->proc = start_child(run_spec(s.options, python, *run, {}), &err);
+        ChildSpec spec = run_spec(s.options, python, *run, {});
+        bool changed = false;
+        if (reviewed) {
+            spec.check_program = [&] {
+                changed = interpreter_changed();
+                return !changed;
+            };
+        }
+        run->proc = start_child(spec, &err);
         if (!run->proc) {
             fs::remove_all(dir, ec);
+            if (changed) return conflict();
             return fail(cb::kRunStartFailed, err);
         }
         run->started = Clock::now();

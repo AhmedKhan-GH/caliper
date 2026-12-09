@@ -16,6 +16,7 @@
 // Every wait timeout in this file (runner.wait_for, child->wait, PassGate,
 // and the poll loops) is a hang guard that stops a stuck test, not a speed
 // bar.
+#include "../../../app_paths.h"
 #include "../../../caliper_codes.gen.h"
 #include "../../env_gen.h"
 #include "runner/child_process.h"
@@ -52,6 +53,7 @@
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace cb = caliper_builder;
@@ -1963,6 +1965,10 @@ if __name__ == "__main__":
     verify_run_views("child", 2);
 }
 
+namespace {
+constexpr int kChildExitHangGuardMs = 15000;
+}
+
 TEST_CASE("runner: a shipped start takes the interpreter and the import path from the app, not the workspace") {
     Workspace w("shipped-start");
     struct Environment {
@@ -2002,10 +2008,144 @@ TEST_CASE("runner: a shipped start takes the interpreter and the import path fro
         request.shipped = shipped;
         cb::RunEntry entry;
         REQUIRE(!runner.start(request, &entry));
-        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), 15000));   // hang guard
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), kChildExitHangGuardMs));
         const auto seen = json::parse(read_file(w.ws + "/runs/" + entry.id + "/output.log"));
         CHECK(seen.at("found") == !shipped);
         CHECK(seen.at("safe_path") == shipped);
     }
     CHECK(runner.running_pids().empty());
+}
+
+TEST_CASE("runner: the interpreter that a card names is the one that the start runs") {
+    Workspace w("interpreter-line");
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv(caliper_env::kRunPython)) old = value;
+            unsetenv(caliper_env::kRunPython);
+        }
+        ~Environment() {
+            if (old) setenv(caliper_env::kRunPython, old->c_str(), 1);
+        }
+    } environment;
+    // A workspace .venv whose interpreter writes its own name into a marker file and ends.
+    fs::create_directories(w.ws + "/.venv/bin");
+    const std::string venv_python = w.ws + "/.venv/bin/python";
+    const std::string marker = w.ws + "/marker.txt";
+    const std::string target = w.ws + "/interpreter";
+    std::ofstream(target) << "#!/bin/sh\necho \"$0\" > '" << marker << "'\n";
+    fs::permissions(target, fs::perms::owner_all);
+    fs::create_symlink(target, venv_python);
+
+    cr::ModelRunner::Options options;
+    options.workspace = w.ws;
+    std::string error;
+    const cb::RunInterpreter chosen = cr::runner_interpreter(options, &error, false);
+    CHECK(chosen.path == venv_python);
+    CHECK(chosen.source == "workspace");
+
+    {
+        cr::ModelRunner runner(options);
+        struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
+        CHECK(runner.interpreter().path == chosen.path);   // the runner's own answer is the same choice
+        cb::RunStartRequest request = w.start({});
+        request.id = "named";
+        request.reviewed_interpreter = chosen;
+        request.reviewed_interpreter_identity = cb::run_interpreter_identity(chosen.path);
+        REQUIRE_FALSE(request.reviewed_interpreter_identity.empty());
+        cb::RunEntry entry;
+        REQUIRE(!runner.start(request, &entry));
+        REQUIRE(runner.wait_for(state_is(entry.id, "exited"), kChildExitHangGuardMs));
+        CHECK(read_file(marker) == venv_python + "\n");
+
+        // Replace the interpreter file at the same path. The existing review cannot start it.
+        const std::string updated = w.ws + "/updated-interpreter";
+        std::ofstream(updated) << "#!/bin/sh\nexit 0\n";
+        fs::permissions(updated, fs::perms::owner_all);
+        fs::rename(updated, target);
+        request.id = "changed";
+        CHECK(runner.start(request, &entry).code == caliper_codes::kHistoryConflict);
+        CHECK_FALSE(fs::exists(w.ws + "/runs/changed"));
+    }
+    // An existing but unusable workspace entry still takes precedence over fallback Python.
+    fs::remove(venv_python);
+    fs::create_directory(venv_python);
+    CHECK(cr::runner_python(options, &error) == venv_python);
+    {
+        cr::ModelRunner runner(options);
+        struct Guard { cr::ModelRunner& runner; ~Guard() { runner.shutdown(); } } guard{runner};
+        cb::RunEntry entry;
+        CHECK(runner.start(w.start({}), &entry).code == cb::kRunStartFailed);
+        CHECK(runner.list().empty());
+    }
+    fs::remove(venv_python);
+    fs::create_symlink(target, venv_python);
+    // The other configured sources: environment, option, and demo.
+    setenv(caliper_env::kRunPython, venv_python.c_str(), 1);
+    CHECK(cr::runner_interpreter(options, &error, false).source == "environment");
+    options.python = venv_python;
+    CHECK(cr::runner_interpreter(options, &error, false).source == "option");
+    options.python_source = "demo";
+    CHECK(cr::runner_interpreter(options, &error, false).source == "demo");
+    options.python_source.clear();
+    // A shipped start skips the workspace choice, so the card for it would not name the .venv.
+    options.python.clear();
+    unsetenv(caliper_env::kRunPython);
+    CHECK(cr::runner_interpreter(options, &error, true).source != "workspace");
+
+    // Managed and PATH fallback sources (tested deterministically via set_app_data_dir_override and PATH).
+    struct DataAndPathGuard {
+        std::optional<std::string> old_path;
+        fs::path cwd = fs::current_path();
+        DataAndPathGuard() {
+            if (const char* v = std::getenv("PATH")) old_path = v;
+        }
+        ~DataAndPathGuard() {
+            std::error_code ec;
+            fs::current_path(cwd, ec);
+            caliper::set_app_data_dir_override("");
+            if (old_path) setenv("PATH", old_path->c_str(), 1);
+            else unsetenv("PATH");
+        }
+    } data_path_guard;
+
+    const std::string managed_data = w.ws + "/managed-data";
+    fs::create_directories(managed_data + "/venv/bin");
+    const std::string managed_py = managed_data + "/venv/bin/python";
+    std::ofstream(managed_py) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(managed_py, fs::perms::owner_all);
+    caliper::set_app_data_dir_override(managed_data);
+    {
+        const cb::RunInterpreter managed = cr::runner_interpreter(options, &error, true);
+        CHECK(managed.path == managed_py);
+        CHECK(managed.source == "managed");
+    }
+
+    const std::string empty_data = w.ws + "/empty-data";
+    const std::string fake_path_bin = w.ws + "/fake-path-bin";
+    fs::create_directories(empty_data);
+    fs::create_directories(fake_path_bin);
+    const std::string path_py = fake_path_bin + "/python3";
+    std::ofstream(path_py) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(path_py, fs::perms::owner_all);
+    caliper::set_app_data_dir_override(empty_data);
+    setenv("PATH", fake_path_bin.c_str(), 1);
+    {
+        const cb::RunInterpreter from_path = cr::runner_interpreter(options, &error, true);
+        CHECK(from_path.path == path_py);
+        CHECK(from_path.source == "path");
+    }
+
+    fs::current_path(w.ws);
+    caliper::set_app_data_dir_override("managed-data");
+    const cb::RunInterpreter relative_managed = cr::runner_interpreter(options, &error, true);
+    CHECK(relative_managed.path == managed_py);
+    CHECK(relative_managed.source == "managed");
+
+    caliper::set_app_data_dir_override(empty_data);
+    fs::create_symlink(path_py, "python3");
+    setenv("PATH", ".", 1);
+    const cb::RunInterpreter relative_path = cr::runner_interpreter(options, &error, true);
+    CHECK(relative_path.path.empty());
+    CHECK(error.find("python3 was not found on PATH") != std::string::npos);
 }
