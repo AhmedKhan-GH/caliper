@@ -8736,6 +8736,37 @@ TEST_CASE("ui_piece: Digit Occlusion v6 removes 28 px cover, supports live recta
         CHECK(input.states.at("cover_width") == 19);
         CHECK(input.states.at("cover_height") == 7);
     }
+    backend.next_input.down.left = false;
+    backend.next_input.dragging = false;
+    backend.next_input.released.left = true;
+    backend.next_input.active = false;
+    frame();
+    backend.next_input = {};
+
+    // A tall 1x27 cover at the right edge (x = 27, y = 0) never captures pointer drags over response_map.
+    input.states["cover_width"] = 1;
+    input.states["cover_height"] = 27;
+    input.states["probe_x"] = 27;
+    input.states["probe_y"] = 0;
+    frame();
+    REQUIRE(input.states.at("probe_x") == 27);
+    REQUIRE(input.states.at("probe_y") == 0);
+    const float map_press_x = backend.digit_size + 24.0f;
+    const float map_press_y = backend.digit_top + 13.5f * cell;
+    backend.next_input.hovered = true;
+    backend.next_input.active = true;
+    backend.next_input.x = map_press_x;
+    backend.next_input.y = map_press_y;
+    backend.next_input.down.left = true;
+    backend.next_input.pressed.left = true;
+    frame();
+    backend.next_input.x = map_press_x - 6.0f * cell;
+    backend.next_input.y = map_press_y + 2.0f * cell;
+    backend.next_input.pressed.left = false;
+    backend.next_input.dragging = true;
+    frame();
+    CHECK(input.states.at("probe_x") == 27);
+    CHECK(input.states.at("probe_y") == 0);
     backend.next_input = {};
 
     caliper_ui::UiVm scores_vm;

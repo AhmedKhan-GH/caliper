@@ -145,12 +145,13 @@ local function send(
     cmd.run("run.eval", { shape = { #ids, 1, 28, 28 }, values = request })
 end
 
-local function publish(selected: number, label: number, digit: number): ()
+local function publish(selected: number, label: number, digit: number, cover_w: number, cover_h: number): ()
     local p = scores[selected]
     if p then
         last_scores, last_case, last_step = p, selected, state_typed.int("scan_step", 0)
         state.set("score_label", label)
-        state.set("score_origin", string.format("Probe %d / Class %d / Step %d", digit, label, last_step))
+        state.set("score_origin", string.format("Probe %d / Class %d / %dx%d px / Step %d",
+            digit, label, cover_w, cover_h, last_step))
     end
     state.set("retained", p == nil and #last_scores == 10)
     state.set("score_case", last_case)
@@ -305,7 +306,7 @@ return {
             local size = math.max(1, math.min((w - gap) / 2, h - theme.row_height * 3 - theme.space_2))
             local second = size + gap
             local shown = shown_map
-            canvas.begin("probe_surface", if shown ~= nil then w else size, h)
+            local ptr = canvas.begin("probe_surface", if shown ~= nil then w else size, h)
             canvas.text(0, 0, "Covered Digit", theme.text)
             local top = theme.row_height
             local cell = size / 28
@@ -343,11 +344,16 @@ return {
                 end
             end
 
+            local in_cover = ptr.x >= x * cell and ptr.x <= (x + cover_w) * cell
+                and ptr.y >= top + y * cell and ptr.y <= top + (y + cover_h) * cell
+            local cover_radius: number? = if in_cover
+                then math.sqrt(cover_w * cover_w + cover_h * cover_h) * cell
+                else nil
             canvas.push_transform()
             canvas.translate((cover_w / 2) * cell, top + (cover_h / 2) * cell)
             canvas.scale(cell)
             local hx, hy, drag = canvas.drag("object", x, y, {
-                radius = math.max(cover_w, cover_h) * cell / 2,
+                radius = cover_radius,
                 min_x = lo_x, max_x = hi_x, min_y = lo_y, max_y = hi_y,
                 snap_x = 1, snap_y = 1,
             })
@@ -429,7 +435,7 @@ return {
         last_seen_index, last_seen_w, last_seen_h = choice, cover_w, cover_h
 
         local selected = (y - lo_y) * map_w + (x - lo_x) + 1
-        publish(selected, label, digit)
+        publish(selected, label, digit, cover_w, cover_h)
         ui.area("method", 0, 1 - method_h, 1, method_h, function()
             ui.text_muted("Zeiler & Fergus (ECCV 2014), Sec. 4.2, Captum Occlusion")
             ui.text_muted(string.format("%d x %d px, %d / %d positions. Pause for a full scan.", cover_w, cover_h, completed, total))
