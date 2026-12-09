@@ -160,7 +160,7 @@ Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Gran
 Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the digit's path across steps. Select a cell in the confusion matrix to inspect digits with the corresponding true and predicted classes. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
 
 <p align="center">
-  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation in Caliper App at step 400 of MNIST training. The left panel projects 512 test digits across 10 class axes with 95.1 percent accuracy and 25 errors. The right panel inspects digit 259, with true label 6 and prediction 0, above a 10x10 confusion matrix and the batch accuracy curve.">
+  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400. The selected class 2 axis rotates the projection. The inspector shows test digit 259, a 6 that the model predicts as 0.">
 </p>
 
 #### Stroke Evidence
@@ -168,7 +168,7 @@ Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail*
 Stroke Evidence uses the live model to evaluate digits that you draw or stamp on a 28 by 28 pixel pad. The pad queues new edits and can discard a reply if newer input is ready. Accepted replies update the linked panels with class probabilities and the responses of `conv1`, `conv2`, `pool1`, `fc1`, and `fc2`. The Stroke Evidence map shows the target class probability at each position of the gray square.
 
 <p align="center">
-  <img src="docs/assets/readme/stroke-evidence.webp" width="100%" alt="Stroke Evidence in Caliper App at step 400 with a stamped digit 7. The left panel holds the 28x28 digit canvas and class probability bars at 100.0 percent for class 7. Center panels display conv1, conv2, and pool1 feature maps beside a detail view of one channel. Right panels show the 6-pixel Stroke Evidence heatmap for class 7 above fc1 activations and fc2 logits.">
+  <img src="docs/assets/readme/stroke-evidence.webp" width="100%" alt="Stroke Evidence at step 400. With the brush still on a partial 7, the model predicts 7 with 95.2 percent probability. The other panels show the layer activations and evidence map.">
 </p>
 
 #### Spatial Robustness
@@ -178,7 +178,7 @@ Spatial Robustness measures how shifts and rotations affect predictions on test 
 When the run pauses or finishes, the instrument evaluates 512 test digits on the 775-point grid of Engstrom and others. The grid uses five shifts on each axis and 31 rotations. A digit counts as correct only if the model predicts its class at every grid point. The chart marks the completed result at its model step.
 
 <p align="center">
-  <img src="docs/assets/readme/spatial-robustness.webp" width="100%" alt="Spatial Robustness at step 400 for test digit 0, a 7. The left panel shows the loss landscape and reports 242 wrong predictions on the 775-point evaluation grid. The scores show 95.1 percent natural, 58.0 percent random, and 3.1 percent worst-of-10 accuracy. The chart plots those three curves. One diamond at step 400 marks 0.0 percent grid accuracy across 512 test digits.">
+  <img src="docs/assets/readme/spatial-robustness.webp" width="100%" alt="Spatial Robustness at step 400. The rotation handle turns a shifted 7 by 22 degrees. The model still predicts 7. The loss landscape and accuracy curves show the other tested transforms.">
 </p>
 
 #### Morph
@@ -186,7 +186,7 @@ When the run pauses or finishes, the instrument evaluates 512 test digits on the
 Morph shows how the model prediction changes as you blend two digits from an 80-digit probe bank. Select a start digit, a target digit, and a blend mode (**Linear**, **Aligned**, or **Sharp**). The instrument uses the live model to estimate where the predicted class changes. The stage shows the inputs, the blend, the difference between the inputs, and the image at the class change. Below them are nine blend samples and the class probability curves.
 
 <p align="center">
-  <img src="docs/assets/readme/morph.webp" width="100%" alt="Morph in Caliper App at step 400 for a linear blend from digit 4 to digit 9. The left panel selects start digit 4 and target digit 9 from the probe bank. The right stage shows the start, morphed, flip-point, difference, and target images above a nine-step strip. The chart below marks the class flip from 4 to 9 at alpha 0.5385 with 46.9 percent probability.">
+  <img src="docs/assets/readme/morph.webp" width="100%" alt="Morph at step 400. The slider blends a 4 into a 9. The two probability curves cross near 0.5385. At the selected blend of 0.5487, the model predicts 9.">
 </p>
 
 #### Digit Occlusion
