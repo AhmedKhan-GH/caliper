@@ -28,12 +28,11 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 ## Built-In Demo
 
 MNIST ships in Caliper App under `examples/mnist/`.
-Select **MNIST** under **Projects** on Home, and select **Launch**.
-For the unchanged bundled demo, Caliper App opens the demo workspace and its default instrument, Class Separation.
-It then starts the training script with no review card.
-When the `examples` Python feature is absent, Caliper App offers its installation through `caliper setup examples`.
+Open **MNIST** under **Projects** on Home, then approve its run review card.
+Caliper opens the demo workspace and its default instrument, then starts the training script.
+When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Spatial Robustness, Morph, and Digit Occlusion.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Morph, Digit Occlusion, and Spatial Robustness.
 
 ## Class Separation
 
