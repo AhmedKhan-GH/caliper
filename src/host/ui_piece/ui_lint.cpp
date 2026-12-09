@@ -5,9 +5,10 @@
 #include "Luau/Ast.h"
 #include "Luau/Parser.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <optional>
 #include <set>
@@ -23,8 +24,6 @@ namespace {
 
 constexpr const char* kSrcReadability = "docs/agents/instrument-design.md#layout-and-readability";
 constexpr const char* kSrcTextSizeMin = "ISO 9241-303:2011; docs/agents/instrument-design.md#layout-and-readability";
-constexpr const char* kSrcTextSizeMax =
-    "Estimate (72.0 px display text cap); docs/agents/instrument-design.md#layout-and-readability";
 constexpr const char* kSrcChartStack =
     "Tufte, The Visual Display of Quantitative Information, 2001; docs/agents/instrument-design.md#dashboard-patterns-to-avoid";
 constexpr const char* kSrcDirectManip =
@@ -131,9 +130,7 @@ const Luau::AstLocal* root_local_of_expr(Luau::AstExpr* expr) {
 }
 
 std::string format_number(double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.1f", v);
-    return std::string(buf);
+    return nlohmann::json(v).dump();
 }
 
 bool is_visual_api_call(const ApiCall& api) {
@@ -857,14 +854,18 @@ struct LintVisitor : Luau::AstVisitor {
                 auto it = funcs.local_table_sizes.find(loc->local);
                 if (it != funcs.local_table_sizes.end()) sz = it->second;
             }
-            if (sz && (sz->size < limits::kLintTextSizeMinPx || sz->size > limits::kLintTextSizeMaxPx)) {
+            if (sz && sz->size < limits::kLintTextSizeMinPx) {
                 UiLintFinding f;
                 f.code = caliper_codes::kPieceUiLintUnreadableText;
-                f.source = (sz->size < limits::kLintTextSizeMinPx) ? kSrcTextSizeMin : kSrcTextSizeMax;
+                f.source = kSrcTextSizeMin;
                 f.line = static_cast<int>(sz->loc.begin.line) + 1;
                 f.column = static_cast<int>(sz->loc.begin.column) + 1;
-                f.message = "Text font size " + format_number(sz->size) +
-                            " px is outside the readable [9.0, 72.0] logical-pixel range (source: " + f.source + ").";
+                f.message = "Text font size " + format_number(sz->size) + " px is below the " +
+                            format_number(limits::kLintTextSizeMinPx) +
+                            " px minimum; use theme.small_size, theme.ui_size, or theme.mono_size, or set size to at "
+                            "least " +
+                            std::to_string(static_cast<int>(limits::kLintTextSizeMinPx)) + " (source: " +
+                            f.source + ").";
                 text_findings.push_back(std::move(f));
             }
         }
@@ -1849,7 +1850,7 @@ struct InterfaceLintVisitor : Luau::AstVisitor {
         const auto loc = expr->location;
         if (color_locations.emplace(loc.begin.line, loc.begin.column).second)
             add(caliper_codes::kPieceUiLintRawColor, loc,
-                "Use a theme color token, series_color, or colormap instead of a constant color");
+                "Use a theme color token, theme.series_color, or theme.colormap instead of a constant color");
     }
 
     void spacing(Luau::AstExpr* expr) {
@@ -1858,7 +1859,7 @@ struct InterfaceLintVisitor : Luau::AstVisitor {
         // pixel dummy dimensions preserve a cursor row rather than add padding.
         if (value && *value > 1.0)
             add(caliper_codes::kPieceUiLintRawSpacing, expr->location,
-                "Use theme.pad, theme.gap, theme.space_1, theme.space_2, theme.space_3, or theme.row_height for spacing");
+                "Use theme.pad, theme.gap, theme.space_1, theme.space_2, theme.space_3, or theme.row_height instead of a pixel spacing constant");
     }
 
     bool visit(Luau::AstExprCall* call) override {
@@ -2114,7 +2115,7 @@ struct ManualDragVisitor : Luau::AstVisitor {
         for (const auto& capture : captures)
             if (capture.moves && capture.releases && !capture.stroke)
                 tokens.add(caliper_codes::kPieceUiLintManualDrag, capture.location,
-                           "Use canvas.drag, canvas.brush, or canvas.lasso for handle or region capture state");
+                           "Replace manual pointer capture state with canvas.drag, canvas.brush, or canvas.lasso");
     }
 };
 
@@ -2243,7 +2244,10 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         f.message = "UI piece stacks " + std::to_string(max_plots) +
                     " simultaneous stock ImPlot charts (limit " +
                     std::to_string(limits::kLintUnconditionalPlotsMax) +
-                    ") without custom canvas, scene, or plot drag geometry (source: " + f.source + ").";
+                    ") without custom canvas, scene, or plot drag geometry; merge series into at most " +
+                    std::to_string(limits::kLintUnconditionalPlotsMax) +
+                    " plots or draw custom geometry with canvas or scene (source: " +
+                    f.source + ").";
         out.lint.push_back(std::move(f));
     }
 
@@ -2261,19 +2265,24 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
             f.column = static_cast<int>(visitor.run_mutation_loc.begin.column) + 1;
             f.message = "UI piece issues " + std::to_string(visitor.run_mutation_cmd_count) +
                         " discrete run-mutation commands (limit " + std::to_string(limits::kLintRunMutationCmdsMax) +
-                        "), forming a run-control button deck instead of a direct-manipulation instrument (source: " +
+                        "), forming a run-control button deck instead of a direct-manipulation instrument; replace "
+                        "run-mutation buttons with a blueprint transport control or at most " +
+                        std::to_string(limits::kLintRunMutationCmdsMax) + " run actions (source: " +
                         f.source + ").";
         } else if (fader_bank) {
             f.line = static_cast<int>(visitor.fader_loc.begin.line) + 1;
             f.column = static_cast<int>(visitor.fader_loc.begin.column) + 1;
             f.message = "UI piece places " + std::to_string(visitor.fader_count) +
                         " slider or range controls without any canvas, scene, or plot geometric view (limit " +
-                        std::to_string(limits::kLintFadersWithoutViewMax) + "; source: " + f.source + ").";
+                        std::to_string(limits::kLintFadersWithoutViewMax) +
+                        "); add a canvas, scene, or plot view or move standalone sliders to [[control]] entries "
+                        "(source: " +
+                        f.source + ").";
         } else {
             f.line = static_cast<int>(visitor.looped_button_loc.begin.line) + 1;
             f.column = static_cast<int>(visitor.looped_button_loc.begin.column) + 1;
-            f.message = "UI piece renders a looped button grid without any canvas, scene, or plot geometric view "
-                        "(source: " +
+            f.message = "UI piece renders a looped button grid without any canvas, scene, or plot geometric view; add "
+                        "a canvas, scene, or plot view and select items directly on that geometry (source: " +
                         f.source + ").";
         }
         out.lint.push_back(std::move(f));
@@ -2288,7 +2297,8 @@ UiPieceAnalysis analyze_ui_piece_ast(Luau::AstStatBlock* root) {
         f.line = static_cast<int>(visitor.table_loc.begin.line) + 1;
         f.column = static_cast<int>(visitor.table_loc.begin.column) + 1;
         f.message = "UI piece pairs a table with discrete selection without any canvas, scene, or plot geometric view "
-                    "or continuous control (source: " +
+                    "or continuous control; add a canvas, scene, or plot view or link a slider or canvas.drag control "
+                    "to the selection (source: " +
                     f.source + ").";
         out.lint.push_back(std::move(f));
     }

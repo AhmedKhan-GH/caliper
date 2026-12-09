@@ -5306,23 +5306,13 @@ copies = [
 ]
 
 [limit.piece_ui_lint_text_size_min_px]
-summary = "Minimum logical pixel font size allowed in explicit ui.luau text calls before UI lint warns."
+summary = "Minimum logical pixel font size allowed in explicit ui.luau text calls before UI lint reports an unreadable-text error."
 source = "ISO 9241-303:2011 minimum 16 arcmin character height at 500-600 mm viewing distance (~9 logical px at 96-110 PPI) and docs/agents/instrument-design.md#layout-and-readability."
 status = "active"
 class = "tuning"
 value = 9.0
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextSizeMinPx = (?P<value>\d+\.\d+);' },
-]
-
-[limit.piece_ui_lint_text_size_max_px]
-summary = "Maximum logical pixel font size allowed in explicit ui.luau text calls before UI lint warns."
-source = "Estimate of 72.0 logical pixels (4.8x the 15 px UI font) in src/host/ui_piece/ui_limits.h bounding oversized panel display text; docs/agents/instrument-design.md#layout-and-readability."
-status = "active"
-class = "tuning"
-value = 72.0
-copies = [
-    { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextSizeMaxPx = (?P<value>\d+\.\d+);' },
 ]
 
 [limit.piece_ui_lint_unconditional_plots_max]

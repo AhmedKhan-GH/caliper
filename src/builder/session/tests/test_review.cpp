@@ -112,6 +112,15 @@ TEST_CASE("an agent's blueprint edit waits for the person's review with its diff
     CHECK(diff.find("-title = \"By program\"") != std::string::npos);
     CHECK(diff.find("+title = \"From the agent\"") != std::string::npos);
     CHECK(review["warnings"].is_array());
+    bool saw_continuous_warning = false;
+    for (const auto& w : review["warnings"]) {
+        if (w.value("code", "") == "blueprint.lint_no_continuous_link") {
+            saw_continuous_warning = true;
+            CHECK(w.value("message", "").find("add a slider or the step transport and link it to a view") !=
+                  std::string::npos);
+        }
+    }
+    CHECK(saw_continuous_warning);
     CHECK(pending_approval_to_json(pending[0])["review"] == review);
     CHECK(f.text() == before);
     CHECK(f.lines() == lines);
