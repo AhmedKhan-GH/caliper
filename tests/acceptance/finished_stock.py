@@ -306,58 +306,88 @@ def check_occlusion_map(s: Session) -> None:
     pages = [tensor_value(data, key)[1] for key in sorted(data["tensors"]) if key.startswith("images_")]
     bank = np.concatenate(pages).reshape(512, 28, 28)
     digit = int(data["states"]["probe_digit"])
-    cover = (3, 5, 6, 28)[int(data["states"]["cover_index"]) - 1]
-    side = 29 - cover
-    total = side * side
     base = bank[digit]
-    expected = np.empty((total, 10), dtype=np.float32)
-    for first in range(0, total, 32):
-        count = min(32, total - first)
-        images = []
-        for case in range(first, first + count):
-            x, y = case % side, case // side
-            image = base.copy()
-            image[y:y + cover, x:x + cover] = .1307
-            images.append(((image - .1307) / .3081).astype(np.float32).ravel())
-        batch = np.stack(images)
-        evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
 
-        def matching():
-            columns = []
-            # Compare with the direct evaluator's reply separately from the
-            # result of the instrument's own scan.
-            for start in range(0, 795, 64):
-                width = min(64, 795 - start)
-                sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
-                                                   "count": [count, width]}, allow_error=True)
-                if sample.get("shape") != [count, 795]:
+    def verify_cover(cover_w: int, cover_h: int, expected_index: int) -> None:
+        map_w, map_h = 29 - cover_w, 29 - cover_h
+        total = map_w * map_h
+        def cover_ready():
+            got = {item["id"]: item["value"] for item in s.call("state_get", {
+                "ids": ["cover_width", "cover_height", "cover_index", "completed"],
+            })["states"]}
+            return (got["cover_width"] == cover_w and got["cover_height"] == cover_h
+                    and got["cover_index"] == expected_index and got["completed"] == total)
+        s.until(f"occlusion {cover_w}x{cover_h} scan ({total} positions)", cover_ready, 180)
+
+        expected = np.empty((total, 10), dtype=np.float32)
+        for first in range(0, total, 32):
+            count = min(32, total - first)
+            images = []
+            for case in range(first, first + count):
+                x, y = case % map_w, case // map_w
+                image = base.copy()
+                image[y:y + cover_h, x:x + cover_w] = .1307
+                images.append(((image - .1307) / .3081).astype(np.float32).ravel())
+            batch = np.stack(images)
+            evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
+
+            def matching():
+                columns = []
+                # Compare with the direct evaluator's reply separately from the
+                # result of the instrument's own scan.
+                for start in range(0, 795, 64):
+                    width = min(64, 795 - start)
+                    sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
+                                                       "count": [count, width]}, allow_error=True)
+                    if sample.get("shape") != [count, 795]:
+                        return None
+                    columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
+                rows = np.concatenate(columns, axis=1)
+                if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
                     return None
-                columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
-            rows = np.concatenate(columns, axis=1)
-            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
-                return None
-            return rows.tolist()
+                return rows.tolist()
 
-        reply = s.until(f"direct occlusion batch {first}", matching, 45)
-        rows = np.asarray(reply, dtype=np.float32)
-        expected[first:first + count] = rows[:, 785:]
+            reply = s.until(f"direct occlusion {cover_w}x{cover_h} batch {first}", matching, 45)
+            rows = np.asarray(reply, dtype=np.float32)
+            expected[first:first + count] = rows[:, 785:]
 
-    ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
-    for case in range(total):
-        s.call("state_set", {"id": "probe_x", "value": case % side})
-        s.call("state_set", {"id": "probe_y", "value": case // side})
-        observed = {}
-        def selected():
-            nonlocal observed
-            states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
-            observed = states
-            return states if states["score_case"] == case + 1 and states["score_step"] == 400 else None
-        try:
-            states = s.until(f"occlusion map value {case}", selected, 45)
-        except Fail as error:
-            raise Fail(f"{error}; observed={json.dumps(observed)}") from error
-        shown = np.array([states[f"score_{i}"] for i in range(10)])
-        np.testing.assert_allclose(shown, expected[case], rtol=0, atol=1e-6)
+        ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
+        for case in range(total):
+            s.call("state_set", {"id": "probe_x", "value": case % map_w})
+            s.call("state_set", {"id": "probe_y", "value": case // map_w})
+            observed = {}
+            def selected():
+                nonlocal observed
+                states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
+                observed = states
+                return states if states["score_case"] == case + 1 and states["score_step"] == 400 else None
+            try:
+                states = s.until(f"occlusion {cover_w}x{cover_h} map value {case}", selected, 45)
+            except Fail as error:
+                raise Fail(f"{error}; observed={json.dumps(observed)}") from error
+            shown = np.array([states[f"score_{i}"] for i in range(10)])
+            np.testing.assert_allclose(shown, expected[case], rtol=0, atol=1e-6)
+
+    cover_w = int(data["states"]["cover_width"])
+    cover_h = int(data["states"]["cover_height"])
+    cover_index = int(data["states"]["cover_index"])
+    if (cover_w, cover_h, cover_index) != (6, 6, 3):
+        raise Fail(f"unexpected default occlusion cover: {(cover_w, cover_h, cover_index)}")
+    verify_cover(cover_w, cover_h, cover_index)
+
+    # Resize to a non-square rectangle and verify the full 20 x 24 map against direct evaluation.
+    s.call("state_set", {"id": "cover_width", "value": 9})
+    s.call("state_set", {"id": "cover_height", "value": 5})
+    verify_cover(9, 5, 0)
+
+    # Restore the default 6 x 6 preset so subsequent state matches default.
+    s.call("state_set", {"id": "cover_index", "value": 3})
+    def restored():
+        got = {item["id"]: item["value"] for item in s.call("state_get", {
+            "ids": ["cover_width", "cover_height", "cover_index", "completed"],
+        })["states"]}
+        return got["cover_width"] == 6 and got["cover_height"] == 6 and got["cover_index"] == 3 and got["completed"] == 529
+    s.until("occlusion restored default 6x6 scan", restored, 180)
 
 
 def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:

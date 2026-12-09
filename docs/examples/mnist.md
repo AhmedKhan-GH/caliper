@@ -128,13 +128,13 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
 
 ## Digit Occlusion
 
-Digit Occlusion shows how a grey square changes the network output. Drag the square across a probe digit, or select a map cell. The map shows the correct-class probability or the predicted class at each valid origin. The correct class comes from `live:probe.labels`, including when the original prediction is wrong.
+Digit Occlusion shows how a gray cover changes the network output. Drag the cover across a probe digit, drag its bottom-right corner to resize it, or select a map cell. The map shows the correct-class probability or the predicted class at each valid origin. The correct class comes from `live:probe.labels`. It stays the true label when the original prediction is wrong.
 
-The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf). The square uses the MNIST training mean, `0.1307`, and moves one pixel per map cell. Cover sizes are the model receptive fields: 3 pixels for `conv1`, 5 for `conv2`, 6 for pooling, and 28 for `fc1`. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
+The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf) and Captum `Occlusion` (`sliding_window_shapes` and `strides`). The cover fills its pixels with the MNIST mean, `0.1307`, and steps by one pixel on each axis. Three quick picks match model receptive fields: 3 pixels for `conv1`, 5 pixels for `conv2`, and 6 pixels for `pool`. The **Width** and **Height** sliders or the corner handle set any rectangle from 1 to 27 pixels per side. When the cover size or shape changes, the right-hand map computes again for the new window. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
 
-Each complete probability map uses its own lowest and highest probability. The color bar labels both values. A uniform map uses one color and shows the same value at both ends. **Colormap** changes only the colors. Point at a cell to see its probability and predicted class. The **Top Class** map keeps one color per class across scans.
+Each complete probability map scales between its lowest and highest values. The color bar labels both ends. A uniform map uses one color and shows the same value at both ends. **Colormap** changes only the colors. Point at a cell to read its probability and predicted class. The **Top Class** map keeps one color per class across scans.
 
-Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
+Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause the run for a complete map at one model step. A new model step, digit, or cover size starts a new scan. While a new scan runs, the previous complete map stays on screen beside a small progress indicator. When the new scan finishes, the full map replaces the previous map in one frame without blank frames or partial maps. The score panel updates the selected cursor position immediately and marks older scores as retained before that position arrives.
 
 ## Spatial Robustness
 
