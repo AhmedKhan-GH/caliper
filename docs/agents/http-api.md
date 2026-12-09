@@ -188,12 +188,14 @@ During an `instrument.list` or `piece.list` scan, the app can check the open blu
 {"already_open":false,"id":"com.example.my-viewer","status":"ACTIVE","version":"0.1.0"}
 ```
 
+If a library launch returns HTTP `409` with `{"error":"The previous instrument process is still closing."}`, wait for cleanup and retry. The app keeps the current page open for this response.
+
 | Status | Condition |
 |---|---|
 | 200 | The app accepted the launch. `ACTIVE` means the page is open. On macOS, `PENDING` means the library host has not supplied its first complete frame. `already_open` is true when the page was already open. |
 | 400 | The id is not 1 to 128 characters of lowercase `a-z`, `0-9`, and `-` in non-empty dot-separated segments. |
 | 404 | No folder in the search order holds an instrument with that id (`app.instrument_not_found`). |
-| 409 | The instrument cannot launch, with the `caliper list` status and reason, or launch failed with the loader reason. |
+| 409 | The previous process is still closing. Other launch refusals include the `caliper list` status and reason. Launch failures include the loader reason. |
 
 ### `GET /v0/capture.png`
 

@@ -786,10 +786,11 @@ copies = [
 ]
 
 [entries."app.launch_refused"]
-summary = "Caliper App refuses to launch the instrument because the loader status is not `READY`."
+summary = "The instrument status prevents launch, or the previous host for this instrument still needs cleanup."
 source = "src/main.cpp"
 status = "active"
 copies = [
+    { file = "src/host/instrument_process/launch.cpp", pattern = '\bkAppLaunchRefused\b' },
     { file = "src/main.cpp", pattern = '\bcaliper_codes::kAppLaunchRefused\b' },
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kAppLaunchRefused\b' },
     { file = "python/caliper/agent/caliper_api.py", pattern = '\bAPP_LAUNCH_REFUSED\b' },
