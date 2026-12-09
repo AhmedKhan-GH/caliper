@@ -112,9 +112,7 @@ void populate_run_start_details(ApprovalCard& c, const cb::CommandInvocation& in
     const std::string who_chose = cb::run_interpreter_source_text(interpreter.source);
     c.body_lines.clear();
     if (!interpreter.path.empty()) {
-        std::string py_line = "Python: " + clean_detail_field(interpreter.path);
-        if (!interpreter.version.empty()) py_line += " (version " + clean_detail_field(interpreter.version) + ")";
-        c.body_lines.push_back(std::move(py_line));
+        c.body_lines.push_back("Python: " + clean_detail_field(interpreter.path));
         if (!who_chose.empty()) c.body_lines.push_back(who_chose);
         if (!action.empty()) c.body_lines.push_back(action);
     } else if (!c.loss.empty()) {
@@ -123,7 +121,6 @@ void populate_run_start_details(ApprovalCard& c, const cb::CommandInvocation& in
     std::string detail;
     if (!interpreter.path.empty()) {
         detail += "Python: " + clean_detail_field(interpreter.path) + "\n";
-        if (!interpreter.version.empty()) detail += "Version: " + clean_detail_field(interpreter.version) + "\n";
         if (!interpreter.source.empty()) {
             detail += "Source: " + clean_detail_field(interpreter.source);
             if (!who_chose.empty()) detail += " (" + who_chose + ")";
@@ -445,21 +442,9 @@ ApprovalCard SessionApprovals::card(const cb::PendingApproval& p) {
         } else if (cb::RunControl* run = s.run_control()) {
             script = run->state().script;
         }
-        cb::RunInterpreter interpreter;
-        if (inv.name == "run.start") {
-            if (const std::optional<cb::RunInterpreter> pinned = s.pending_run_interpreter(p.approval)) {
-                interpreter = *pinned;
-            } else if (p.review.is_object() && p.review.contains("interpreter") && p.review["interpreter"].is_object()) {
-                const json& it = p.review["interpreter"];
-                interpreter.path = str_arg(it, "path");
-                interpreter.source = str_arg(it, "source");
-                interpreter.version = str_arg(it, "version");
-            } else if (runner) {
-                interpreter = runner->interpreter();
-            }
-        }
-        c.loss = approval_run_text(inv, script, &interpreter);
-        if (inv.name == "run.start") populate_run_start_details(c, inv, script, interpreter);
+        const auto interpreter = cb::run_review_interpreter(p.review);
+        c.loss = approval_run_text(inv, script, interpreter ? &*interpreter : nullptr);
+        if (inv.name == "run.start") populate_run_start_details(c, inv, script, interpreter.value_or(cb::RunInterpreter{}));
     }
     c.invocation = inv;
     c.rule = cb::permission_rule_key(inv);
@@ -1234,76 +1219,72 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
 }
 
 void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
+    const float s = L.text_scale;
+    const ImVec2 display = ImGui::GetMainViewport()->Size;
+    const float margin = std::round(8.0f * s);
+    const float popup_w = std::max(1.0f, std::min(std::round(620.0f * s), display.x - 2.0f * margin));
+    ImGui::SetNextWindowSize(ImVec2(popup_w, 0.0f));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, L.deep);
     ImGui::PushStyleColor(ImGuiCol_Border, L.rule);
     if (ImGui::BeginPopup("##approval.more")) {
-        const float s = L.text_scale;
         const float lh = std::round(24.0f * s);
         const float sub_h = std::round(18.0f * s);
         const float gap = std::round(6.0f * s);
-        const BlueprintLook& look = L;
-        const std::vector<ApprovalOverflowItem> items = approval_overflow_items(cards);
-        float who_col = std::round(110.0f * s);
-        for (const ApprovalOverflowItem& item : items) {
-            const std::string who = upper(item.who);
-            who_col = std::max(who_col, std::ceil(sternbild::text_tracked_width(look.ui, look.small_size, who.c_str(),
-                                                                                tracking(look))) +
-                                            std::round(12.0f * s));
-        }
-        const float bw = std::round(84.0f * s);
         const float bh = std::round(22.0f * s);
-        const float row_w = who_col + std::round(360.0f * s) + 3.0f * bw + 2.0f * gap;
-        const ImVec2 display = ImGui::GetMainViewport()->Size;
+        const float small_h = card_text_extent(L.ui, L.small_size, "Ag").y;
+        const float ui_h = card_text_extent(L.ui, L.ui_size, "Ag").y;
+        const std::vector<ApprovalOverflowItem> items = approval_overflow_items(cards);
         for (const ApprovalOverflowItem& item : items) {
             ImGui::PushID(item.id.c_str());
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float small_h = card_text_extent(look.ui, look.small_size, "Ag").y;
-            const float ui_h = card_text_extent(look.ui, look.ui_size, "Ag").y;
+            const float row_w = ImGui::GetContentRegionAvail().x;
             const std::string who = upper(item.who);
-            sternbild::text_tracked(dl, look.ui, look.small_size, ImVec2(p.x, std::round(p.y + (lh - small_h) * 0.5f)),
-                                    look.secondary, who.c_str(), tracking(look));
-            const float wx = p.x + who_col;
-            card_draw_text(dl, look.ui, look.ui_size, ImVec2(wx, p.y + (lh - ui_h) * 0.5f), look.text,
-                           card_fit_text(look.ui, look.ui_size, item.what, std::round(300.0f * s)));
-            const float tx = wx + std::round(310.0f * s);
-            card_draw_text(dl, look.mono, look.mono_size, ImVec2(tx, p.y + (lh - ui_h) * 0.5f), look.faint,
-                           time_text(item.time_left));
-            const float by = p.y + (lh - bh) * 0.5f;
-            const float bx = tx + std::round(50.0f * s);
-            const bool expanded = more_detail_open == item.id;
-            if (item.detail_label &&
-                card_button(look, dl, ImRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh)), item.detail_label, false, true,
-                            expanded))
-                more_detail_open = expanded ? std::string() : item.id;
-            const float ax = bx + bw + gap;
-            if (card_button(look, dl, ImRect(ImVec2(ax, by), ImVec2(ax + bw, by + bh)), kApprove, true, item.enabled))
-                cards.approve(item.id);
-            const float dx = ax + bw + gap;
-            if (card_button(look, dl, ImRect(ImVec2(dx, by), ImVec2(dx + bw, by + bh)), kDeny, false, item.enabled))
-                cards.deny(item.id);
-            // Show summary lines (interpreter path/source, loss, or diff preview) before Approve.
-            const float summary_w = std::max(std::round(240.0f * s), row_w - who_col);
+            const float who_w = std::min(row_w / 3.0f,
+                                         sternbild::text_tracked_width(L.ui, L.small_size, who.c_str(), tracking(L)));
+            dl->PushClipRect(p, ImVec2(p.x + who_w, p.y + lh), true);
+            sternbild::text_tracked(dl, L.ui, L.small_size, ImVec2(p.x, std::round(p.y + (lh - small_h) * 0.5f)),
+                                    L.secondary, who.c_str(), tracking(L));
+            dl->PopClipRect();
+            const std::string time = time_text(item.time_left);
+            const float tx = p.x + row_w - card_text_extent(L.mono, L.mono_size, time).x;
+            const float wx = p.x + who_w + gap;
+            card_draw_text(dl, L.ui, L.ui_size, ImVec2(wx, p.y + (lh - ui_h) * 0.5f), L.text,
+                           card_fit_text(L.ui, L.ui_size, item.what, tx - wx - gap));
+            card_draw_text(dl, L.mono, L.mono_size, ImVec2(tx, p.y + (lh - ui_h) * 0.5f), L.faint, time);
+
             float y = p.y + lh;
             for (size_t i = 0; i < item.summary_lines.size(); ++i) {
-                card_draw_text(dl, look.ui, look.small_size, ImVec2(wx, std::round(y + (sub_h - small_h) * 0.5f)),
-                               i == 0 ? look.text : look.secondary,
-                               card_fit_text(look.ui, look.small_size, item.summary_lines[i], summary_w));
+                card_draw_text(dl, L.ui, L.small_size, ImVec2(p.x, std::round(y + (sub_h - small_h) * 0.5f)),
+                               i == 0 ? L.text : L.secondary,
+                               card_fit_text(L.ui, L.small_size, item.summary_lines[i], row_w));
                 y += sub_h;
             }
+            const float bw = std::min(std::round(84.0f * s), std::floor((row_w - 2.0f * gap) / 3.0f));
+            float x = p.x + row_w - 3.0f * bw - 2.0f * gap;
+            const bool expanded = more_detail_open == item.id;
+            if (item.detail_label &&
+                card_button(L, dl, ImRect(ImVec2(x, y), ImVec2(x + bw, y + bh)), item.detail_label, false, true,
+                            expanded))
+                more_detail_open = expanded ? std::string() : item.id;
+            x += bw + gap;
+            if (card_button(L, dl, ImRect(ImVec2(x, y), ImVec2(x + bw, y + bh)), kApprove, true, item.enabled))
+                cards.approve(item.id);
+            x += bw + gap;
+            if (card_button(L, dl, ImRect(ImVec2(x, y), ImVec2(x + bw, y + bh)), kDeny, false, item.enabled))
+                cards.deny(item.id);
             ImGui::SetCursorScreenPos(p);
-            ImGui::Dummy(ImVec2(row_w, y - p.y));
+            ImGui::Dummy(ImVec2(row_w, y + bh - p.y));
             if (more_detail_open == item.id && !item.detail.empty()) {
                 int detail_lines = 1;
                 for (char ch : item.detail) detail_lines += ch == '\n';
                 const float dlh = std::round(18.0f * s);
                 const float detail_h =
                     std::min(std::floor((float)detail_lines * dlh + std::round(16.0f * s)), std::floor(display.y * 0.35f));
-                const float detail_w = std::min(row_w, std::max(std::round(360.0f * s), display.x - std::round(32.0f * s)));
-                if (ImGui::BeginChild("##approval.more.detail", ImVec2(detail_w, detail_h), ImGuiChildFlags_Borders,
+                if (ImGui::BeginChild("##approval.more.detail", ImVec2(0.0f, detail_h), ImGuiChildFlags_Borders,
                                       ImGuiWindowFlags_HorizontalScrollbar)) {
-                    if (item.is_diff) draw_unified_diff(look, item.detail, dlh);
-                    else draw_detail_lines(look, item.detail, dlh);
+                    if (item.is_diff) draw_unified_diff(L, item.detail, dlh);
+                    else draw_detail_lines(L, item.detail, dlh);
                 }
                 ImGui::EndChild();
             }

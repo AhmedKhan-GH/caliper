@@ -26,13 +26,6 @@
 #include <optional>
 #include <thread>
 
-#ifndef _WIN32
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 namespace caliper_runner {
 
 namespace cb = caliper_builder;
@@ -780,91 +773,31 @@ private:
 
 // ---- the runner ------------------------------------------------------------
 
-namespace {
-// The version that the pyvenv.cfg beside a virtual environment's bin folder records, or "".
-// Rejects symlinks, FIFOs, and non-regular files without blocking, and reads at most 4096 bytes.
-std::string venv_version(const std::string& python) {
-    const fs::path cfg = fs::u8path(python).parent_path().parent_path() / "pyvenv.cfg";
-    constexpr std::size_t kMaxCfgBytes = 4096;
-    std::string content;
-    bool hit_cap = false;
-#ifndef _WIN32
-    const std::string cfg_path = cfg.string();
-    struct stat lst {};
-    if (::lstat(cfg_path.c_str(), &lst) != 0 || !S_ISREG(lst.st_mode)) return {};
-    int fd = -1;
-    do {
-        fd = ::open(cfg_path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0) return {};
-    struct FdGuard {
-        int fd;
-        ~FdGuard() {
-            if (fd >= 0) ::close(fd);
-        }
-    } guard{fd};
-    struct stat fst {};
-    if (::fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode)) return {};
-    char buf[kMaxCfgBytes];
-    std::size_t total = 0;
-    while (total < kMaxCfgBytes) {
-        const ssize_t n = ::read(fd, buf + total, kMaxCfgBytes - total);
-        if (n > 0) {
-            total += static_cast<std::size_t>(n);
-        } else if (n == 0) {
-            break;
-        } else if (errno == EINTR) {
-            continue;
-        } else {
-            break;
+cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    std::string configured = options.python;
+    std::string source = options.python_source.empty() ? "option" : options.python_source;
+    if (configured.empty()) {
+        source = "path";
+        if (const char* env = std::getenv(caliper_env::kRunPython); env && *env) {
+            configured = env;
+            source = "environment";
         }
     }
-    content.assign(buf, total);
-    hit_cap = total == kMaxCfgBytes;
+    if (configured.empty()) {
+#ifdef _WIN32
+        const fs::path venv = fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe";
 #else
-    std::error_code ec;
-    const fs::file_status st = fs::symlink_status(cfg, ec);
-    if (ec || !fs::is_regular_file(st)) return {};
-    const auto sz = fs::file_size(cfg, ec);
-    if (ec || sz > 65536) return {};
-    std::ifstream in(cfg, std::ios::binary);
-    if (!in) return {};
-    content.resize(kMaxCfgBytes);
-    in.read(content.data(), static_cast<std::streamsize>(content.size()));
-    const auto got = static_cast<std::size_t>(in.gcount());
-    content.resize(got);
-    hit_cap = got == kMaxCfgBytes && sz > kMaxCfgBytes;
+        const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
 #endif
-    if (hit_cap && !content.empty() && content.back() != '\n') {
-        const std::size_t nl = content.rfind('\n');
-        content.resize(nl == std::string::npos ? 0 : nl + 1);
-    }
-    auto trim = [](std::string s) {
-        const auto b = s.find_first_not_of(" \t\r");
-        const auto e = s.find_last_not_of(" \t\r");
-        return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
-    };
-    std::string fallback;
-    std::size_t start = 0;
-    while (start < content.size()) {
-        const std::size_t end = content.find('\n', start);
-        const std::string line = content.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        start = end == std::string::npos ? content.size() : end + 1;
-        const auto eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string key = trim(line.substr(0, eq));
-        if (key == "version") return trim(line.substr(eq + 1));
-        if (key == "version_info" && fallback.empty()) fallback = trim(line.substr(eq + 1));
-    }
-    return fallback;
-}
-
-std::string resolve_configured_python(const std::string& configured, std::string* error) {
-    // An absolute path is used as it is, so that a virtual environment's
-    // interpreter keeps its environment.
-    if (fs::u8path(configured).is_absolute()) {
         std::error_code ec;
-        if (fs::is_regular_file(fs::u8path(configured), ec)) return configured;
+        if (!shipped && fs::exists(venv, ec)) return {venv.u8string(), "workspace"};
+        if (const std::string managed = caliper::managed_python_executable(); !managed.empty())
+            return {managed, "managed"};
+    }
+    // Keep an absolute invocation path so a virtual environment keeps its environment.
+    if (!configured.empty() && fs::u8path(configured).is_absolute()) {
+        std::error_code ec;
+        if (fs::is_regular_file(fs::u8path(configured), ec)) return {configured, source};
         if (error) *error = "The Python interpreter " + configured + " is not a file.";
         return {};
     }
@@ -873,57 +806,7 @@ std::string resolve_configured_python(const std::string& configured, std::string
         if (error) *error = py.error.message;
         return {};
     }
-    return py.path;
-}
-}  // namespace
-
-cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error, bool shipped) {
-    cb::RunInterpreter out;
-    if (!options.python.empty()) {
-        const std::string resolved = resolve_configured_python(options.python, error);
-        if (resolved.empty()) return out;
-        out.path = resolved;
-        out.source = options.python_source.empty() ? "option" : options.python_source;
-        out.version = venv_version(out.path);
-        return out;
-    }
-    if (const char* env = std::getenv(caliper_env::kRunPython); env && *env) {
-        const std::string resolved = resolve_configured_python(env, error);
-        if (resolved.empty()) return out;
-        out.path = resolved;
-        out.source = "environment";
-        out.version = venv_version(out.path);
-        return out;
-    }
-    if (!shipped) {
-#ifdef _WIN32
-        const fs::path venv = fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe";
-#else
-        const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
-#endif
-        std::error_code ec;
-        if (fs::is_regular_file(venv, ec)) {
-            out.path = venv.u8string();
-            out.source = "workspace";
-            out.version = venv_version(out.path);
-            return out;
-        }
-    }
-    if (const std::string managed = caliper::managed_python_executable(); !managed.empty()) {
-        out.path = managed;
-        out.source = "managed";
-        out.version = venv_version(out.path);
-        return out;
-    }
-    const cb::PythonInterpreter py = cb::resolve_python("");
-    if (py.error) {
-        if (error) *error = py.error.message;
-        return out;
-    }
-    out.path = py.path;
-    out.source = "path";
-    out.version = venv_version(out.path);
-    return out;
+    return {py.path, source};
 }
 
 std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {
@@ -1079,8 +962,7 @@ std::string ModelRunner::frame(bool attached, const std::string& attached_link, 
 }
 
 cb::RunInterpreter ModelRunner::interpreter() {
-    std::string error;
-    return runner_interpreter(state_->options, &error, false);
+    return runner_interpreter(state_->options, nullptr);
 }
 
 std::vector<cb::RunEntry> ModelRunner::list() {
@@ -1126,20 +1008,25 @@ std::vector<cb::RunEntry> ModelRunner::list_locked(std::unique_lock<std::mutex>&
 
 cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
+    const auto& reviewed = request.reviewed_interpreter;
     std::string py_error;
-    const cb::RunInterpreter chosen = runner_interpreter(s.options, &py_error, request.shipped);
-    if (request.reviewed_interpreter) {
-        const bool identity_mismatch =
-            request.reviewed_interpreter_identity &&
-            cb::run_interpreter_identity(chosen.path) != *request.reviewed_interpreter_identity;
-        if (chosen != *request.reviewed_interpreter || identity_mismatch) {
-            return fail(caliper_codes::kHistoryConflict,
-                        "The Python interpreter changed after the card was approved, so the run did not start.");
+    const std::string python = reviewed ? reviewed->path : runner_python(s.options, &py_error, request.shipped);
+    const auto interpreter_changed = [&] {
+        try {
+            return runner_interpreter(s.options, &py_error, request.shipped) != *reviewed ||
+                   cb::run_interpreter_identity(python) != request.reviewed_interpreter_identity;
+        } catch (const fs::filesystem_error&) {
+            return true;
         }
-    }
-    if (chosen.path.empty())
+    };
+    const auto conflict = [] {
+        return fail(caliper_codes::kHistoryConflict,
+                    "The Python interpreter changed before launch. Review the run again.");
+    };
+    if (python.empty()) {
+        if (reviewed && interpreter_changed()) return conflict();
         return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
-    const std::string& python = chosen.path;
+    }
     std::vector<cb::Event> events;
     {
         std::lock_guard<std::mutex> lock(s.m);
@@ -1179,9 +1066,18 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
         run->output = (dir / "output.log").u8string();
 
         std::string err;
-        run->proc = start_child(run_spec(s.options, python, *run, {}), &err);
+        ChildSpec spec = run_spec(s.options, python, *run, {});
+        bool changed = false;
+        if (reviewed) {
+            spec.check_program = [&] {
+                changed = interpreter_changed();
+                return !changed;
+            };
+        }
+        run->proc = start_child(spec, &err);
         if (!run->proc) {
             fs::remove_all(dir, ec);
+            if (changed) return conflict();
             return fail(cb::kRunStartFailed, err);
         }
         run->started = Clock::now();

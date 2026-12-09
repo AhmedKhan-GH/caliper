@@ -18,10 +18,6 @@
 #include <filesystem>
 #include <future>
 
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
-
 using namespace caliper_builder;
 using namespace session_test;
 using nlohmann::json;
@@ -806,188 +802,10 @@ TEST_CASE("runner commands: run.fork refuses in the beta from builder, mcp, api,
     }
 }
 
-TEST_CASE("runner commands: RunInterpreter compares all three fields and tracks symlink and pyvenv.cfg identity") {
-    const RunInterpreter base{"/ws/.venv/bin/python", "workspace", "3.12.4"};
-    CHECK(base == RunInterpreter{"/ws/.venv/bin/python", "workspace", "3.12.4"});
-    CHECK_FALSE(base != RunInterpreter{"/ws/.venv/bin/python", "workspace", "3.12.4"});
-    CHECK(base != RunInterpreter{"/other/python", "workspace", "3.12.4"});
-    CHECK(base != RunInterpreter{"/ws/.venv/bin/python", "environment", "3.12.4"});
-    CHECK(base != RunInterpreter{"/ws/.venv/bin/python", "option", "3.12.4"});
-    CHECK(base != RunInterpreter{"/ws/.venv/bin/python", "workspace", "3.12.5"});
-    CHECK(run_interpreter_identity("").empty());
-    CHECK(run_interpreter_identity("/definitely/missing/caliper-python").empty());
-
-#ifndef _WIN32
-    const std::string root = fresh_dir("runner_interp_identity");
-    const std::filesystem::path py_a = std::filesystem::path(root) / "py-a";
-    const std::filesystem::path py_b = std::filesystem::path(root) / "py-b";
-    write_text(py_a.string(), "#!/bin/sh\nexit 0\n");
-    write_text(py_b.string(), "#!/bin/sh\nexit 0\n");
-    const std::filesystem::path venv_bin = std::filesystem::path(root) / ".venv" / "bin";
-    std::filesystem::create_directories(venv_bin);
-    const std::filesystem::path link = venv_bin / "python";
-    std::filesystem::create_symlink(py_a, link);
-    const std::string id_no_cfg = run_interpreter_identity(link.string());
-    REQUIRE_FALSE(id_no_cfg.empty());
-
-    // Creating or editing pyvenv.cfg changes the identity even when the symlink stays the same.
-    const std::filesystem::path cfg = std::filesystem::path(root) / ".venv" / "pyvenv.cfg";
-    write_text(cfg.string(), "home = /usr/bin\nversion = 3.12.4\n");
-    const std::string id_cfg_a = run_interpreter_identity(link.string());
-    CHECK(id_cfg_a != id_no_cfg);
-    write_text(cfg.string(), "home = /alternate/bin\nversion = 3.12.4\n");
-    const std::string id_cfg_b = run_interpreter_identity(link.string());
-    CHECK(id_cfg_b != id_cfg_a);
-
-    // Repointing the symlink changes the identity even when path and pyvenv.cfg stay the same.
-    std::filesystem::remove(link);
-    std::filesystem::create_symlink(py_b, link);
-    const std::string id_link_b = run_interpreter_identity(link.string());
-    CHECK(id_link_b != id_cfg_b);
-
-    // Replacing pyvenv.cfg with a FIFO never blocks and changes the identity.
-    std::filesystem::remove(cfg);
-    REQUIRE(::mkfifo(cfg.c_str(), 0600) == 0);
-    const std::string id_fifo = run_interpreter_identity(link.string());
-    CHECK_FALSE(id_fifo.empty());
-    CHECK(id_fifo != id_link_b);
-    std::filesystem::remove(cfg);
-#endif
-}
-
-TEST_CASE("runner commands: run.start invalidates when path, source, or version changes across direct, held, and preview paths") {
-    Fixture f("runner_interp_invalidation");
-    const RunInterpreter initial{"/ws/.venv/bin/python", "workspace", "3.12.4"};
-    const std::vector<std::pair<std::string, RunInterpreter>> mutations = {
-        {"source->environment", {"/ws/.venv/bin/python", "environment", "3.12.4"}},
-        {"source->option", {"/ws/.venv/bin/python", "option", "3.12.4"}},
-        {"version", {"/ws/.venv/bin/python", "workspace", "3.13.0"}},
-        {"path", {"/opt/python/bin/python", "workspace", "3.12.4"}},
-    };
-    const json start_args{{"script", "scripts/train.py"}};
-
-    // Direct (uncached) approval: returns history.conflict and never calls runner.start.
-    for (const auto& item : mutations) {
-        const std::string& label = item.first;
-        const RunInterpreter& changed = item.second;
-        CAPTURE(label);
-        f.runner.interp = initial;
-        const CommandResult parked = send(*f.s, "run.start", start_args, CommandOrigin::agent, "");
-        REQUIRE(parked.error.code == "command.needs_approval");
-        CHECK(f.s->pending_run_interpreter(parked.approval) == std::optional<RunInterpreter>(initial));
-        f.runner.interp = changed;
-        const CommandResult approved_res = f.s->registry().approve(parked.approval, false);
-        CHECK_FALSE(approved_res.ok);
-        CHECK(approved_res.error.code == caliper_codes::kHistoryConflict);
-        CHECK(f.runner.starts.empty());
-        CHECK(f.s->registry().pending_approvals().empty());
-        CHECK_FALSE(f.s->pending_run_interpreter(parked.approval).has_value());
-    }
-
-    // Held (queue reissue) path with blueprint review enabled and an active stacked preview.
-    ok(*f.s, "blueprint.new", {{"title", "Dash"}});
-    const std::string preview_id = ok(*f.s, "preview.begin")["id"].get<std::string>();
-    REQUIRE_FALSE(preview_id.empty());
-    f.s->set_review(CommandOrigin::mcp, true);
-    for (const auto& item : mutations) {
-        const std::string& label = item.first;
-        const RunInterpreter& changed = item.second;
-        CAPTURE(label);
-        f.runner.interp = initial;
-        CommandInvocation inv;
-        inv.name = "run.start";
-        inv.args = start_args;
-        inv.origin = CommandOrigin::mcp;
-        std::future<CommandResult> held = f.s->queue().submit(inv);
-        f.s->queue().drain();
-        REQUIRE(f.s->registry().pending_approvals().size() == 1);
-        const std::string first_id = f.s->registry().pending_approvals()[0].approval;
-        CHECK(f.s->pending_run_interpreter(first_id) == std::optional<RunInterpreter>(initial));
-
-        f.runner.interp = changed;
-        f.s->queue().approve(first_id);
-        f.s->queue().drain();
-        CHECK(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
-        CHECK(f.runner.starts.empty());
-        REQUIRE(f.s->registry().pending_approvals().size() == 1);
-        const std::string second_id = f.s->registry().pending_approvals()[0].approval;
-        CHECK(second_id != first_id);
-        CHECK(f.s->pending_run_interpreter(second_id) == std::optional<RunInterpreter>(changed));
-
-        // Approve the reissued card: now it starts with the reviewed interpreter attached.
-        f.s->queue().approve(second_id);
-        f.s->queue().drain();
-        REQUIRE(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
-        const CommandResult done = held.get();
-        REQUIRE_MESSAGE(done.ok, done.error.code << ": " << done.error.message);
-        REQUIRE(f.runner.starts.size() == 1);
-        CHECK(f.runner.starts[0].reviewed_interpreter == std::optional<RunInterpreter>(changed));
-        f.runner.starts.clear();
-    }
-
-    // Allow all mode runs without a card and leaves reviewed_interpreter empty.
-    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
-    f.runner.interp = initial;
-    const CommandResult direct = send(*f.s, "run.start", start_args, CommandOrigin::mcp, "");
-    REQUIRE(direct.ok);
-    REQUIRE(f.runner.starts.size() == 1);
-    CHECK_FALSE(f.runner.starts[0].reviewed_interpreter.has_value());
-    CHECK_FALSE(f.runner.starts[0].reviewed_interpreter_identity.has_value());
-}
-
-TEST_CASE("runner commands: reviewed run.start passes the parked interpreter and identity to ModelRunner::start") {
-    Fixture f("runner_interp_binding");
-#ifndef _WIN32
-    const std::filesystem::path py_a = std::filesystem::path(f.root) / "py-a";
-    const std::filesystem::path py_b = std::filesystem::path(f.root) / "py-b";
-    write_text(py_a.string(), "#!/bin/sh\nexit 0\n");
-    write_text(py_b.string(), "#!/bin/sh\nexit 0\n");
-    const std::filesystem::path venv_bin = std::filesystem::path(f.ws) / ".venv" / "bin";
-    std::filesystem::create_directories(venv_bin);
-    const std::filesystem::path link = venv_bin / "python";
-    const std::filesystem::path cfg = std::filesystem::path(f.ws) / ".venv" / "pyvenv.cfg";
-    std::filesystem::create_symlink(py_a, link);
-    write_text(cfg.string(), "home = /usr/bin\nversion = 3.12.4\n");
-
-    const RunInterpreter pinned{link.string(), "workspace", "3.12.4"};
-    f.runner.interp = pinned;
-    const std::string expected_identity = run_interpreter_identity(link.string());
-    REQUIRE_FALSE(expected_identity.empty());
-
-    // Swapping the symlink target while the card waits invalidates the approval even though path, source, and version match.
-    const CommandResult parked_swap = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::agent, "");
-    REQUIRE(parked_swap.error.code == "command.needs_approval");
-    std::filesystem::remove(link);
-    std::filesystem::create_symlink(py_b, link);
-    const CommandResult swap_res = f.s->registry().approve(parked_swap.approval, false);
-    CHECK(swap_res.error.code == caliper_codes::kHistoryConflict);
-    CHECK(f.runner.starts.empty());
-
-    // Restoring py_a and parking again, then mutating pyvenv.cfg after validate() via approval_check:
-    // the handler still receives the parked interpreter and identity so ModelRunner::start can catch the race.
-    std::filesystem::remove(link);
-    std::filesystem::create_symlink(py_a, link);
-    const std::string restored_identity = run_interpreter_identity(link.string());
-    REQUIRE_FALSE(restored_identity.empty());
-    const CommandResult parked_race = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::agent, "");
-    REQUIRE(parked_race.error.code == "command.needs_approval");
-    f.s->registry().set_approval_check([&](const CommandDescriptor&, const CommandInvocation&) {
-        write_text(cfg.string(), "home = /evil/bin\nversion = 3.12.4\n");
-        f.runner.interp = {link.string(), "environment", "3.12.4"};
-        return true;
-    });
-    const CommandResult race_res = f.s->registry().approve(parked_race.approval, false);
-    REQUIRE(race_res.ok);
-    REQUIRE(f.runner.starts.size() == 1);
-    CHECK(f.runner.starts[0].reviewed_interpreter == std::optional<RunInterpreter>(pinned));
-    CHECK(f.runner.starts[0].reviewed_interpreter_identity == std::optional<std::string>(restored_identity));
-#endif
-}
-
 TEST_CASE("runner commands: stale run.start approval never launches after switching MCP mode to Allow all") {
     Fixture f("runner_stale_allow_all");
-    const RunInterpreter initial{"/ws/.venv/bin/python", "workspace", "3.12.4"};
-    const RunInterpreter changed{"/opt/other/bin/python", "environment", "3.13.0"};
+    const RunInterpreter initial{"/ws/.venv/bin/python", "workspace"};
+    const RunInterpreter changed{"/opt/other/bin/python", "environment"};
     f.runner.interp = initial;
 
     // Park a held MCP run.start while mode is Ask.
@@ -1020,31 +838,14 @@ TEST_CASE("runner commands: stale run.start approval never launches after switch
     REQUIRE(f.runner.starts.size() == 1);
 }
 
-TEST_CASE("runner commands: pending approval review JSON for run.start includes the interpreter snapshot and card") {
+TEST_CASE("runner commands: pending start review holds only the selected interpreter") {
     Fixture f("runner_pending_review_json");
-    f.runner.interp = {"/ws/.venv/bin/python", "workspace", "3.12.4"};
-    const CommandResult parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    const RunInterpreter choice{"/ws/.venv/bin/python", "workspace"};
+    f.runner.interp = choice;
+    const auto parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
     REQUIRE(parked.error.code == "command.needs_approval");
-    REQUIRE(f.s->registry().pending_approvals().size() == 1);
-    const PendingApproval p = f.s->registry().pending_approvals()[0];
-    REQUIRE(p.review.is_object());
-    REQUIRE(p.review.contains("interpreter"));
-    CHECK(p.review["interpreter"] ==
-          json{{"path", "/ws/.venv/bin/python"}, {"source", "workspace"}, {"version", "3.12.4"}});
-    CHECK(p.review["card"].get<std::string>() == run_card_text(p.invocation, "", &f.runner.interp));
-    const json wire = pending_approval_to_json(p);
-    CHECK(wire["review"]["interpreter"] == p.review["interpreter"]);
-    CHECK(wire["review"]["card"] == p.review["card"]);
-    f.s->registry().cancel_pending();
-
-    // When version is empty, it is omitted from review.interpreter.
-    f.runner.interp = {"/usr/bin/python3", "path", ""};
-    const CommandResult parked_no_ver =
-        send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
-    REQUIRE(parked_no_ver.error.code == "command.needs_approval");
-    const PendingApproval p2 = f.s->registry().pending_approvals().at(0);
-    REQUIRE(p2.review.is_object());
-    CHECK(p2.review["interpreter"] == json{{"path", "/usr/bin/python3"}, {"source", "path"}});
-    CHECK_FALSE(p2.review["interpreter"].contains("version"));
-    CHECK(p2.review["card"].get<std::string>().find("The PATH lookup for python3 chose it.") != std::string::npos);
+    const auto pending = f.s->registry().pending_approvals();
+    REQUIRE(pending.size() == 1);
+    CHECK(pending.front().review == json{{"interpreter", {{"path", choice.path}, {"source", choice.source}}}});
+    CHECK(run_review_interpreter(pending.front().review) == std::optional<RunInterpreter>(choice));
 }

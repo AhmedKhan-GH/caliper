@@ -445,8 +445,11 @@ void CommandRegistry::journal_history(const CommandInvocation& inv, bool undo, c
     if (appended.error) journal_error_ = appended.error;
 }
 
-CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo, const std::string* approved_digest) {
-    CommandContext ctx{inv, entry.descriptor, redo, approved_digest};
+CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo,
+                                    const ApprovalContent* approved) {
+    CommandContext ctx{inv, entry.descriptor, redo,
+                       approved && approved->digest ? &*approved->digest : nullptr,
+                       approved ? &approved->review : nullptr};
     HandlerScope scope;
     try {
         CommandOutput out = entry.handler(ctx);
@@ -638,12 +641,10 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
             return finish_refused(parked.invocation, cmd->second, caliper_codes::kCommandDenied,
                                   parked.invocation.name + " was denied by the approval policy.");
         if (again == ApprovalDecision::ask) return park(parked.invocation, cmd->second, parked.steps);
-        // Never fall through to run() when the approved content changed, even if the policy now
-        // returns allow (for example, after switching an agent to Allow all).
-        return conflict();
+        // A held run.start needs a new invocation if the interpreter changed and policy now allows it.
+        if (parked.invocation.name == "run.start") return conflict();
     }
-    return run(parked.invocation, cmd->second, parked.steps, {},
-               parked.content.digest ? &*parked.content.digest : nullptr);
+    return run(parked.invocation, cmd->second, parked.steps, {}, &parked.content);
 }
 
 CommandResult CommandRegistry::deny(const std::string& approval_id) { return decide(approval_id, caliper_codes::kCommandDenied); }
@@ -693,7 +694,7 @@ std::size_t CommandRegistry::cancel_pending() {
 
 CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
                                    const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
-                                   const std::string* approved_digest) {
+                                   const ApprovalContent* approved) {
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
@@ -701,7 +702,7 @@ CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
-        CommandOutput out = call(entry, inv, false, approved_digest);
+        CommandOutput out = call(entry, inv, false, approved);
         const bool changed = entry.descriptor.mutates && !out.no_effect;
         if (changed && !out.error) history_.group_edit(inv);
         if (!out.error && !out.follow_ups.empty()) {

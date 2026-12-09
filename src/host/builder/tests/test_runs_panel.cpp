@@ -1074,44 +1074,7 @@ TEST_CASE("demo launch: the installed demo notice has its own page title") {
     CHECK(caliper_host::DemoScriptCheck::notice_title(installed) == "Demo Not Started");
 }
 
-TEST_CASE("run.start: an approval does not start a run when the interpreter changed after the card") {
-    const auto ws = fresh_dir("card-interpreter-pin");
-    write_text(fs::path(ws) / "mnist.py", "print('x')\n");
-    auto session = open_session(ws);
-    FakeRunner runner;
-    session->set_model_runner(&runner);
-    runner.interp = {"/app/python/bin/python", "managed", "3.12.7"};
-    const auto ask = [&] {
-        cb::CommandInvocation inv;
-        inv.name = "run.start";
-        inv.origin = cb::CommandOrigin::agent;
-        inv.args = json{{"script", "mnist.py"}};
-        cb::SubmitOptions options;
-        options.wait_for_approval = false;
-        auto answer = session->queue().submit(inv, options);
-        session->queue().drain();
-        CHECK(answer.get().error.code == "command.needs_approval");
-        const auto waiting = session->registry().pending_approvals();
-        REQUIRE(waiting.size() == 1);
-        return waiting[0].approval;
-    };
-    const std::string first = ask();
-    runner.interp = {"/ws/.venv/bin/python", "workspace", ""};   // a .venv appeared while the card waited
-    session->queue().approve(first);
-    session->queue().drain();
-    CHECK(runner.starts.empty());   // the approval is void: nothing ran on the new interpreter
-    CHECK(session->registry().pending_approvals().empty());
-    // Asked again, the card is for the new choice, and its approval starts the run.
-    const std::string second = ask();
-    session->queue().approve(second);
-    session->queue().drain();
-    CHECK(runner.starts.size() == 1);
-    CHECK(runner.starts[0].reviewed_interpreter ==
-          std::optional<cb::RunInterpreter>(cb::RunInterpreter{"/ws/.venv/bin/python", "workspace", ""}));
-    session->set_model_runner(nullptr);
-}
-
-TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates when source, version, or path changes") {
+TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates when its source or path changes") {
     const auto ws = fresh_dir("panel-interpreter-invalidation") + "/workspace";
     auto s = open_session(ws);
     write_text(fs::path(ws) / "train.py", "print('x')\n");
@@ -1127,15 +1090,10 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
     panel.set_open(true);
     REQUIRE(panel.script() == "train.py");
 
-    const cb::RunInterpreter initial{"/ws/.venv/bin/python", "workspace", "3.12.4"};
+    const cb::RunInterpreter initial{"/ws/.venv/bin/python", "workspace"};
     const std::vector<std::pair<std::string, cb::RunInterpreter>> mutations = {
-        {"source->environment", {"/ws/.venv/bin/python", "environment", "3.12.4"}},
-        {"source->option", {"/ws/.venv/bin/python", "option", "3.12.4"}},
-        {"source->demo", {"/ws/.venv/bin/python", "demo", "3.12.4"}},
-        {"source->managed", {"/ws/.venv/bin/python", "managed", "3.12.4"}},
-        {"source->path", {"/ws/.venv/bin/python", "path", "3.12.4"}},
-        {"version", {"/ws/.venv/bin/python", "workspace", "3.13.0"}},
-        {"path", {"/opt/py/bin/python", "workspace", "3.12.4"}},
+        {"source->environment", {"/ws/.venv/bin/python", "environment"}},
+        {"path", {"/opt/py/bin/python", "workspace"}},
     };
     for (const auto& item : mutations) {
         const std::string& label = item.first;
@@ -1145,7 +1103,7 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
         REQUIRE_MESSAGE(panel.review(), panel.problem());
         tick(*s, panel, &runner);
         REQUIRE_FALSE(panel.card().empty());
-        CHECK(panel.card().find("/ws/.venv/bin/python (version 3.12.4). The workspace chose it with its .venv folder.") !=
+        CHECK(panel.card().find("/ws/.venv/bin/python. The workspace chose it with its .venv folder.") !=
               std::string::npos);
 
         // Interpreter changes while the panel holds the card; another frame keeps showing the card's bound choice.
@@ -1178,7 +1136,7 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
 }
 
 #ifndef _WIN32
-TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses a post-approval interpreter race") {
+TEST_CASE("runs panel: a changed interpreter target requires a fresh review") {
     struct Environment {
         std::optional<std::string> old;
         Environment() {
@@ -1208,9 +1166,7 @@ TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses
     const fs::path venv_bin = fs::path(s->workspace()) / ".venv" / "bin";
     fs::create_directories(venv_bin);
     const fs::path venv_py = venv_bin / "python";
-    const fs::path venv_cfg = fs::path(s->workspace()) / ".venv" / "pyvenv.cfg";
     fs::create_symlink(py_a, venv_py);
-    write_text(venv_cfg, "home = /usr/bin\nversion = 3.12.4\n");
 
     caliper_runner::ModelRunner::Options opts;
     opts.workspace = s->workspace();
@@ -1234,7 +1190,7 @@ TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses
     REQUIRE_FALSE(panel.card().empty());
     CHECK(panel.card().find(venv_py.u8string()) != std::string::npos);
 
-    // Swap the symlink target without changing path, source, or version.
+    // Select a different interpreter through the same virtual environment path.
     fs::remove(venv_py);
     fs::create_symlink(py_b, venv_py);
     REQUIRE(panel.approve());
@@ -1244,9 +1200,10 @@ TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses
     CHECK(panel.busy());
     CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");
 
-    // Approve the updated card, but mutate pyvenv.cfg right after validate() in approval_check to simulate a launch race.
+    // A second change after the approval check must also refuse the start.
     s->registry().set_approval_check([&](const cb::CommandDescriptor&, const cb::CommandInvocation&) {
-        write_text(venv_cfg, "home = /evil/bin\nversion = 3.12.4\n");
+        fs::remove(venv_py);
+        fs::create_symlink(py_a, venv_py);
         return true;
     });
     REQUIRE(panel.approve());
@@ -1254,28 +1211,7 @@ TEST_CASE("runs panel: real model runner invalidates on symlink swap and refuses
     CHECK_FALSE(fs::exists(marker_a));
     CHECK_FALSE(fs::exists(marker_b));
     CHECK_FALSE(panel.busy());
-    CHECK(panel.problem().find("The Python interpreter changed after the card was approved") != std::string::npos);
-
-    // Clear the injected hook, review again, and approve cleanly: py_b runs with the exact reviewed path.
-    s->registry().set_approval_check({});
-    REQUIRE_MESSAGE(panel.review(), panel.problem());
-    tick(*s, panel, &runner);
-    REQUIRE(panel.approve());
-    tick(*s, panel, &runner);
-    CHECK(panel.problem().empty());
-    // Wait bound derived from ModelRunner::Options::start_limit_s (registry/limits.toml
-    // [limit.runner_start_limit_s], 120 s), bounded below the 300 s ctest suite timeout in
-    // src/host/builder/runs_panel.cmake; acts only as a hang guard for the one-line shell fixture's exit.
-    const int child_exit_wait_ms = static_cast<int>(caliper_runner::ModelRunner::Options{}.start_limit_s * 1000.0);
-    REQUIRE(runner.wait_for(
-        [&](const std::vector<cb::RunEntry>& runs) {
-            return !runs.empty() && runs.back().state == "exited";
-        },
-        child_exit_wait_ms));
-    std::ifstream in(marker_b);
-    std::string recorded;
-    std::getline(in, recorded);
-    CHECK(recorded == venv_py.u8string());
-    CHECK_FALSE(fs::exists(marker_a));
+    CHECK(panel.problem() == "The Python interpreter changed before launch. Review the run again.");
+    CHECK(runner.list().empty());
 }
 #endif

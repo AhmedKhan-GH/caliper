@@ -80,8 +80,8 @@ public:
     virtual std::unique_ptr<PendingCommand> submit(CommandRequest request) = 0;
     // {"approval": id, "state": "pending" | "decided" | "unknown",
     //  "result": <envelope> | null}, for GET /v0/approvals/{id}. On the
-    // frame thread.
-    virtual std::string approval_json(const std::string& approval_id) = 0;
+    // frame thread. browser_session is set only for its authenticated browser.
+    virtual std::string approval_json(const std::string& approval_id, const std::string& browser_session = {}) = 0;
 };
 
 }  // namespace caliper_api

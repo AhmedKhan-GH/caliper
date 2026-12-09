@@ -92,10 +92,9 @@ std::string run_params_text(const nlohmann::json& params);
 struct RunInterpreter {
     std::string path;     // absolute; empty when the runner finds none
     std::string source;   // "workspace", "demo", "option", "environment", "managed", or "path"
-    std::string version;  // read from the pyvenv.cfg of its virtual environment; empty when not known
 
     bool operator==(const RunInterpreter& other) const {
-        return path == other.path && source == other.source && version == other.version;
+        return path == other.path && source == other.source;
     }
     bool operator!=(const RunInterpreter& other) const { return !(*this == other); }
 };
@@ -103,11 +102,11 @@ struct RunInterpreter {
 // One sentence naming who chose the interpreter for `source`, or "" when unknown.
 std::string run_interpreter_source_text(const std::string& source);
 
-// Metadata-only identity digest for an interpreter path and its sibling pyvenv.cfg on disk
-// (canonical path, symlink target, file type, size, modification time, and POSIX device/inode),
-// using zero open() calls so it never blocks on a FIFO or reads unbounded files. Empty when
-// `path` is empty or does not exist on disk.
+// The target file's identity and metadata, or empty when the path cannot be inspected.
 std::string run_interpreter_identity(const std::string& path);
+
+// The path and source saved in the registry's pending review.
+std::optional<RunInterpreter> run_review_interpreter(const nlohmann::json& review);
 
 // The card text of run.start, run.fork and run.stop (design/hosted-runs.md,
 // Review Card), the one source of the agent's card and of the runs panel's:
@@ -120,9 +119,7 @@ std::string run_interpreter_identity(const std::string& path);
 // card. A parameter name with '=' and a string value that reads as a number,
 // true or false are in quotes too. The handlers refuse what passes the
 // limits above, so nothing is cut. "" for any other command. A start of a
-// script or of local inference also names the interpreter, with its path,
-// version, and who chose it; `interpreter` is null or has no path when the
-// runner is not known.
+// script or of local inference also names the interpreter path and source.
 std::string run_card_text(const CommandInvocation& invocation, const std::string& script,
                           const RunInterpreter* interpreter = nullptr);
 
@@ -142,8 +139,8 @@ struct RunStartRequest {
     // unreviewed internal, shipped, or Allow all starts. When set, ModelRunner::start() refuses
     // if the current choice no longer matches.
     std::optional<RunInterpreter> reviewed_interpreter;
-    // On-disk symlink target and pyvenv.cfg identity captured alongside reviewed_interpreter.
-    std::optional<std::string> reviewed_interpreter_identity;
+    // Identity of the interpreter's target file at review time.
+    std::string reviewed_interpreter_identity;
 };
 
 // The most interventions of a fork, and the byte limit of all their points
@@ -215,13 +212,9 @@ public:
 // invocation's name. `runner` is the session's model runner, or null, which
 // answers command.not_available. `workspace` is the session's canonical
 // workspace folder. `approved` says whether the person approved this start or
-// fork on its card; the handler refuses a start or a fork without it. When a
-// start went through a review card, `reviewed_interpreter` (and optionally
-// `reviewed_interpreter_identity`) passes the reviewed choice to the runner.
+// fork on its card; the handler refuses a start or a fork without it.
 CommandOutput runner_command(const CommandContext& context, ModelRunner* runner, const std::string& workspace,
-                             bool approved,
-                             const std::optional<RunInterpreter>& reviewed_interpreter = std::nullopt,
-                             const std::optional<std::string>& reviewed_interpreter_identity = std::nullopt);
+                             bool approved);
 
 // Why a start or a fork would be refused before anything runs: no runner, a
 // script outside the workspace, bad parameters or id, the person's script

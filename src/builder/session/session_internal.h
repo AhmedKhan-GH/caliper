@@ -242,11 +242,6 @@ struct Session::Impl {
     std::mutex review_mutex;
     std::deque<Reviewed> reviewed;
     std::pair<std::string, ApprovalContent> last_review;
-    // Pending run.start interpreter choices captured in parked_review() and indexed by approval id
-    // once approval_event(..., "pending") runs, so cards always show the bound choice.
-    std::deque<std::pair<std::string, RunInterpreter>> parked_run_interpreters;
-    std::map<std::string, RunInterpreter> pending_run_interpreters;
-    std::deque<std::string> pending_run_interpreter_order;
     // Agent permissions (permissions.h), under perm_mutex: the saved modes
     // and rules, the chat's agent id, the rules of this session by principal,
     // and the note of the invocation the policy decided last, which the
@@ -379,9 +374,6 @@ struct Session::Impl {
     static std::string change_lines(const std::string& before, const std::string& after);
     nlohmann::json review_of(const CommandInvocation& inv);
     ApprovalContent parked_review(const CommandInvocation& inv);
-    static std::string encode_reviewed_run_interpreter(const RunInterpreter& interpreter, const std::string& identity);
-    static bool decode_reviewed_run_interpreter(const std::string& encoded, RunInterpreter* interpreter,
-                                                std::string* identity);
     std::optional<Reviewed> take_reviewed(const CommandInvocation& inv);
     CommandOutput review_status(const CommandContext& ctx);
     CommandOutput approval_decide(const CommandContext& ctx);

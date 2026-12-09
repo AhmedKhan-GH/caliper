@@ -70,89 +70,33 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
     return review;
 }
 
-std::string Session::Impl::encode_reviewed_run_interpreter(const RunInterpreter& interpreter,
-                                                           const std::string& identity) {
-    return json{{"path", interpreter.path},
-                {"source", interpreter.source},
-                {"version", interpreter.version},
-                {"identity", identity}}
-        .dump(-1, ' ', false, json::error_handler_t::replace);
-}
-
-bool Session::Impl::decode_reviewed_run_interpreter(const std::string& encoded, RunInterpreter* interpreter,
-                                                    std::string* identity) {
-    const json parsed = json::parse(encoded, nullptr, false);
-    if (!parsed.is_object()) return false;
-    const auto path = parsed.find("path");
-    const auto source = parsed.find("source");
-    const auto version = parsed.find("version");
-    const auto id = parsed.find("identity");
-    if (path == parsed.end() || !path->is_string() || source == parsed.end() || !source->is_string() ||
-        version == parsed.end() || !version->is_string() || id == parsed.end() || !id->is_string())
-        return false;
-    interpreter->path = path->get<std::string>();
-    interpreter->source = source->get<std::string>();
-    interpreter->version = version->get<std::string>();
-    *identity = id->get<std::string>();
-    return true;
-}
-
-// What the registry keeps with a parked invocation: the review the policy
-// just computed for it.
+// What the registry keeps with a parked invocation.
 ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
-    const std::string key = invocation_key(inv);
-    std::optional<RunInterpreter> named;
-    std::string identity;
     if (inv.name == "run.start") {
-        // Resolve the interpreter choice and metadata identity before locking review_mutex.
         ModelRunner* runner = model_runner.load();
         if (!runner) return ApprovalContent(nullptr, [] { return false; });
-        named = runner->interpreter();
-        identity = run_interpreter_identity(named->path);
+        const RunInterpreter choice = runner->interpreter();
+        const std::string identity = run_interpreter_identity(choice.path);
+        ApprovalContent content({{"interpreter", {{"path", choice.path}, {"source", choice.source}}}},
+                                [this, choice, identity] {
+            ModelRunner* current = model_runner.load();
+            return current && current->interpreter() == choice && run_interpreter_identity(choice.path) == identity;
+        });
+        content.digest = identity;
+        return content;
     }
-    ApprovalContent out;
-    {
-        std::lock_guard<std::mutex> lock(review_mutex);
-        if (last_review.first == key) {
-            out = std::move(last_review.second);
-            last_review = {};
-        } else {
-            const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
-                                       inv.name == "instrument.remove" || inv.name == "instrument.save" ||
-                                       replaces_document(inv.name);
-            if (needs_binding) return ApprovalContent(nullptr, [] { return false; });
-        }
-        if (named) {
-            parked_run_interpreters.emplace_back(key, *named);
-            while (parked_run_interpreters.size() > 256) parked_run_interpreters.pop_front();
-        }
-    }
-    if (named) {
-        // The card names the interpreter that a start uses now. The approval holds only while
-        // that full choice (path, source, version, symlink target, and pyvenv.cfg metadata) stays
-        // the same, in both cached-review and uncached-review paths, and a start never runs on
-        // another interpreter than the card named.
-        json interp{{"path", named->path}, {"source", named->source}};
-        if (!named->version.empty()) interp["version"] = named->version;
-        out.review = {{"interpreter", std::move(interp)}, {"card", run_card_text(inv, "", &*named)}};
-        auto prev_validate = std::move(out.validate);
-        out.validate = [this, bound = *named, identity, prev = std::move(prev_validate)] {
-            if (prev && !prev()) return false;
-            ModelRunner* now = model_runner.load();
-            if (!now) return false;
-            const RunInterpreter current = now->interpreter();
-            return current == bound && run_interpreter_identity(current.path) == identity;
-        };
-        out.digest = encode_reviewed_run_interpreter(*named, identity);
-    }
-    return out;
-}
 
-std::optional<RunInterpreter> Session::pending_run_interpreter(const std::string& approval_id) const {
-    std::lock_guard<std::mutex> lock(impl_->review_mutex);
-    const auto it = impl_->pending_run_interpreters.find(approval_id);
-    if (it == impl_->pending_run_interpreters.end()) return std::nullopt;
-    return it->second;
+    std::lock_guard<std::mutex> lock(review_mutex);
+    if (last_review.first != invocation_key(inv)) {
+        const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
+                                   inv.name == "instrument.remove" || inv.name == "instrument.save" ||
+                                   replaces_document(inv.name);
+        if (needs_binding) return ApprovalContent(nullptr, [] { return false; });
+        return {};
+    }
+    ApprovalContent out = std::move(last_review.second);
+    last_review = {};
+    return out;
 }
 
 std::optional<Session::Impl::Reviewed> Session::Impl::take_reviewed(const CommandInvocation& inv) {
@@ -187,16 +131,11 @@ CommandOutput Session::Impl::approval_decide(const CommandContext& ctx) {
     const auto card = std::find_if(waiting.begin(), waiting.end(), [&](const PendingApproval& p) { return p.approval == approval; });
     if (card == waiting.end())
         return fail(caliper_codes::kCommandUnknownApproval, "No command waits for approval under this id.", "args.approval");
-    if (ctx.invocation.client == "browser") {
-        const CommandInvocation& asked = card->invocation;
-        const bool own = asked.origin == CommandOrigin::ui && asked.client == "browser" && !asked.session.empty() &&
-                         asked.session == ctx.invocation.session && (asked.name == "run.start" || asked.name == "run.fork");
-        if (!own)
-            return fail(caliper_codes::kCommandNotAllowed,
-                        "The browser page decides only the run starts and forks that it asked for; the person decides "
-                        "this card in Caliper App.",
-                        "args.approval");
-    }
+    if (ctx.invocation.client == "browser" && !browser_owns_run_approval(*card, ctx.invocation.session))
+        return fail(caliper_codes::kCommandNotAllowed,
+                    "The browser page decides only the run starts and forks that it asked for; the person decides "
+                    "this card in Caliper App.",
+                    "args.approval");
     if (decision == "approve") queue->approve(approval);
     else queue->deny(approval);
     return CommandOutput::ok({{"approval", approval}, {"decision", decision}});

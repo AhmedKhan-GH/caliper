@@ -620,15 +620,8 @@ void RunsPanel::read_card() {
             if (decided_approval_ == previous_approval) decided_approval_.clear();
         }
         card_approval_ = p.approval;
-        // Show the interpreter bound to this approval card so the card text matches what approval authorizes.
-        cb::RunInterpreter interpreter;
-        if (p.invocation.name == "run.start") {
-            if (const std::optional<cb::RunInterpreter> pinned = session_->pending_run_interpreter(p.approval))
-                interpreter = *pinned;
-            else if (runner_)
-                interpreter = runner_->interpreter();
-        }
-        card_ = cb::run_card_text(p.invocation, card_script_, &interpreter);
+        const auto interpreter = cb::run_review_interpreter(p.review);
+        card_ = cb::run_card_text(p.invocation, card_script_, interpreter ? &*interpreter : nullptr);
         return;
     }
 }

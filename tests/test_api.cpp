@@ -655,7 +655,7 @@ struct FakeGateway final : caliper_api::CommandGateway {
         threads.push_back(std::this_thread::get_id());
         return p;
     }
-    std::string approval_json(const std::string& id) override {
+    std::string approval_json(const std::string& id, const std::string&) override {
         std::lock_guard<std::mutex> g(mu);
         lookups.push_back(id);
         threads.push_back(std::this_thread::get_id());

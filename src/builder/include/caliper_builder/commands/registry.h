@@ -58,7 +58,8 @@ struct CommandContext {
     const CommandInvocation& invocation;
     const CommandDescriptor& descriptor;
     bool redo = false;  // the handler runs again to redo its command
-    const std::string* approved_digest = nullptr;  // reviewed file content, when the card binds it
+    const std::string* approved_digest = nullptr;  // identity of reviewed content, when the card binds it
+    const nlohmann::json* approved_review = nullptr;  // the review from the card that was approved
 };
 
 // What a handler returns: a result object or an error, and for a mutating
@@ -160,10 +161,9 @@ public:
     // void: with `reissue` (a caller still waits for the outcome), the policy
     // is asked again and, if it asks, the invocation is parked anew with the
     // review of the new content and the call answers command.needs_approval
-    // with the new approval id; if the policy denies it answers
-    // command.denied; otherwise (and without `reissue`) it answers
-    // history.conflict, which is journaled like a denial, and never runs the
-    // changed content.
+    // with the new approval id; without, it answers history.conflict, which
+    // is journaled like a denial. A stale run.start also answers
+    // history.conflict if the policy now allows it without a card.
     CommandResult approve(const std::string& approval_id, bool reissue = false);
     CommandResult deny(const std::string& approval_id);
     // Withdraws an invocation whose wait for approval ran out: it is journaled
@@ -207,14 +207,14 @@ private:
     };
 
     CommandResult run(CommandInvocation& inv, const Entry& entry, const std::vector<std::uint64_t>& steps,
-                      const std::string& allowed_by = {}, const std::string* approved_digest = nullptr);
+                      const std::string& allowed_by = {}, const ApprovalContent* approved = nullptr);
     ApprovalNote ask_notes(const CommandDescriptor& d, const CommandInvocation& inv);
     CommandResult run_follow_ups(const CommandInvocation& inv, const Entry& entry, CommandOutput& out);
     CommandResult run_history_move(const CommandInvocation& inv, bool undo, const std::vector<std::uint64_t>& steps);
     CommandResult run_history_list(const CommandInvocation& inv);
     std::pair<ApprovalDecision, std::vector<std::uint64_t>> history_decision(const CommandInvocation& inv, bool undo);
     ApprovalDecision ask_policy(const CommandDescriptor& d, const CommandInvocation& inv);
-    CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo, const std::string* approved_digest = nullptr);
+    CommandOutput call(const Entry& entry, const CommandInvocation& inv, bool redo, const ApprovalContent* approved = nullptr);
     Error apply_record(HistoryRecord& record, bool undo);
     Error undo_step(HistoryStep& step);
     Error redo_step(HistoryStep& step);

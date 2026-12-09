@@ -18,6 +18,7 @@
 // Threads: one ChildProcess is used from one thread at a time. Nothing here
 // throws.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -36,6 +37,8 @@ struct ChildSpec {
     bool inherit_stderr = false;  // send native instrument log lines to the app console
     int input_fd = -1;   // optional descriptor to duplicate onto stdin during spawn
 #endif
+    // A reviewed start checks its selection immediately before the platform starts the program.
+    std::function<bool()> check_program;
 };
 
 class ChildProcess {

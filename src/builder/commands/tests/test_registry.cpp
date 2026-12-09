@@ -826,7 +826,7 @@ TEST_CASE("the approval review is kept with each parked invocation and shown in 
     CHECK(s.values["a"] == 2);
 }
 
-TEST_CASE("reissue approval with invalidated content never runs even if the policy switched to allow") {
+TEST_CASE("reissue of a non-run approval follows the current policy when its review changes") {
     CommandRegistry r;
     Store s;
     add_toy(r, s, true);
@@ -842,10 +842,8 @@ TEST_CASE("reissue approval with invalidated content never runs even if the poli
     valid = false;
     mode = ApprovalDecision::allow;
 
-    const CommandResult res = r.approve(parked.approval, true);
-    CHECK_FALSE(res.ok);
-    CHECK(res.error.code == "history.conflict");
-    CHECK(s.values.count("a") == 0);
+    REQUIRE(r.approve(parked.approval, true).ok);
+    CHECK(s.values["a"] == 7);
     CHECK(r.pending_approvals().empty());
 }
 

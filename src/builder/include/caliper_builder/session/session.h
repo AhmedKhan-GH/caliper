@@ -364,9 +364,6 @@ public:
     // the five commands answer command.not_available. Any thread.
     void set_model_runner(ModelRunner* runner);
     ModelRunner* model_runner() const;
-    // The Python interpreter bound to a pending run.start approval card when it was parked,
-    // or std::nullopt when no pending approval holds a reviewed interpreter under this id.
-    std::optional<RunInterpreter> pending_run_interpreter(const std::string& approval_id) const;
 
     // The hosts of the open blueprint's GPU programs (in the attached script) and
     // pieces' draw halves (in the viewer), which program.status reads and which the

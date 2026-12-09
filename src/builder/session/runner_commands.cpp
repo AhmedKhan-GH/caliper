@@ -9,7 +9,6 @@
 // sends the checkpoint or the stop action, and answers at once.
 #include <caliper_builder/session/runner_commands.h>
 
-#include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/loaders/paths.h>
 
 #include "names_gen.h"
@@ -24,7 +23,12 @@
 #include <system_error>
 #include <utility>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #endif
 
@@ -338,17 +342,21 @@ Error start_source(const json& args, const std::string& workspace, RunStartReque
     return {};
 }
 
-CommandOutput start(const json& args, ModelRunner& runner, const std::string& workspace, bool approved,
-                    const std::optional<RunInterpreter>& reviewed_interpreter,
-                    const std::optional<std::string>& reviewed_interpreter_identity) {
+CommandOutput start(const CommandContext& context, ModelRunner& runner, const std::string& workspace, bool approved) {
+    const json& args = context.invocation.args;
     RunStartRequest req;
     if (Error e = start_source(args, workspace, &req)) return CommandOutput::fail(std::move(e));
     if (Error e = args_arg(args, &req.args)) return CommandOutput::fail(std::move(e));
     if (Error e = params_arg(args, &req.params)) return CommandOutput::fail(std::move(e));
     if (Error e = id_arg(args, &req.id)) return CommandOutput::fail(std::move(e));
     if (!approved) return CommandOutput::fail(not_approved("run.start"));
-    req.reviewed_interpreter = reviewed_interpreter;
-    req.reviewed_interpreter_identity = reviewed_interpreter_identity;
+    if (context.approved_review) {
+        req.reviewed_interpreter = run_review_interpreter(*context.approved_review);
+        if (!req.reviewed_interpreter || !context.approved_digest)
+            return CommandOutput::fail(Error(caliper_codes::kHistoryConflict,
+                                             "The reviewed Python interpreter is unavailable. Review the run again."));
+        req.reviewed_interpreter_identity = *context.approved_digest;
+    }
     RunEntry entry;
     if (Error e = runner.start(req, &entry)) return CommandOutput::fail(std::move(e));
     return CommandOutput::ok(json{{"run", run_entry_json(entry)}});
@@ -547,149 +555,46 @@ std::string run_interpreter_source_text(const std::string& source) {
 
 std::string run_interpreter_identity(const std::string& path) {
     if (path.empty()) return {};
-    std::error_code ec;
-    const fs::path p = fs::u8path(path);
-    const fs::path canon = fs::canonical(p, ec);
-    if (ec) return {};
-    std::string material = canon.u8string();
-    material.push_back('\0');
-    const fs::path cfg = p.parent_path().parent_path() / "pyvenv.cfg";
-#ifndef _WIN32
-    auto append_stat = [&](const char* tag, const struct stat& st) {
-        material += tag;
-        material += ':';
-        material += std::to_string(static_cast<unsigned long long>(st.st_mode));
-        material += ':';
-        material += std::to_string(static_cast<unsigned long long>(st.st_dev));
-        material += ':';
-        material += std::to_string(static_cast<unsigned long long>(st.st_ino));
-        material += ':';
-        material += std::to_string(static_cast<long long>(st.st_size));
-        material += ':';
+#ifdef _WIN32
+    HANDLE file = CreateFileW(fs::u8path(path).c_str(), FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info{};
+    const BOOL ok = GetFileInformationByHandle(file, &info);
+    CloseHandle(file);
+    if (!ok) return {};
+    return std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
+           std::to_string(info.nFileIndexLow) + ":" + std::to_string(info.dwFileAttributes) + ":" +
+           std::to_string(info.nFileSizeHigh) + ":" + std::to_string(info.nFileSizeLow) + ":" +
+           std::to_string(info.ftLastWriteTime.dwHighDateTime) + ":" + std::to_string(info.ftLastWriteTime.dwLowDateTime);
+#else
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) return {};
 #ifdef __APPLE__
-        material += std::to_string(static_cast<long long>(st.st_mtimespec.tv_sec));
-        material += '.';
-        material += std::to_string(static_cast<long long>(st.st_mtimespec.tv_nsec));
-        material += ':';
-        material += std::to_string(static_cast<long long>(st.st_ctimespec.tv_sec));
-        material += '.';
-        material += std::to_string(static_cast<long long>(st.st_ctimespec.tv_nsec));
+    const auto modified = st.st_mtimespec;
 #else
-        material += std::to_string(static_cast<long long>(st.st_mtim.tv_sec));
-        material += '.';
-        material += std::to_string(static_cast<long long>(st.st_mtim.tv_nsec));
-        material += ':';
-        material += std::to_string(static_cast<long long>(st.st_ctim.tv_sec));
-        material += '.';
-        material += std::to_string(static_cast<long long>(st.st_ctim.tv_nsec));
+    const auto modified = st.st_mtim;
 #endif
-        material.push_back('\0');
-    };
-    const std::string p_str = p.string();
-    struct stat p_lst {};
-    if (::lstat(p_str.c_str(), &p_lst) != 0) return {};
-    append_stat("exe_l", p_lst);
-    if (S_ISLNK(p_lst.st_mode)) {
-        std::error_code sym_ec;
-        const fs::path target = fs::read_symlink(p, sym_ec);
-        material += "exe_sym:";
-        if (!sym_ec) material += target.u8string();
-        material.push_back('\0');
-    } else {
-        material += "exe_nosym";
-        material.push_back('\0');
-    }
-    struct stat p_st {};
-    if (::stat(p_str.c_str(), &p_st) != 0) return {};
-    append_stat("exe_s", p_st);
-
-    const std::string cfg_str = cfg.string();
-    struct stat cfg_lst {};
-    if (::lstat(cfg_str.c_str(), &cfg_lst) == 0) {
-        if (S_ISREG(cfg_lst.st_mode)) {
-            append_stat("cfg_reg", cfg_lst);
-        } else if (S_ISLNK(cfg_lst.st_mode)) {
-            append_stat("cfg_lnk", cfg_lst);
-            std::error_code sym_ec;
-            const fs::path target = fs::read_symlink(cfg, sym_ec);
-            material += "cfg_sym:";
-            if (!sym_ec) material += target.u8string();
-            material.push_back('\0');
-            struct stat cfg_st {};
-            if (::stat(cfg_str.c_str(), &cfg_st) == 0 && S_ISREG(cfg_st.st_mode)) {
-                append_stat("cfg_tgt", cfg_st);
-            }
-        } else {
-            append_stat("cfg_other", cfg_lst);
-        }
-    } else {
-        material += "nocfg";
-    }
-#else
-    auto append_meta = [&](const char* tag, const fs::path& item, const fs::file_status& st) {
-        std::error_code mec;
-        material += tag;
-        material += ':';
-        material += std::to_string(static_cast<int>(st.type()));
-        if (fs::is_regular_file(st)) {
-            const auto sz = fs::file_size(item, mec);
-            material += ':';
-            material += mec ? std::string("?") : std::to_string(static_cast<unsigned long long>(sz));
-            mec.clear();
-            const auto mt = fs::last_write_time(item, mec);
-            material += ':';
-            material += mec ? std::string("?") : std::to_string(static_cast<long long>(mt.time_since_epoch().count()));
-        }
-        material.push_back('\0');
-    };
-    const fs::file_status p_lst = fs::symlink_status(p, ec);
-    if (ec || !fs::exists(p_lst)) return {};
-    append_meta("exe_l", p, p_lst);
-    if (fs::is_symlink(p_lst)) {
-        std::error_code sym_ec;
-        const fs::path target = fs::read_symlink(p, sym_ec);
-        material += "exe_sym:";
-        if (!sym_ec) material += target.u8string();
-        material.push_back('\0');
-    } else {
-        material += "exe_nosym";
-        material.push_back('\0');
-    }
-    const fs::file_status p_st = fs::status(p, ec);
-    if (ec || !fs::exists(p_st)) return {};
-    append_meta("exe_s", p, p_st);
-
-    std::error_code cfg_ec;
-    const fs::file_status cfg_lst = fs::symlink_status(cfg, cfg_ec);
-    if (!cfg_ec && fs::exists(cfg_lst)) {
-        if (fs::is_regular_file(cfg_lst)) {
-            append_meta("cfg_reg", cfg, cfg_lst);
-        } else if (fs::is_symlink(cfg_lst)) {
-            append_meta("cfg_lnk", cfg, cfg_lst);
-            std::error_code sym_ec;
-            const fs::path target = fs::read_symlink(cfg, sym_ec);
-            material += "cfg_sym:";
-            if (!sym_ec) material += target.u8string();
-            material.push_back('\0');
-            const fs::file_status cfg_st = fs::status(cfg, cfg_ec);
-            if (!cfg_ec && fs::is_regular_file(cfg_st)) append_meta("cfg_tgt", cfg, cfg_st);
-        } else {
-            append_meta("cfg_other", cfg, cfg_lst);
-        }
-    } else {
-        material += "nocfg";
-    }
+    return std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" + std::to_string(st.st_mode) + ":" +
+           std::to_string(st.st_size) + ":" + std::to_string(modified.tv_sec) + ":" + std::to_string(modified.tv_nsec);
 #endif
-    return command_sha256_hex(material);
+}
+
+std::optional<RunInterpreter> run_review_interpreter(const json& review) {
+    const auto it = review.find("interpreter");
+    if (it == review.end() || !it->is_object()) return std::nullopt;
+    const auto path = it->find("path");
+    const auto source = it->find("source");
+    if (path == it->end() || !path->is_string() || source == it->end() || !source->is_string()) return std::nullopt;
+    return RunInterpreter{path->get<std::string>(), source->get<std::string>()};
 }
 
 namespace {
-// One sentence naming the interpreter path and version, plus a second sentence naming who chose it.
 std::string interpreter_text(const RunInterpreter* interpreter) {
-    if (!interpreter || interpreter->path.empty()) return {};
-    std::string out = " It runs with the Python at " + shown(interpreter->path);
-    if (!interpreter->version.empty()) out += " (version " + shown(interpreter->version) + ")";
-    out += ".";
+    if (!interpreter) return {};
+    if (interpreter->path.empty()) return " No Python interpreter was found.";
+    std::string out = " It runs with the Python at " + shown(interpreter->path) + ".";
     const std::string who_chose = run_interpreter_source_text(interpreter->source);
     if (!who_chose.empty()) out += " " + who_chose;
     return out;
@@ -771,8 +676,7 @@ json run_entry_json(const RunEntry& e) {
 }
 
 CommandOutput runner_command(const CommandContext& context, ModelRunner* runner, const std::string& workspace,
-                             bool approved, const std::optional<RunInterpreter>& reviewed_interpreter,
-                             const std::optional<std::string>& reviewed_interpreter_identity) {
+                             bool approved) {
     const std::string& name = context.invocation.name;
     // Run forking arrives with the Training Debugger; refuse at the entry point while keeping the fork path intact.
     if (name == "run.fork") return CommandOutput::fail(fork_unavailable());
@@ -791,8 +695,7 @@ CommandOutput runner_command(const CommandContext& context, ModelRunner* runner,
         if (name == "run.start" || name == "run.fork") {
             // The same reasons as the policy's, before the approval counts.
             if (Error e = runner_precheck(context.invocation, runner, workspace)) return CommandOutput::fail(std::move(e));
-            if (name == "run.start")
-                return start(args, *runner, workspace, approved, reviewed_interpreter, reviewed_interpreter_identity);
+            if (name == "run.start") return start(context, *runner, workspace, approved);
             return fork(args, *runner, approved);
         }
         if (name == "run.stop") return stop(args, *runner);

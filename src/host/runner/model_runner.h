@@ -124,7 +124,7 @@ private:
 // .venv is skipped: the choice is the option, CALIPER_RUN_PYTHON, then the managed Python.
 std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped = false);
 
-// The same choice with its source and version. runner_python() gives the path of it, and start() takes that path.
+// The same choice with its source. runner_python() gives the path of it, and start() takes that path.
 caliper_builder::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error,
                                                    bool shipped = false);
 
