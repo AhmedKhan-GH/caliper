@@ -14,7 +14,7 @@ banner, and the state of each panel.
 Waits on events and published state only. Exit 0 passes, 77 skips (no app, no torch or Metal, no Node with the web
 package, no WebAssembly views), 1 fails. Set CALIPER_REQUIRE_GPU=1 to turn skips into exit 1.
 
-usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--projects webgpu,swiftshader]
+usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--cpp-producer <exe>] [--projects webgpu,swiftshader]
 """
 import argparse
 import importlib.util
@@ -46,6 +46,133 @@ def page(url, project, mode):
     if not lines:
         raise Fail(f"viewer_page.mjs printed no result (exit {p.returncode}): {p.stderr[-800:]}")
     return json.loads(lines[-1])
+
+
+def adapter_summary(ad):
+    return " ".join(
+        str(ad.get(k, "")) for k in ("vendor", "architecture", "device", "description")
+    ).lower().strip()
+
+
+def check_programs_page(project, got):
+    if got.get("error"):
+        raise Fail(f"{project}: {got['error']}; console {got.get('console')}")
+    programs_by_panel = got.get("programs") or {}
+    panel_programs = {
+        pid: [(p.get("id"), p.get("module")) for p in m.get("programs", [])]
+        for pid, m in programs_by_panel.items()
+    }
+    expected_programs = {
+        "digits": [("digit_bars", "running")],
+        "matrix": [("confusion_view", "running")],
+    }
+    if panel_programs != expected_programs or any(
+        not m.get("mounted") or m.get("failed") for m in programs_by_panel.values()
+    ):
+        raise Fail(
+            f"{project}: panel programs are {programs_by_panel}, expected {expected_programs}; console {got.get('console')}"
+        )
+    for panel in ("digits", "matrix"):
+        n = (got.get("counts") or {}).get(panel, 0)
+        if n < MIN_PIXELS:
+            raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
+    adapters = got.get("adapters") or []
+    if len(adapters) < 2:
+        raise Fail(f"{project}: expected at least 2 WebGPU adapter requests, got {adapters}")
+    if project == "webgpu":
+        for ad in adapters:
+            summary = adapter_summary(ad)
+            if not summary or "swiftshader" in summary or ad.get("isFallbackAdapter", False):
+                raise Fail(f"webgpu used fallback or SwiftShader adapter: {adapters}")
+    elif project == "swiftshader":
+        for ad in adapters:
+            if "swiftshader" not in adapter_summary(ad):
+                raise Fail(f"swiftshader did not use SwiftShader adapter: {adapters}")
+
+
+def check_distinct_adapters(result):
+    if "webgpu" in result and "swiftshader" in result:
+        webgpu_set = {adapter_summary(ad) for ad in (result["webgpu"].get("adapters") or [])}
+        swift_set = {adapter_summary(ad) for ad in (result["swiftshader"].get("adapters") or [])}
+        if not webgpu_set or not swift_set or not webgpu_set.isdisjoint(swift_set):
+            raise Fail(
+                f"webgpu and swiftshader did not use distinct adapters: "
+                f"webgpu={result['webgpu'].get('adapters')} swiftshader={result['swiftshader'].get('adapters')}"
+            )
+
+
+def check_not_open_page(got):
+    if got.get("error") or got.get("banner") != NOT_OPEN:
+        raise Fail(f"the page of a dashboard that is not open shows {got}")
+    panels = got.get("panels") or []
+    expected_panels = {
+        "digits": "Instrument not open in the app",
+        "matrix": "Instrument not open in the app",
+    }
+    by_id = {p.get("id"): p.get("state") for p in panels}
+    if len(panels) != 2 or by_id != expected_panels:
+        raise Fail(f"panels of an instrument that is not open are {panels}, expected {expected_panels}")
+
+
+def select_producer(a, env, ws, mnist_dir):
+    gpu = subprocess.run(
+        [a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+        env=env, capture_output=True, text=True,
+    )
+    if gpu.returncode not in (0, 3):
+        detail = (gpu.stderr or gpu.stdout or "").strip()[-800:]
+        raise Fail(f"PyTorch MPS probe failed with exit {gpu.returncode}: {detail}")
+
+    force_cpp = os.environ.get("CALIPER_VIEWER_FORCE_CPP_PRODUCER") == "1"
+    if gpu.returncode == 0 and not force_cpp:
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / d.SCRIPT).write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
+        return "python-mps"
+
+    if not a.cpp_producer or not Path(a.cpp_producer).exists():
+        raise Skip("this machine has no Metal device for torch")
+    mprobe = subprocess.run([a.cpp_producer, "--check-metal"], env=env, capture_output=True, text=True)
+    if mprobe.returncode == 3:
+        raise Skip("this machine has no Metal device")
+    if mprobe.returncode != 0:
+        detail = (mprobe.stderr or mprobe.stdout or "").strip()[-800:]
+        raise Fail(f"Metal producer probe failed with exit {mprobe.returncode}: {detail}")
+
+    raw_files = (
+        "train-images-idx3-ubyte",
+        "train-labels-idx1-ubyte",
+        "t10k-images-idx3-ubyte",
+        "t10k-labels-idx1-ubyte",
+    )
+    has_raw = any(
+        all((base / f).exists() for f in raw_files)
+        for base in (mnist_dir / "MNIST" / "raw", mnist_dir)
+    )
+    if not has_raw:
+        unpack_env = dict(env, CALIPER_MNIST_DATA_DIR=str(mnist_dir))
+        unpack = subprocess.run(
+            [
+                a.python,
+                "-c",
+                "import os, torchvision; r = os.environ['CALIPER_MNIST_DATA_DIR']; "
+                "dl = os.environ.get('CALIPER_AGENT_OFFLINE') != '1'; "
+                "torchvision.datasets.MNIST(r, train=True, download=dl); "
+                "torchvision.datasets.MNIST(r, train=False, download=dl)",
+            ],
+            env=unpack_env, capture_output=True, text=True,
+        )
+        if unpack.returncode != 0:
+            detail = (unpack.stderr or unpack.stdout or "").strip()[-800:]
+            raise Fail(f"MNIST dataset unpack failed with exit {unpack.returncode}: {detail}")
+
+    ws.mkdir(parents=True, exist_ok=True)
+    exe = str(Path(a.cpp_producer).resolve())
+    (ws / d.SCRIPT).write_text(
+        "import os, sys\n"
+        f"exe = {exe!r}\n"
+        "os.execv(exe, [exe, '--script-path', os.path.abspath(__file__), *sys.argv[1:]])\n"
+    )
+    return "cpp-metal"
 
 
 def build(r, c):
@@ -116,26 +243,23 @@ def run(a):
                          env=env, capture_output=True, text=True)
     if pre.returncode != 0:
         raise Skip("torch, torchvision, numpy, the native network sender or the producer module is missing")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
-                         env=env, capture_output=True, text=True)
-    if gpu.returncode != 0:
-        raise Skip("this machine has no Metal device for torch")
+    mnist_dir = d.mnist_data_dir()
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     (work / "data").mkdir(parents=True)
     (work / "user").mkdir()
     ws = work / "workspace"
     ws.mkdir()
-    (ws / d.SCRIPT).write_text((ROOT / "python" / "caliper" / "examples" / "mnist.py").read_text())
+    producer_kind = select_producer(a, env, ws, mnist_dir)
     env.update({
         "CALIPER_AGENT_OFFLINE": "1", "CALIPER_HIDDEN": "1", "CALIPER_DATA_DIR": str(work / "data"),
         "CALIPER_USER_INSTRUMENTS_DIR": str(work / "user"), "CALIPER_WINDOW_SIZE": "1280x800",
         "CALIPER_WORKSPACE": str(ws), "CALIPER_RUN_PYTHON": a.python,
-        "CALIPER_MNIST_DATA_DIR": str(d.mnist_data_dir()),
+        "CALIPER_MNIST_DATA_DIR": str(mnist_dir),
     })
     approvals = work / "approvals.txt"
     approvals.write_text("")
-    procs, c, result = [], None, {}
+    procs, c, result = [], None, {"producer": producer_kind}
     transcript = open(work / "transcript.jsonl", "w")
     try:
         alog = open(work / "app.log", "w")
@@ -160,24 +284,14 @@ def run(a):
         for project in a.projects.split(","):
             r.step(f"the page draws both programs, {project}")
             got = page(url, project, "programs")
-            result[project] = {k: got.get(k) for k in ("counts", "programs", "error")}
-            if got.get("error"):
-                raise Fail(f"{project}: {got['error']}; console {got.get('console')}")
-            states = {p["id"]: p["module"] for m in got["programs"].values() for p in m["programs"]}
-            if states != {"digit_bars": "running", "confusion_view": "running"}:
-                raise Fail(f"{project}: the page's programs are {got['programs']}, not both running; console {got.get('console')}")
-            for panel in ("digits", "matrix"):
-                n = (got.get("counts") or {}).get(panel, 0)
-                if n < MIN_PIXELS:
-                    raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
+            result[project] = {k: got.get(k) for k in ("counts", "programs", "adapters", "error")}
+            check_programs_page(project, got)
+        check_distinct_adapters(result)
         r.step("a saved dashboard that the app does not have open says so")
         r.call("blueprint_new", {"title": "Elsewhere"})
         got = page(url, a.projects.split(",")[0], "not-open")
         result["not_open"] = got
-        if got.get("error") or got.get("banner") != NOT_OPEN:
-            raise Fail(f"the page of a dashboard that is not open shows {got}")
-        if any(p["state"] != "Instrument not open in the app" for p in got["panels"]):
-            raise Fail(f"a panel of an instrument that is not open shows another state: {got['panels']}")
+        check_not_open_page(got)
         return result
     finally:
         transcript.close()
@@ -200,6 +314,7 @@ def main():
     ap.add_argument("--mcp")
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--work", required=True)
+    ap.add_argument("--cpp-producer")
     ap.add_argument("--projects", default="webgpu,swiftshader")
     a = ap.parse_args()
     try:

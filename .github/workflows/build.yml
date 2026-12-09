@@ -735,12 +735,14 @@ jobs:
         run: npx playwright test --project=swiftshader --grep-invert @nightly --reporter=list test/interp_pieces.spec.ts
       # The dashboard viewer acceptance test on its own, after the Python modules, the WebAssembly
       # views, the web bundle and headless Chromium are ready. It copies the WebAssembly views into
-      # python/caliper/_web so the app and viewer_driver.py find them. A skip because the runner has
-      # no Metal device for torch is accepted. Any other skip, and any outcome that is neither a pass
-      # nor a Metal skip, is a setup error.
+      # python/caliper/_web so the app and viewer_driver.py find them, sets CALIPER_REQUIRE_GPU=1,
+      # and requires caliper_dashboard_viewer_acceptance passed (using the C++ Metal producer on the
+      # runner's Metal device verified by Browser Fixtures and Module when PyTorch MPS is absent).
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' && steps.fixtures.outcome == 'success' }}
         name: Dashboard viewer acceptance test
+        env:
+          CALIPER_REQUIRE_GPU: '1'
         run: |
           set -o pipefail
           cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
@@ -752,13 +754,8 @@ jobs:
             ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" -R '^caliper_dashboard_viewer_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
           if grep -q "caliper_dashboard_viewer_acceptance passed" "$log"; then
             echo "Dashboard viewer acceptance: RAN and passed"
-          elif grep -qE "caliper_dashboard_viewer_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "Dashboard viewer acceptance: SKIPPED because the runner has no Metal device"
-          elif grep -q "caliper_dashboard_viewer_acceptance skipped" "$log"; then
-            echo "::error::Dashboard viewer acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
-            exit 1
           else
-            echo "::error::Dashboard viewer acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::Dashboard viewer acceptance: did not print caliper_dashboard_viewer_acceptance passed"
             exit 1
           fi
       - timeout-minutes: 45

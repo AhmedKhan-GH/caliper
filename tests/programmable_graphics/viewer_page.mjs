@@ -29,7 +29,27 @@ try {
   page.on('pageerror', (e) => lines.push(`[pageerror] ${e.message}`));
   await page.addInitScript(() => {
     const w = window;
-    w.__viewer = { armed: 0, counts: {}, frames: 0 };
+    w.__viewer = { armed: 0, counts: {}, frames: 0, adapters: [] };
+    if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+      const origRequestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
+      navigator.gpu.requestAdapter = async (...args) => {
+        const adapter = await origRequestAdapter(...args);
+        if (adapter) {
+          let info = adapter.info;
+          if (!info && typeof adapter.requestAdapterInfo === 'function') {
+            try { info = await adapter.requestAdapterInfo(); } catch {}
+          }
+          w.__viewer.adapters.push({
+            vendor: String(info?.vendor ?? ''),
+            architecture: String(info?.architecture ?? ''),
+            device: String(info?.device ?? ''),
+            description: String(info?.description ?? ''),
+            isFallbackAdapter: Boolean(info?.isFallbackAdapter ?? adapter.isFallbackAdapter ?? false),
+          });
+        }
+        return adapter;
+      };
+    }
     const original = w.requestAnimationFrame.bind(w);
     const probe = document.createElement('canvas');
     const g = probe.getContext('2d', { willReadFrequently: true });
@@ -74,7 +94,7 @@ try {
     await page.waitForFunction(() => {
       const s = window.caliperBlueprint?.debugState();
       const mounts = s ? Object.values(s.programs) : [];
-      return mounts.length > 0 && mounts.every((m) => m.failed || (m.mounted && m.programs.length > 0 &&
+      return mounts.length >= 2 && mounts.every((m) => m.failed || (m.mounted && m.programs.length > 0 &&
         m.programs.every((p) => (p.module === 'running' && p.frames >= 1) || p.module === 'stopped' || p.module === 'refused')));
     }, null, { timeout: 120000, polling: 200 }); // hang guard
     out.counts = await page.evaluate(() => window.__viewer.run(10));
@@ -82,10 +102,11 @@ try {
     out.programs = Object.fromEntries(Object.entries(s.programs).map(([id, m]) => [id, {
       mounted: m.mounted, failed: m.failed, programs: m.programs.map((p) => ({ id: p.id, state: p.state, module: p.module, code: p.code, frames: p.frames })),
     }]));
+    out.adapters = await page.evaluate(() => window.__viewer.adapters);
   } else {
     await page.waitForFunction(() => {
       const s = window.caliperBlueprint?.debugState();
-      return s && s.notOpen && s.panels.length > 0 && s.panels.every((p) => p.state !== null);
+      return s && s.notOpen && s.panels.length >= 2 && s.panels.every((p) => p.state !== null);
     }, null, { timeout: 60000, polling: 200 }); // hang guard
     const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.banner = s.banner;
