@@ -263,7 +263,7 @@ target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbil
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
-set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
+set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity" RUN_SERIAL TRUE)
 
 # 2,000-frame soak test across all MNIST exemplar UI pieces: verifies zero refusals
 # and flat post-GC Luau VM heap after warmup.

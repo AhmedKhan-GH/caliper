@@ -24,6 +24,9 @@ on:
             'scripts/generate_examples_docs.py',
             'scripts/generate_packages_reference.py', 'scripts/check_doc_references.py',
             'scripts/test_doc_generators.py', 'scripts/ctest_summary.py', 'scripts/test_ctest_summary.py',
+            'tools/sanitizer-expectations.txt',
+            'scripts/sanitizer_expectations.py', 'scripts/test_sanitizer_expectations.py',
+            'tools/sanitize-summary.py', 'scripts/test_sanitize_summary.py',
             'scripts/test_check_doc_references.py',
             'registry/**', 'scripts/registry.py', 'scripts/registry_binding.py',
             'scripts/registry_env_binding.py', 'scripts/registry_codes.py',
@@ -81,6 +84,6 @@ jobs:
       # Fails on broken links/anchors, stale repository paths, or unknown commands, CLI subcommands,
       # or Python symbols across docs, CONTRIBUTING.md and README.md.
       - run: python scripts/check_doc_references.py
-      - run: python -m unittest scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py scripts/test_registry_demos.py scripts/test_ctest_summary.py -v
+      - run: python -m unittest scripts/test_doc_generators.py scripts/test_check_doc_references.py scripts/test_registry.py scripts/test_registry_demos.py scripts/test_ctest_summary.py scripts/test_sanitizer_expectations.py scripts/test_sanitize_summary.py -v
       - run: mkdocs build --strict
       - run: mkdocs build --strict -f design/mkdocs.yml

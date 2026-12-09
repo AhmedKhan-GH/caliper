@@ -843,7 +843,7 @@ TEST_CASE("app session: a workspace that cannot be opened leaves the app running
     const auto until = std::chrono::steady_clock::now() + 5s;
     while (loop.lines().empty() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
     const uint64_t frames = loop.frames;
-    std::this_thread::sleep_for(20ms);
+    while (loop.frames == frames && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
     CHECK(loop.frames > frames);   // the frames go on
     loop.finish();
     const auto lines = loop.lines();

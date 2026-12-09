@@ -135,7 +135,7 @@ TEST_CASE("furniture: all six embedded host modules pass Luau strict type-check 
             res.ok(),
             res.diagnostic.code << " at line " << res.diagnostic.line << ":" << res.diagnostic.column << " - "
                                 << res.diagnostic.message);
-        CHECK_FALSE(res.bytecode.empty());
+        CHECK_MESSAGE(!res.bytecode.empty(), res.diagnostic.code);
 
         std::string reason;
         CHECK_MESSAGE(!has_forbidden_token_literal(sources[i].source, &reason), reason);

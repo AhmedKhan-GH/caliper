@@ -1,0 +1,50 @@
+name: Test Python
+description: >-
+  Makes the full test Python in $RUNNER_TEMP/acceptance-py with the uv cache: torch, the interpretability stack, the
+  agent packages and pytest, with the repository's python folder on its path. C++ tests that invoke Python
+  (builder_loaders_python, builder_loaders_python_host, caliper_runner including caliper.interp._service,
+  caliper_runs_panel, caliper_widget_surface_agent, caliper_agent_settings_agent, caliper_test_data_guard) and the
+  acceptance tests need it. The build and sanitizer jobs make it the same way.
+inputs:
+  torch-version:
+    description: The torch of the test Python (ACCEPTANCE_TORCH_VERSION of the workflow).
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/uv
+        key: uv-acceptance-macos-arm64-interp-agent-torch${{ inputs.torch-version }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}
+        restore-keys: |
+          uv-acceptance-macos-arm64-interp-agent-torch${{ inputs.torch-version }}-
+          uv-acceptance-macos-arm64-interp-
+    # Installing with uv against the shared uv cache keeps environment creation fast.
+    - name: Make the test Python
+      shell: bash
+      env:
+        ACCEPTANCE_TORCH_VERSION: ${{ inputs.torch-version }}
+      run: |
+        uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/acceptance-py"
+        uv pip install --python "$RUNNER_TEMP/acceptance-py/bin/python" \
+          "torch==$ACCEPTANCE_TORCH_VERSION" \
+          torchvision==0.29.2 \
+          transformers==5.24.0 \
+          transformer-lens==3.9.0 \
+          sae-lens==6.56.3 \
+          nnsight==0.8.4 \
+          "circuit-tracer @ git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2" \
+          "pydantic-ai-slim[anthropic]>=2.74.0,<3" \
+          "anthropic>=2.14.0,<3" \
+          "openai>=3.59.0,<4" \
+          "agent-client-protocol>=1.0,<2" \
+          numpy pyarrow pyyaml anywidget Pillow websockets nanobind "pytest>=9.2.0" "pytest-xdist>=3.8.0" safetensors psutil datasets jsonschema
+        "$RUNNER_TEMP/acceptance-py/bin/python" - <<'PY'
+        import os, pathlib, sysconfig
+        purelib = pathlib.Path(sysconfig.get_path("purelib"))
+        (purelib / "caliper_repo.pth").write_text(
+            f"{os.getcwd()}/python\n",
+            encoding="utf-8",
+        )
+        PY
+        PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, torchvision, circuit_tracer, transformer_lens, sae_lens, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, numpy, websockets, caliper, caliper.agent, caliper.interp._service; print('C++ test Python ready, torch', torch.__version__)"

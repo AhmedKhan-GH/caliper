@@ -965,7 +965,7 @@ Scene views also retain separate color targets for tentative frames. Texture lea
 
 The nightly soak test (`caliper_ui_soak_tests`, `tests/ui_piece/test_ui_soak.cpp`) draws 2,000 frames after warmup for eleven MNIST cases. It covers `conv_layer_maps`, `dense_layer_response`, `digit_draw_pad`, `mnist_class_axes`, `mnist_digit_inspector`, `morph_boundary_stage`, `morph_digit_selector`, and `pool_and_channel_detail`. It also covers `digit_occlusion`, `mnist_probe_scores`, and `spatial_robustness`.
 
-The test checks for drawing errors and error cards. It allows up to 2 KiB of post-GC heap span and up to 2 KiB of growth from warmup or frame 500. It also requires peak heap to stay below `caliper_ui::limits::kMemoryBytesMax`. Acceptance tests in `caliper_ui_tests` and `caliper_blueprint_runtime_gpu` verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal.
+The test checks for drawing errors and error cards. It allows up to 2 KiB of post-GC heap span and up to 2 KiB of growth from warmup or frame 500. It also requires peak heap to stay below `caliper_ui::limits::kMemoryBytesMax`. Acceptance tests in `caliper_ui_tests` and the three Blueprint Runtime GPU shards verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal. Those three shards are `caliper_blueprint_runtime_gpu`, `caliper_blueprint_runtime_gpu_gallery`, and `caliper_blueprint_runtime_gpu_exemplars`.
 
 ### Foreign Piece Review Card
 
@@ -1107,9 +1107,13 @@ The `tests/gallery/` folder stores reference PNG files at `960x600` and a manife
 
 Four bad-data furniture fixtures under `tests/gallery/furniture/` cover empty, NaN, constant, and oversized data at `960x600`.
 
-The `caliper_blueprint_runtime_gpu` suite renders every gallery target and compares pixels against stored references. Its test files are in `src/host/blueprint_runtime/tests/`. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
+Three GPU shards render every gallery target and compare pixels against stored references: `caliper_blueprint_runtime_gpu`, `caliper_blueprint_runtime_gpu_gallery`, and `caliper_blueprint_runtime_gpu_exemplars`. Their test files are in `src/host/blueprint_runtime/tests/`. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
 
-Furniture gallery checks also verify zero runtime errors, zero clipped text, zero text overlap, and PNG sizes below `150 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
+Furniture gallery checks also verify zero runtime errors, zero clipped text, zero text overlap, and PNG sizes below `150 KiB`. To update reference images after an intentional visual change, run all three shards with `CALIPER_TEST_UPDATE_GALLERY=1`:
+
+```sh
+CALIPER_TEST_UPDATE_GALLERY=1 ctest --test-dir cmake-build-release -R '^caliper_blueprint_runtime_gpu(_gallery|_exemplars)?$'
+```
 
 Run the optional source-view benchmarks on an idle machine:
 

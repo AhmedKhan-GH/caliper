@@ -1532,7 +1532,7 @@ struct ClassSeparationPiece {
         REQUIRE_MESSAGE(in.good(), relative);
         std::ostringstream text;
         text << in.rdbuf();
-        REQUIRE(vm.load(text.str()));
+        REQUIRE_MESSAGE(vm.load(text.str()), vm.diagnostic().code << ": " << vm.diagnostic().message);
     }
 
     static caliper_ui::UiTensorData tensor(std::vector<std::int64_t> shape, std::vector<double> values) {
