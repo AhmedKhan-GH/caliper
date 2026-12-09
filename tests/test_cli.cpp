@@ -487,10 +487,8 @@ TEST_CASE("cli: info and list as JSON hold what the text forms print") {
     CHECK(refused.find("reason")->as_string() ==
           "Built against libtorch 9.9.9; this host provides no libtorch.");
     CHECK(refused.find("kind")->as_string() == "library");
-    CHECK_FALSE(refused.find("restartable")->as_bool());
     CHECK(list->at(1).find("status")->as_string() == "READY");
     CHECK(list->at(1).find("reason")->as_string().empty());
-    CHECK_FALSE(list->at(1).find("restartable")->as_bool());
 }
 
 TEST_CASE("cli: Windows refuses serve, build, --api and --url with one message, and nothing else") {

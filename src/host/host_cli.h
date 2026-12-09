@@ -1232,10 +1232,10 @@ inline std::string info_json(const CliContext& ctx) {
 }
 
 // What `caliper list` prints for the instruments of `L`, in its order, as a JSON
-// object {"instruments": [{"status", "id", "version", "kind", "folder", "reason", "restartable"}]}:
+// object {"instruments": [{"status", "id", "version", "kind", "folder", "reason"}]}:
 // the status word, the version ("" when the manifest has none), the kind
-// ("library" or "blueprint"), the reason that list prints under the id ("" for
-// a READY instrument), and whether a QUARANTINED entry can be restarted now.
+// ("library" or "blueprint") and the reason that list prints under the id ("" for
+// a READY instrument).
 inline std::string instruments_json(const InstrumentLoader& L) {
     using caliper_net::Json;
     Json list = Json::array();
@@ -1249,7 +1249,6 @@ inline std::string instruments_json(const InstrumentLoader& L) {
         e.set("kind", instrument_kind_word(a.manifest.kind));
         e.set("folder", a.folder);
         e.set("reason", a.status == InstrumentStatus::Ready ? std::string() : a.status_text);
-        e.set("restartable", L.restartable(i));
         list.push(std::move(e));
     }
     Json j = Json::object();

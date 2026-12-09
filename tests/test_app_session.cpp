@@ -653,7 +653,7 @@ TEST_CASE("app session: the host serves app.info, app.instruments, app.launch, c
     };
     h.instruments_json = [] {
         return std::string(R"({"instruments":[{"status":"READY","id":"dev.example.one","version":"1.0.0",)"
-                           R"("folder":"/x","reason":"","restartable":false}]})");
+                           R"("folder":"/x","reason":""}]})");
     };
     h.launch = [](const std::string& id, const caliper_api::CommandSource&) -> LaunchOutcome {
         if (id == "dev.example.one")

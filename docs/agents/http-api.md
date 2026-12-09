@@ -167,10 +167,9 @@ Returns what `caliper list` prints for discovered instruments in the same order:
 - `status` is the word that `caliper list` prints, such as `READY`, `ACTIVE` for the open instrument, `REFUSED`, or `SHADOWED`.
 - `kind` is `library` for a compiled library instrument or `blueprint` for an [instrument written as a blueprint](../instruments/manifest.md#blueprint-based-instruments).
 - `reason` is the text printed under the instrument by `caliper list`. It is empty for a `READY` instrument.
-- `restartable` is true when a `QUARANTINED` instrument can restart now. On macOS, it becomes true after the faulted instrument process and its service workers exit.
 
 ```json
-{"instruments":[{"folder":"/path/to/build/instruments","id":"com.example.my-viewer","kind":"library","reason":"","restartable":false,"status":"ACTIVE","version":"0.1.0"}]}
+{"instruments":[{"folder":"/path/to/build/instruments","id":"com.example.my-viewer","kind":"library","reason":"","status":"ACTIVE","version":"0.1.0"}]}
 ```
 
 ### `POST /v0/instruments/{id}/launch`
@@ -189,12 +188,14 @@ During an `instrument.list` or `piece.list` scan, the app can check the open blu
 {"already_open":false,"id":"com.example.my-viewer","status":"ACTIVE","version":"0.1.0"}
 ```
 
+After a macOS library fault, launch returns HTTP `409` during cleanup of the previous process and its service workers. The current page stays open. Retry the launch if the response is `{"error":"The previous instrument process is still closing."}`.
+
 | Status | Condition |
 |---|---|
 | 200 | The app accepted the launch. `ACTIVE` means the page is open. On macOS, `PENDING` means the library host has not supplied its first complete frame. `already_open` is true when the page was already open. |
 | 400 | The id is not 1 to 128 characters of lowercase `a-z`, `0-9`, and `-` in non-empty dot-separated segments. |
 | 404 | No folder in the search order holds an instrument with that id (`app.instrument_not_found`). |
-| 409 | The instrument cannot launch, with the `caliper list` status and reason, or launch failed with the loader reason. |
+| 409 | The previous process is still closing. Other launch refusals include the `caliper list` status and reason. Launch failures include the loader reason. |
 
 ### `GET /v0/capture.png`
 

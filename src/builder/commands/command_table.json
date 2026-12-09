@@ -119,10 +119,6 @@
                   "description": "Why the instrument cannot run; empty for a READY instrument.",
                   "type": "string"
                 },
-                "restartable": {
-                  "description": "True when a QUARANTINED instrument can be restarted now (after a C++ exception in-process, or on macOS once the faulted instrument process and its service workers have exited).",
-                  "type": "boolean"
-                },
                 "status": {
                   "description": "READY, PENDING, ACTIVE, CLOSING, REFUSED, FAILED, QUARANTINED, or SHADOWED.",
                   "type": "string"
@@ -136,7 +132,6 @@
                 "folder",
                 "id",
                 "reason",
-                "restartable",
                 "status",
                 "version"
               ],
