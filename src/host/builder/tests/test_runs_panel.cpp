@@ -15,6 +15,8 @@
 #include "catalog_providers/metrics_catalog.h"
 #include "runner/model_runner.h"
 #include "runs_panel_fake_runner.h"
+#include "ui/sternbild_fonts.h"
+#include "ui/sternbild_theme.h"
 
 #include <caliper_builder/session/session.h>
 
@@ -621,10 +623,14 @@ TEST_CASE("runs panel: typed quotes and escapes run as the card shows them") {
     panel.set_params(params);
     REQUIRE_MESSAGE(panel.review(), panel.problem());
     tick(*s, panel, &runner);
-    REQUIRE(s->registry().pending_approvals().size() == 1);
+    const auto waiting = s->registry().pending_approvals();
+    REQUIRE(waiting.size() == 1);
     CHECK(panel.card() == "Start train.py as the managed run train-1, with the arguments " + args +
-                              " and the parameters " + params + ". The script runs as Python code on this computer.");
-    CHECK(panel.card() == cb::run_card_text(s->registry().pending_approvals()[0].invocation, ""));
+                              " and the parameters " + params + ". The script runs as Python code on this computer. "
+                              "No Python interpreter was found.");
+    const auto interpreter = cb::run_review_interpreter(waiting[0].review);
+    REQUIRE(interpreter.has_value());
+    CHECK(panel.card() == cb::run_card_text(waiting[0].invocation, "", &*interpreter));
     REQUIRE(panel.approve());
     tick(*s, panel, &runner);
     REQUIRE(runner.starts.size() == 1);
@@ -842,8 +848,10 @@ TEST_CASE("runs panel: start, fork and stop go through run.start, run.fork and r
     CHECK(waiting[0].invocation.origin == cb::CommandOrigin::ui);
     CHECK(panel.card() ==
           "Start scripts/train.py as the managed run train-1, with the arguments 200 and the parameters lr=0.05. "
-          "The script runs as Python code on this computer.");
-    CHECK(panel.card() == cb::run_card_text(waiting[0].invocation, ""));
+          "The script runs as Python code on this computer. No Python interpreter was found.");
+    const auto interpreter = cb::run_review_interpreter(waiting[0].review);
+    REQUIRE(interpreter.has_value());
+    CHECK(panel.card() == cb::run_card_text(waiting[0].invocation, "", &*interpreter));
     tick(*s, panel, &runner);
     CHECK(runner.starts.empty());
     REQUIRE(panel.approve());
@@ -1072,4 +1080,390 @@ TEST_CASE("demo launch: the installed demo notice has its own page title") {
     caliper_host::BuiltInDemo shipped;
     CHECK(caliper_host::DemoScriptCheck::notice_title(shipped) == "Demo Script Changed");
     CHECK(caliper_host::DemoScriptCheck::notice_title(installed) == "Demo Not Started");
+}
+
+TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates when its source or path changes") {
+    const auto ws = fresh_dir("panel-interpreter-invalidation") + "/workspace";
+    auto s = open_session(ws);
+    write_text(fs::path(ws) / "train.py", "print('x')\n");
+    FakeRunner runner;
+    s->set_model_runner(&runner);
+    struct Guard {
+        cb::Session& s;
+        ~Guard() { s.set_model_runner(nullptr); }
+    } guard{*s};
+
+    RunsPanel panel;
+    panel.frame(s.get(), &runner);
+    panel.set_open(true);
+    REQUIRE(panel.script() == "train.py");
+
+    const cb::RunInterpreter initial{ws + "/python-a", "workspace"};
+    const std::string other_path = ws + "/python-b";
+    write_text(fs::u8path(initial.path), "# Interpreter fixture\n");
+    write_text(fs::u8path(other_path), "# Interpreter fixture\n");
+    const std::vector<std::pair<std::string, cb::RunInterpreter>> mutations = {
+        {"source->environment", {initial.path, "environment"}},
+        {"path", {other_path, "workspace"}},
+    };
+    for (const auto& item : mutations) {
+        const std::string& label = item.first;
+        const cb::RunInterpreter& changed = item.second;
+        CAPTURE(label);
+        runner.interp = initial;
+        REQUIRE_MESSAGE(panel.review(), panel.problem());
+        tick(*s, panel, &runner);
+        REQUIRE_FALSE(panel.card().empty());
+        CHECK(panel.card().find(cb::run_card_field_text(initial.path) + ". The workspace chose it with its .venv folder.") !=
+              std::string::npos);
+
+        // Interpreter changes while the panel holds the card; another frame keeps showing the card's bound choice.
+        runner.interp = changed;
+        panel.frame(s.get(), &runner);
+        CHECK(panel.card().find("The workspace chose it with its .venv folder.") != std::string::npos);
+
+        // Approving the stale card starts nothing and reissues a card showing the new interpreter.
+        REQUIRE(panel.approve());
+        tick(*s, panel, &runner);
+        CHECK(runner.starts.empty());
+        CHECK(panel.busy());
+        REQUIRE_FALSE(panel.card().empty());
+        CHECK(panel.card().find(cb::run_card_field_text(changed.path)) != std::string::npos);
+        const std::string expected_source = cb::run_interpreter_source_text(changed.source);
+        if (!expected_source.empty()) CHECK(panel.card().find(expected_source) != std::string::npos);
+        CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");
+
+        // Approving the updated card starts the run with reviewed_interpreter matching the new choice.
+        REQUIRE(panel.approve());
+        tick(*s, panel, &runner);
+        CHECK_FALSE(panel.busy());
+        CHECK(panel.card().empty());
+        CHECK(panel.problem().empty());
+        REQUIRE(runner.starts.size() == 1);
+        CHECK(runner.starts[0].reviewed_interpreter == std::optional<cb::RunInterpreter>(changed));
+        runner.starts.clear();
+        runner.runs.clear();
+    }
+}
+
+#ifndef _WIN32
+TEST_CASE("runs panel: a changed interpreter target requires a fresh review") {
+    struct Environment {
+        std::optional<std::string> old;
+        Environment() {
+            if (const char* value = std::getenv("CALIPER_RUN_PYTHON")) old = value;
+            unsetenv("CALIPER_RUN_PYTHON");
+        }
+        ~Environment() {
+            if (old) setenv("CALIPER_RUN_PYTHON", old->c_str(), 1);
+            else unsetenv("CALIPER_RUN_PYTHON");
+        }
+    } environment;
+
+    const std::string root = fresh_dir("panel-real-interpreter-race");
+    const std::string ws = root + "/workspace";
+    auto s = open_session(ws);
+    write_text(fs::path(ws) / "train.py", "print('x')\n");
+
+    const std::string marker_a = root + "/ran_a.txt";
+    const std::string marker_b = root + "/ran_b.txt";
+    const fs::path py_a = fs::path(root) / "py-a";
+    const fs::path py_b = fs::path(root) / "py-b";
+    write_text(py_a, "#!/bin/sh\necho \"$0\" > '" + marker_a + "'\n");
+    write_text(py_b, "#!/bin/sh\necho \"$0\" > '" + marker_b + "'\n");
+    fs::permissions(py_a, fs::perms::owner_all);
+    fs::permissions(py_b, fs::perms::owner_all);
+
+    const fs::path venv_bin = fs::path(s->workspace()) / ".venv" / "bin";
+    fs::create_directories(venv_bin);
+    const fs::path venv_py = venv_bin / "python";
+    fs::create_symlink(py_a, venv_py);
+
+    caliper_runner::ModelRunner::Options opts;
+    opts.workspace = s->workspace();
+    caliper_runner::ModelRunner runner(opts);
+    s->set_model_runner(&runner);
+    struct Guard {
+        cb::Session& s;
+        caliper_runner::ModelRunner& r;
+        ~Guard() {
+            s.set_model_runner(nullptr);
+            r.shutdown();
+        }
+    } guard{*s, runner};
+
+    RunsPanel panel;
+    panel.frame(s.get(), &runner);
+    panel.set_open(true);
+    REQUIRE(panel.script() == "train.py");
+    REQUIRE_MESSAGE(panel.review(), panel.problem());
+    tick(*s, panel, &runner);
+    REQUIRE_FALSE(panel.card().empty());
+    CHECK(panel.card().find(venv_py.u8string()) != std::string::npos);
+
+    // Select a different interpreter through the same virtual environment path.
+    fs::remove(venv_py);
+    fs::create_symlink(py_b, venv_py);
+    REQUIRE(panel.approve());
+    tick(*s, panel, &runner);
+    CHECK_FALSE(fs::exists(marker_a));
+    CHECK_FALSE(fs::exists(marker_b));
+    CHECK(panel.busy());
+    CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");
+
+    // A second change after the approval check must also refuse the start.
+    s->registry().set_approval_check([&](const cb::CommandDescriptor&, const cb::CommandInvocation&) {
+        fs::remove(venv_py);
+        fs::create_symlink(py_a, venv_py);
+        return true;
+    });
+    REQUIRE(panel.approve());
+    tick(*s, panel, &runner);
+    CHECK_FALSE(fs::exists(marker_a));
+    CHECK_FALSE(fs::exists(marker_b));
+    CHECK_FALSE(panel.busy());
+    CHECK(panel.problem() == "The Python interpreter changed before launch. Review the run again.");
+    CHECK(runner.list().empty());
+}
+#endif
+
+namespace {
+
+void runs_append_utf8(std::string& out, unsigned int cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+struct RunsRenderedGlyph {
+    unsigned int codepoint = 0;
+    float y_origin = 0.0f;
+    float pen_x_start = 0.0f;
+    float pen_x_end = 0.0f;
+    float space_advance = 0.0f;
+};
+
+}  // namespace
+
+TEST_CASE("runs panel: review card escapes interpreter glyphs missing from bundled fonts and launches exact path") {
+    const auto ws = fresh_dir("panel-glyph-escapes") + "/workspace";
+    auto s = open_session(ws);
+    write_text(fs::path(ws) / "train.py", "print('x')\n");
+
+    const std::string raw_path =
+        ws + "/caf\xC3\xA9/" + std::string(R"(\u9879)") + "/\xE9\xA1\xB9\xE7\x9B\xAE/\xF0\x9F\xA7\xAA/.venv/bin/python";
+    write_text(fs::u8path(raw_path), "# Interpreter fixture\n");
+    REQUIRE_FALSE(cb::run_interpreter_identity(raw_path).empty());
+
+    FakeRunner runner;
+    runner.interp = {raw_path, "workspace"};
+    s->set_model_runner(&runner);
+    struct RunnerGuard {
+        cb::Session& s;
+        ~RunnerGuard() { s.set_model_runner(nullptr); }
+    } runner_guard{*s};
+
+    RunsPanel panel;
+    panel.frame(s.get(), &runner);
+    panel.set_open(true);
+    REQUIRE(panel.script() == "train.py");
+    REQUIRE_MESSAGE(panel.review(), panel.problem());
+    tick(*s, panel, &runner);
+
+    const auto waiting = s->registry().pending_approvals();
+    REQUIRE(waiting.size() == 1);
+    CHECK(waiting[0].review["interpreter"]["path"] == raw_path);
+    CHECK(panel.card().find("\xE9\xA1\xB9\xE7\x9B\xAE") != std::string::npos);
+
+    {
+        struct RealFontUi {
+            ImGuiContext* prev = ImGui::GetCurrentContext();
+            ImGuiContext* ctx = ImGui::CreateContext();
+
+            RealFontUi() {
+                ImGui::SetCurrentContext(ctx);
+                ImGuiIO& io = ImGui::GetIO();
+                io.IniFilename = nullptr;
+                io.LogFilename = nullptr;
+                io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+                io.DisplaySize = ImVec2(720.0f, 820.0f);
+                io.DeltaTime = 1.0f / 60.0f;
+                REQUIRE(sternbild::load_fonts(sternbild::default_font_paths()));
+                sternbild::apply_style();
+            }
+
+            ~RealFontUi() {
+                sternbild::load_fonts_from_memory(nullptr, 0, nullptr, 0);
+                ImGui::DestroyContext(ctx);
+                ImGui::SetCurrentContext(prev);
+            }
+
+            void frame(const std::function<void()>& draw) {
+                ImGui::NewFrame();
+                draw();
+                ImGui::Render();
+                for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+                    if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                        tex->SetTexID(static_cast<ImTextureID>(static_cast<intptr_t>(1)));
+                        tex->SetStatus(ImTextureStatus_OK);
+                    } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                        tex->SetTexID(ImTextureID_Invalid);
+                        tex->SetStatus(ImTextureStatus_Destroyed);
+                    }
+                }
+            }
+        } ui;
+
+        const caliper_host::BlueprintLook look = caliper_host::house_blueprint_look();
+        REQUIRE(look.ui != nullptr);
+        const auto draw = [&] { panel.draw(0.0f, 0.0f, 720.0f, 820.0f, look); };
+        ui.frame(draw);
+        ui.frame(draw);
+
+        ImGuiWindow* win = ImGui::FindWindowByName("##runs.panel");
+        REQUIRE(win != nullptr);
+        CHECK(win->ScrollMax.y == doctest::Approx(0.0f));
+
+        ImFontBaked* baked = look.ui->GetFontBaked(look.ui_size);
+        REQUIRE(baked != nullptr);
+        CHECK(baked->FallbackGlyphIndex == -1);
+
+        const ImDrawList* dl = win->DrawList;
+        REQUIRE(dl != nullptr);
+        const auto& vtx = dl->VtxBuffer;
+        const auto& idx = dl->IdxBuffer;
+        int fallback_quads = 0;
+        std::vector<RunsRenderedGlyph> glyphs;
+        const float scale = look.ui_size / baked->Size;
+        for (int i = 0; i + 2 < idx.Size;) {
+            bool is_quad = false;
+            ImDrawIdx base = 0;
+            if (i + 5 < idx.Size) {
+                base = idx[i];
+                if (idx[i + 1] == base + 1 && idx[i + 2] == base + 2 && idx[i + 3] == base &&
+                    idx[i + 4] == base + 2 && idx[i + 5] == base + 3 && static_cast<int>(base) + 3 < vtx.Size) {
+                    is_quad = true;
+                }
+            }
+            if (!is_quad) {
+                i += 3;
+                continue;
+            }
+            i += 6;
+            const ImDrawVert& v0 = vtx[base + 0];
+            const ImDrawVert& v1 = vtx[base + 1];
+            const ImDrawVert& v2 = vtx[base + 2];
+            const ImDrawVert& v3 = vtx[base + 3];
+            const float u0 = v0.uv.x;
+            const float v0_uv = v0.uv.y;
+            const float u1 = v2.uv.x;
+            const float v1_uv = v2.uv.y;
+            if (std::fabs(u1 - u0) < 1e-6f && std::fabs(v1_uv - v0_uv) < 1e-6f) continue;
+            if (std::fabs(v0.uv.x - v3.uv.x) > 1e-5f || std::fabs(v1.uv.x - v2.uv.x) > 1e-5f ||
+                std::fabs(v0.uv.y - v1.uv.y) > 1e-5f || std::fabs(v2.uv.y - v3.uv.y) > 1e-5f) {
+                continue;
+            }
+            if (baked->FallbackGlyphIndex >= 0 && baked->FallbackGlyphIndex < baked->Glyphs.Size) {
+                const ImFontGlyph& fb = baked->Glyphs[baked->FallbackGlyphIndex];
+                if (fb.Visible && fb.U1 > fb.U0 && fb.V1 > fb.V0 && u0 >= fb.U0 - 1e-5f && u1 <= fb.U1 + 1e-5f &&
+                    v0_uv >= fb.V0 - 1e-5f && v1_uv <= fb.V1 + 1e-5f) {
+                    ++fallback_quads;
+                }
+            }
+            for (int gi = 0; gi < baked->Glyphs.Size; ++gi) {
+                const ImFontGlyph& g = baked->Glyphs[gi];
+                if (!g.Visible || !(g.U1 > g.U0) || !(g.V1 > g.V0)) continue;
+                if (std::fabs(u0 - g.U0) < 1e-5f && std::fabs(v0_uv - g.V0) < 1e-5f &&
+                    std::fabs(u1 - g.U1) < 1e-5f && std::fabs(v1_uv - g.V1) < 1e-5f) {
+                    if (gi == baked->FallbackGlyphIndex ||
+                        g.Codepoint == static_cast<unsigned int>(IM_UNICODE_CODEPOINT_INVALID)) {
+                        ++fallback_quads;
+                    }
+                    const float pen_x = v0.pos.x - g.X0 * scale;
+                    glyphs.push_back(RunsRenderedGlyph{
+                        g.Codepoint,
+                        v0.pos.y - g.Y0 * scale,
+                        pen_x,
+                        pen_x + g.AdvanceX * scale,
+                        baked->GetCharAdvance(' ') * scale,
+                    });
+                    break;
+                }
+            }
+        }
+        CHECK(fallback_quads == 0);
+        REQUIRE_FALSE(glyphs.empty());
+
+        std::sort(glyphs.begin(), glyphs.end(), [](const RunsRenderedGlyph& a, const RunsRenderedGlyph& b) {
+            if (std::fabs(a.y_origin - b.y_origin) > 2.0f) return a.y_origin < b.y_origin;
+            return a.pen_x_start < b.pen_x_start;
+        });
+        std::vector<std::string> lines;
+        float current_y = glyphs.front().y_origin;
+        std::string current_line;
+        const RunsRenderedGlyph* prev = nullptr;
+        for (const RunsRenderedGlyph& cur : glyphs) {
+            if (std::fabs(cur.y_origin - current_y) > 2.0f) {
+                lines.push_back(std::move(current_line));
+                current_line.clear();
+                current_y = cur.y_origin;
+                prev = nullptr;
+            }
+            if (prev && cur.space_advance > 0.0f && (cur.pen_x_start - prev->pen_x_end) >= 0.4f * cur.space_advance) {
+                current_line.push_back(' ');
+            }
+            runs_append_utf8(current_line, cur.codepoint);
+            prev = &cur;
+        }
+        if (!current_line.empty()) lines.push_back(std::move(current_line));
+
+        // Join all rendered lines, locate the quoted path token inside the review card, and strip line-wrap breaks.
+        std::string all;
+        for (const std::string& l : lines) {
+            all += l;
+            all.push_back('\n');
+        }
+        const size_t open_quote = all.find('"');
+        REQUIRE(open_quote != std::string::npos);
+        std::string quoted_token = "\"";
+        bool escaped = false;
+        bool closed = false;
+        for (size_t i = open_quote + 1; i < all.size(); ++i) {
+            const char ch = all[i];
+            if (ch == '\n') continue;
+            quoted_token.push_back(ch);
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                closed = true;
+                break;
+            }
+        }
+        REQUIRE(closed);
+        CHECK(quoted_token.find("caf\xC3\xA9") != std::string::npos);
+        CHECK(quoted_token.find(R"(\\u9879)") != std::string::npos);
+        CHECK(quoted_token.find(R"(\u9879\u76ee)") != std::string::npos);
+        CHECK(quoted_token.find(R"(\ud83e\uddea)") != std::string::npos);
+        CHECK(json::parse(quoted_token).get<std::string>() == raw_path);
+    }
+
+    REQUIRE(panel.approve());
+    tick(*s, panel, &runner);
+    REQUIRE(runner.starts.size() == 1);
+    REQUIRE(runner.starts[0].reviewed_interpreter.has_value());
+    CHECK(runner.starts[0].reviewed_interpreter->path == raw_path);
 }

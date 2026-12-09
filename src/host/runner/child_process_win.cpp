@@ -163,13 +163,16 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
     si.hStdOutput = out;
     si.hStdError = out;
     PROCESS_INFORMATION pi{};
+    const std::wstring program = widen(spec.program);
     const std::wstring cwd = widen(spec.cwd);
     const DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED;
-    const BOOL ok = CreateProcessW(widen(spec.program).c_str(), cmd.data(), nullptr, nullptr, TRUE, flags,
+    const bool refused = spec.check_program && !spec.check_program();
+    const BOOL ok = !refused && CreateProcessW(program.c_str(), cmd.data(), nullptr, nullptr, TRUE, flags,
                                    env.data(), cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
-    const DWORD err = ok ? 0 : GetLastError();
+    const DWORD err = ok || refused ? 0 : GetLastError();
     CloseHandle(out);
     if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+    if (refused) return failed("the reviewed program changed.");
     if (!ok) return failed("CreateProcessW failed with error " + std::to_string(err) + ".");
 
     HANDLE job = CreateJobObjectW(nullptr, nullptr);

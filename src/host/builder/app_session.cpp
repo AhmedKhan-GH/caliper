@@ -1361,7 +1361,7 @@ public:
 
     // On the frame thread: the queue's outcomes and the pending approvals of
     // the last frame without a worker, never the registry itself.
-    std::string approval_json(const std::string& approval_id) override {
+    std::string approval_json(const std::string& approval_id, const std::string& browser_session) override {
         std::optional<cb::CommandResult> outcome;
         std::vector<cb::PendingApproval> pending;
         {
@@ -1372,7 +1372,7 @@ public:
                 pending = core_->im->pending;
             }
         }
-        return caliper_api::approval_state_json(approval_id, outcome, pending);
+        return caliper_api::approval_state_json(approval_id, outcome, pending, browser_session);
     }
 
 private:

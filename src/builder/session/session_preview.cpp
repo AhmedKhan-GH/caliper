@@ -76,9 +76,23 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
     return review;
 }
 
-// What the registry keeps with a parked invocation: the review the policy
-// just computed for it.
+// What the registry keeps with a parked invocation.
 ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
+    if (inv.name == "run.start") {
+        ModelRunner* runner = model_runner.load();
+        if (!runner) return ApprovalContent(nullptr, [] { return false; });
+        const RunInterpreter choice = runner->interpreter();
+        const std::string identity = run_interpreter_identity(choice.path);
+        ApprovalContent content({{"interpreter", {{"path", choice.path}, {"source", choice.source}}}},
+                                [this, choice, identity] {
+            ModelRunner* current = model_runner.load();
+            return current && (choice.path.empty() || !identity.empty()) && current->interpreter() == choice &&
+                   run_interpreter_identity(choice.path) == identity;
+        });
+        content.digest = identity;
+        return content;
+    }
+
     std::lock_guard<std::mutex> lock(review_mutex);
     if (last_review.first != invocation_key(inv)) {
         const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
@@ -124,16 +138,11 @@ CommandOutput Session::Impl::approval_decide(const CommandContext& ctx) {
     const auto card = std::find_if(waiting.begin(), waiting.end(), [&](const PendingApproval& p) { return p.approval == approval; });
     if (card == waiting.end())
         return fail(caliper_codes::kCommandUnknownApproval, "No command waits for approval under this id.", "args.approval");
-    if (ctx.invocation.client == "browser") {
-        const CommandInvocation& asked = card->invocation;
-        const bool own = asked.origin == CommandOrigin::ui && asked.client == "browser" && !asked.session.empty() &&
-                         asked.session == ctx.invocation.session && (asked.name == "run.start" || asked.name == "run.fork");
-        if (!own)
-            return fail(caliper_codes::kCommandNotAllowed,
-                        "The browser page decides only the run starts and forks that it asked for; the person decides "
-                        "this card in Caliper App.",
-                        "args.approval");
-    }
+    if (ctx.invocation.client == "browser" && !browser_owns_run_approval(*card, ctx.invocation.session))
+        return fail(caliper_codes::kCommandNotAllowed,
+                    "The browser page decides only the run starts and forks that it asked for; the person decides "
+                    "this card in Caliper App.",
+                    "args.approval");
     if (decision == "approve") queue->approve(approval);
     else queue->deny(approval);
     return CommandOutput::ok({{"approval", approval}, {"decision", decision}});

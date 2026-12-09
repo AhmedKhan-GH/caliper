@@ -1234,6 +1234,7 @@ public:
             if (ec || ro.workspace.empty()) ro.workspace = session_->workspace();
             if (active_demo_ && !active_demo_->demo_dir.empty()) {
                 ro.python = active_demo_->python;
+                ro.python_source = "demo";
                 ro.environment = active_demo_->environment;
                 // The first run can download model weights before it publishes its link.
                 ro.start_limit_s = 1800.0;

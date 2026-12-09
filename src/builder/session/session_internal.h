@@ -402,7 +402,6 @@ struct Session::Impl {
     static bool starts_run(const std::string& name);
     bool runs_python(const CommandInvocation& inv);
     bool python_approved(const CommandInvocation& inv);
-    bool run_approved(const CommandInvocation& inv);
     bool is_bound(const std::string& key);
     bool python_pending(const std::string& key);
     std::string rule_agent(AgentPrincipal who) const;

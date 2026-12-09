@@ -1,8 +1,10 @@
 // The runs panel of Hosted Runs (runs_panel.h, design/hosted-runs.md).
 #include "builder/runs_panel.h"
 
+#include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
+#include "ui/sternbild_fonts.h"
 #include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
@@ -606,12 +608,21 @@ void RunsPanel::frame(cb::Session* session, cb::ModelRunner* runner, bool busy,
 void RunsPanel::read_card() {
     // The session parks a start or a fork on its card for every origin
     // (design/hosted-runs.md, Review Card); the panel shows that card.
+    const std::string previous_approval = !decided_approval_.empty() ? decided_approval_ : card_approval_;
     card_.clear();
     card_approval_.clear();
     for (const cb::PendingApproval& p : session_->registry().pending_approvals()) {
         if (p.invocation.id != sent_id_ || p.approval == decided_approval_) continue;
+        if (!previous_approval.empty() && previous_approval != p.approval) {
+            if (const std::optional<cb::CommandResult> prior = session_->queue().approval_outcome(previous_approval);
+                prior && prior->error.code == caliper_codes::kCommandNeedsApproval && prior->approval == p.approval) {
+                problem_ = "The Python interpreter changed before the run started. Review the updated card.";
+            }
+            if (decided_approval_ == previous_approval) decided_approval_.clear();
+        }
         card_approval_ = p.approval;
-        card_ = cb::run_card_text(p.invocation, card_script_);
+        const auto interpreter = cb::run_review_interpreter(p.review);
+        card_ = cb::run_card_text(p.invocation, card_script_, interpreter ? &*interpreter : nullptr);
         return;
     }
 }
@@ -903,7 +914,8 @@ void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L)
     m.scrollbar = ImGui::GetStyle().ScrollbarSize;
     m.pad = std::max(m.pad, m.scrollbar);
     const RunsMeasure measure = [&L](const std::string& t) { return extent(L.ui, L.ui_size, t).x; };
-    const RunsPanelLayoutInput in = layout_input({x, y, w, h});
+    RunsPanelLayoutInput in = layout_input({x, y, w, h});
+    in.card = sternbild::escape_missing_glyphs(L.ui, in.card);
     RunsPanelLayout lay = layout_runs_panel(in, m, measure);
     const RunsRect W = lay.window;
     if (W.w <= 0.0f || W.h <= 0.0f) return;
