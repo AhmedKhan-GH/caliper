@@ -1,6 +1,6 @@
 # Agents
 
-Caliper works with AI agents in three ways. This section covers interactive dashboard work with an agent and external agent integration. Every agent acts on Caliper App through the same command layer. Thus the app validates each change, records it in the journal, and lets you undo it.
+Caliper works with AI agents in three ways. This section covers interactive instrument work with an agent and external agent integration. Every agent acts on Caliper App through the same command layer. Thus the app validates each change, records it in the journal, and lets you undo it.
 
 ## Agent Roles
 

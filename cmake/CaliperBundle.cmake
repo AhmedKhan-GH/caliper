@@ -13,15 +13,13 @@ if(TARGET caliper-bundle)
     return()
 endif()
 
-set(CALIPER_HOST_VERSION "0.6.0")
-set(_bundle_version_header "${CMAKE_SOURCE_DIR}/src/host/host_version.h")
-if(EXISTS "${_bundle_version_header}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bundle_version_header}")
-    file(READ "${_bundle_version_header}" _bundle_version_text)
-    if(_bundle_version_text MATCHES "kHostVersionStr[ \t]*=[ \t]*\"([0-9.]+)\"")
-        set(CALIPER_HOST_VERSION "${CMAKE_MATCH_1}")
-    endif()
+# The release version from registry/versions.toml (cmake/caliper_versions.gen.cmake,
+# included by the top CMakeLists.txt), not the host compatibility version that
+# an instrument's min_host checks.
+if(NOT CALIPER_VERSION_PRODUCT)
+    message(FATAL_ERROR "CaliperBundle: CALIPER_VERSION_PRODUCT is not set; include cmake/caliper_versions.gen.cmake first")
 endif()
+set(CALIPER_PRODUCT_VERSION "${CALIPER_VERSION_PRODUCT}")
 
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     if(NOT "$ENV{MACOSX_DEPLOYMENT_TARGET}" STREQUAL "")
@@ -89,6 +87,7 @@ set(_bundle_commands
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "${_bundle_contents}/MacOS"
         "${_bundle_contents}/Resources/fonts"
+        "${_bundle_contents}/Resources/icons"
         "${_bundle_contents}/PlugIns"
         "${_bundle_contents}/Frameworks"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_plist}" "${_bundle_contents}/Info.plist"
@@ -101,6 +100,8 @@ set(_bundle_commands
     COMMAND /bin/chmod 0755 "${_bundle_contents}/Resources/install.sh"
     COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_demos_json}" "${_bundle_contents}/Resources/demos.json"
     COMMAND "${CMAKE_COMMAND}" -E copy ${_bundle_font_files} "${_bundle_contents}/Resources/fonts"
+    # The start screen's rail shows the icon in full colour (src/host/pages/app_icon.h).
+    COMMAND "${CMAKE_COMMAND}" -E copy "${_bundle_icon_256}" "${_bundle_contents}/Resources/icons"
 )
 
 if(TARGET caliper-mcp)

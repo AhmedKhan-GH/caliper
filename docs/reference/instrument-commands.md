@@ -140,9 +140,10 @@ When none of them holds Caliper SDK, `build` prints where it looked and lets CMa
 
 ## `caliper info`
 
-Prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, libtorch version, and UI-stack hash. It then prints one line for each service in sorted order. An undefined build value prints as `unknown` for Caliper SDK and `none` for libtorch and the UI-stack hash. This output comes from a release build:
+Prints the Caliper version (`version`), its host compatibility version (`host`), Instrument ABI epoch, Caliper SDK version, libtorch version, and UI-stack hash. The `[compat].min_host` key checks `host`, not `version`. It then prints one line for each service in sorted order. An undefined build value prints as `unknown` for Caliper SDK and `none` for libtorch and the UI-stack hash. This output comes from a release build:
 
 ```text
+version 0.1.0
 host 0.6.0
 abi_epoch 4
 sdk 0.3.0

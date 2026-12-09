@@ -9,7 +9,7 @@ The checks run in this fixed order: **Instrument ABI epoch → minimum host vers
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
 | `Built for ABI epoch {instrument_epoch}; this host speaks {host_epoch} — check for an instrument update.` | The `abi_epoch` of the instrument differs from the epoch of Caliper App. | Install an instrument build for this epoch, or update Caliper App. |
-| `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `min_host`, and Caliper App is older. The comparison is numeric. An empty `min_host` sets no floor. | Update Caliper App to at least `{min_host}`. |
+| `Requires host compatibility version {min_host} or newer; this Caliper App has {host_version}.` | The manifest sets `min_host`, and Caliper App has an older host compatibility version. The comparison is numeric. An empty `min_host` sets no floor. | Update Caliper App to a release whose host compatibility version is at least `{min_host}`. |
 | `Built against UI stack {instrument_ui_stack}; this host uses {host_ui_stack} — rebuild the instrument against this host's SDK.` | The `[build].ui_stack` key in the manifest differs from the UI-stack hash of Caliper App. The check runs only when both exist. | Rebuild the instrument against the Caliper SDK of this app. |
 | `Built against libtorch {instrument_torch}; this host provides {host_torch}.` | The `[compat].torch` key in the manifest differs from the libtorch version of Caliper App. | Install an instrument build for `{host_torch}`, or use a Caliper App build that provides `{instrument_torch}`. |
 | `Built against libtorch {instrument_torch}; this host provides no libtorch.` | The manifest sets `[compat].torch`, and Caliper App has no libtorch. | Use a Caliper App build with libtorch `{instrument_torch}`. |
@@ -17,7 +17,7 @@ The checks run in this fixed order: **Instrument ABI epoch → minimum host vers
 | `app.instrument_process_service: Requires a capability this host doesn't have: {service_id}.` | On macOS, the manifest or library descriptor requires an unknown service. The app refuses the instrument before `create()` runs. | Remove the unknown service id, or update Caliper if a newer version provides that service. Rebuild the instrument and manifest together. |
 | `Stored data is schema {stored}; this instrument reads schema {instrument}.` | The manifest's `[data].schema` is lower than the schema that a newer instrument version stored in the data folder. An instrument without the key is never checked. | Install an instrument version with a schema of at least `{stored}`. |
 
-Placeholders in `{braces}` are filled at runtime. `{min_host}` and `{host_version}` are semver strings such as `0.6.0`. `{service_id}` is a service id such as `caliper.jobs.v1`. `{instrument_torch}` and `{host_torch}` are libtorch versions such as `2.5.1`. `{instrument_ui_stack}` and `{host_ui_stack}` are the first 12 characters of each UI-stack hash. The epoch and schema placeholders are integers.
+Placeholders in `{braces}` are filled at runtime. `{min_host}` and `{host_version}` are host compatibility versions, semver strings such as `0.6.0`. A host compatibility version is not the Caliper version that the start screen shows. `{service_id}` is a service id such as `caliper.jobs.v1`. `{instrument_torch}` and `{host_torch}` are libtorch versions such as `2.5.1`. `{instrument_ui_stack}` and `{host_ui_stack}` are the first 12 characters of each UI-stack hash. The epoch and schema placeholders are integers.
 
 Caliper records the highest data schema that opened `data/<id>/` in the file `.caliper-data.toml` in that folder. `launch()` checks this stamp again before it opens the library. If the stamp rose after the scan, the instrument gets the same message and the same `Refused` status. The instrument host raises the stamp before `create()` and `initialize()` run.
 
@@ -103,7 +103,7 @@ These messages describe the instrument host on macOS. The app remains responsive
 | `The previous instrument process is still closing.` | A launch names an instrument whose old host has not exited. | Wait for cleanup, or use Stop in the Inspector before you launch again. |
 
 !!! note
-    An instrument that is not `Ready` or `Active` keeps its row in the Instruments pane, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, a reaped instrument process offers `⌘R Restart`. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Activity pane logs `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
+    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, a reaped instrument process offers `⌘R Restart`. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Event Log shows `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
 
 ## Blueprint-Based Instruments
 
@@ -115,7 +115,7 @@ The loader makes only cheap checks when it lists a blueprint-based instrument, i
 
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
-| `Requires host {min_host} or newer; this host is {host_version}.` | The manifest sets `[compat].min_host`, and Caliper App is older. | Update Caliper App. |
+| `Requires host compatibility version {min_host} or newer; this Caliper App has {host_version}.` | The manifest sets `[compat].min_host`, and Caliper App has an older host compatibility version. | Update Caliper App. |
 | `Requires the blueprint runtime, which this build of Caliper does not have.` | This Caliper App build omits the builder (`CALIPER_WITH_BUILDER=OFF`, the default on Windows). | Use a Caliper App build with the builder. |
 | `Written in blueprint format {blueprint_version}; this host reads blueprint format {host_version} — update Caliper to open it.` | The `caliper_blueprint` version is newer than the version that Caliper App reads (`4`). For an earlier unread version (`{blueprint_version} < {host_version}`), the message ends after `{host_version}.` | Open the instrument with a matching Caliper or update the blueprint to `caliper_blueprint = 4`. |
 | `A workspace holds blueprint-based instruments only; a library instrument is installed in the user instruments folder.` | A library instrument's manifest is in the open workspace's `instruments/` folder or one folder below it. The loader never opens its library. | Install it with `caliper install`, and keep the workspace for blueprint-based instruments. |
