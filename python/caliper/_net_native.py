@@ -220,33 +220,45 @@ class _NativeProducer(_Producer):
             if sc.pump():
                 busy = True
             sc.native_wait = sc.pump_native(list(self.links), time.monotonic())
+        import array
         for st in list(ring.series.values()):
             q = st.q
-            floats, stamp = [], 0
+            floats, stamps, stamp = [], [], 0
             while q:
                 item = q[0]
                 if isinstance(item, tuple):
                     floats.append(item[0])
                     stamp = item[1]
+                    if len(item) >= 4:
+                        stamps.extend((item[2], item[3]))
                 else:
                     if floats:
-                        self._append(st.name, floats, stamp)
-                        floats = []
+                        self._append(st.name, floats, stamp, stamps)
+                        floats, stamps = [], []
                     if not item.ready():
                         busy = True
                         break
-                    self.nio.series_append(st.name, item.buf.data_ptr(), item.n, item.stamp_ns)
+                    c_stamps = array.array("q")
+                    for cnt, step, wall in item.stamps:
+                        if cnt == 1:
+                            c_stamps.extend((step, wall))
+                        else:
+                            c_stamps.extend((step, wall) * cnt)
+                    s_ptr = c_stamps.buffer_info()[0] if c_stamps else 0
+                    self.nio.series_append(st.name, item.buf.data_ptr(), item.n, item.stamp_ns, s_ptr)
                     if len(st.pool) < 4:
                         st.pool.append(item.buf)              # copied: the training thread may reuse it
                 q.popleft()
             if floats:
-                self._append(st.name, floats, stamp)
+                self._append(st.name, floats, stamp, stamps)
         return busy
 
-    def _append(self, name: str, floats: list, stamp: int) -> None:
+    def _append(self, name: str, floats: list, stamp: int, stamps: list) -> None:
         import array
         a = array.array("f", floats)
-        self.nio.series_append(name, a.buffer_info()[0], len(a), stamp)
+        s = array.array("q", stamps) if stamps else None
+        self.nio.series_append(name, a.buffer_info()[0], len(a), stamp,
+                               s.buffer_info()[0] if s is not None else 0)
 
     def deliver(self, p) -> None:
         """Hand a completed snapshot to the native side, which copies it before

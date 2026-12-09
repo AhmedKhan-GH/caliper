@@ -714,7 +714,7 @@ json panel_data_unchanged(const blueprint::Blueprint& blueprint, const std::stri
 }
 
 json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& data, std::uint64_t catalog_revision,
-                       const PanelDataLimits& limits) {
+                       const PanelDataLimits& limits, caliper::RunPhase run) {
     const blueprint::Panel* panel = blueprint.find_panel(data.panel);
     json out = {{"panel", data.panel},
                 {"primitive", panel ? blueprint::to_string(panel->primitive) : ""},
@@ -727,7 +727,7 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
     const auto gate = caliper::source_gate(data.sources);
     out["source_gate"] = {{"ready", gate.ready}, {"total", gate.total}, {"complete", gate.complete()},
                           {"unavailable", gate.unavailable}, {"step", gate.step ? json(*gate.step) : json(nullptr)},
-                          {"title", caliper::source_gate_title(gate)}, {"detail", caliper::source_gate_detail(gate)}};
+                          {"title", caliper::source_gate_title(gate, run)}, {"detail", caliper::source_gate_detail(gate, run)}};
     if (data.error || !panel) {
         const Error err =
             data.error ? data.error : Error(caliper_codes::kPanelNotFound, "The blueprint has no panel " + data.panel + ".", "");
@@ -766,12 +766,18 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
     }
     if (e.data.is_object()) {
         e.data["bound_sources"] = json::array();
-        for (const auto& source : data.sources)
+        for (const auto& source : data.sources) {
             e.data["bound_sources"].push_back({{"source", source.source}, {"slot", source.slot},
                 {"state", source.state == caliper::SourceState::ready ? "ready" :
                           source.state == caliper::SourceState::pending ? "pending" : "unavailable"},
                 {"step", source.step ? json(*source.step) : json(nullptr)},
-                {"on_demand", source.on_demand}});
+                {"on_demand", source.on_demand},
+                {"no_history", source.no_history}});
+            if (!source.evaluation_id.empty())
+                e.data["bound_sources"].back()["evaluation_id"] = source.evaluation_id;
+            if (!source.parent_evaluation.empty())
+                e.data["bound_sources"].back()["parent_evaluation"] = source.parent_evaluation;
+        }
     }
     out["state"] = std::move(e.state);
     out["bounds"] = std::move(e.bounds);

@@ -41,6 +41,7 @@
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/session/program_host.h>
 
 #include <imgui.h>
 #include "ui/sternbild_fonts.h"
@@ -72,8 +73,9 @@ class EventSink;
 class RunControl;
 struct Event;
 class ValueStore;
-class StepHistory;
+class StepHistorySource;
 class DrawStatusHost;
+class WorkspacePieces;
 }
 
 namespace caliper_host {
@@ -309,6 +311,13 @@ bool blueprint_scene_event(const char* type, const std::string& panel_id, const 
 // refusal). A control leaf binds no data and has no state.
 enum class BlueprintPanelPhase { loading, settled, held };
 
+// The panels whose script program runs at a lower rate by its own limits.time_ms (the warning
+// program.slow_pass), each with the largest median pass time of such programs, which the panel's
+// Slow badge shows: the panel of a geometry output or of a piece instance, and a panel that shows the
+// view program.<id> of a pixels or tensor output, bound directly or through a source.
+std::map<std::string, double> slow_program_panels(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                  const std::vector<caliper_builder::ProgramStatus>& statuses);
+
 class BlueprintRuntime {
 public:
     explicit BlueprintRuntime(BlueprintTextures& textures);
@@ -377,7 +386,7 @@ public:
     // The session's values and kept steps (design/instrument-interface.md),
     // which the controls, the shortcuts, the transport and the annotations
     // read. Either may be null; neither is owned.
-    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history);
+    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history);
     // What references and kept steps read now (resolve.h): the values, the
     // kept steps and the cursor of set_instrument_state(); the defaults and
     // the newest values without them.
@@ -386,6 +395,12 @@ public:
     // attached script, asked at each draw; null or no getter shows every
     // scene panel as "Source offline".
     void set_live_core(std::function<CaliperCore*()> core) { core_ = std::move(core); }
+    // The statuses of the attached script's programs, asked once a frame. A panel whose program
+    // runs at a lower rate by its own limits.time_ms (program.slow_pass) shows the Slow badge of a
+    // UI piece with the program's median pass time.
+    void set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses) {
+        script_statuses_ = std::move(statuses);
+    }
     // The app's test seam: a pick at (u, v), each from 0 to 1 across the
     // content of the scene panel `panel_id`, at its next draw, as if the
     // person clicked there. False when the blueprint has no such scene panel.
@@ -583,10 +598,12 @@ private:
     caliper_builder::EventSink* events_ = nullptr;
     caliper_builder::RunControl* run_ = nullptr;
     caliper_builder::ValueStore* values_ = nullptr;
-    caliper_builder::StepHistory* history_ = nullptr;
+    caliper_builder::StepHistorySource* history_ = nullptr;
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
+    std::function<std::vector<caliper_builder::ProgramStatus>()> script_statuses_;
+    std::map<std::string, double> slow_panels_;   // panel id to the median pass time of its slow program
     bool shared_scene_layer(caliper_gfx::Backend** backend, const caliper_gfx::ProgramDesc** programs,
                             std::string* why);
     SceneLayer scene_layer_;
@@ -604,6 +621,11 @@ private:
 // workspace piece is refused with piece.missing. Frame thread.
 void set_program_workspace(std::function<std::string()> workspace);
 
+// The workspace pieces of the workspace folder `workspace`, which the runtime's pins of workspace
+// pieces resolve through. The app's definition, in blueprint_session_source.cpp, reads the folder
+// (caliper_builder::WorkspaceFolderPieces); a host without the folder links its own definition.
+std::unique_ptr<caliper_builder::WorkspacePieces> workspace_pieces(const std::string& workspace);
+
 // The host of the draw halves that the session's program.status reads. The app gives it to its
 // session with AppSession::set_draw_host(). It lives until the process ends. Any thread.
 caliper_builder::DrawStatusHost* app_draw_status_host();
@@ -618,7 +640,7 @@ public:
         const std::string& panel_id,
         const PreparedUi& ui_data,
         caliper_builder::ValueStore* values,
-        caliper_builder::StepHistory* history,
+        caliper_builder::StepHistorySource* history,
         void* native_device,
         void* native_queue,
         std::string workspace = {});

@@ -391,10 +391,15 @@ TEST_CASE("cli demo: installed instrument launch metadata comes from the registr
     CHECK(sd->runs[0].instruments == std::vector<std::string>{"unet", "word_attribution"});
     CHECK(sd->runs[0].script == "scripts/capture.py");
     CHECK(sd->runs[0].args == std::vector<std::string>{"--with-daam", "--no-export"});
+    CHECK(sd->runs[1].id == "finetune-1");
     CHECK(sd->runs[1].args == std::vector<std::string>{"--steps", "200", "--sample-every", "50"});
-    CHECK(sd->runs[1].fork_id == "finetune-2");
-    CHECK(sd->runs[1].fork_step == 100);
-    CHECK(sd->runs[1].fork_params_json == "{\"lr\":0.001}");
+    for (const auto& demo : catalog) {
+        for (const auto& run : demo.runs) {
+            CHECK(run.fork_id.empty());
+            CHECK(run.fork_step == 0);
+            CHECK(run.fork_params_json == "{}");
+        }
+    }
     const auto* circuit = caliper_host::find_demo_by_id(catalog, "circuit-trace");
     REQUIRE(circuit);
     CHECK(circuit->runs.empty());
@@ -657,6 +662,21 @@ TEST_CASE("cli demo: offline install, license gating, pin checks, update, and cl
         REQUIRE_MESSAGE(r_inst.code == 0, "stderr:\n" << r_inst.err << "\nstdout:\n" << r_inst.out);
         CHECK(r_inst.out.find("Accept license (MIT, Custom-Weights-1.0) for Fixture Demo? [y/N]: ") !=
               std::string::npos);
+
+        // The install compiled bytecode (uv does not by default). This check runs before any import below,
+        // because an import by python without PYTHONDONTWRITEBYTECODE would write the files itself.
+        {
+            std::error_code ec;
+            std::size_t pyc_count = 0;
+            for (const fs::path& pkg : {std::string("fixture_demo"), std::string("caliper")}) {
+                for (fs::recursive_directory_iterator it(demo_dir / "venv" / "lib", ec), end; !ec && it != end;
+                     it.increment(ec)) {
+                    if (it->path().extension() == ".pyc" && it->path().string().find("/site-packages/" + pkg.string() + "/") != std::string::npos)
+                        ++pyc_count;
+                }
+            }
+            CHECK_MESSAGE(pyc_count >= 2, "installed demo packages have no compiled bytecode");
+        }
 
         // Verify repo commit, venv imports, copied model file, env.sh, and demo.json.
         const std::string py_out = trim_copy(run_tool_checked(

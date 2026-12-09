@@ -50,11 +50,12 @@ json move_result_schema(const char* verb) {
     return s;
 }
 
-CommandDescriptor make_history(const char* name, const char* summary, json args, json result, json example,
-                               bool mutates) {
+CommandDescriptor make_history(const char* name, const char* brief, const char* summary, json args, json result,
+                               json example, bool mutates) {
     CommandDescriptor d;
     d.agents = !mutates;  // undo and redo are the person's; the list is everyone's
     d.name = name;
+    d.brief = brief;
     d.summary = summary;
     d.args = std::move(args);
     d.result = std::move(result);
@@ -100,27 +101,6 @@ json pending_approval_to_json(const PendingApproval& p) {
                 {"review", p.review}};
 }
 
-CommandOutput CommandOutput::ok(json result, UndoRecord undo) {
-    CommandOutput out;
-    out.result = std::move(result);
-    out.undo = std::move(undo);
-    return out;
-}
-
-CommandOutput CommandOutput::unchanged(json result) {
-    CommandOutput out;
-    out.result = std::move(result);
-    out.no_effect = true;
-    return out;
-}
-
-CommandOutput CommandOutput::fail(Error error) {
-    CommandOutput out;
-    out.error = std::move(error);
-    if (out.error.code.empty()) out.error.code = caliper_codes::kCommandFailed;
-    return out;
-}
-
 std::vector<CommandDescriptor> history_command_descriptors() {
     const json steps_arg_schema = json::parse(R"json({
       "type": "object", "additionalProperties": false, "required": [],
@@ -129,6 +109,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
     std::vector<CommandDescriptor> out;
     out.push_back(make_history(
         "history.undo",
+        "Reverts one or more recent workspace steps from the session undo stack.",
         "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, "
         "several commands sent with the same group, or a run of commands merged by a merge key, such as a slider "
         "drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or "
@@ -138,6 +119,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
         steps_arg_schema, move_result_schema("undone"), json{{"steps", 1}}, true));
     out.push_back(make_history(
         "history.redo",
+        "Reapplies one or more recently undone workspace steps from the redo stack.",
         "Redoes the step that was undone most recently, or the given number of steps. Any new change to the "
         "workspace clears what can be redone. Redo is the person's tool, as undo is: an agent may not redo.",
         steps_arg_schema, move_result_schema("redone"), json{{"steps", 1}}, true));
@@ -156,6 +138,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
     list_result["properties"]["redo"]["items"] = json::parse(kStepSummarySchema);
     out.push_back(make_history(
         "history.list",
+        "Lists recent undo and redo steps with their commands, groups, origins, and timestamps.",
         "Lists the steps that can be undone and redone, newest first, with the command that began each step, how "
         "many commands it holds, its group, who sent it and when. It changes nothing.",
         list_args, list_result, json{{"limit", 20}}, false));

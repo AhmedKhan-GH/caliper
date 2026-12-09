@@ -19,16 +19,20 @@
 namespace caliper_builder {
 
 class ValueStore;   // values.h
-class StepHistory;  // history.h
+class StepHistory;        // history.h
+class StepHistorySource;  // history.h
 
 // What the hooks read. A null store gives each reference its default, and a
 // null history keeps no steps.
 struct ChainContext {
     const ValueStore* values = nullptr;
-    const StepHistory* history = nullptr;
+    const StepHistorySource* history = nullptr;
     std::int64_t cursor_step = 0;
     bool cursor_live = true;
 };
+
+// The source id selected by a slot or entity reference.
+Error reference_binding(const blueprint::Reference& ref, const ChainContext* ctx, std::string* out);
 
 // The named arrays of geometry that an operator gives: "height", "x", "y"
 // for `surface`, "positions" and "values" for `path`.

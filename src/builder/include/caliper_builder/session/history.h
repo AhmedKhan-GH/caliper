@@ -8,7 +8,11 @@
 // or 64 for a live tensor source without `from`). All retained runs share a budget. The
 // active run shortens its largest rings first, and then evicts the oldest
 // inactive runs when their data exceeds the remaining budget. Raw live
-// snapshots survive blueprint changes and fill newly bound source rings.
+// snapshots survive blueprint changes and fill newly bound source rings: the
+// raw ring of a view keeps the largest depth that any instrument of the open
+// project requests for it, at least 64, from the attachment on (rule G3). The
+// raw ring of a legacy evaluation view keeps its newest reply. An owned
+// evaluation keeps one complete record at each declared step across its roles.
 // Saved instruments recover their evaluation rings after another opens.
 //
 // The cursor is the built-in state "cursor": the step the panels show. It is
@@ -34,9 +38,12 @@
 #include <nlohmann/json.hpp>
 
 #include <caliper_builder/loaders/tensor.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
 namespace caliper_builder {
+
+class ValueStore;
 
 inline constexpr std::int64_t kDefaultLiveDepth = 64;
 // Total history memory budget floor: 768 MiB (512 MiB published resources +
@@ -114,6 +121,11 @@ struct CursorState {
 };
 nlohmann::json cursor_json(const CursorState& cursor);
 
+// The depth that the sources of `blueprint` request for each live catalog id,
+// the largest of the sources that read it (history_depth() of each source that
+// keeps steps), for StepHistory::retain_depths().
+std::map<std::string, std::int64_t> requested_depths(const blueprint::Blueprint& blueprint);
+
 // What one source keeps, for cursor.get.
 struct KeptSource {
     std::string id;
@@ -126,7 +138,40 @@ struct KeptSource {
     std::string note;
 };
 
-class StepHistory {
+// What a page reads from the step history and how it moves the cursor: the calls of the blueprint
+// runtime and of the references (chain_hooks.h). StepHistory is the app's form; a host that keeps
+// no steps of its own can give another. The calls are those of StepHistory below.
+class StepHistorySource {
+public:
+    virtual ~StepHistorySource() = default;
+    virtual std::string run() const = 0;
+    virtual std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const = 0;
+    virtual std::vector<ResourceVersion> resource_versions(const std::string& key) const = 0;
+    virtual std::vector<KeptResource> kept_resources() const = 0;
+    virtual std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const = 0;
+    virtual std::optional<RetainedEvaluation> evaluation_at(const std::string& catalog, std::int64_t step) const {
+        const auto value = at(catalog, step);
+        if (!value) return std::nullopt;
+        return RetainedEvaluation{value->first, 1, value->second};
+    }
+    virtual std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
+                                                                    std::int64_t hi) const = 0;
+    virtual std::vector<std::int64_t> kept_steps() const = 0;
+    virtual CursorState cursor() const = 0;
+    virtual CursorState set_cursor(const CursorState& wanted) = 0;
+    virtual CursorState step_cursor(std::int64_t count) = 0;
+    virtual void tick(double seconds) = 0;
+    // A copy of the kept steps and the cursor (StepHistory::clone()).
+    virtual std::unique_ptr<StepHistorySource> copy() const = 0;
+};
+
+struct SeriesCorrections {
+    std::map<std::int64_t, std::optional<float>> values;
+    std::optional<std::int64_t> previous_last;
+    std::optional<std::int64_t> last;
+};
+
+class StepHistory : public StepHistorySource {
 public:
     explicit StepHistory(std::uint64_t budget_bytes = history_budget_bytes());
     ~StepHistory();
@@ -148,14 +193,24 @@ public:
     // source rings rebuild from the raw snapshots kept while the instrument was closed.
     // The versions of a resource of a program that the blueprint no longer has, or
     // that pins another piece, are dropped.
-    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {});
+    // When supplied, values must outlive this history. Copies keep the resolved range.
+    void configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id = {},
+                   const ValueStore* values = nullptr);
     // Compute programs that serve other instruments of this workspace keep
     // their published versions across blueprint changes, within the same budget.
     void retain_programs(const std::vector<blueprint::Program>& programs);
+    // The largest depth that any instrument of the open project requests for
+    // each live catalog id (requested_depths() of each saved blueprint): the
+    // raw ring of that view keeps at least that many steps, from the
+    // attachment on and while the instrument is closed, so that opening it
+    // fills its rings with every step it asks for (rule G3). The raw ring of
+    // an evaluation view keeps only its newest reply, because no ring seeds
+    // from it.
+    void retain_depths(std::map<std::string, std::int64_t> depths);
     // Select a managed run. Inactive runs share this history's memory budget.
     // The oldest inactive run is evicted when the combined data exceeds it.
     void select_run(const std::string& run);
-    std::string run() const;
+    std::string run() const override;
     std::uint64_t retained_bytes() const;
     struct RetainedView {
         std::int64_t step = 0;
@@ -187,6 +242,12 @@ public:
     void append_view(const std::string& catalog_id, std::int64_t step,
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
+    // Appends the new tail [offset, value.numel()) of a stamped live series.
+    // Corrections to earlier samples replace or erase a kept step without
+    // rewinding the run. INT64_MIN tail entries are skipped.
+    void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
+                     const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
+                     const SeriesCorrections& corrections = {});
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up
@@ -203,34 +264,36 @@ public:
     void append_resource(const std::string& program, const std::string& resource, std::uint32_t keep,
                          std::vector<ResourceField> fields, ResourceVersion version);
     // The newest kept version of "<program>/<resource>" at or before `step`.
-    std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const;
-    std::vector<ResourceVersion> resource_versions(const std::string& key) const;
+    std::optional<ResourceVersion> resource_at(const std::string& key, std::int64_t step) const override;
+    std::vector<ResourceVersion> resource_versions(const std::string& key) const override;
     // What each resource keeps, by key.
-    std::vector<KeptResource> kept_resources() const;
+    std::vector<KeptResource> kept_resources() const override;
 
     // The newest kept value of `source` at or before `step`.
-    std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const;
+    std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const override;
+    std::optional<RetainedEvaluation> evaluation_at(const std::string& catalog, std::int64_t step) const override;
     // The kept values of `source` from `lo` to `hi`, both included, oldest first.
     std::vector<std::pair<std::int64_t, TensorData>> window(const std::string& source, std::int64_t lo,
-                                                            std::int64_t hi) const;
+                                                            std::int64_t hi) const override;
     std::vector<KeptSource> kept() const;
-    // The union of the kept steps of every source and every resource, for a
-    // step back or forward.
-    std::vector<std::int64_t> kept_steps() const;
+    // The union of kept source and resource steps within the usable range.
+    // A required UI window limits the range to steps all timed bindings can serve.
+    std::vector<std::int64_t> kept_steps() const override;
 
-    CursorState cursor() const;
+    CursorState cursor() const override;
     // Moves the cursor as cursor.set does; a step outside the kept steps
     // goes to the nearest kept step. Returns the cursor it took.
-    CursorState set_cursor(const CursorState& wanted);
+    CursorState set_cursor(const CursorState& wanted) override;
     // Moves the cursor by `count` kept steps.
-    CursorState step_cursor(std::int64_t count);
+    CursorState step_cursor(std::int64_t count) override;
     // Advances a playing cursor by the frame's time; at the newest step it
     // becomes live. Called once a frame.
-    void tick(double seconds);
+    void tick(double seconds) override;
 
     // Clones kept step rings, resource rings, and cursor state into an isolated
     // StepHistory (used by non-mutating offscreen gesture replay).
     std::unique_ptr<StepHistory> clone() const;
+    std::unique_ptr<StepHistorySource> copy() const override;
 
 private:
     void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,

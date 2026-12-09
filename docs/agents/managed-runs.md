@@ -1,20 +1,20 @@
 # Managed Runs
 
-An agent that uses Caliper MCP (`caliper-mcp`) can start a Python script in the workspace, watch it, fork it with changed parameters, and stop it. It needs no terminal and no helper script. The model runner of Caliper App starts each script as a child process, called a managed run. Five tools give the agent this control. [Run Control and Events](run-control-and-events.md) describes the tools that act on a run.
+An agent that uses Caliper MCP (`caliper-mcp`) can start a Python script in the workspace, watch it, and stop it. The Training Debugger adds run forks. Until then, `run.fork` refuses. It needs no terminal and no helper script. The model runner of Caliper App starts each script as a child process, called a managed run. Five tools give the agent this control. [Run Control and Events](run-control-and-events.md) describes the tools that act on a run.
 
 ## Runs Panel
 
-Press Command+Shift+R on macOS or Ctrl+Shift+R on other platforms to open the Runs panel. The panel shows hosted runs and runs from the app's metrics store. In the metrics table, each scalar tag shows its value at the highest recorded step. The app updates these values as the instrument sends data. Scroll each table to see more rows.
+The Runs panel is hidden in the beta. It has no button and no shortcut, and nothing in the app opens it. Caliper App starts the run of the built-in demo by itself when you launch the unchanged demo. A run that an agent starts with `run.start` shows its card in the approval tray. Use `run.list` to list the runs.
 
 ## Tools
 
-Each command maps to one Caliper MCP tool with the first dot of its name replaced by `_`, such as `run_start`. The commands run on the frame thread of the app. A command never waits for a child process. Thus `run.start` and `run.fork` answer at once with the state `starting`, and the runner finishes startup in the background.
+Each command maps to one Caliper MCP tool with the first dot of its name replaced by `_`, such as `run_start`. The commands run on the frame thread of the app. A command never waits for a child process. Thus `run.start` answers at once with the state `starting`, and the runner finishes startup in the background.
 
 | Command | Arguments | Function |
 |---|---|---|
 | `run.list` | None | Lists the managed runs and the script that you attached yourself |
 | `run.start` | `script`, `args`, `params`, `id` | Starts a script of the workspace as a managed run |
-| `run.fork` | `run`, `params`, `id` | Starts a new run from a checkpoint of a run, with changed parameters |
+| `run.fork` | `run`, `params`, `id` | The Training Debugger adds run forks. Until then, `run.fork` refuses |
 | `run.stop` | `run`, `kill_after_s` | Stops a run at its next checkpoint, and ends its process after a limit |
 | `run.logs` | `run`, `lines` | Returns the last lines of the output of a run |
 
@@ -28,13 +28,15 @@ Each entry of `run.list` has `id`, `managed`, `state`, `script`, `args`, `params
 
 ## Finished Runs
 
-A hosted script with an active model watch enters `finished` after its last step. The process keeps the final weights and answers `run.eval`. The run also keeps `kept/checkpoint-<step>.pt` after the last update. A fork from this file resumes at the next step. Open any project instrument or scrub its retained steps. To train again from the start, use `run.start` with the same script and a new run ID. To train from the final weights, use `run.fork`. The finished process exits when you stop it or close the app. A viewer without the `finished_runs` capability sees the compatible `paused` state.
+A hosted script with an active model watch enters `finished` after its last step. The process keeps the final weights and answers `run.eval`. The run also keeps `kept/checkpoint-<step>.pt` after the last update. The Training Debugger adds run forks from this checkpoint, and `run.fork` refuses until then. Open any project instrument or scrub its retained steps. To train again from the start, use `run.start` with the same script and a new run ID. The finished process exits when you stop it or close the app. A viewer without the `finished_runs` capability sees the compatible `paused` state.
 
 If a script removes its watch or calls `caliper.close()`, call `caliper.finish()` first, after successful training. This call returns immediately outside a managed run. The Examples feature check also requires this call. Install the Examples feature again after an app update if an older managed runtime lacks it.
 
 ## Fork
 
-`run.fork` takes a managed run in the running, paused, or finished state. The runner asks the parent for a checkpoint. Then it starts the same script with the same arguments, resumes it from the checkpoint file and applies the new `params`. The fork keeps the model and optimizer state of the parent, and every parameter that the fork does not name keeps the value that the parent had. The fork records the id of its parent in `parent`. If the checkpoint fails, the fork goes to the state `failed` with the message of the action.
+The Training Debugger adds run forks. Until then, `run.fork` refuses with `run.fork_unavailable`, shows no approval card, and starts no run.
+
+When the Training Debugger arrives, `run.fork` will take a managed run in the `running`, `paused`, or `finished` state. The runner will ask the parent for a checkpoint. Then it will start the same script with the same arguments from that file and apply the new `params`. The fork will keep the model and optimizer state of the parent and record the parent id in `parent`. Every parameter that the fork does not name will keep the value from the parent. If the checkpoint fails, the fork will enter the `failed` state with the message of the action.
 
 ## Stop
 
@@ -42,7 +44,7 @@ If a script removes its watch or calls `caliper.close()`, call `caliper.finish()
 
 ## Review Cards
 
-A managed run executes Python code on your computer. As a result, `run.start` and `run.fork` wait for your card in the modes Ask and Accept edits, and for your own runs panel. No rule of a session and no saved rule removes this card. The mode Allow all runs both commands without a card. The mode Read only refuses both commands. The card shows the script, the arguments and the parameters. `run.stop` is a `run` command as in [Run Control and Events](run-control-and-events.md#approval-rules): it asks the origins `agent` and `mcp`, and a rule can allow it.
+A managed run executes Python code on your computer. As a result, `run.start` waits for your card in the approval tray in the modes Ask and Accept edits. No rule of a session and no saved rule removes this card. The mode Allow all runs it without a card. The mode Read only refuses it. The Training Debugger adds run forks. Until then, `run.fork` refuses with `run.fork_unavailable` and shows no card. The card shows the script, the arguments and the parameters. `run.stop` is a `run` command as in [Run Control and Events](run-control-and-events.md#approval-rules): it asks the origins `agent` and `mcp`, and a rule can allow it.
 
 ## Logs and Files
 
@@ -54,7 +56,7 @@ The app attaches to one run at a time. It attaches to a new run when that run be
 
 A panel can draw data from a run that the app does not show. The catalog source `run:<id>/<view>` names a series, heatmap, or image view of the managed run `<id>`, such as `run:train-1/loss` or `run:train-1/sample`. The runner reads each view through its own connection and keeps data until the app closes. Each series keeps at most 262,144 values, and each heatmap or image view keeps its latest snapshot. A panel draws these sources as it draws `live:<view>`.
 
-When a heatmap or image view sends step stamps with one shape, the runner keeps up to 64 snapshots per view within 64 MiB. The catalog lists the kept step numbers as `run:<id>/<view>/steps` and the stacked snapshots as `run:<id>/<view>/history`. The series of a fork start at the step of its checkpoint, but `live:loss` of the attached run counts from 0. Thus one panel with `run:train-1/loss` and `run:train-2/loss` shows a run and its fork on one step axis. `catalog.list` with the kind `run` lists all of these sources.
+When a heatmap or image view sends step stamps with one shape, the runner keeps up to 64 snapshots per view within 64 MiB. The catalog lists the kept step numbers as `run:<id>/<view>/steps` and the stacked snapshots as `run:<id>/<view>/history`. When the Training Debugger adds run forks, a fork series will start at its checkpoint step, while `live:loss` counts from 0. Until then, `run.fork` refuses, and one panel with `run:train-1/loss` and `run:train-2/loss` shows two managed runs on one step axis. `catalog.list` with the kind `run` lists all of these sources.
 
 ## Errors
 
@@ -64,6 +66,7 @@ When a heatmap or image view sends step stamps with one shape, the runner keeps 
 | `run.script_refused` | The script is outside the workspace, or it is not a file |
 | `run.bad_id` | The id does not match `[a-z0-9-]{1,40}` |
 | `run.exists` | A run of this id exists in the workspace |
+| `run.fork_unavailable` | The Training Debugger adds run forks. Until then, `run.fork` refuses |
 | `run.not_found` | No run of this id |
 | `run.not_ready` | The run has no connection yet, or it ended |
 | `run.not_managed` | The command needs a managed run, and `user` is your own script |

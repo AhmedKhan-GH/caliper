@@ -253,6 +253,9 @@ add_executable(caliper_ui_tests
     ui_piece/test_ui_gestures.cpp
     ui_piece/test_ui_furniture.cpp
     ui_piece/test_ui_linked_picks.cpp
+    ui_piece/test_probe_scan.cpp
+    ui_piece/test_spatial_robustness.cpp
+    ui_piece/test_robustness_chart.cpp
     test_sternbild_fonts.cpp)
 target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
@@ -1060,12 +1063,12 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_mnist_ui_piece_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 360
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    add_test(NAME caliper_grand_tour_acceptance COMMAND "${_acceptance_python}"
-        "${CMAKE_SOURCE_DIR}/tests/acceptance/grand_tour_instrument.py"
-        "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-captures"
+    add_test(NAME caliper_class_separation_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/class_separation_instrument.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/class-separation-captures"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
-        --work "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-work" --ctest)
-    set_tests_properties(caliper_grand_tour_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
+        --work "${CMAKE_CURRENT_BINARY_DIR}/class-separation-work" --ctest)
+    set_tests_properties(caliper_class_separation_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
     add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"

@@ -432,7 +432,7 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
     // The time limit of a run is the declared one; the run itself waits without a timeout of its own.
-    if (caliper_producer_run(rt, &program, 1, &frame, 0, &pass, &e) != CALIPER_PRODUCER_OK) return fail("run");
+    if (caliper_producer_run(rt, &program, 1, &frame, &pass, &e) != CALIPER_PRODUCER_OK) return fail("run");
     if (pass.ran != 1) return (*why = "the derive half did not run", false);
     for (const cs::Resource& r : piece.resources) {
         if (!r.publish) continue;

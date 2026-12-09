@@ -386,6 +386,10 @@ class ManagedRun:
         with pkg.LOCK:
             pkg._auto_tried = True       # the server carries the views, not the shared memory
         pkg.serve()
+        self.restore_checkpoint(pkg, model, optimizer)
+
+    def restore_checkpoint(self, pkg, model, optimizer) -> None:
+        """Restore the starting weights once, before a script publishes its initial tensors."""
         if self.resume and not self._resumed:
             self._resumed = True
             self._load(pkg, model, optimizer)
@@ -569,6 +573,7 @@ class ManagedRun:
                 step = ctl.n
                 with ctl.lock:
                     ctl.state = RUN_FINISHED
+                    ctl._held_announced = False     # rule G2: running until its data is out
                 try:
                     self.kept.keep(step, lambda: self._state(self._model, self._optimizer, step),
                                    force=True)

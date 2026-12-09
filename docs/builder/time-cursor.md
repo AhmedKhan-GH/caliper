@@ -8,9 +8,11 @@ Caliper App keeps the recent values of a source in its own memory. The script ke
 
 While a run is attached, Caliper also retains snapshots of live views that no instrument uses yet.
 Each view retains up to 64 steps by default, within the same memory budget as source history.
+An evaluation view (`live:eval.*`) retains only its newest snapshot.
 An active source can request more steps through `history`.
 When an instrument opens, its source receives the retained snapshots with its transforms and depth limit.
-Each saved instrument recovers its own evaluation source rings after another instrument opens.
+An evaluation source (`live:eval.*`) with no `history` or `history = 0` keeps no steps and always shows its newest reply.
+Each saved instrument recovers the rings of its evaluation sources with positive `history` after another instrument opens.
 Other sources rebuild from raw snapshots and include the steps kept while the instrument was closed.
 This keeps evaluations with different batch shapes separate without making training history stale.
 An ended run retains this history until detachment or a workspace change.
@@ -50,7 +52,7 @@ Caliper retains at most 16 inactive runs and releases them when the system repor
 
 When the requested steps need more than the budget, the app shortens the largest rings first. `cursor.get` gives the depth that each source keeps. A source that keeps fewer steps than requested has a `note` that names the source and the limits and suggests a reduce step before the kept value. `history` on a source whose root is not a live tensor is `blueprint.history_not_allowed`, and a value outside the range is `blueprint.out_of_range`.
 
-A live series keeps its own ring of values but no steps. A source over a live series that states `history` keeps the newest value of the series at each step. A window over that source then gives the values with their steps. A series without `history` keeps nothing, and the series panel draws its ring as before.
+Over `caliper.serve()`, each value of a live series carries the step at which the script logged it. A source over a live series that states `history` keeps each value at its own step. For an unstamped series, that source keeps the newest value at the arrival step. A window over that source then gives the values with their steps. A series without `history` keeps nothing in step history, and the series panel draws its ring as before.
 
 ## Window Step
 
@@ -70,17 +72,21 @@ The cursor is the built-in state `cursor`. A reference reads its fields. Only th
 | Field | Type | Meaning |
 |---|---|---|
 | `step` | Integer | The step that the panels show |
-| `first` | Integer | The oldest step that any source keeps |
+| `first` | Integer | The first step that the cursor can hold |
 | `latest` | Integer | The newest step that the app received |
 | `live` | Boolean | Whether the cursor follows the newest step |
 | `playing` | Boolean | Whether the cursor moves toward the newest step |
 | `speed` | Number | The steps for each second of play, from 0.1 to 1,000 |
 
-The cursor is live when a blueprint opens, and it moves to each new step. While it plays, it moves through the kept steps at its speed, and at the newest step it becomes live. A held cursor stays at its step. A step back or forward moves it to the previous or the next step that any source keeps. A move to a step that no source keeps goes to the nearest kept step, and the answer gives the step that the cursor took.
+The cursor is live when a blueprint opens, and it moves to each new step. During playback it moves through the available range. It becomes live at the newest step. A held cursor stays at its step. Step back and step forward move between available steps. A request outside the range goes to the nearest available step. The result gives the applied step.
+
+The range starts at the first cursor step that the retained bindings in each panel with a fixed required window can serve. The window needs a retained sample at or before that step. A direct binding without a retained sample can use a live value without a step stamp. The current source choices and window bounds apply to the range. Static inputs and on-demand replies use their own availability rules.
+
+Only fixed window bounds set the start. When all windows use cursor-dependent bounds or the panels use no windows, the cursor uses the union of kept steps.
 
 ## Latest at the Cursor
 
-Each panel shows, for each of its sources, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If the first publication comes after the cursor, the panel reports the source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
+Each panel shows, for each timed source, the newest kept value at or before the cursor. An evaluation source with no `history` or `history = 0` shows its newest reply at any cursor step. It contributes no step to the source gate. At a held cursor, its data sets `live_only`. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If a timed source has its first publication after the cursor, the panel reports that source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
 
 Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves sources and resources at that step. The app cursor stays in place.
 
@@ -95,7 +101,7 @@ Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves 
 
 ## Transport Control
 
-The control kind `transport` binds `cursor`. It shows, from left to right, a step back, Play or Hold, a step forward, Live, a speed menu and the step as text. The text reads "Live" or "Held" beside the step number. The option `speed` sets the speed at open, with a default of 10. With `keys = true`, the default, Space plays or holds, the arrow keys step, Home goes to the first kept step and End goes live.
+The control kind `transport` binds `cursor`. It shows, from left to right, a step back, Play or Hold, a step forward, Live, a speed menu and the step as text. The speed menu shows only when the cursor is placed, in a hold or in a replay. While the view follows the live run, the control reserves its place and draws no menu. The text reads "Live" or "Held" beside the step number. The option `speed` sets the speed at open, with a default of 10. With `keys = true`, the default, Space plays or holds, the arrow keys step, Home goes to the first kept step and End goes live.
 
 ## Run Pause and Cursor
 

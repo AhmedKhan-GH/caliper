@@ -21,9 +21,11 @@ The suites in `python/tests/`, `tests/interp/`, and the builder suites (`builder
 
 ```sh
 uv venv --python 3.12 .venv
-python3 -c 'import subprocess, tomllib; p = tomllib.load(open("pyproject.toml", "rb"))["project"]; deps = [*p["dependencies"], *p["optional-dependencies"]["test"], *p["optional-dependencies"]["agent"], "nanobind"]; subprocess.check_call(["uv", "pip", "install", "--python", ".venv/bin/python", *deps])'
+python3 -c 'import subprocess, tomllib; p = tomllib.load(open("pyproject.toml", "rb"))["project"]; deps = [*p["dependencies"], *p["optional-dependencies"]["test"], *p["optional-dependencies"]["agent"], "nanobind"]; subprocess.check_call(["uv", "pip", "install", "--python", ".venv/bin/python", "--compile-bytecode", *deps])'
 .venv/bin/python scripts/build_netio.py
 ```
+
+The `--compile-bytecode` option makes `uv` compile `.pyc` files at install, as `pip` does by default, so the first import of each package does not compile it.
 
 The `[test]` extra includes the pinned agent and interpretability dependencies from `pyproject.toml`. Install those package lists directly instead of an editable package install so `scikit-build-core` does not compile the C++ wheel during test setup.
 

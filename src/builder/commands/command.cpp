@@ -1,4 +1,5 @@
 #include <caliper_builder/commands/command.h>
+#include <caliper_builder/commands/registry.h>   // CommandOutput
 #include <caliper_builder/commands/schema.h>
 
 #include "../../caliper_codes.gen.h"
@@ -94,6 +95,14 @@ Error check_command_descriptor(const CommandDescriptor& d) {
         return Error(caliper_codes::kCommandBadDescriptor, std::move(message), d.name + (where.empty() ? "" : "." + where));
     };
     if (Error err = check_command_name(d.name)) return Error(caliper_codes::kCommandBadDescriptor, err.message, d.name);
+    if (d.brief.empty()) return bad("A descriptor has a brief.", "brief");
+    if (d.brief.find_first_of("\r\n") != std::string::npos || d.brief.front() == ' ' || d.brief.back() != '.')
+        return bad("A brief is one sentence ending with a period.", "brief");
+    for (std::size_t i = 0; i + 1 < d.brief.size(); ++i)
+        if ((d.brief[i] == '.' || d.brief[i] == '!' || d.brief[i] == '?') && d.brief[i + 1] == ' ')
+            return bad("A brief is one sentence.", "brief");
+    if (command_code_points(d.brief) > kMaxCommandBriefChars)
+        return bad("A brief has at most " + std::to_string(kMaxCommandBriefChars) + " characters.", "brief");
     if (d.summary.empty()) return bad("A descriptor has a summary.", "summary");
     if (Error err = check_command_schema(d.args)) return bad(err.message, "args" + err.where.substr(6));
     if (!d.args.contains("type") || d.args["type"] != json("object"))
@@ -108,6 +117,7 @@ Error check_command_descriptor(const CommandDescriptor& d) {
 
 json command_descriptor_to_json(const CommandDescriptor& d) {
     return json{{"name", d.name},
+                {"brief", d.brief},
                 {"summary", d.summary},
                 {"args", d.args},
                 {"result", d.result},
@@ -298,6 +308,30 @@ CommandResultParse command_result_from_json(const json& v) {
     if (e.contains("message")) r.error.message = e["message"].get<std::string>();
     if (e.contains("where")) r.error.where = e["where"].get<std::string>();
     if (e.contains("approval")) r.approval = e["approval"].get<std::string>();
+    return out;
+}
+
+// The constructors of a handler's output (registry.h), here so that code that returns one, such as a
+// RunControl, needs only this file and not the registry.
+
+CommandOutput CommandOutput::ok(json result, UndoRecord undo) {
+    CommandOutput out;
+    out.result = std::move(result);
+    out.undo = std::move(undo);
+    return out;
+}
+
+CommandOutput CommandOutput::unchanged(json result) {
+    CommandOutput out;
+    out.result = std::move(result);
+    out.no_effect = true;
+    return out;
+}
+
+CommandOutput CommandOutput::fail(Error error) {
+    CommandOutput out;
+    out.error = std::move(error);
+    if (out.error.code.empty()) out.error.code = caliper_codes::kCommandFailed;
     return out;
 }
 
