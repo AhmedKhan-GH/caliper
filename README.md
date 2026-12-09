@@ -110,7 +110,7 @@ model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(784, 128),
 optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
 
 session = caliper.session()
-session.wait_attached(120)  # F4 opens Sessions on Home
+session.wait_attached(120)  # Wait for Caliper App to attach.
 
 for epoch in range(10):
     for x, y in loader:
@@ -132,7 +132,7 @@ caliper setup examples
 "$(caliper setup --python)" quickstart.py
 ```
 
-Open Caliper App and go to Home. Press `F4` or select **Attach Session** in **Projects**. In **Sessions**, select `quickstart.py`, then select **Attach** or press Enter.
+Open Caliper App and go to Home. Press `F4`, select `quickstart.py` from the list, and press Enter to attach.
 
 The script allows two minutes to attach, the same wait as the [MNIST script in app mode](python/caliper/examples/mnist.py#L452). Training starts when you attach or when the wait ends. The views update when Caliper Py publishes new snapshots. See [Script Attachment](docs/python/script-attachment.md) and [Network Streaming](docs/python/network-streaming.md).
 
@@ -302,4 +302,4 @@ Caliper uses the open-source libraries in this table. Each library in `third_par
 | [Source Code Pro](https://github.com/adobe-fonts/source-code-pro) | SIL OFL 1.1 | 2010, 2012 Adobe Systems Incorporated | Use, embed, and redistribute freely; the font may not be sold on its own. |
 | [elkjs](https://github.com/kieler/elkjs) | EPL 2.0 (dual-licensed EPL 2.0 or GPL 3.0 or later; used under EPL 2.0) | 2017-2021 Kiel University and others | Use, modify, and distribute provided the license text is included and changes to the files are published under the same license. |
 
-The shader generator (`naga-driver`) and the runtime WGSL compiler (`caliper-wgsl`) both use Naga 30.0.2. Cargo fetches the Naga license files from crates.io. The shader generator produces the MSL and SPIR-V files that ship with the source. The `release` preset builds the runtime compiler with Cargo. To build without Rust, set `-DCALIPER_WGSL_FROM_SOURCE=OFF`. To keep the runtime compiler in that build, supply a prebuilt library or use a pinned archive. See [CMake Presets and Options](docs/development/setup-and-build.md#cmake-presets-and-options).
+The shader generator (`naga-driver`) and the runtime WGSL compiler (`caliper-wgsl`) both use Naga 30.0.2. Cargo fetches the Naga license files from crates.io. The shader generator produces the MSL and SPIR-V files that ship with the source. The `release` preset builds the runtime compiler with Cargo. To build without Rust, set `-DCALIPER_WGSL_FROM_SOURCE=OFF`. To include the runtime compiler, set `CALIPER_WGSL_LIBRARY` to the full path of a prebuilt static library. See [CMake Presets and Options](docs/development/setup-and-build.md#cmake-presets-and-options).
