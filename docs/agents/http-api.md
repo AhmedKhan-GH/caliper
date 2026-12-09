@@ -188,7 +188,7 @@ During an `instrument.list` or `piece.list` scan, the app can check the open blu
 {"already_open":false,"id":"com.example.my-viewer","status":"ACTIVE","version":"0.1.0"}
 ```
 
-On macOS, a library launch returns HTTP `409` while its previous host or service workers close. Cleanup can follow a fault, a Stop command, or a workspace change. The current page stays open. Retry the launch if the response is `{"error":"The previous instrument process is still closing."}`.
+If a library launch returns HTTP `409` with `{"error":"The previous instrument process is still closing."}`, wait for cleanup and retry. The app keeps the current page open for this response.
 
 | Status | Condition |
 |---|---|
