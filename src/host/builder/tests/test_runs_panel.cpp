@@ -1096,10 +1096,13 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
     panel.set_open(true);
     REQUIRE(panel.script() == "train.py");
 
-    const cb::RunInterpreter initial{"/ws/.venv/bin/python", "workspace"};
+    const cb::RunInterpreter initial{ws + "/python-a", "workspace"};
+    const std::string other_path = ws + "/python-b";
+    write_text(fs::u8path(initial.path), "# Interpreter fixture\n");
+    write_text(fs::u8path(other_path), "# Interpreter fixture\n");
     const std::vector<std::pair<std::string, cb::RunInterpreter>> mutations = {
-        {"source->environment", {"/ws/.venv/bin/python", "environment"}},
-        {"path", {"/opt/py/bin/python", "workspace"}},
+        {"source->environment", {initial.path, "environment"}},
+        {"path", {other_path, "workspace"}},
     };
     for (const auto& item : mutations) {
         const std::string& label = item.first;
@@ -1109,7 +1112,7 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
         REQUIRE_MESSAGE(panel.review(), panel.problem());
         tick(*s, panel, &runner);
         REQUIRE_FALSE(panel.card().empty());
-        CHECK(panel.card().find("/ws/.venv/bin/python. The workspace chose it with its .venv folder.") !=
+        CHECK(panel.card().find(cb::run_card_field_text(initial.path) + ". The workspace chose it with its .venv folder.") !=
               std::string::npos);
 
         // Interpreter changes while the panel holds the card; another frame keeps showing the card's bound choice.
@@ -1123,7 +1126,7 @@ TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates w
         CHECK(runner.starts.empty());
         CHECK(panel.busy());
         REQUIRE_FALSE(panel.card().empty());
-        CHECK(panel.card().find(changed.path) != std::string::npos);
+        CHECK(panel.card().find(cb::run_card_field_text(changed.path)) != std::string::npos);
         const std::string expected_source = cb::run_interpreter_source_text(changed.source);
         if (!expected_source.empty()) CHECK(panel.card().find(expected_source) != std::string::npos);
         CHECK(panel.problem() == "The Python interpreter changed before the run started. Review the updated card.");

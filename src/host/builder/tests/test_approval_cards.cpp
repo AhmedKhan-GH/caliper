@@ -936,10 +936,13 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
         ~Guard() { s.set_model_runner(nullptr); }
     } guard{*r.s};
 
-    const caliper_builder::RunInterpreter initial{"/ws/.venv/bin/python", "workspace"};
+    const caliper_builder::RunInterpreter initial{r.ws + "/python-a", "workspace"};
+    const std::string other_path = r.ws + "/python-b";
+    std::ofstream(std::filesystem::u8path(initial.path)) << "# Interpreter fixture\n";
+    std::ofstream(std::filesystem::u8path(other_path)) << "# Interpreter fixture\n";
     const std::vector<std::pair<std::string, caliper_builder::RunInterpreter>> mutations = {
-        {"source->environment", {"/ws/.venv/bin/python", "environment"}},
-        {"path", {"/opt/py/bin/python", "workspace"}},
+        {"source->environment", {initial.path, "environment"}},
+        {"path", {other_path, "workspace"}},
     };
 
     // Cached card path (wait_for_approval = true): card shows the initial interpreter, then interpreter changes
@@ -952,7 +955,7 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
         auto fut = r.submit("run.start", {{"script", "train.py"}}, CommandOrigin::mcp);
         r.frame();
         const ApprovalCard first = r.only();
-        CHECK(first.detail.find("Python: /ws/.venv/bin/python\nSource: workspace "
+        CHECK(first.detail.find("Python: " + caliper_builder::run_card_field_text(initial.path) + "\nSource: workspace "
                                 "(The workspace chose it with its .venv folder.)\n") == 0);
 
         runner.interp = changed;
@@ -963,7 +966,7 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
         const ApprovalCard reissued = r.only();
         CHECK(reissued.id != first.id);
         CHECK(reissued.state == ApprovalState::waiting);
-        CHECK(reissued.detail.find(changed.path) != std::string::npos);
+        CHECK(reissued.detail.find(caliper_builder::run_card_field_text(changed.path)) != std::string::npos);
         CHECK(reissued.detail.find(caliper_builder::run_interpreter_source_text(changed.source)) != std::string::npos);
 
         REQUIRE(r.cards->approve(reissued.id));
@@ -992,7 +995,7 @@ TEST_CASE("approval cards: a cached or pending run.start card keeps its bound in
     REQUIRE(parked.get().error.code == "command.needs_approval");
 
     // Mutate interpreter BEFORE the card is even read by ApprovalCards.
-    runner.interp = {"/ws/.venv/bin/python", "environment"};
+    runner.interp = {initial.path, "environment"};
     r.cards->sync(r.s.get(), false, r.now += 0.2);
     const ApprovalCard shown = r.only();
     CHECK(shown.detail.find("The workspace chose it with its .venv folder.") != std::string::npos);

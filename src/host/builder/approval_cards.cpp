@@ -958,8 +958,23 @@ void draw_detail_lines(const BlueprintLook& L, const std::string& text, float lh
     }
 }
 
-void draw_run_summary(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 color, const std::string& text,
-                      float width) {
+int approval_detail_line_count(const ApprovalCard& c) {
+    const std::string& text = c.review ? c.full_diff : c.detail;
+    return 1 + static_cast<int>(std::count(text.begin(), text.end(), '\n') + c.warnings.size());
+}
+
+void draw_approval_detail(const BlueprintLook& L, const ApprovalCard& c, float lh) {
+    if (c.review) draw_unified_diff(L, c.full_diff, lh);
+    else draw_detail_lines(L, c.detail, lh);
+    for (const std::string& warning : c.warnings) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        card_draw_text(ImGui::GetWindowDrawList(), L.ui, L.small_size, p, L.secondary, warning);
+        ImGui::Dummy(ImVec2(1.0f, lh));
+    }
+}
+
+void draw_summary(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 color, const std::string& text,
+                  float width) {
     if (width <= 0.0f) return;
     ImGui::PushFont(font, size);
     ImGui::PushStyleColor(ImGuiCol_Text, color);
@@ -1073,8 +1088,8 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
         for (int i = 0; i < count; ++i) {
             const float ry = body.Min.y + (float)i * row_h;
             const ImRect row(ImVec2(body.Min.x, ry), ImVec2(body.Max.x, ry + row_h));
-            draw_run_summary(dl, L.ui, L.ui_size, ImVec2(row.Min.x, mid(row, ui_h)), i == 0 ? L.text : L.secondary,
-                             c.body_lines[(size_t)i], row.GetWidth());
+            draw_summary(dl, L.ui, L.ui_size, ImVec2(row.Min.x, mid(row, ui_h)), i == 0 ? L.text : L.secondary,
+                         c.body_lines[(size_t)i], row.GetWidth());
         }
     } else if (!c.loss.empty()) {
         card_draw_text(dl, L.ui, L.ui_size, ImVec2(body.Min.x, mid(body, ui_h)), L.text,
@@ -1123,9 +1138,7 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
     }
     const float s = L.text_scale;
     const float lh = std::round(20.0f * s);
-    const std::string& body_text = c->review ? c->full_diff : c->detail;
-    int n = 1;
-    for (char ch : body_text) n += ch == '\n';
+    const int n = approval_detail_line_count(*c);
     const ImVec2 display = ImGui::GetMainViewport()->Size;
     const float w = std::min(display.x - 2.0f * std::round(8.0f * s), std::max(card.GetWidth(), std::round(560.0f * s)));
     const float h = std::min(std::floor((float)n * lh + 3.0f * std::round(20.0f * s)), std::floor(display.y * 0.6f));
@@ -1145,13 +1158,7 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
         ImGui::Dummy(ImVec2(1.0f, lh));
         if (ImGui::BeginChild("##approval.diff.text", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
-            if (c->review) draw_unified_diff(L, c->full_diff, lh);
-            else draw_detail_lines(L, c->detail, lh);
-            for (const std::string& warning : c->warnings) {
-                const ImVec2 q = ImGui::GetCursorScreenPos();
-                card_draw_text(ImGui::GetWindowDrawList(), L.ui, L.small_size, q, L.secondary, warning);
-                ImGui::Dummy(ImVec2(1.0f, lh));
-            }
+            draw_approval_detail(L, *c, lh);
         }
         ImGui::EndChild();
         ImGui::EndPopup();
@@ -1214,21 +1221,19 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
                     else if (!first.before.empty() || !first.after.empty())
                         line += ": " + first.before + " -> " + first.after;
                     if (c.diff.size() > 1) line += " (+" + std::to_string(c.diff.size() - 1) + ")";
-                    card_draw_text(dl, L.ui, L.small_size, summary_pos(), L.text,
-                                   card_fit_text(L.ui, L.small_size, line, row_w));
+                    draw_summary(dl, L.ui, L.small_size, summary_pos(), L.text, line, row_w);
                 }
                 if (!c.diff.empty()) y += sub_h;
             } else if (!c.body_lines.empty()) {
                 for (size_t i = 0; i < c.body_lines.size(); ++i) {
                     if (summary_visible())
-                        draw_run_summary(dl, L.ui, L.small_size, summary_pos(), i == 0 ? L.text : L.secondary,
-                                         c.body_lines[i], row_w);
+                        draw_summary(dl, L.ui, L.small_size, summary_pos(), i == 0 ? L.text : L.secondary,
+                                     c.body_lines[i], row_w);
                     y += sub_h;
                 }
             } else if (!c.loss.empty()) {
                 if (summary_visible())
-                    card_draw_text(dl, L.ui, L.small_size, summary_pos(), L.text,
-                                   card_fit_text(L.ui, L.small_size, c.loss, row_w));
+                    draw_summary(dl, L.ui, L.small_size, summary_pos(), L.text, c.loss, row_w);
                 y += sub_h;
             }
             if (ImGui::IsRectVisible(ImVec2(p.x, y), ImVec2(right, y + bh))) {
@@ -1250,16 +1255,14 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L) {
             ImGui::SetCursorScreenPos(p);
             ImGui::Dummy(ImVec2(row_w, y + bh - p.y));
             const std::string& detail = c.review ? c.full_diff : c.detail;
-            if (more_detail_open == c.id && !detail.empty()) {
-                int detail_lines = 1;
-                for (char ch : detail) detail_lines += ch == '\n';
+            if (more_detail_open == c.id && (!detail.empty() || !c.warnings.empty())) {
+                const int detail_lines = approval_detail_line_count(c);
                 const float dlh = std::round(18.0f * s);
                 const float detail_h =
                     std::min(std::floor((float)detail_lines * dlh + std::round(16.0f * s)), std::floor(display.y * 0.35f));
                 if (ImGui::BeginChild("##approval.more.detail", ImVec2(0.0f, detail_h), ImGuiChildFlags_Borders,
                                       ImGuiWindowFlags_HorizontalScrollbar)) {
-                    if (c.review) draw_unified_diff(L, detail, dlh);
-                    else draw_detail_lines(L, detail, dlh);
+                    draw_approval_detail(L, c, dlh);
                 }
                 ImGui::EndChild();
             }

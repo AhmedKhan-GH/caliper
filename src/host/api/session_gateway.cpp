@@ -5,6 +5,7 @@
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/session/events.h>
+#include <caliper_builder/session/runner_commands.h>
 #include <caliper_builder/session/session.h>
 
 #include <nlohmann/json.hpp>
@@ -216,6 +217,10 @@ std::string approval_state_json(const std::string& approval_id, const std::optio
                 const bool show_review = p.invocation.name != "run.start" ||
                                          caliper_builder::browser_owns_run_approval(p, browser_session);
                 j["review"] = show_review ? p.review : json(nullptr);
+                if (show_review && p.invocation.name == "run.start") {
+                    if (const auto interpreter = caliper_builder::run_review_interpreter(p.review))
+                        j["review"]["interpreter"]["path"] = caliper_builder::run_review_path_text(interpreter->path);
+                }
                 break;
             }
         }

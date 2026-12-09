@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <set>
 #include <string>
@@ -595,7 +596,9 @@ TEST_CASE("api commands: the browser session runs the person's instrument page, 
 TEST_CASE("api commands: approval.decide from the browser session approves and denies a parked run start") {
     SessionApp app;
     StartRecorder runner;
-    runner.interp = {"/ws/.venv/bin/python", "workspace"};
+    const fs::path python = app.root / "python fixture";
+    std::ofstream(python) << "# Interpreter fixture\n";
+    runner.interp = {python.u8string(), "workspace"};
     fs::create_directories(app.root / "workspace" / "scripts");
     std::ofstream(app.root / "workspace" / "scripts" / "train.py") << "print('train')\n";
     app.session->set_model_runner(&runner);
@@ -619,7 +622,7 @@ TEST_CASE("api commands: approval.decide from the browser session approves and d
         CHECK(body["origin"] == "ui");
         REQUIRE(body["review"].is_object());
         CHECK(body["review"] ==
-              json{{"interpreter", {{"path", "/ws/.venv/bin/python"}, {"source", "workspace"}}}});
+              json{{"interpreter", {{"path", python.u8string()}, {"source", "workspace"}}}});
         CHECK(get(port, "/v0/approvals/" + first).value()["review"].is_null());
     }
     const json approve = command(port, "approval.decide", {{"approval", first}, {"decision", "approve"}}, "ui");
@@ -646,6 +649,32 @@ TEST_CASE("api commands: approval.decide from the browser session approves and d
     CHECK(decided_outcome(port, second)["error"]["code"] == "command.denied");
     CHECK(runner.started() == 1);
     app.session->set_model_runner(nullptr);
+}
+
+TEST_CASE("api commands: browser review preserves interpreter path bytes") {
+    std::vector<caliper_builder::PendingApproval> pending(1);
+    auto& card = pending.front();
+    card.approval = "ap-1";
+    card.invocation.name = "run.start";
+    card.invocation.origin = caliper_builder::CommandOrigin::ui;
+    card.invocation.client = "browser";
+    card.invocation.session = "owner";
+    const auto review_for = [&](const std::string& session) {
+        const auto body = caliper_api::approval_state_json(card.approval, std::nullopt, pending, session);
+        return json::parse(body).at("review");
+    };
+
+    const std::string valid = "/ws/caf\xc3\xa9 path/python";
+    card.review = {{"interpreter", {{"path", valid}, {"source", "workspace"}}}};
+    CHECK(review_for("owner") == card.review);
+
+    const std::string bytes = "/ws/byte-\xff\\xff/python";
+    card.review["interpreter"]["path"] = bytes;
+    const std::string escaped = R"("/ws/byte-\xff\\xff/python")";
+    CHECK(caliper_builder::run_card_field_text(bytes) == escaped);
+    CHECK(review_for("owner") == json{{"interpreter", {{"path", escaped}, {"source", "workspace"}}}});
+    CHECK(review_for("other").is_null());
+    CHECK(card.review["interpreter"]["path"] == bytes);
 }
 
 TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and viewer tokens, and agents are not shown it") {

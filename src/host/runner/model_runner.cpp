@@ -1022,7 +1022,8 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
     const std::string python = reviewed ? reviewed->path : runner_python(s.options, &py_error, request.shipped);
     const auto interpreter_changed = [&] {
         try {
-            return runner_interpreter(s.options, &py_error, request.shipped) != *reviewed ||
+            return (!python.empty() && request.reviewed_interpreter_identity.empty()) ||
+                   runner_interpreter(s.options, &py_error, request.shipped) != *reviewed ||
                    cb::run_interpreter_identity(python) != request.reviewed_interpreter_identity;
         } catch (const fs::filesystem_error&) {
             return true;

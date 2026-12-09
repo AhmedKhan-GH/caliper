@@ -2146,6 +2146,6 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
     fs::create_symlink(path_py, "python3");
     setenv("PATH", ".", 1);
     const cb::RunInterpreter relative_path = cr::runner_interpreter(options, &error, true);
-    CHECK(relative_path.path == fs::absolute("./python3").u8string());
-    CHECK(relative_path.source == "path");
+    CHECK(relative_path.path.empty());
+    CHECK(error.find("python3 was not found on PATH") != std::string::npos);
 }

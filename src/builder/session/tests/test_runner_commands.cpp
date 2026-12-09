@@ -804,8 +804,10 @@ TEST_CASE("runner commands: run.fork refuses in the beta from builder, mcp, api,
 
 TEST_CASE("runner commands: stale run.start approval never launches after switching MCP mode to Allow all") {
     Fixture f("runner_stale_allow_all");
-    const RunInterpreter initial{"/ws/.venv/bin/python", "workspace"};
-    const RunInterpreter changed{"/opt/other/bin/python", "environment"};
+    const RunInterpreter initial{f.ws + "/python-a", "workspace"};
+    const RunInterpreter changed{f.ws + "/python-b", "environment"};
+    write_text(initial.path, "# Interpreter fixture\n");
+    write_text(changed.path, "# Interpreter fixture\n");
     f.runner.interp = initial;
 
     // Park a held MCP run.start while mode is Ask.
@@ -848,4 +850,16 @@ TEST_CASE("runner commands: pending start review holds only the selected interpr
     REQUIRE(pending.size() == 1);
     CHECK(pending.front().review == json{{"interpreter", {{"path", choice.path}, {"source", choice.source}}}});
     CHECK(run_review_interpreter(pending.front().review) == std::optional<RunInterpreter>(choice));
+}
+
+TEST_CASE("runner commands: a selected interpreter needs metadata for approval") {
+    Fixture f("runner_missing_interpreter_metadata");
+    f.runner.interp = {f.ws + "/missing-python", "option"};
+    REQUIRE(run_interpreter_identity(f.runner.interp.path).empty());
+
+    const auto parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const auto approved = f.s->registry().approve(parked.approval);
+    CHECK(approved.error.code == caliper_codes::kHistoryConflict);
+    CHECK(f.runner.starts.empty());
 }

@@ -104,6 +104,9 @@ inline constexpr char kNoRunInterpreterText[] = "No Python interpreter was found
 // Escape one field with the same rules as run_card_text().
 std::string run_card_field_text(const std::string& field);
 
+// The review path for JSON. Escape invalid UTF-8 bytes as the card does.
+std::string run_review_path_text(const std::string& path);
+
 // One sentence naming who chose the interpreter for `source`, or "" when unknown.
 std::string run_interpreter_source_text(const std::string& source);
 

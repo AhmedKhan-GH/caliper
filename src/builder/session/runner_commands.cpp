@@ -545,6 +545,10 @@ std::string run_params_text(const json& params) {
 
 std::string run_card_field_text(const std::string& field) { return shown(field); }
 
+std::string run_review_path_text(const std::string& path) {
+    return valid_utf8(path) ? path : run_card_field_text(path);
+}
+
 std::string run_interpreter_source_text(const std::string& source) {
     if (source == "workspace") return "The workspace chose it with its .venv folder.";
     if (source == "demo") return "The demo environment chose it.";
@@ -563,23 +567,29 @@ std::string run_interpreter_identity(const std::string& path) {
                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (file == INVALID_HANDLE_VALUE) return {};
     BY_HANDLE_FILE_INFORMATION info{};
-    const BOOL ok = GetFileInformationByHandle(file, &info);
+    FILE_BASIC_INFO basic{};
+    const bool ok = GetFileInformationByHandle(file, &info) &&
+                    GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic));
     CloseHandle(file);
     if (!ok) return {};
     return std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
            std::to_string(info.nFileIndexLow) + ":" + std::to_string(info.dwFileAttributes) + ":" +
            std::to_string(info.nFileSizeHigh) + ":" + std::to_string(info.nFileSizeLow) + ":" +
-           std::to_string(info.ftLastWriteTime.dwHighDateTime) + ":" + std::to_string(info.ftLastWriteTime.dwLowDateTime);
+           std::to_string(info.ftLastWriteTime.dwHighDateTime) + ":" + std::to_string(info.ftLastWriteTime.dwLowDateTime) +
+           ":" + std::to_string(basic.ChangeTime.QuadPart);
 #else
     struct stat st {};
     if (::stat(path.c_str(), &st) != 0) return {};
 #ifdef __APPLE__
     const auto modified = st.st_mtimespec;
+    const auto changed = st.st_ctimespec;
 #else
     const auto modified = st.st_mtim;
+    const auto changed = st.st_ctim;
 #endif
     return std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" + std::to_string(st.st_mode) + ":" +
-           std::to_string(st.st_size) + ":" + std::to_string(modified.tv_sec) + ":" + std::to_string(modified.tv_nsec);
+           std::to_string(st.st_size) + ":" + std::to_string(modified.tv_sec) + ":" + std::to_string(modified.tv_nsec) +
+           ":" + std::to_string(changed.tv_sec) + ":" + std::to_string(changed.tv_nsec);
 #endif
 }
 

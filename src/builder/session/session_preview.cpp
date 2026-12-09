@@ -80,7 +80,8 @@ ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
         ApprovalContent content({{"interpreter", {{"path", choice.path}, {"source", choice.source}}}},
                                 [this, choice, identity] {
             ModelRunner* current = model_runner.load();
-            return current && current->interpreter() == choice && run_interpreter_identity(choice.path) == identity;
+            return current && (choice.path.empty() || !identity.empty()) && current->interpreter() == choice &&
+                   run_interpreter_identity(choice.path) == identity;
         });
         content.digest = identity;
         return content;
