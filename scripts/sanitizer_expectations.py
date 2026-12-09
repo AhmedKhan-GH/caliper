@@ -236,7 +236,7 @@ def classify_paths(paths: list[str]) -> bool:
 def check_pr_paths(base_sha: str, head_sha: str) -> bool:
     """Return True when native sanitizer jobs must run for base_sha...head_sha."""
     proc = subprocess.run(
-        ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"],
+        ["git", "diff", "--no-renames", "-z", "--name-only", f"{base_sha}...{head_sha}"],
         capture_output=True,
         text=True,
         check=False,
@@ -247,7 +247,7 @@ def check_pr_paths(base_sha: str, head_sha: str) -> bool:
             file=sys.stderr,
         )
         return True
-    return classify_paths(proc.stdout.splitlines())
+    return classify_paths(proc.stdout.split("\0"))
 
 
 def read_expectations(path: Path, sanitizer: str) -> list[Entry]:

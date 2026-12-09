@@ -1,6 +1,7 @@
 """Tests for scripts/sanitizer_expectations.py."""
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -971,6 +972,83 @@ TEST CASE:  multi: dual check
             rc = se.main(["--classify-paths", "docs/development/ci.md", "src/main.cpp"])
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), "native=true")
+
+    def test_check_pr_paths_counts_both_sides_of_renames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            git("init")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "noreply@example.com")
+            git("config", "commit.gpgsign", "false")
+
+            (repo / "src").mkdir()
+            (repo / "docs").mkdir()
+            (repo / "site").mkdir()
+            (repo / "src" / "helper.cpp").write_text("int helper() { return 42; }\n", encoding="utf-8")
+            (repo / "docs" / "guide.md").write_text("# Guide\n\nDocumentation text.\n", encoding="utf-8")
+            (repo / "site" / "page.html").write_text("<!doctype html><p>site</p>\n", encoding="utf-8")
+            git("add", "src/helper.cpp", "docs/guide.md", "site/page.html")
+            git("commit", "-m", "Base commit")
+            base_sha = git("rev-parse", "HEAD")
+
+            # Branch A: move a non-docs file into docs/ with identical content.
+            git("checkout", "-b", "branch-a", base_sha)
+            git("mv", "src/helper.cpp", "docs/helper.md")
+            git("commit", "-m", "Move src/helper.cpp to docs/helper.md")
+            branch_a = git("rev-parse", "HEAD")
+
+            # Confirm default git diff --name-only hides the deleted source path under rename detection.
+            default_diff = git("diff", "--name-only", f"{base_sha}...{branch_a}").splitlines()
+            self.assertEqual(default_diff, ["docs/helper.md"])
+
+            # Branch B: move a docs file into src/.
+            git("checkout", "-b", "branch-b", base_sha)
+            git("mv", "docs/guide.md", "src/guide.cpp")
+            git("commit", "-m", "Move docs/guide.md to src/guide.cpp")
+            branch_b = git("rev-parse", "HEAD")
+
+            # Branch C: move a docs file into site/.
+            git("checkout", "-b", "branch-c", base_sha)
+            git("mv", "docs/guide.md", "site/guide.md")
+            git("commit", "-m", "Move docs/guide.md to site/guide.md")
+            branch_c = git("rev-parse", "HEAD")
+
+            orig_cwd = os.getcwd()
+            os.chdir(repo)
+            try:
+                self.assertTrue(se.check_pr_paths(base_sha, branch_a))
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = se.main(["--check-pr-paths", base_sha, branch_a])
+                self.assertEqual(rc, 0)
+                self.assertEqual(buf.getvalue().strip(), "native=true")
+
+                self.assertTrue(se.check_pr_paths(base_sha, branch_b))
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = se.main(["--check-pr-paths", base_sha, branch_b])
+                self.assertEqual(rc, 0)
+                self.assertEqual(buf.getvalue().strip(), "native=true")
+
+                self.assertFalse(se.check_pr_paths(base_sha, branch_c))
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = se.main(["--check-pr-paths", base_sha, branch_c])
+                self.assertEqual(rc, 0)
+                self.assertEqual(buf.getvalue().strip(), "native=false")
+            finally:
+                os.chdir(orig_cwd)
 
 
 if __name__ == "__main__":
