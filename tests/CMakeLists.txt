@@ -1087,7 +1087,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_finished_stock_early_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    # The M17 demo script (docs/builder/saved-instruments.md): a copy of Grand Tour with a hand
+    # The M17 demo script (docs/builder/saved-instruments.md): a copy of Class Separation with a hand
     # edit and an agent turn, undo history across a SIGTERM restart, save, rename and remove, and
     # the C++ MNIST instrument in its own host process ended from outside.
     add_test(NAME caliper_m17_demo_acceptance COMMAND "${_acceptance_python}"

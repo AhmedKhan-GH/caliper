@@ -3,7 +3,7 @@
 
 It runs without a person in the hidden app, on the real built-in MNIST demo and its MNIST run:
 
-1. It copies Grand Tour, opens the copy, applies one hand edit (origin ui, through the command
+1. It copies Class Separation, opens the copy, applies one hand edit (origin ui, through the command
    script) and one agent turn of three edits (origin mcp, one turn id), and asserts two undo steps
    for the edits, on top of the steps of the copy and its open.
 2. It stops the app with SIGTERM, starts it again on the same workspace, and asserts the unsaved
@@ -33,8 +33,8 @@ import urllib.request
 from pathlib import Path
 
 SKIP = 77
-COPY_ID = "grand_tour_demo"
-RENAMED_ID = "grand_tour_demo_renamed"
+COPY_ID = "class_separation_demo"
+RENAMED_ID = "class_separation_demo_renamed"
 MNIST_ID = "ai.caliperapp.mnist"
 TURN_ID = "m17-demo-turn-1"
 HAND_TITLE = "Class Projection by Hand"
@@ -293,7 +293,7 @@ def drive(a):
         # 1. The copy, the hand edit from the command script, the MNIST run and the agent turn.
         script, results = work / "script-1.jsonl", work / "results-1.jsonl"
         script.write_text("\n".join(json.dumps(line) for line in [
-            {"name": "instrument.copy", "args": {"from": "grand_tour", "id": COPY_ID, "title": "Grand Tour Demo"}},
+            {"name": "instrument.copy", "args": {"from": "class_separation", "id": COPY_ID, "title": "Class Separation Demo"}},
             {"name": "instrument.open", "args": {"id": COPY_ID}},
             {"name": "panel.patch", "args": {"id": "class_projection", "patch": {"title": HAND_TITLE}}},
         ]) + "\n", encoding="utf-8")
