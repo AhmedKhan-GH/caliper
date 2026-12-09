@@ -9,6 +9,7 @@
 #include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "names_gen.h"
+#include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"   // JobsTrayPresence
 
@@ -165,7 +166,8 @@ std::string approval_what(const cb::CommandInvocation& inv, const cb::OpenBluepr
     } else if (n == "run.pause") {
         target = str_arg(a, "op");
     } else if (n == "run.start") {
-        target = str_arg(a, "script");
+        const std::string script = str_arg(a, "script");
+        if (!script.empty()) target = cb::run_card_field_text(script);
     } else if (n == "run.fork" || n == "run.stop") {
         target = str_arg(a, "run");
     }
@@ -1034,9 +1036,10 @@ void draw_detail_lines(const BlueprintLook& L, const std::string& text, float lh
         const size_t end = text.find('\n', start);
         const std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
         start = end == std::string::npos ? text.size() : end + 1;
+        const std::string shown = sternbild::escape_missing_glyphs(L.mono, line);
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        card_draw_text(dl, L.mono, L.mono_size, ImVec2(x, p.y + (lh - mono_h) * 0.5f), L.text, line);
-        const float lw = std::max(1.0f, std::ceil(card_text_extent(L.mono, L.mono_size, line).x));
+        card_draw_text(dl, L.mono, L.mono_size, ImVec2(x, p.y + (lh - mono_h) * 0.5f), L.text, shown);
+        const float lw = std::max(1.0f, std::ceil(card_text_extent(L.mono, L.mono_size, shown).x));
         ImGui::Dummy(ImVec2(lw, lh));
     }
 }
@@ -1085,10 +1088,11 @@ void draw_approval_detail(const BlueprintLook& L, const ApprovalCard& c, float l
 void draw_summary(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 color, const std::string& text,
                   float width) {
     if (width <= 0.0f) return;
+    const std::string shown = sternbild::escape_missing_glyphs(font, text);
     ImGui::PushFont(font, size);
     ImGui::PushStyleColor(ImGuiCol_Text, color);
     const ImVec2 end(pos.x + width, pos.y + ImGui::GetTextLineHeight());
-    ImGui::RenderTextEllipsis(dl, pos, end, end.x, text.data(), text.data() + text.size(), nullptr);
+    ImGui::RenderTextEllipsis(dl, pos, end, end.x, shown.data(), shown.data() + shown.size(), nullptr);
     ImGui::PopStyleColor();
     ImGui::PopFont();
 }
@@ -1167,7 +1171,7 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
                             who_tag.c_str(), tracking(L));
     const ImRect what = rr(cl.what, o);
     card_draw_text(dl, L.ui, L.ui_size, ImVec2(what.Min.x, mid(what, ui_h)), L.text,
-                   card_fit_text(L.ui, L.ui_size, c.what, what.GetWidth()));
+                   card_fit_text(L.ui, L.ui_size, sternbild::escape_missing_glyphs(L.ui, c.what), what.GetWidth()));
     if (!cl.time.empty() && waiting && c.time_left) {
         const ImRect t = rr(cl.time, o);
         const std::string tt = time_text(c.time_left);
@@ -1202,7 +1206,7 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
         }
     } else if (!c.loss.empty()) {
         card_draw_text(dl, L.ui, L.ui_size, ImVec2(body.Min.x, mid(body, ui_h)), L.text,
-                       card_fit_text(L.ui, L.ui_size, c.loss, body.GetWidth()));
+                       card_fit_text(L.ui, L.ui_size, sternbild::escape_missing_glyphs(L.ui, c.loss), body.GetWidth()));
     }
     if (!cl.warnings.empty() && waiting && !c.warnings.empty()) {
         const ImRect w = rr(cl.warnings, o);
@@ -1324,7 +1328,8 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
         sternbild::text_tracked(dl, L.ui, L.small_size, p, L.secondary, who.c_str(), tracking(L));
         const float wx = p.x + sternbild::text_tracked_width(L.ui, L.small_size, who.c_str(), tracking(L)) + std::round(12.0f * s);
         card_draw_text(dl, L.ui, L.ui_size, ImVec2(wx, p.y - 1.0f), L.text,
-                       card_fit_text(L.ui, L.ui_size, c->what, p.x + ImGui::GetContentRegionAvail().x - wx));
+                       card_fit_text(L.ui, L.ui_size, sternbild::escape_missing_glyphs(L.ui, c->what),
+                                     p.x + ImGui::GetContentRegionAvail().x - wx));
         ImGui::Dummy(ImVec2(1.0f, lh));
         if (ImGui::BeginChild("##approval.diff.text", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
@@ -1377,7 +1382,8 @@ void ApprovalTray::Impl::draw_more_popup(const BlueprintLook& L, float strip_top
                 const float tx = right - card_text_extent(L.mono, L.mono_size, time).x;
                 const float wx = p.x + who_w + gap;
                 card_draw_text(dl, L.ui, L.ui_size, ImVec2(wx, p.y + (lh - ui_h) * 0.5f), L.text,
-                               card_fit_text(L.ui, L.ui_size, c.what, tx - wx - gap));
+                               card_fit_text(L.ui, L.ui_size, sternbild::escape_missing_glyphs(L.ui, c.what),
+                                             tx - wx - gap));
                 card_draw_text(dl, L.mono, L.mono_size, ImVec2(tx, p.y + (lh - ui_h) * 0.5f), L.faint, time);
             }
 

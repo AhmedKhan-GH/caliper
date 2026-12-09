@@ -4,6 +4,7 @@
 #include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
+#include "ui/sternbild_fonts.h"
 #include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
@@ -913,7 +914,8 @@ void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L)
     m.scrollbar = ImGui::GetStyle().ScrollbarSize;
     m.pad = std::max(m.pad, m.scrollbar);
     const RunsMeasure measure = [&L](const std::string& t) { return extent(L.ui, L.ui_size, t).x; };
-    const RunsPanelLayoutInput in = layout_input({x, y, w, h});
+    RunsPanelLayoutInput in = layout_input({x, y, w, h});
+    in.card = sternbild::escape_missing_glyphs(L.ui, in.card);
     RunsPanelLayout lay = layout_runs_panel(in, m, measure);
     const RunsRect W = lay.window;
     if (W.w <= 0.0f || W.h <= 0.0f) return;
