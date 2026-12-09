@@ -1,7 +1,5 @@
 # UndefinedBehaviorSanitizer suppressions for the Caliper sanitizer gate (tools/sanitize.sh).
 #
-# Genuine undefined behavior is never suppressed. UBSan runs unsuppressed, and
-# scripts/sanitizer_expectations.py --reports-dir reviews every report file. It records the two
-# known upstream third-party findings (_deps/luau-src/VM/src/lgc.cpp in luaC_step and
-# third_party/stb/stb_image_write.h in stbiw__jpg_writeBits) in the job summary and fails the job
-# on any unexpected sanitizer report.
+# Genuine undefined behavior is never suppressed or allowlisted. UBSan runs unsuppressed, and
+# scripts/sanitizer_expectations.py --reports-dir reviews every report file. Any UBSan report
+# fails the job while retaining its full stack trace and first Caliper frame in the summary.

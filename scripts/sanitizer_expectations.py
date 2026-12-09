@@ -11,16 +11,19 @@ sanitizers | ctest_test | file:line | test_case | diagnostic | reason. A failure
 is accepted only when ctest reports a plain failure ("Failed", with no crash, abort, timeout,
 exception, or sanitizer diagnostic in its output) and every failed doctest assertion matches a
 listed entry for that test and sanitizer on file:line, exact TEST CASE name, and diagnostic text.
+Passing tests are also scanned for inline sanitizer diagnostics.
 
-With --reports-dir, every sanitizer report file is split into individual report blocks. Deliberate
-crash-guard zero-page signals in test_crash_guard.cpp and the two known upstream third-party UBSan
-findings (Luau lgc.cpp and stb_image_write.h) are recorded in the summary under ASan. Any other
-report block fails the check even when ctest exited zero.
+With --reports-dir, every non-empty, non-divider line of every sanitizer report file is accounted
+for. Only deliberate crash-guard zero-page SEGV signals in test_crash_guard.cpp under ASan are
+non-failing. Any UBSan, TSan, unexpected ASan, CHECK-failed, FATAL, or orphan diagnostic fails the
+check even when ctest exited zero, retaining its full stack trace and first Caliper frame in the
+summary.
 
-With --require-gpu, the five core native GPU suites must execute without skips and show positive
-native Metal execution evidence.
+With --require-gpu, each of the five core native GPU suites must execute without skips and show its
+own positive native Metal execution evidence.
 """
 import argparse
+import importlib.util
 import os
 import re
 import subprocess
@@ -30,23 +33,68 @@ from pathlib import Path
 
 # doctest prints each failed assertion as "<file>:<line>: ERROR: ..." or "<file>:<line>: FATAL ERROR: ...".
 FAILED_ASSERTION = re.compile(r"^(?P<file>\S+?):(?P<line>\d+): (?:FATAL )?ERROR:")
+UNPREFIXED_DOCTEST_ERROR = re.compile(r"^(?:\[doctest\]\s+)?(?:FATAL )?ERROR:")
 TEST_CASE_HEADER = re.compile(r"^TEST CASE:\s+(?P<name>.+?)\s*$")
 SECTION_DIVIDER = re.compile(r"^={20,}\s*$")
+DOCTEST_ASSERTIONS = re.compile(
+    r"^\[doctest\] assertions:\s*\d+\s*\|\s*\d+\s*passed\s*\|\s*(?P<failed>\d+)\s*failed\b",
+    re.MULTILINE,
+)
+DOCTEST_CASES = re.compile(
+    r"^\[doctest\] test cases:\s*\d+\s*\|\s*\d+\s*passed\s*\|\s*(?P<failed>\d+)\s*failed\b",
+    re.MULTILINE,
+)
 
 FORBIDDEN_OUTPUT_MARKERS = (
     "THREW exception:",
     "TEST CASE EXCEPTION!",
-    "ERROR: AddressSanitizer:",
-    "WARNING: ThreadSanitizer:",
+    "test case CRASHED:",
+    "AddressSanitizer",
+    "ThreadSanitizer",
+    "UndefinedBehaviorSanitizer",
+    "LeakSanitizer",
+    "Sanitizer CHECK failed",
     "runtime error:",
 )
 
-REQUIRED_GPU_SUITES = (
-    "caliper_gfx_tests",
-    "caliper_shader_tests",
-    "caliper_blueprint_runtime_gpu",
-    "caliper_blueprint_runtime_gpu_gallery",
-    "caliper_blueprint_runtime_gpu_exemplars",
+INLINE_SANITIZER_MARKERS = (
+    "ERROR: AddressSanitizer:",
+    "WARNING: ThreadSanitizer:",
+    "FATAL: ThreadSanitizer:",
+    "ERROR: UndefinedBehaviorSanitizer:",
+    "AddressSanitizer CHECK failed:",
+    "ThreadSanitizer CHECK failed:",
+    "UndefinedBehaviorSanitizer CHECK failed:",
+    "Sanitizer CHECK failed:",
+    "runtime error:",
+)
+
+REQUIRED_GPU_SUITE_MARKERS: dict[str, tuple[str, ...]] = {
+    "caliper_gfx_tests": ("[gfx] renderer: metal", "[renderer] metal"),
+    "caliper_shader_tests": ("compute pipelines",),
+    "caliper_blueprint_runtime_gpu": (
+        "[blueprint] renderer: metal",
+        "[embed] renderer: metal",
+        "[renderer] metal",
+    ),
+    "caliper_blueprint_runtime_gpu_gallery": (
+        "[blueprint] renderer: metal",
+        "[embed] renderer: metal",
+        "[renderer] metal",
+    ),
+    "caliper_blueprint_runtime_gpu_exemplars": (
+        "[blueprint] renderer: metal",
+        "[embed] renderer: metal",
+        "[renderer] metal",
+    ),
+}
+REQUIRED_GPU_SUITES = tuple(REQUIRED_GPU_SUITE_MARKERS.keys())
+
+GPU_SKIP_MARKERS = (
+    "no Metal device",
+    "no embeddable GPU",
+    "no offscreen canvas",
+    "[caliper-tests] skipped",
 )
 
 DOCS_ONLY_PREFIXES = (
@@ -62,17 +110,68 @@ DOCS_ONLY_EXACT = {
     ".github/workflows/pages.yml",
 }
 
-REPORT_SPLIT = re.compile(
-    r"(?=WARNING: ThreadSanitizer|(?:==\d+==)?ERROR: AddressSanitizer|^[^\n]+:\d+:\d+: runtime error:)",
-    re.MULTILINE,
+REPORT_HEADER = re.compile(
+    r"^(?:"
+    r"WARNING: ThreadSanitizer\b"
+    r"|(?:==\d+==)?(?:WARNING|ERROR|FATAL): (?:AddressSanitizer|ThreadSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer|Sanitizer)\b"
+    r"|(?:==\d+==)?(?:AddressSanitizer|ThreadSanitizer|UndefinedBehaviorSanitizer|LeakSanitizer|Sanitizer) CHECK failed:"
+    r"|.+?\bruntime error:\s+"
+    r")"
 )
+ASAN_ERROR_HEADER = re.compile(r"^(?:==\d+==)?ERROR: AddressSanitizer\b")
+ASAN_ABORTING_LINE = re.compile(r"^(?:==\d+==)?ABORTING\s*$")
+UBSAN_RUNTIME_HEADER = re.compile(r"^.+?\bruntime error:\s+")
+UBSAN_SUMMARY_LINE = re.compile(r"^SUMMARY: UndefinedBehaviorSanitizer:")
+FRAME_LINE = re.compile(r"^\s*#\d+\b")
 
-UBSAN_HEADER = re.compile(r"^(?P<path>[^\n]+):(?P<line>\d+):(?P<col>\d+): runtime error: (?P<msg>.*)$")
 CRASH_GUARD_ZERO_PAGE = re.compile(r"ERROR: AddressSanitizer: SEGV on unknown address 0x000000000000\b")
 FIRST_FRAME0 = re.compile(r"^\s*#0\b.*$", re.MULTILINE)
 CRASH_GUARD_FRAME0 = re.compile(r"test_crash_guard\.cpp:\d+\b")
-LUAU_STEP_FRAME0 = re.compile(r"\bluaC_step\b")
-STB_WRITE_BITS_FRAME0 = re.compile(r"\bstbiw__jpg_writeBits\b")
+CRASH_GUARD_ALLOWED_BODY = (
+    re.compile(r"^==\d+==The signal is caused by a READ memory access\.$"),
+    re.compile(r"^==\d+==Hint: address points to the zero page\.$"),
+    re.compile(r"^\s*#\d+\b"),
+    re.compile(r"^==\d+==Register values:$"),
+    re.compile(
+        r"^\s*(?:x\[\d+\]|fp|lr|sp|pc|cpsr|r\w+|e\w+)\s*=\s*0x[0-9a-fA-F]+"
+        r"(?:\s+(?:x\[\d+\]|fp|lr|sp|pc|cpsr|r\w+|e\w+)\s*=\s*0x[0-9a-fA-F]+)*\s*$"
+    ),
+    re.compile(r"^AddressSanitizer can not provide additional info\.$"),
+    re.compile(r"^SUMMARY: AddressSanitizer: SEGV\b"),
+    re.compile(r"^Thread T\d+(?: \([^)]*\))? created by T\d+(?: \([^)]*\))? here:$"),
+    re.compile(r"^==\d+==ABORTING$"),
+)
+
+_SUMMARY_MODULE = None
+_REPO_INDEX_CACHE: dict[Path, tuple[set[str], dict[str, str]]] = {}
+
+
+def _load_sanitize_summary():
+    global _SUMMARY_MODULE
+    if _SUMMARY_MODULE is None:
+        summary_path = Path(__file__).resolve().parent.parent / "tools" / "sanitize-summary.py"
+        spec = importlib.util.spec_from_file_location("caliper_sanitize_summary", summary_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SUMMARY_MODULE = mod
+    return _SUMMARY_MODULE
+
+
+def _get_repo_index(repo: Path | None = None) -> tuple[set[str], dict[str, str]]:
+    repo_path = (repo if repo is not None else Path(__file__).resolve().parent.parent).resolve()
+    cached = _REPO_INDEX_CACHE.get(repo_path)
+    if cached is None:
+        mod = _load_sanitize_summary()
+        cached = mod.build_repo_index(repo_path)
+        _REPO_INDEX_CACHE[repo_path] = cached
+    return cached
+
+
+def _attribute_report_block(block: str, repo: Path | None = None) -> str:
+    mod = _load_sanitize_summary()
+    repo_files, basename_map = _get_repo_index(repo)
+    return mod.attribute_block(block, repo_files, basename_map)
 
 
 class Entry:
@@ -232,7 +331,11 @@ def parse_failed_assertions(output: str) -> list[tuple[str, str, str, str]]:
     return assertions
 
 
-def judge(failures: dict[str, tuple[str, str]], entries: list[Entry]):
+def judge(
+    failures: dict[str, tuple[str, str]],
+    entries: list[Entry],
+    outputs: dict[str, str] | None = None,
+):
     """Return (accepted [(test, entries that matched)], rejected [(test, why)])."""
     accepted, rejected = [], []
     for test, (message, output) in sorted(failures.items()):
@@ -247,10 +350,37 @@ def judge(failures: dict[str, tuple[str, str]], entries: list[Entry]):
         if forbidden is not None:
             rejected.append((test, f"output contains '{forbidden}'"))
             continue
+        unprefixed = next(
+            (line.strip() for line in output.splitlines() if UNPREFIXED_DOCTEST_ERROR.match(line)),
+            None,
+        )
+        if unprefixed is not None:
+            rejected.append((test, f"un-prefixed doctest error: {unprefixed}"))
+            continue
         found = parse_failed_assertions(output)
         if not found:
             rejected.append((test, "failed without a failed assertion in its output"))
             continue
+        m_assert = DOCTEST_ASSERTIONS.search(output)
+        if m_assert is not None:
+            reported_asserts = int(m_assert.group("failed"))
+            if reported_asserts > len(found):
+                rejected.append(
+                    (test, f"doctest reported {reported_asserts} failed assertions, parsed {len(found)}")
+                )
+                continue
+        m_cases = DOCTEST_CASES.search(output)
+        if m_cases is not None:
+            reported_cases = int(m_cases.group("failed"))
+            distinct_cases = len({tc for _, _, tc, _ in found if tc})
+            if reported_cases > len(found) or reported_cases > distinct_cases:
+                rejected.append(
+                    (
+                        test,
+                        f"doctest reported {reported_cases} failed test cases, parsed {len(found)} failed assertions",
+                    )
+                )
+                continue
         unmatched = []
         matched_entries: list[Entry] = []
         seen_ids: set[int] = set()
@@ -272,6 +402,15 @@ def judge(failures: dict[str, tuple[str, str]], entries: list[Entry]):
             rejected.append((test, "failed outside listed assertions: " + ", ".join(unmatched)))
             continue
         accepted.append((test, matched_entries))
+
+    if outputs is not None:
+        for test, out in sorted(outputs.items()):
+            if test in failures:
+                continue
+            marker = next((m for m in INLINE_SANITIZER_MARKERS if m in out), None)
+            if marker is not None:
+                rejected.append((test, f"passed with inline sanitizer diagnostic '{marker}'"))
+
     return accepted, rejected
 
 
@@ -280,30 +419,23 @@ def check_gpu_coverage(
     skipped_names: set[str],
     outputs: dict[str, str],
 ) -> list[str]:
-    """Verify the five core native GPU suites ran with positive Metal execution evidence."""
+    """Verify each of the five core native GPU suites ran with its own Metal execution evidence."""
     errors: list[str] = []
-    for suite in REQUIRED_GPU_SUITES:
+    for suite, markers in REQUIRED_GPU_SUITE_MARKERS.items():
         if suite in skipped_names:
             errors.append(f"required GPU suite {suite} was skipped")
-        elif suite not in ran_names:
+            continue
+        if suite not in ran_names:
             errors.append(f"required GPU suite {suite} did not run")
-    for suite in REQUIRED_GPU_SUITES:
+            continue
         out = outputs.get(suite, "")
-        if "no Metal device" in out or "no embeddable GPU" in out:
+        if any(skip in out for skip in GPU_SKIP_MARKERS):
             errors.append(f"required GPU suite {suite} reported missing Metal device")
-    if not any(
-        ("[embed] renderer: metal" in out or "[renderer] metal" in out) for out in outputs.values()
-    ):
-        errors.append("no executed GPU suite logged native Metal renderer initialization")
-    if "caliper_shader_tests" in ran_names and "compute pipelines" not in outputs.get(
-        "caliper_shader_tests", ""
-    ):
-        errors.append("caliper_shader_tests output lacked Metal 'compute pipelines' verification")
+        if not any(m in out for m in markers):
+            errors.append(
+                f"required GPU suite {suite} lacked native Metal execution evidence ({' or '.join(markers)})"
+            )
     return errors
-
-
-def _normalize_path(raw: str) -> str:
-    return os.path.normpath(raw.strip()).replace("\\", "/")
 
 
 def _first_frame0(block: str) -> str:
@@ -311,90 +443,130 @@ def _first_frame0(block: str) -> str:
     return m.group(0).strip() if m else ""
 
 
-def _is_known_third_party_ub(block: str, head: str) -> tuple[bool, str]:
-    if "AddressSanitizer" in block or "ThreadSanitizer" in block:
-        return False, ""
-    m = UBSAN_HEADER.match(head)
-    if not m:
-        return False, ""
-    norm = _normalize_path(m.group("path"))
-    msg = m.group("msg")
-    frame0 = _first_frame0(block)
-    if norm.endswith("_deps/luau-src/VM/src/lgc.cpp"):
-        if (
-            "is outside the range of representable values of type 'long long'" in msg
-            or "signed integer overflow:" in msg
-        ) and LUAU_STEP_FRAME0.search(frame0):
-            return True, f"Luau 0.748 lgc.cpp:{m.group('line')} in luaC_step ({msg})"
-    if norm.endswith("third_party/stb/stb_image_write.h"):
-        if "left shift of negative value" in msg and STB_WRITE_BITS_FRAME0.search(frame0):
-            return True, f"stb_image_write.h:{m.group('line')} in stbiw__jpg_writeBits ({msg})"
-    return False, ""
-
-
 def _is_deliberate_crash_guard_signal(block: str, head: str) -> tuple[bool, str]:
-    if "WARNING: ThreadSanitizer" in block or "runtime error:" in block:
+    if not CRASH_GUARD_ZERO_PAGE.search(head):
         return False, ""
     frame0 = _first_frame0(block)
-    if CRASH_GUARD_ZERO_PAGE.search(head) and CRASH_GUARD_FRAME0.search(frame0):
-        return True, f"test_crash_guard.cpp deliberate zero-page SEGV ({frame0})"
-    return False, ""
+    if not CRASH_GUARD_FRAME0.search(frame0):
+        return False, ""
+    lines = block.splitlines()
+    for raw_line in lines[1:]:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if not any(pat.match(raw_line) or pat.match(stripped) for pat in CRASH_GUARD_ALLOWED_BODY):
+            return False, ""
+    return True, f"test_crash_guard.cpp deliberate zero-page SEGV ({frame0})"
+
+
+def _parse_report_blocks(text: str) -> list[tuple[str, str, str]]:
+    """Split a sanitizer report file into (kind, head, block_text) without dropping any diagnostic line."""
+    blocks: list[tuple[str, str, str]] = []
+    active_kind: str | None = None
+    active_lines: list[str] = []
+
+    def flush() -> None:
+        nonlocal active_kind, active_lines
+        if active_kind is not None and active_lines:
+            # Strip leading/trailing blank lines while preserving internal report structure.
+            while active_lines and not active_lines[0].strip():
+                active_lines.pop(0)
+            while active_lines and not active_lines[-1].strip():
+                active_lines.pop()
+            if active_lines:
+                head = active_lines[0].strip()
+                blocks.append((active_kind, head, "\n".join(active_lines)))
+        active_kind = None
+        active_lines = []
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            if active_kind in ("ubsan", "orphan"):
+                flush()
+            elif active_kind is not None:
+                active_lines.append(raw_line)
+            continue
+
+        if SECTION_DIVIDER.match(stripped):
+            flush()
+            continue
+
+        if REPORT_HEADER.match(stripped):
+            flush()
+            if ASAN_ERROR_HEADER.match(stripped):
+                active_kind = "asan"
+            elif UBSAN_RUNTIME_HEADER.match(stripped) and not re.match(
+                r"^(?:==\d+==)?(?:WARNING|ERROR|FATAL):\s+", stripped
+            ):
+                active_kind = "ubsan"
+            else:
+                active_kind = "other"
+            active_lines = [raw_line]
+            continue
+
+        if active_kind == "asan":
+            active_lines.append(raw_line)
+            if ASAN_ABORTING_LINE.match(stripped):
+                flush()
+            continue
+
+        if active_kind == "ubsan":
+            if UBSAN_SUMMARY_LINE.match(stripped):
+                active_lines.append(raw_line)
+                flush()
+            elif FRAME_LINE.match(raw_line):
+                active_lines.append(raw_line)
+            else:
+                flush()
+                active_kind = "orphan"
+                active_lines = [raw_line]
+            continue
+
+        if active_kind == "other":
+            active_lines.append(raw_line)
+            continue
+
+        if active_kind == "orphan":
+            active_lines.append(raw_line)
+            continue
+
+        active_kind = "orphan"
+        active_lines = [raw_line]
+
+    flush()
+    return blocks
 
 
 def review_reports(
     sanitizer: str,
     reports_dir: Path,
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+    repo: Path | None = None,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str, str, str]]]:
     """Review sanitizer report files under reports_dir.
 
-    Returns (deliberate_signals, known_third_party_ub, unexpected_reports), each as
-    [(filename, summary_text)].
+    Returns (deliberate_signals, unexpected_reports), where:
+      - deliberate_signals is [(filename, summary_text)]
+      - unexpected_reports is [(filename, header, first_caliper_frame, full_block_text)]
     """
     deliberate: list[tuple[str, str]] = []
-    known_ub: list[tuple[str, str]] = []
-    unexpected: list[tuple[str, str]] = []
+    unexpected: list[tuple[str, str, str, str]] = []
     if not reports_dir.is_dir():
-        return deliberate, known_ub, unexpected
+        return deliberate, unexpected
 
     for entry in sorted(reports_dir.iterdir()):
         if not entry.is_file():
             continue
         text = entry.read_text(encoding="utf-8", errors="replace")
-        chunks = REPORT_SPLIT.split(text)
-        classified_any = False
-        for raw_chunk in chunks:
-            block = raw_chunk.strip()
-            if not block:
-                continue
-            head = block.splitlines()[0].strip()
-            is_report = (
-                head.startswith("WARNING: ThreadSanitizer")
-                or bool(re.match(r"^(?:==\d+==)?ERROR: AddressSanitizer", head))
-                or bool(UBSAN_HEADER.match(head))
-            )
-            if not is_report:
-                continue
-            classified_any = True
-            if sanitizer == "asan":
-                ok_crash, crash_desc = _is_deliberate_crash_guard_signal(block, head)
+        for kind, head, block_text in _parse_report_blocks(text):
+            if sanitizer == "asan" and kind == "asan":
+                ok_crash, crash_desc = _is_deliberate_crash_guard_signal(block_text, head)
                 if ok_crash:
                     deliberate.append((entry.name, crash_desc))
                     continue
-                ok_ub, ub_desc = _is_known_third_party_ub(block, head)
-                if ok_ub:
-                    known_ub.append((entry.name, ub_desc))
-                    continue
-            unexpected.append((entry.name, head))
-
-        if not classified_any:
-            meaningful = [
-                line.strip()
-                for line in text.splitlines()
-                if line.strip() and not SECTION_DIVIDER.match(line.strip())
-            ]
-            if meaningful:
-                unexpected.append((entry.name, meaningful[0]))
-    return deliberate, known_ub, unexpected
+            caliper_frame = _attribute_report_block(block_text, repo=repo)
+            unexpected.append((entry.name, head, caliper_frame, block_text))
+    return deliberate, unexpected
 
 
 def cell(text: str) -> str:
@@ -410,12 +582,10 @@ def render(
     ran_names: set[str],
     gpu_errors: list[str] | None = None,
     deliberate_signals: list[tuple[str, str]] | None = None,
-    known_third_party_ub: list[tuple[str, str]] | None = None,
-    unexpected_reports: list[tuple[str, str]] | None = None,
+    unexpected_reports: list[tuple[str, str, str, str]] | None = None,
 ) -> str:
     gpu_errors = gpu_errors or []
     deliberate_signals = deliberate_signals or []
-    known_third_party_ub = known_third_party_ub or []
     unexpected_reports = unexpected_reports or []
 
     lines = [f"### Known Failures, {sanitizer.upper()} {suite}", ""]
@@ -426,8 +596,23 @@ def render(
         lines += ["#### GPU Coverage Errors", "", "| Error |", "|---|"]
         lines += [f"| {cell(err)} |" for err in gpu_errors] + [""]
     if unexpected_reports:
-        lines += ["#### Unexpected Sanitizer Reports", "", "| Report File | Header |", "|---|---|"]
-        lines += [f"| {cell(fn)} | {cell(head)} |" for fn, head in unexpected_reports] + [""]
+        lines += [
+            "#### Unexpected Sanitizer Reports",
+            "",
+            "| Report File | First Caliper Frame | Header |",
+            "|---|---|---|",
+        ]
+        lines += [
+            f"| {cell(fn)} | {cell(frame)} | {cell(head)} |"
+            for fn, head, frame, _ in unexpected_reports
+        ] + [""]
+        lines += ["```text"]
+        for idx, (fn, _head, frame, full_block) in enumerate(unexpected_reports):
+            if idx > 0:
+                lines.append("")
+            lines.append(f"== {fn} (First Caliper Frame: {frame}) ==")
+            lines.append(full_block)
+        lines += ["```", ""]
     if accepted:
         lines += [
             "#### Listed Failures in This Run",
@@ -445,14 +630,6 @@ def render(
     if deliberate_signals:
         lines += ["#### Deliberate Crash-Guard Signals", "", "| Report File | Signal |", "|---|---|"]
         lines += [f"| {cell(fn)} | {cell(desc)} |" for fn, desc in deliberate_signals] + [""]
-    if known_third_party_ub:
-        lines += [
-            "#### Known Third-Party UBSan Findings",
-            "",
-            "| Report File | Upstream Finding |",
-            "|---|---|",
-        ]
-        lines += [f"| {cell(fn)} | {cell(desc)} |" for fn, desc in known_third_party_ub] + [""]
     hit_ids = {id(e) for _, es in accepted for e in es}
     quiet = [e for e in entries if e.test in ran_names and id(e) not in hit_ids]
     if quiet:
@@ -483,7 +660,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--require-gpu",
         action="store_true",
-        help="Require all five core native GPU suites to execute with native Metal evidence.",
+        help="Require all five core native GPU suites to execute with per-shard native Metal evidence.",
     )
     parser.add_argument("positional", nargs="*", help="<asan|tsan> <expectations_file> <junit_file>")
     return parser
@@ -511,9 +688,20 @@ def main(argv: list[str] | None = None) -> int:
     expectations = Path(args.positional[1])
     junit = Path(args.positional[2])
 
+    if not expectations.is_file():
+        print(f"::error title=Sanitizer expectations::{expectations} is missing.")
+        return 1
+
     if not junit.is_file():
         print(
             f"::error title=Sanitizer results::{junit} is missing: ctest wrote no results, so no test is known to pass."
+        )
+        return 1
+
+    if args.reports_dir is not None and not args.reports_dir.is_dir():
+        print(
+            f"::error title=Sanitizer reports::{args.reports_dir} is missing or not a directory: "
+            "sanitizer reports cannot be verified."
         )
         return 1
 
@@ -528,15 +716,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    accepted, rejected = judge(failures, entries)
+    accepted, rejected = judge(failures, entries, outputs=outputs)
     gpu_errors = check_gpu_coverage(ran_names, skipped_names, outputs) if args.require_gpu else []
     deliberate_signals: list[tuple[str, str]] = []
-    known_third_party_ub: list[tuple[str, str]] = []
-    unexpected_reports: list[tuple[str, str]] = []
+    unexpected_reports: list[tuple[str, str, str, str]] = []
     if args.reports_dir is not None:
-        deliberate_signals, known_third_party_ub, unexpected_reports = review_reports(
-            sanitizer, args.reports_dir
-        )
+        deliberate_signals, unexpected_reports = review_reports(sanitizer, args.reports_dir)
 
     suite = junit.stem.removeprefix("sanitize-junit-")
     text = render(
@@ -548,7 +733,6 @@ def main(argv: list[str] | None = None) -> int:
         ran_names,
         gpu_errors=gpu_errors,
         deliberate_signals=deliberate_signals,
-        known_third_party_ub=known_third_party_ub,
         unexpected_reports=unexpected_reports,
     )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -561,14 +745,12 @@ def main(argv: list[str] | None = None) -> int:
     for test, es in accepted:
         for e in es:
             print(f"::warning title=Known {sanitizer} failure::{test} at {e.location}: {e.reason}")
-    for fn, desc in known_third_party_ub:
-        print(f"::warning title=Known third-party UBSan finding::{fn}: {desc}")
     for test, why in rejected:
         print(f"::error title={sanitizer} failure::{test}: {why}")
     for err in gpu_errors:
         print(f"::error title=GPU coverage::{err}")
-    for fn, head in unexpected_reports:
-        print(f"::error title=Unexpected sanitizer report::{fn}: {head}")
+    for fn, head, frame, _ in unexpected_reports:
+        print(f"::error title=Unexpected sanitizer report::{fn} (@ {frame}): {head}")
 
     return 1 if (rejected or gpu_errors or unexpected_reports) else 0
 

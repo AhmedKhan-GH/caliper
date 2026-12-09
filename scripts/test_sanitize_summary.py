@@ -66,6 +66,25 @@ class SanitizeSummaryTest(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(loc, "third-party lgc.cpp:1477")
 
+    def test_long_checkout_prefix_ubsan_header_preserves_diagnostic(self):
+        long_prefix = "/" + "/".join(["checkout-dir"] * 8)  # > 100 chars
+        report = (
+            f"{long_prefix}/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1421:38: runtime error: "
+            "-1.84467e+19 is outside the range of representable values of type 'long long'\n"
+            "    #0 0x105992200 in luaC_step(lua_State*, bool) lgc.cpp:1477\n"
+            "    #5 0x104cc1000 in caliper_ui::UiVm::tick() ui_vm.cpp:2052\n"
+            f"SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior {long_prefix}/cmake-build-asan/_deps/luau-src/VM/src/lgc.cpp:1421:38\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "asan.400").write_text(report, encoding="utf-8")
+            rows = ss.summarize_dir(Path(tmp), repo=REPO_ROOT)
+        self.assertEqual(len(rows), 1)
+        count, kind, loc = rows[0]
+        self.assertEqual(count, 1)
+        self.assertTrue(kind.startswith("lgc.cpp:1421:38: runtime error:"), kind)
+        self.assertIn("-1.84467e+19 is outside the range of representable values of type 'long long'", kind)
+        self.assertEqual(loc, "src/host/ui_piece/ui_vm.cpp:2052")
+
 
 if __name__ == "__main__":
     unittest.main()

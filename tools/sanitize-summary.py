@@ -121,7 +121,16 @@ def summarize_dir(root: Path, repo: Path | None = None) -> list[tuple[int, str, 
             )
             if not is_report:
                 continue
-            kind = re.sub(r"\(pid=\d+\)|0x[0-9a-f]+|on address \S+", "", head).strip()[:90]
+            hm = UBSAN_HEADER.match(head)
+            if hm:
+                base = os.path.basename(os.path.normpath(hm.group("path")))
+                normalized_head = (
+                    f"{base}:{hm.group('line')}:{hm.group('col')}: runtime error:"
+                    f"{head.split('runtime error:', 1)[1]}"
+                )
+            else:
+                normalized_head = head
+            kind = re.sub(r"\(pid=\d+\)|0x[0-9a-f]+|on address \S+", "", normalized_head).strip()[:140]
             loc = attribute_block(block, repo_files, basename_map)
             kinds[(kind, loc)] += 1
     return [(count, kind, loc) for (kind, loc), count in kinds.most_common()]
