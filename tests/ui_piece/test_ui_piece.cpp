@@ -6445,7 +6445,9 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Morph pieces pass wit
         {"morph_boundary_stage", "3"},
         {"morph_digit_selector", "2"},
         {"mnist_transform_probe", "5"},
+        {"mnist_transform_probe", "6"},
         {"mnist_probe_scores", "1"},
+        {"mnist_probe_scores", "3"},
         {"spatial_robustness", "1"},
         {"robustness_chart", "1"},
         {"digit_draw_pad", "4"},
@@ -8326,6 +8328,462 @@ TEST_CASE("ui_piece: the occlusion probe retains labels and rejects stale replie
         CHECK(input.states["completed"] == 0);
         CHECK(input.states["retained"] == true);
     }
+}
+
+TEST_CASE("ui_piece: Digit Occlusion v6 removes 28 px cover, supports live rectangular resize, preserves complete map during scan, and matches direct evaluation") {
+    const auto probe_path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/mnist_transform_probe/6/ui.luau";
+    const auto scores_path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/mnist_probe_scores/3/ui.luau";
+    const std::string probe_source = read_text_file(probe_path);
+    const std::string scores_source = read_text_file(scores_path);
+
+    const auto checked_probe = caliper_ui::check_and_compile_ui_piece(probe_source);
+    REQUIRE_MESSAGE(checked_probe.ok(), checked_probe.diagnostic.message);
+    CHECK(checked_probe.lint.empty());
+    const auto checked_scores = caliper_ui::check_and_compile_ui_piece(scores_source);
+    REQUIRE_MESSAGE(checked_scores.ok(), checked_scores.diagnostic.message);
+    CHECK(checked_scores.lint.empty());
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(probe_source), vm.diagnostic().message);
+
+    struct AdjustableOcclusionBackend final : RecordingBackend {
+        caliper_ui::VectorSurface surface;
+        caliper_ui::UiCanvasInput next_input{};
+        float last_canvas_w = 640.0f;
+        float last_canvas_h = 520.0f;
+        float digit_top = 0.0f;
+        float digit_size = 0.0f;
+        std::vector<std::string> labels;
+        std::vector<std::string> cover_items;
+        int last_cover_seg = 0;
+        int override_cover_seg = 0;
+        std::vector<std::uint32_t> colors;
+        int map_w = 0;
+        int map_h = 0;
+
+        std::pair<float, float> avail_size() override { return {640.0f, 520.0f}; }
+
+        caliper_ui::VectorPointerScreen make_ptr() const {
+            caliper_ui::VectorPointerScreen p;
+            p.hovered = next_input.hovered;
+            p.active = next_input.active;
+            p.screen_pos = ImVec2(next_input.x, next_input.y);
+            p.screen_delta = ImVec2(next_input.dx, next_input.dy);
+            p.screen_press_origin = ImVec2(next_input.origin_x, next_input.origin_y);
+            p.down = next_input.down.left;
+            p.pressed = next_input.pressed.left;
+            p.released = next_input.released.left;
+            p.clicked = next_input.clicked.left;
+            p.double_clicked = next_input.double_clicked.left;
+            p.hit_enabled = next_input.hovered || next_input.active;
+            return p;
+        }
+
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view, float w, float h) override {
+            last_canvas_w = std::max(1.0f, w);
+            last_canvas_h = std::max(1.0f, h);
+            surface.begin(nullptr, ImVec2(0.0f, 0.0f), ImVec2(last_canvas_w, last_canvas_h),
+                          ImVec2(0.0f, 0.0f), make_ptr());
+            return next_input;
+        }
+        std::string canvas_finish() override { return surface.finish(); }
+        void canvas_unwind() override { surface.unwind(); }
+        std::string canvas_hit() const override { return surface.live_hit_id(); }
+        caliper_ui::UiCanvasInput canvas_input() const override { return next_input; }
+        bool canvas_push_transform(std::string*) override { return surface.push_transform(); }
+        bool canvas_pop_transform(std::string*) override { return surface.pop_transform(); }
+        void canvas_reset_transform() override { surface.reset_transform(); }
+        bool canvas_translate(float dx, float dy, std::string*) override {
+            surface.translate(dx, dy);
+            return true;
+        }
+        bool canvas_scale(float sx, float sy, std::string*) override {
+            surface.scale(sx, sy);
+            return true;
+        }
+        std::pair<float, float> canvas_to_local(float sx, float sy) const override {
+            const ImVec2 p = surface.to_local(sx, sy);
+            return {p.x, p.y};
+        }
+        std::pair<float, float> canvas_to_screen(float lx, float ly) const override {
+            const ImVec2 p = surface.to_screen(lx, ly);
+            return {p.x, p.y};
+        }
+        caliper_ui::UiGesturePointer gesture_pointer() const override {
+            caliper_ui::UiGesturePointer ptr;
+            ptr.valid = true;
+            ptr.hovered = next_input.hovered;
+            ptr.surface_active = next_input.active;
+            ptr.local_x = next_input.x;
+            ptr.local_y = next_input.y;
+            ptr.screen_x = next_input.x;
+            ptr.screen_y = next_input.y;
+            ptr.surface_w = last_canvas_w;
+            ptr.surface_h = last_canvas_h;
+            ptr.left_down = next_input.down.left;
+            ptr.left_pressed = next_input.pressed.left;
+            ptr.left_released = next_input.released.left;
+            return ptr;
+        }
+
+        std::pair<int, bool> segmented(std::string_view label, int current,
+                                       const std::vector<std::string>& items) override {
+            if (label == "Cover") {
+                cover_items = items;
+                last_cover_seg = current;
+                if (override_cover_seg > 0) {
+                    const int pick = override_cover_seg;
+                    override_cover_seg = 0;
+                    return {pick, pick != current};
+                }
+            }
+            return {current, false};
+        }
+
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            labels.emplace_back(text);
+        }
+
+        void canvas_image(float, float y, float disp_w, float, int w, int h,
+                          const std::uint32_t* rgba, bool) override {
+            if (w == 28 && h == 28) {
+                digit_top = y;
+                digit_size = disp_w;
+            } else {
+                map_w = w;
+                map_h = h;
+                colors.assign(rgba, rgba + static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+            }
+        }
+    } backend;
+
+    // Non-uniform 28x28 digit so every (x, y) occlusion yields a distinct occluded input.
+    std::vector<double> digit_pixels(784, 0.0);
+    for (int row = 0; row < 28; ++row) {
+        for (int col = 0; col < 28; ++col) {
+            digit_pixels[static_cast<std::size_t>(row * 28 + col)] =
+                static_cast<double>((row * 29 + col * 17 + 13) % 251) / 255.0;
+        }
+    }
+    auto direct_eval = [](const float* norm784) {
+        std::array<double, 10> logits{};
+        double max_logit = -std::numeric_limits<double>::infinity();
+        for (int c = 0; c < 10; ++c) {
+            double acc = 0.0;
+            for (int i = 0; i < 784; ++i) {
+                acc += static_cast<double>(norm784[i]) *
+                       std::cos(static_cast<double>((i + 1) * (c + 1)) * 0.037);
+            }
+            logits[static_cast<std::size_t>(c)] = acc / 64.0;
+            max_logit = std::max(max_logit, logits[static_cast<std::size_t>(c)]);
+        }
+        std::array<double, 10> probs{};
+        double sum = 0.0;
+        for (int c = 0; c < 10; ++c) {
+            probs[static_cast<std::size_t>(c)] = std::exp(logits[static_cast<std::size_t>(c)] - max_logit);
+            sum += probs[static_cast<std::size_t>(c)];
+        }
+        for (double& p : probs) p /= sum;
+        return probs;
+    };
+    auto direct_occlusion = [&](int cw, int ch, int x, int y) {
+        std::array<float, 784> norm{};
+        for (int row = 0; row < 28; ++row) {
+            for (int col = 0; col < 28; ++col) {
+                double v = digit_pixels[static_cast<std::size_t>(row * 28 + col)];
+                if (col >= x && col < x + cw && row >= y && row < y + ch) v = 0.1307;
+                norm[static_cast<std::size_t>(row * 28 + col)] = static_cast<float>((v - 0.1307) / 0.3081);
+            }
+        }
+        return direct_eval(norm.data());
+    };
+
+    caliper_ui::UiFrameInput input;
+    input.width = 640;
+    input.height = 600;
+    input.step = 12;
+    input.cursor.step = input.cursor.latest = 12;
+    input.states = {{"cover_index", 3}, {"cover_width", 6}, {"cover_height", 6}, {"probe_x", 11}, {"probe_y", 11}};
+    for (int page = 0; page < 8; ++page) {
+        std::vector<double> page_vals(64 * 784, 0.0);
+        if (page == 0) std::copy(digit_pixels.begin(), digit_pixels.end(), page_vals.begin());
+        input.tensors["images_" + std::to_string(page)] = {{64, 784}, "f32", std::move(page_vals)};
+    }
+    input.tensors["labels"] = {{1}, "f32", {7}};
+
+    auto frame = [&]() {
+        backend.labels.clear();
+        backend.colors.clear();
+        backend.map_w = 0;
+        backend.map_h = 0;
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+    auto displays = [&](std::string_view label) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const auto& entry) { return entry == label; });
+    };
+    std::uint64_t generation = 0;
+    auto answer_eval = [&](const caliper_ui::UiCommandCall& cmd) {
+        REQUIRE(cmd.name == "run.eval");
+        const auto& bytes = *cmd.buffers.at("values");
+        const std::size_t rows = bytes.size() / (784 * sizeof(float));
+        REQUIRE(rows > 0);
+        std::vector<double> values(rows * 795, 0.0);
+        std::array<float, 784> row_in{};
+        for (std::size_t r = 0; r < rows; ++r) {
+            const std::size_t off = r * 795;
+            values[off] = 12.0;
+            std::memcpy(row_in.data(), bytes.data() + r * 784 * sizeof(float), 784 * sizeof(float));
+            for (std::size_t i = 0; i < 784; ++i) values[off + 1 + i] = static_cast<double>(row_in[i]);
+            const auto probs = direct_eval(row_in.data());
+            for (int c = 0; c < 10; ++c) values[off + 785 + static_cast<std::size_t>(c)] = probs[static_cast<std::size_t>(c)];
+        }
+        input.tensors["eval_result"] = {{static_cast<std::int64_t>(rows), 795}, "f32", std::move(values), false,
+                                        ++generation};
+        return static_cast<int>(rows);
+    };
+
+    // 1. Verify the 28 px cover is removed and complete the initial 6x6 (23x23 = 529) scan.
+    auto req = frame();
+    CHECK(backend.cover_items == std::vector<std::string>{"3 px: conv1", "5 px: conv2", "6 px: pool", "Free"});
+    CHECK(std::find(backend.cover_items.begin(), backend.cover_items.end(), "28 px: dense") == backend.cover_items.end());
+    CHECK(backend.last_cover_seg == 3);
+    CHECK(backend.colors.empty());
+
+    constexpr int initial_total = 23 * 23;
+    for (int sent = 0; sent < initial_total;) {
+        REQUIRE(req.commands.size() == 1);
+        sent += answer_eval(req.commands[0]);
+        req = frame();
+        if (sent < initial_total) CHECK(backend.colors.empty());
+    }
+    CHECK(input.states.at("completed") == initial_total);
+    REQUIRE(backend.map_w == 23);
+    REQUIRE(backend.map_h == 23);
+    REQUIRE(backend.colors.size() == initial_total);
+    const auto initial_colors = backend.colors;
+    const auto initial_labels = backend.labels;
+    REQUIRE(backend.digit_size > 0.0f);
+
+    // 2. Resize the cover from 6x6 to a 7x4 rectangle by dragging the bottom-right corner handle.
+    const float cell = backend.digit_size / 28.0f;
+    const float start_x = 17.0f * cell;
+    const float start_y = backend.digit_top + 17.0f * cell;
+    const float end_x = 18.0f * cell;
+    const float end_y = backend.digit_top + 15.0f * cell;
+
+    backend.next_input = {};
+    backend.next_input.hovered = true;
+    backend.next_input.active = true;
+    backend.next_input.x = start_x;
+    backend.next_input.y = start_y;
+    backend.next_input.down.left = true;
+    backend.next_input.pressed.left = true;
+    frame();
+
+    backend.next_input.x = end_x;
+    backend.next_input.y = end_y;
+    backend.next_input.pressed.left = false;
+    backend.next_input.dragging = true;
+    auto rect_req = frame();
+    CHECK(input.states.at("cover_width") == 7);
+    CHECK(input.states.at("cover_height") == 4);
+    CHECK(input.states.at("cover_index") == 0);
+    CHECK(input.states.at("completed") == 0);
+    CHECK(backend.map_w == 23);
+    CHECK(backend.map_h == 23);
+    CHECK(backend.colors == initial_colors);
+    CHECK(displays("0/550"));
+    REQUIRE(rect_req.commands.size() == 1);
+
+    backend.next_input.down.left = false;
+    backend.next_input.dragging = false;
+    backend.next_input.released.left = true;
+    backend.next_input.active = false;
+    auto release_out = frame();
+    CHECK(release_out.commands.empty());
+    CHECK(backend.last_cover_seg == 4);
+    CHECK(backend.colors == initial_colors);
+    backend.next_input = {};
+
+    // 3. Drive all 22x25 = 550 positions of the 7x4 rectangular scan.
+    constexpr int rect_w = 22;
+    constexpr int rect_h = 25;
+    constexpr int rect_total = rect_w * rect_h;
+    const auto expected_cursor = direct_occlusion(7, 4, 11, 11);
+    const int expected_cursor_case = 11 * rect_w + 11 + 1;
+
+    caliper_ui::UiCommandCall pending_cmd = rect_req.commands[0];
+    int rect_sent = 0;
+    int batch_num = 0;
+    while (rect_sent < rect_total) {
+        ++batch_num;
+        rect_sent += answer_eval(pending_cmd);
+        auto out = frame();
+        if (batch_num == 1) {
+            // Single-position cursor probe updates immediately on batch 1.
+            CHECK(input.states.at("retained") == false);
+            CHECK(input.states.at("score_case") == expected_cursor_case);
+            for (int c = 0; c < 10; ++c) {
+                CHECK(input.states.at("score_" + std::to_string(c)).get<double>() ==
+                      doctest::Approx(expected_cursor[static_cast<std::size_t>(c)]).epsilon(1e-6));
+            }
+        }
+        if (rect_sent < rect_total) {
+            // Previous complete 23x23 map remains on screen with zero blanking and no partial map.
+            CHECK(backend.map_w == 23);
+            CHECK(backend.map_h == 23);
+            CHECK(backend.colors == initial_colors);
+            CHECK(displays(std::to_string(rect_sent) + "/550"));
+            // Range labels of the previous complete scan stay intact while the new scan computes.
+            for (const auto& lbl : initial_labels) {
+                if (lbl.rfind("0.", 0) == 0) CHECK(displays(lbl));
+            }
+            REQUIRE(out.commands.size() == 1);
+            pending_cmd = out.commands[0];
+        } else {
+            // Final batch swaps the full 22x25 map in one frame and clears the progress indicator.
+            CHECK(input.states.at("completed") == rect_total);
+            CHECK(backend.map_w == rect_w);
+            CHECK(backend.map_h == rect_h);
+            REQUIRE(backend.colors.size() == rect_total);
+            CHECK_FALSE(displays("550/550"));
+            CHECK(out.commands.empty());
+        }
+    }
+
+    // 4. Verify the full 22x25 rectangular map against direct evaluation at every position.
+    std::vector<double> expected_true_p(rect_total, 0.0);
+    double low = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+    for (int y = 0; y < rect_h; ++y) {
+        for (int x = 0; x < rect_w; ++x) {
+            const auto probs = direct_occlusion(7, 4, x, y);
+            const double p = probs[7];
+            expected_true_p[static_cast<std::size_t>(y * rect_w + x)] = p;
+            low = std::min(low, p);
+            high = std::max(high, p);
+        }
+    }
+    REQUIRE(high > low);
+    for (int idx = 0; idx < rect_total; ++idx) {
+        const double norm = (expected_true_p[static_cast<std::size_t>(idx)] - low) / (high - low);
+        std::uint32_t expected_color = 0;
+        REQUIRE(caliper_ui::evaluate_ui_colormap("viridis", norm, &expected_color));
+        CHECK(backend.colors[static_cast<std::size_t>(idx)] == expected_color);
+    }
+    // Also verify published scores match direct evaluation for sampled cells across the rectangular grid.
+    for (const auto [sx, sy] : {std::pair{0, 0}, std::pair{rect_w - 1, 0}, std::pair{0, rect_h - 1},
+                                std::pair{rect_w - 1, rect_h - 1}, std::pair{13, 7}}) {
+        input.states["probe_x"] = sx;
+        input.states["probe_y"] = sy;
+        CHECK(frame().commands.empty());
+        const auto probs = direct_occlusion(7, 4, sx, sy);
+        CHECK(input.states.at("retained") == false);
+        CHECK(input.states.at("score_case") == sy * rect_w + sx + 1);
+        for (int c = 0; c < 10; ++c) {
+            CHECK(input.states.at("score_" + std::to_string(c)).get<double>() ==
+                  doctest::Approx(probs[static_cast<std::size_t>(c)]).epsilon(1e-6));
+        }
+    }
+
+    // 5. Verify 28x28 is clamped to 27x27, presets snap cleanly, and scores v3 shows W x H.
+    input.states["cover_width"] = 28;
+    input.states["cover_height"] = 28;
+    frame();
+    CHECK(input.states.at("cover_width") == 27);
+    CHECK(input.states.at("cover_height") == 27);
+    CHECK(input.states.at("cover_index") == 0);
+
+    backend.override_cover_seg = 1;
+    frame();
+    CHECK(input.states.at("cover_width") == 3);
+    CHECK(input.states.at("cover_height") == 3);
+    CHECK(input.states.at("cover_index") == 1);
+
+    input.states["cover_index"] = 2;
+    frame();
+    CHECK(input.states.at("cover_width") == 5);
+    CHECK(input.states.at("cover_height") == 5);
+    CHECK(input.states.at("cover_index") == 2);
+
+    // Dragging the corner handle past the right edge of the 28x28 digit keeps the press-time anchor without multi-frame drift.
+    input.states["probe_x"] = 11;
+    input.states["probe_y"] = 11;
+    frame();
+    backend.next_input = {};
+    backend.next_input.hovered = true;
+    backend.next_input.active = true;
+    backend.next_input.x = 16.0f * cell;
+    backend.next_input.y = backend.digit_top + 16.0f * cell;
+    backend.next_input.down.left = true;
+    backend.next_input.pressed.left = true;
+    frame();
+    for (int hold = 0; hold < 4; ++hold) {
+        backend.next_input.x = 30.0f * cell;
+        backend.next_input.y = backend.digit_top + 18.0f * cell;
+        backend.next_input.pressed.left = false;
+        backend.next_input.dragging = true;
+        frame();
+        CHECK(input.states.at("probe_x") == 9);
+        CHECK(input.states.at("probe_y") == 11);
+        CHECK(input.states.at("cover_width") == 19);
+        CHECK(input.states.at("cover_height") == 7);
+    }
+    backend.next_input.down.left = false;
+    backend.next_input.dragging = false;
+    backend.next_input.released.left = true;
+    backend.next_input.active = false;
+    frame();
+    backend.next_input = {};
+
+    // A tall 1x27 cover at the right edge (x = 27, y = 0) never captures pointer drags over response_map.
+    input.states["cover_width"] = 1;
+    input.states["cover_height"] = 27;
+    input.states["probe_x"] = 27;
+    input.states["probe_y"] = 0;
+    frame();
+    REQUIRE(input.states.at("probe_x") == 27);
+    REQUIRE(input.states.at("probe_y") == 0);
+    const float map_press_x = backend.digit_size + 24.0f;
+    const float map_press_y = backend.digit_top + 13.5f * cell;
+    backend.next_input.hovered = true;
+    backend.next_input.active = true;
+    backend.next_input.x = map_press_x;
+    backend.next_input.y = map_press_y;
+    backend.next_input.down.left = true;
+    backend.next_input.pressed.left = true;
+    frame();
+    backend.next_input.x = map_press_x - 6.0f * cell;
+    backend.next_input.y = map_press_y + 2.0f * cell;
+    backend.next_input.pressed.left = false;
+    backend.next_input.dragging = true;
+    frame();
+    CHECK(input.states.at("probe_x") == 27);
+    CHECK(input.states.at("probe_y") == 0);
+    backend.next_input = {};
+
+    caliper_ui::UiVm scores_vm;
+    REQUIRE_MESSAGE(scores_vm.load(scores_source), scores_vm.diagnostic().message);
+    RecordingBackend scores_backend;
+    caliper_ui::UiFrameInput scores_in;
+    scores_in.width = 320;
+    scores_in.height = 600;
+    scores_in.states = {{"probe_method", "occlusion"}, {"probe_digit", 0}, {"true_class", 7},
+                        {"probe_x", 11}, {"probe_y", 11}, {"cover_width", 7}, {"cover_height", 4}};
+    REQUIRE_MESSAGE(scores_vm.frame(scores_in, scores_backend).ok(), "mnist_probe_scores v3 frame failed");
+    auto scores_has = [&](std::string_view needle) {
+        return std::any_of(scores_backend.calls.begin(), scores_backend.calls.end(),
+                           [&](const RecordedCall& c) { return c.kind == "text" && c.label == needle; });
+    };
+    CHECK(scores_has("Cover 7 x 4 px  /  Origin (+11, +11)"));
+    CHECK(scores_has("Window: 3, 5, 6 px or free W x H."));
 }
 
 TEST_CASE("ui_lint: interface tokens distinguish style from data and geometry") {

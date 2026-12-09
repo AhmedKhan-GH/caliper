@@ -75,6 +75,16 @@ type = "integer"
 default = 3
 
 [[state]]
+id = "cover_width"
+type = "integer"
+default = 6
+
+[[state]]
+id = "cover_height"
+type = "integer"
+default = 6
+
+[[state]]
 id = "probe_x"
 type = "integer"
 default = 11
@@ -203,7 +213,7 @@ bind = { loss = "loss", images_0 = "images_0", images_1 = "images_1", images_2 =
 [[program]]
 id = "probe_stage_ui"
 panel = "probe_stage"
-piece = { from = "workspace", name = "mnist_transform_probe", version = 5, hash = "sha256:98de8fdf752010b5d5dab6e066adfcaf3958e517a5424b50c96ae16e166a6f24" }
+piece = { from = "workspace", name = "mnist_transform_probe", version = 6, hash = "sha256:2b847056289c090621891997456b78e0f25ede1f84fc4920e8c277075c139e63" }
 
 [[panel]]
 id = "probe_scores"
@@ -213,7 +223,7 @@ title = "Scores And Measures"
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 1, hash = "sha256:158d7db1e62647eca2a6c619d65760605e3c7d618ec2771751a0db6508d42967" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 3, hash = "sha256:7755975d3f7ca6ce1de32b9dc781467b6e959b2fb9e7453ca39187d0f1cdaed5" }
 
 [[program]]
 id = "probe_images_0"
