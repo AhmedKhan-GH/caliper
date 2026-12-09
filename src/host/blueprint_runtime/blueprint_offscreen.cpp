@@ -1242,8 +1242,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             if (lp.control) placed_controls[lp.id] = lp.rect;
             else placed[lp.id] = PlacedRect{lp.rect, lp.tab};
         }
-        std::map<std::string, double> panel_slow_frame_ms;
-    for (const blueprint::Panel& panel : s.panels) {
+        for (const blueprint::Panel& panel : s.panels) {
             if (placed.count(panel.id)) continue;
             BlueprintTabChoice choice;
             if (find_tab_choices_for_panel(*root, panel.id, "", choice)) {
