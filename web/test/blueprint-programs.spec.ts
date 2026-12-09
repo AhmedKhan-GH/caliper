@@ -1078,6 +1078,22 @@ return { draw = draw }
       s?.programs?.view?.programs?.[0]?.step === 10;
   }, null, { timeout: 10_000, polling: 50 });
 
+  // Eviction advances the floor of the same run while this page holds step 10.
+  const beforeEviction = app.requests.length;
+  const afterEviction = { ...cursorInfoV1, first: 20, steps: [20, 30] };
+  app.data[instId] = makePanels(afterEviction, resourcesV1.slice(1), 'v1-evicted');
+  await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+  await page.waitForFunction(() => {
+    const s = (window as any).caliperBlueprint?.debugState();
+    return s?.localCursor?.step === 20 && s.localCursor.live === false && s.localCursor.playing === false &&
+      s?.uiPieces?.scrubber?.stats?.cursorState?.step === 20 &&
+      s?.uiPieces?.mirror?.stats?.cursorState?.step === 20 &&
+      s?.programs?.view?.programs?.[0]?.step === 20;
+  }, null, { timeout: 10_000, polling: 50 });
+  expect(app.requests.slice(beforeEviction).some(
+    (request) => request.name === 'panel.data' && request.args.cursor_step === 20,
+  )).toBe(true);
+
   await clickUiWidget(page, 'scrubber', 'Follow Live');
   await page.waitForFunction(() => {
     const s = (window as any).caliperBlueprint?.debugState();

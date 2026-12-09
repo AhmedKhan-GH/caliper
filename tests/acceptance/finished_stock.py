@@ -10,11 +10,16 @@ import shutil
 import subprocess
 import sys
 import time
+from hashlib import sha256
 
 import numpy as np
 
 from agent_instrument import Fail, Mcp, ROOT, Session, Skip, build_parser
-from mnist_exemplars import decode_values
+from class_separation_instrument import Fail as ClassHistoryFail, check_probe_history
+from mnist_exemplars import check_morph_frames, decode_values
+
+SPATIAL_DIGITS = 512
+SPATIAL_SHIFTS = 13
 
 
 def evaluate(s: Session, values: list[float], shape: list[int] | None = None) -> dict:
@@ -55,17 +60,38 @@ def check_direct_evaluation(s: Session, name: str, values: list[float], probabil
                    f"direct={direct}") from error
 
 
-def draw_complete(s: Session) -> bool:
+def stroke_evidence_complete(s: Session) -> bool:
     required = {
         "draw_pad": ["eval_input", "eval_result", "eval_probs"],
         "conv_layers": ["eval_conv1", "eval_conv2", "eval_probs"],
         "pool_inspector": ["eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"],
         "dense_layers": ["eval_conv1", "eval_conv2", "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"],
     }
+    evaluation_id = None
     for panel, names in required.items():
-        tensors = (s.call("panel_data", {"panel": panel}).get("data") or {}).get("tensors", {})
+        data = s.call("panel_data", {"panel": panel}).get("data") or {}
+        tensors = data.get("tensors", {})
         if any(name not in tensors for name in names):
             return False
+        sources = {source["slot"]: source for source in data.get("bound_sources", ())}
+        if any(name not in sources for name in names):
+            return False
+        if evaluation_id is None:
+            evaluation_id = sources["eval_result"].get("evaluation_id")
+        if not evaluation_id or any(sources[name].get("evaluation_id") != evaluation_id for name in names):
+            return False
+    evidence = s.call("panel_data", {"panel": "evidence"}).get("data") or {}
+    scores = next((source for source in evidence.get("bound_sources", ()) if source["slot"] == "eval_reply"), {})
+    if scores.get("parent_evaluation") != evaluation_id or not scores.get("evaluation_id"):
+        return False
+    shape, flat = tensor_value(evidence, "eval_reply")
+    if shape != (1 + 23 * 23, 12):
+        return False
+    rows = flat.reshape(shape)
+    if not np.isfinite(rows).all() or not np.all(rows[:, :2] == rows[0, :2]):
+        return False
+    if not np.allclose(np.exp(rows[:, 2:]).sum(axis=1), 1.0, atol=1e-5):
+        return False
     return True
 
 
@@ -76,9 +102,78 @@ def tensor_value(data: dict, name: str) -> tuple[tuple[int, ...], np.ndarray]:
     return tuple(tensor["shape"]), decode_values(tensor["values"]).copy()
 
 
+def check_morph_input(data: dict, row: np.ndarray) -> None:
+    _, bank_values = tensor_value(data, "bank")
+    atlas = bank_values.reshape(10, 28, 8, 28)
+    state = data["states"]
+    left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
+    expected = ((1 - state["morph_alpha"]) * left + state["morph_alpha"] * right - .1307) / .3081
+    np.testing.assert_allclose(row[1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
+
+
+def check_morph_newest(s: Session, held_step: int, captures: Path) -> None:
+    def cursor_position():
+        cursor = s.call("cursor_get")["cursor"]
+        return cursor.get("live"), cursor.get("step")
+
+    def classification_id(data):
+        sources = {item["slot"]: item for item in data.get("bound_sources", [])}
+        identity = sources.get("eval_result", {}).get("evaluation_id")
+        return identity if identity == sources.get("eval_probs", {}).get("evaluation_id") else None
+
+    def matching_replies():
+        held = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
+        live = s.call("panel_data", {"panel": "morph_stage", "cursor_step": None}).get("data") or {}
+        identity = classification_id(held)
+        if identity and identity == classification_id(live):
+            return held, live, identity
+        return None
+
+    before = cursor_position()
+    if before != (False, held_step):
+        raise Fail(f"Morph cursor moved before the newest reply check: {before}")
+    held, live, evaluation_id = s.until("same newest Morph reply at live and held cursors", matching_replies, 45)
+    after = cursor_position()
+    if after != before:
+        raise Fail(f"Morph live lookup changed the held cursor from {before} to {after}")
+
+    shape, held_flat = tensor_value(held, "eval_result")
+    live_shape, live_flat = tensor_value(live, "eval_result")
+    if len(shape) != 2 or shape[0] < 1 or shape[1] != 795 or live_shape != shape:
+        raise Fail(f"Morph newest evaluation shapes differ or are incomplete: held {shape}, live {live_shape}")
+    np.testing.assert_array_equal(held_flat, live_flat)
+    rows = live_flat.reshape(shape)
+    np.testing.assert_array_equal(rows[:, 0], 400)
+    check_morph_input(live, rows[0])
+    probabilities = rows[:, 785:]
+    if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
+        raise Fail("The newest Morph probabilities are invalid.")
+    for data in (held, live):
+        probs_shape, probs = tensor_value(data, "eval_probs")
+        if probs_shape != (shape[0], 10):
+            raise Fail(f"The newest Morph probability tensor has shape {probs_shape}.")
+        np.testing.assert_allclose(probs.reshape(probs_shape), probabilities, rtol=0, atol=1e-7)
+    (captures / "finished-morph-newest.json").write_text(json.dumps({
+        "cursor_before": before, "cursor_after": after, "evaluation_id": evaluation_id, "step": 400,
+        "shape": shape, "content_sha256": sha256(live_flat.tobytes()).hexdigest(),
+    }, indent=2))
+
+
+def class_projection_values(s: Session, cursor_step: int | None = None) -> dict:
+    args = {"panel": "class_projection"}
+    if cursor_step is not None:
+        args["cursor_step"] = cursor_step
+    projection = s.call("panel_data", args)["data"]
+    steps = {source["slot"]: source["step"] for source in projection["bound_sources"]}
+    if steps.get("logits") is None or steps.get("trajectory") is None:
+        raise Fail(f"Class Separation did not report its retained probe steps: {steps}")
+    return {"logits": tensor_value(projection, "logits"), "logits_step": steps["logits"],
+            "trajectory_step": steps["trajectory"]}
+
+
 def values_snapshot(s: Session, name: str) -> dict:
     if name == "class_separation":
-        projection = s.call("panel_data", {"panel": "class_projection"})["data"]
+        projection = class_projection_values(s)
         inspector = s.call("panel_data", {"panel": "digit_inspector"})["data"]
         series = inspector["series"]["accuracy"]
         x = decode_values(series["x"]).copy()
@@ -86,11 +181,12 @@ def values_snapshot(s: Session, name: str) -> dict:
         return {
             "accuracy_x": ((x.size,), x),
             "accuracy_y": ((y.size,), y),
-            "logits": tensor_value(projection, "logits"),
+            **projection,
         }
-    if name == "draw":
+    if name == "stroke_evidence":
         pad = s.call("panel_data", {"panel": "draw_pad"})["data"]
         dense = s.call("panel_data", {"panel": "dense_layers"})["data"]
+        evidence = s.call("panel_data", {"panel": "evidence"})["data"]
         return {
             "eval_result": tensor_value(pad, "eval_result"),
             "eval_input": tensor_value(pad, "eval_input"),
@@ -98,7 +194,16 @@ def values_snapshot(s: Session, name: str) -> dict:
             "eval_fc1_pre": tensor_value(dense, "eval_fc1_pre"),
             "eval_fc1": tensor_value(dense, "eval_fc1"),
             "eval_fc2": tensor_value(dense, "eval_fc2"),
+            "eval_reply": tensor_value(evidence, "eval_reply"),
         }
+    if name == "morph":
+        data = s.call("panel_data", {"panel": "morph_stage"})["data"]
+        return {key: tensor_value(data, key) for key in ("eval_result", "eval_probs")}
+    if name == "spatial_robustness":
+        # Only the draws keep history. The probe labels and images are fixed, and the keyed reply
+        # views expose the newest publications even when the chart cursor is held.
+        data = s.call("panel_data", {"panel": "landscape"})["data"]
+        return {key: tensor_value(data, key) for key in ("labels", "images_0", "draws")}
     data = s.call("panel_data", {"panel": "probe_stage"})["data"]
     return {"eval_result": tensor_value(data, "eval_result")}
 
@@ -116,6 +221,81 @@ def check_recorded_values(s: Session, name: str, expected: dict) -> None:
             np.testing.assert_array_equal(values, old_values)
         except AssertionError as error:
             raise Fail(f"{name}/{key} historical values differ: {error}") from error
+
+
+def wait_spatial_measurements(s: Session, step: int) -> dict:
+    expected = {
+        "sr_land_done": SPATIAL_SHIFTS, "sr_land_total": SPATIAL_SHIFTS,
+        "sr_step_lo": step, "sr_step_hi": step,
+        "sr_scan_digits": SPATIAL_DIGITS, "sr_scan_total": SPATIAL_DIGITS,
+        "sr_scan_step_lo": step, "sr_scan_step_hi": step, "sr_grid_step": step,
+    }
+    ids = [*expected, "probe_digit", "sr_digit", "sr_wrong", "sr_grid_value"]
+    states = {}
+
+    def completed():
+        nonlocal states
+        states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
+        if any(states.get(key) != value for key, value in expected.items()):
+            return None
+        if states["sr_digit"] != states["probe_digit"] or states["sr_wrong"] < 0:
+            return None
+        return states if 0.0 <= states["sr_grid_value"] <= 1.0 else None
+
+    try:
+        return s.until(f"Spatial Robustness measurements at step {step}", completed, 180)
+    except Fail as error:
+        raise Fail(f"{error}; observed={json.dumps(states)}") from error
+
+
+def spatial_reply(data: dict, slot: str, expected_rows: int, step: int) -> np.ndarray:
+    shape, flat = tensor_value(data, slot)
+    if shape != (expected_rows, 12):
+        raise Fail(f"Spatial Robustness {slot} shape is {shape}, expected {(expected_rows, 12)}")
+    rows = flat.reshape(shape)
+    if not np.isfinite(rows).all() or np.any(rows[:, 0] != rows[0, 0]) or np.any(rows[:, 1] != step):
+        raise Fail(f"Spatial Robustness {slot} has inconsistent scores, tags or model steps")
+    probabilities = np.exp(rows[:, 2:])
+    if not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
+        raise Fail(f"Spatial Robustness {slot} has invalid probabilities")
+    return rows
+
+
+def spatial_replies(s: Session, landscape: dict, step: int) -> dict[str, np.ndarray]:
+    scores = s.call("panel_data", {"panel": "probe_scores"})["data"]
+    # The landscape splits the 13 shifts into seven and six. Each reply starts with the unchanged digit.
+    # The shift scan splits the bank into two equal groups. The grid pass sends one digit per request.
+    return {
+        "landscape": spatial_reply(landscape, "eval_reply", 1 + SPATIAL_SHIFTS * 6 * 31, step),
+        "scan": spatial_reply(scores, "eval_reply", (SPATIAL_DIGITS // 2) * 9, step),
+        "grid": spatial_reply(scores, "grid_reply", 1 + 5 * 5 * 31, step),
+    }
+
+
+def spatial_curves(s: Session) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    data = s.call("panel_data", {"panel": "robustness_chart"})["data"]["series"]
+    return {name: (decode_values(data[name]["x"]), decode_values(data[name]["y"]))
+            for name in ("natural", "random", "worst")}
+
+
+def check_class_logits(s: Session, held_step: int, paused: dict, held: dict) -> None:
+    paused_stamp = paused["logits_step"]
+    # The trajectory window ends at the greatest retained probe step at or before the cursor.
+    latest_stamp = held["trajectory_step"]
+    if not 0 <= paused_stamp <= latest_stamp <= held_step or held["logits_step"] != latest_stamp:
+        raise Fail(f"Class Separation at cursor {held_step} showed probe {held['logits_step']}, "
+                   f"expected the latest retained probe {latest_stamp} after paused probe {paused_stamp}")
+    shape = paused["logits"][0]
+    if held["logits"][0] != shape:
+        raise Fail("Class Separation historical logits changed shape")
+
+    # The pause checkpoint precedes the optimizer update, which may add a probe at the same cursor after resume.
+    for stamp, expected in ((paused_stamp, paused), (latest_stamp, held)):
+        recorded = class_projection_values(s, cursor_step=stamp)
+        recorded_shape, logits = recorded["logits"]
+        if recorded["logits_step"] != stamp or recorded_shape != shape:
+            raise Fail(f"Class Separation did not retain the full probe at step {stamp}")
+        np.testing.assert_array_equal(logits.view(np.uint32), expected["logits"][1].view(np.uint32))
 
 
 def check_occlusion_map(s: Session) -> None:
@@ -141,19 +321,25 @@ def check_occlusion_map(s: Session) -> None:
             images.append(((image - .1307) / .3081).astype(np.float32).ravel())
         batch = np.stack(images)
         evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
+
         def matching():
-            current = s.call("panel_data", {"panel": "probe_stage"})["data"]
-            if "eval_result" not in current["tensors"]:
+            columns = []
+            # Compare with the direct evaluator's reply separately from the
+            # result of the instrument's own scan.
+            for start in range(0, 795, 64):
+                width = min(64, 795 - start)
+                sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
+                                                   "count": [count, width]}, allow_error=True)
+                if sample.get("shape") != [count, 795]:
+                    return None
+                columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
+            rows = np.concatenate(columns, axis=1)
+            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
                 return None
-            shape, flat = tensor_value(current, "eval_result")
-            if shape != (count, 795):
-                return None
-            rows = flat.reshape(shape)
-            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch.reshape(count, 784)):
-                return None
-            return {"rows": rows}
+            return rows.tolist()
+
         reply = s.until(f"direct occlusion batch {first}", matching, 45)
-        rows = reply["rows"]
+        rows = np.asarray(reply, dtype=np.float32)
         expected[first:first + count] = rows[:, 785:]
 
     ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
@@ -177,13 +363,17 @@ def check_occlusion_map(s: Session) -> None:
 def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
     blueprint = s.call("blueprint_get")["json"]
     for item in blueprint["panel"]:
-        data = s.call("panel_data", {"panel": item["id"]}).get("data") or {}
-        gate = data.get("source_gate") or {}
-        if gate.get("unavailable") or data.get("loading"):
-            raise Fail(f"{name}/{item['id']} is incomplete: {json.dumps(data)[:600]}")
+        reply = s.call("panel_data", {"panel": item["id"]})
+        data = reply.get("data") or {}
+        gate = reply.get("source_gate") or {}
+        if reply.get("error") or gate.get("unavailable") or data.get("loading"):
+            raise Fail(f"{name}/{item['id']} is incomplete: {json.dumps(gate)}; {reply.get('error')}")
         piece = data.get("ui_piece")
         if piece and (piece.get("state") != "ready" or piece.get("error")):
             raise Fail(f"{name}/{item['id']} has a UI error: {json.dumps(piece)}")
+    if name == "morph":
+        check_morph_frames(s, [])
+        return {"ok": True, "panels": []}
     check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": [gesture]})
     if not check.get("ok") or check.get("empty_sources"):
         history = s.call("cursor_get", {})
@@ -218,34 +408,48 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
 
     specs = [
         ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
-        ("draw", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .32, "fx2": .40, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "frames": 4, "expect_linked_change": True}),
+        ("morph", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
-        ("spatial_invariance", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .28, "fy2": .46, "frames": 4, "expect_linked_change": True}),
+        ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "frames": 4, "expect_linked_change": True}),
     ]
     results = {}
     accuracy_flush_trace = []
     for name, panel, gesture in specs:
         s.log_step(f"finished stock {name}")
         s.call("instrument_open", {"id": name})
-        if name == "draw":
+        if name == "stroke_evidence":
             s.call("state_set", {"id": "stamp_digit", "value": 7})
         if name == "digit_occlusion":
             s.call("state_set", {"id": "probe_digit", "value": 7})
             s.call("state_set", {"id": "cover_index", "value": 3})
+        if name == "morph":
+            s.call("state_set", {"id": "morph_alpha", "value": .35})
         required = {
             "class_separation": ["labels", "logits", "trajectory"],
-            "draw": ["eval_conv1", "eval_conv2", "eval_probs"],
+            "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
+            "morph": ["bank", "meta", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
         def ready():
             data = s.call("panel_data", {"panel": panel}).get("data") or {}
             return data if all(k in data.get("tensors", {}) for k in required) else None
         s.until(f"{name} complete model data", ready, 90)
-        if name == "draw":
-            s.until("complete Draw evaluations", lambda: draw_complete(s), 60)
-        if panel == "probe_stage":
-            expected = 23 * 23 if name == "digit_occlusion" else 512 * 9
+        if name == "stroke_evidence":
+            s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
+        if name == "morph":
+            def final_morph_ready():
+                data = s.call("panel_data", {"panel": panel}).get("data") or {}
+                tensor = data.get("tensors", {}).get("eval_result")
+                return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                        and tensor is not None and tensor.get("shape") == [1, 795])
+            s.until("Morph sweep and live scores", final_morph_ready, 90)
+        spatial = None
+        if name == "spatial_robustness":
+            s.call("cursor_set", {"live": True})
+            spatial = wait_spatial_measurements(s, 400)
+        if name == "digit_occlusion":
             s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
-                    ["states"][0]["value"] == expected, 180)
+                    ["states"][0]["value"] == 23 * 23, 180)
         if name == "class_separation":
             def final_accuracy_ready():
                 cursor = s.call("cursor_get", {})
@@ -257,7 +461,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
                                              "accuracy": accuracy, "live_shape": shape})
-                return any(source.get("last") == 400 for source in accuracy)
+                return any(source.get("last") == 399 for source in accuracy)
             try:
                 s.until("Class Separation final accuracy flush", final_accuracy_ready, 45)
             except Fail as error:
@@ -272,15 +476,28 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 400 else None)
+            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 399 else None)
                     (values_snapshot(s, "class_separation")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) != 400 or not np.isfinite(accuracy).all():
+            if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
                 raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
+        elif spatial is not None:
+            landscape = s.call("panel_data", {"panel": "landscape"})["data"]
+            final_replies = spatial_replies(s, landscape, 400)
+            page, index = divmod(spatial["sr_digit"], 64)
+            _, values = tensor_value(landscape, f"images_{page}")
+            pixels = values.reshape(64, 784)[index].astype(np.float64)
+            direct_input = ((pixels - .1307) / .3081).astype(np.float32).tolist()
+            natural_probabilities = np.exp(final_replies["landscape"][0, 2:])
+            direct_prediction = int(natural_probabilities.argmax())
+            curves_at_finish = spatial_curves(s)
+            for measure, (steps, accuracy) in curves_at_finish.items():
+                if not steps.size or not np.isfinite(accuracy).all():
+                    raise Fail(f"Spatial Robustness has no complete {measure} history: {steps}, {accuracy}")
         else:
             shape, flat = final_values["eval_result"]
             if len(shape) != 2 or shape[1] != 795:
@@ -291,13 +508,20 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             probabilities = rows[:, 785:]
             if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
                 raise Fail(f"{name} final probabilities are invalid")
+            natural_probabilities = probabilities[0]
             direct_input = rows[0, 1:785].tolist()
-            direct_prediction = int(probabilities[0].argmax())
-            if name == "draw":
+            direct_prediction = int(natural_probabilities.argmax())
+            if name in ("stroke_evidence", "morph"):
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
+            if name == "stroke_evidence":
                 image = final_values["eval_input"][1]
                 np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
+                score_shape, scores = final_values["eval_reply"]
+                np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
+            if name == "morph":
+                data = s.call("panel_data", {"panel": panel})["data"]
+                check_morph_input(data, rows[0])
         s.call("cursor_set", {"live": True})
         final_check = complete_frame(s, name, panel, gesture)
         final_capture = s.capture(f"finished-{name}")
@@ -315,8 +539,34 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 for p in s.call("blueprint_get")["json"]["panel"]), 45)
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
-            if name != "class_separation":
+            if name in ("stroke_evidence", "spatial_robustness"):
                 check_recorded_values(s, name, early_values[name])
+            elif name == "morph":
+                # The live selection can complete after the first finished snapshot.
+                # Compare the held and live reads of the same newest reply.
+                check_morph_newest(s, held_step, captures)
+            elif name == "digit_occlusion":
+                # eval_result states no history, thus the held cursor shows the newest reply: the final model's.
+                # Each row holds the model step, the 784 input pixels and the 10 class scores.
+                shape, flat = values_snapshot(s, name)["eval_result"]
+                if shape != (17, 795):
+                    raise Fail(f"{name} at the held cursor shows an eval_result of shape {shape}")
+                rows = flat.reshape(shape)
+                if np.any(rows[:, 0] != 400):
+                    raise Fail(f"{name} at the held cursor does not show the newest evaluation")
+                live_shape, live_values = final_values["eval_result"]
+                if live_shape != shape:
+                    raise Fail(f"{name} held evaluation shape {shape} differs from live {live_shape}")
+                np.testing.assert_array_equal(rows, live_values.reshape(shape))
+            if spatial is not None:
+                landscape = s.call("panel_data", {"panel": "landscape"})["data"]
+                for key, rows in spatial_replies(s, landscape, 400).items():
+                    np.testing.assert_array_equal(rows, final_replies[key], err_msg=f"held Spatial {key} reply")
+                for measure, (steps, accuracy) in spatial_curves(s).items():
+                    finished_steps, finished_accuracy = curves_at_finish[measure]
+                    visible = finished_steps <= held_step
+                    np.testing.assert_array_equal(steps, finished_steps[visible])
+                    np.testing.assert_array_equal(accuracy, finished_accuracy[visible])
             if name == "class_separation":
                 actual = values_snapshot(s, name)
                 final_steps = final_values["accuracy_x"][1]
@@ -324,24 +574,27 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 kept = final_steps <= held_step
                 np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
                 np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
-                shape, logits = actual["logits"]
-                old_shape, old_logits = early_values[name]["logits"]
-                if shape != old_shape:
-                    raise Fail("Class Separation historical logits changed shape")
-                np.testing.assert_array_equal(logits, old_logits)
+                check_class_logits(s, held_step, early_values[name], actual)
         if name == "digit_occlusion":
             check_occlusion_map(s)
         elif direct_input is not None:
-            check_direct_evaluation(s, name, direct_input, probabilities[0], direct_prediction)
+            check_direct_evaluation(s, name, direct_input, natural_probabilities, direct_prediction)
         s.call("cursor_set", {"live": True})
         results[name] = {"final": final_capture, "history": history_capture,
                          "check": final_check.get("ok") and replay.get("ok"), "step": 400}
-    child = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"})["run"]["id"]
-    s.until("fork advances past final weights", lambda: (s.runs().get(child, {}).get("step") or 0) > 400, 90)
-    if not (run_dir / "checkpoint-400.pt").is_file():
-        raise Fail("fork did not write the final checkpoint at step 400")
-    s.call("run_stop", {"run": child})
-    s.until("fork stopped", lambda: s.runs()[child]["state"] == "exited", 45)
+        if spatial is not None:
+            results[name]["measurements"] = spatial
+    fork_reply = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"}, allow_error=True)
+    if not fork_reply.get("isError"):
+        raise Fail(f"run_fork unexpectedly succeeded: {fork_reply}")
+    fork_err = json.loads(fork_reply["content"][0]["text"]).get("error", {})
+    if fork_err.get("code") != "run.fork_unavailable":
+        raise Fail(f"run_fork returned {fork_err.get('code')!r}, expected 'run.fork_unavailable'")
+    expected_msg = "Forking a run arrives with the Training Debugger. This version cannot fork a run."
+    if fork_err.get("message") != expected_msg:
+        raise Fail(f"run_fork message was {fork_err.get('message')!r}, expected {expected_msg!r}")
+    if list(s.runs()) != [rid]:
+        raise Fail(f"run_fork started an unexpected run: {list(s.runs())}")
     s.call("run_stop", {"run": rid})
     s.until("parent stopped", lambda: s.runs()[rid]["state"] == "exited", 45)
     return results
@@ -438,6 +691,9 @@ def main(args) -> dict:
                CALIPER_TEST_APPROVALS=str(approvals), CALIPER_TEST_BLUEPRINT_UI=ui)
     env.pop("CALIPER_RUN_PYTHON", None)
     env.pop("PYTHONPATH", None)
+    frame_log = work / "frames.tsv"
+    if not args.early_finish:
+        env["CALIPER_FRAME_LOG"] = str(frame_log)
     app_log = work / "app.log"
     app_fh = app_log.open("w")
     transcript = (work / "transcript.jsonl").open("w")
@@ -472,7 +728,7 @@ def main(args) -> dict:
             (captures / "results.json").write_text(json.dumps(results, indent=2))
             return results
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
-        s.call("instrument_open", {"id": "draw"})
+        s.call("instrument_open", {"id": "stroke_evidence"})
         s.call("state_set", {"id": "stamp_digit", "value": 7})
         s.call("instrument_open", {"id": "class_separation"})
         left_step = s.run_step(rid)
@@ -483,23 +739,36 @@ def main(args) -> dict:
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("class_separation", "draw", "digit_occlusion", "spatial_invariance"):
+        for instrument in ("class_separation", "stroke_evidence", "morph", "digit_occlusion", "spatial_robustness"):
             s.call("instrument_open", {"id": instrument})
-            if instrument == "draw":
+            if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
-                s.until("early Draw evaluation", lambda: draw_complete(s), 45)
-            if instrument in ("digit_occlusion", "spatial_invariance"):
-                expected = 23 * 23 if instrument == "digit_occlusion" else 512 * 9
+                s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
+            if instrument == "morph":
+                s.call("state_set", {"id": "morph_alpha", "value": .35})
+                def early_morph_ready():
+                    data = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
+                    tensor = data.get("tensors", {}).get("eval_result")
+                    return (data.get("states", {}).get("flip_alpha", -1) >= -.25
+                            and tensor is not None and tensor.get("shape") == [1, 795])
+                s.until("early Morph sweep and live scores", early_morph_ready, 90)
+            if instrument == "digit_occlusion":
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
-                        ["states"][0]["value"] == expected, 180)
+                        ["states"][0]["value"] == 23 * 23, 180)
+            if instrument == "spatial_robustness":
+                wait_spatial_measurements(s, history_step)
+                # Take the same kept draw snapshot that the finished replay will read.
+                s.call("cursor_set", {"step": history_step})
             early_values[instrument] = values_snapshot(s, instrument)
             early_history = s.call("cursor_get", {})
             (captures / f"early-{instrument}-history.json").write_text(json.dumps(early_history, indent=2))
+            if instrument == "spatial_robustness":
+                s.call("cursor_set", {"live": True})
         s.call("instrument_open", {"id": "class_separation"})
         def reopened_history():
             values = values_snapshot(s, "class_separation")
             steps = values["accuracy_x"][1]
-            return values if steps.size and int(steps[-1]) == history_step else None
+            return values if steps.size and int(steps[-1]) == history_step - 1 else None
         try:
             early_values["class_separation"] = s.until("reopened Class Separation reaches the pause", reopened_history, 45)
         except Fail as error:
@@ -513,6 +782,18 @@ def main(args) -> dict:
         s.call("run_pause", {"op": "resume", "run": rid})
         run = s.until("stock finished state", lambda: (lambda r: r if r["state"] in ("finished", "exited", "failed") else None)
                       (s.runs()[rid]), 180)
+        if run["state"] == "finished" and run["step"] == 400:
+            s.log_step("scrub finished Class Separation forward and back")
+            def final_class_history():
+                sources = {source["id"]: source["last"] for source in s.call("cursor_get")["sources"]}
+                return sources.get("accuracy") == 399 and sources.get("loss") == 399 and sources.get("probe_logits") == 400
+
+            s.until("Class Separation final history", final_class_history, 45)
+            kept = check_probe_history(s, Path(args.data_dir).expanduser(), frame_log, finished_step=400)
+            (captures / "finished-class-history.json").write_text(json.dumps({
+                "first": kept[0], "last": kept[-1], "steps": len(kept), "visits": 2 * len(kept) - 1,
+            }, indent=2))
+            s.call("cursor_set", {"live": True})
         results = drive(s, run, run_dir, captures, history_step, early_values)
         (work / "finished").touch()
         (captures / "results.json").write_text(json.dumps(results, indent=2))
@@ -540,7 +821,7 @@ def run_acceptance(arguments) -> int:
     except Skip as exc:
         print(f"caliper_finished_stock_acceptance skipped: {exc}", flush=True)
         return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if arguments.ctest else 2)
-    except Fail as exc:
+    except (Fail, ClassHistoryFail) as exc:
         print(f"caliper_finished_stock_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
     print(json.dumps(report, indent=2))

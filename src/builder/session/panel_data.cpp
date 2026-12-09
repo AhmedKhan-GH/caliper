@@ -766,12 +766,18 @@ json panel_data_result(const blueprint::Blueprint& blueprint, const PanelData& d
     }
     if (e.data.is_object()) {
         e.data["bound_sources"] = json::array();
-        for (const auto& source : data.sources)
+        for (const auto& source : data.sources) {
             e.data["bound_sources"].push_back({{"source", source.source}, {"slot", source.slot},
                 {"state", source.state == caliper::SourceState::ready ? "ready" :
                           source.state == caliper::SourceState::pending ? "pending" : "unavailable"},
                 {"step", source.step ? json(*source.step) : json(nullptr)},
-                {"on_demand", source.on_demand}});
+                {"on_demand", source.on_demand},
+                {"no_history", source.no_history}});
+            if (!source.evaluation_id.empty())
+                e.data["bound_sources"].back()["evaluation_id"] = source.evaluation_id;
+            if (!source.parent_evaluation.empty())
+                e.data["bound_sources"].back()["parent_evaluation"] = source.parent_evaluation;
+        }
     }
     out["state"] = std::move(e.state);
     out["bounds"] = std::move(e.bounds);

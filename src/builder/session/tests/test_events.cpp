@@ -484,7 +484,7 @@ TEST_CASE("events: a program event that a host pushes reaches events.wait in the
     stopped.host = "script";
     stopped.state = "stopped";
     stopped.panel = "world";
-    stopped.error = ProgramError{"program.over_time", "The program went over 4 ms on 3 passes in a row.", 0, 0};
+    stopped.error = ProgramError{"program.device_lost", "The GPU device was lost.", 0, 0};
     push_program_event(s->events(), stopped, "stopped");
     ProgramStatus compiled;
     compiled.id = "world/programs/rows/material";
@@ -502,7 +502,7 @@ TEST_CASE("events: a program event that a host pushes reaches events.wait in the
     CHECK(e["program"] == "rows");
     CHECK(e["change"] == "stopped");
     CHECK(e["host"] == "script");
-    CHECK(e["code"] == "program.over_time");
+    CHECK(e["code"] == "program.device_lost");
     CHECK(e["panel"] == "world");
     CHECK(r["events"][1]["change"] == "compiled");
     CHECK(r["events"][1]["host"] == "viewer");

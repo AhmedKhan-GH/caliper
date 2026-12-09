@@ -1712,22 +1712,24 @@ end }
     const auto answered = draw();
     CHECK(shown_reply(answered) == 30.0);
     CHECK(answered.commands.empty());
-    // At a held cursor before step 30 the host gives the slot no reply, because the resolver reads the
-    // evaluation source's step history at the cursor; test_resolve.cpp checks that rule ("the loading
-    // gate accepts mixed cadences ...": the reply at step 30 gives no slot at a held cursor of 20).
-    // This test checks the piece side: with no reply in its slot at a held cursor, the piece reads nil
-    // and asks again in each frame, and no earlier reply shows.
+    // At a held cursor before step 30 the host gives the slot the newest reply, because an evaluation
+    // source that states no history reads its newest reply at any cursor; at a held cursor the reply
+    // gives the gate no step (test_resolve.cpp, "a held cursor reads the newest evaluation reply ...").
+    // This test checks the piece side: the piece shows that reply, asks nothing, and its frame is
+    // neither loading nor marked as held.
     for (const std::int64_t step : {10, 1}) {
         CAPTURE(step);
         input.cursor.live = false;
         input.cursor.step = step;
         for (int frame = 0; frame < 2; ++frame) {
             CAPTURE(frame);
-            serve(false);
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, {}, true}};
+            input.tensors["eval_probs"] = {{1}, "f64", {30.0}};
             const auto held = draw();
-            CHECK(shown_reply(held) == -1.0);
-            REQUIRE(held.commands.size() == 1);
-            CHECK(held.commands.front().name == "run.eval");
+            CHECK(shown_reply(held) == 30.0);
+            CHECK(held.commands.empty());
+            CHECK_FALSE(held.loading);
+            CHECK_FALSE(held.held_mark);
         }
     }
 }
@@ -1822,6 +1824,152 @@ end }
     CHECK(scrub.state_writes.front().value == 4);
     CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
     CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+// An evaluation source that states no history reads its newest reply at any cursor, so the resolver
+// gives it no gate step at any cursor (test_resolve.cpp, "a held cursor reads the newest evaluation
+// reply ..."). Its content does not depend on the cursor: when the cursor holds, the panel makes no new
+// frame for it, and its shown frame carries no held mark, also while an upload is still pending.
+TEST_CASE("ui_piece: a newest evaluation reply keeps its frame unmarked when the cursor holds") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = true;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("newest", "newest", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local probs = sources.tensor("probs")
+    canvas.begin("reply", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if probs and probs.values[1] == 2 then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("shown_reply", if probs then probs.values[1] else -1)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    // The reply that answered at step 48, as the resolver gives it: ready, on demand, no gate step.
+    input.bound_sources = {{"eval_reply", "probs", caliper::SourceState::ready, {}, true}};
+    input.tensors["probs"] = {{1}, "f64", {1.0}};
+    input.source_revision = 1;
+    input.cursor.live = true;
+    input.cursor.step = 48;
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Newest Reply");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    // The first frame is published in the second draw.
+    draw();
+    auto live = draw();
+    REQUIRE_FALSE(live.loading);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    // The cursor holds at step 20 while an upload of the scene provider is still pending.
+    provider.complete = false;
+    input.cursor.live = false;
+    input.cursor.step = 20;
+    for (int frame = 0; frame < 3; ++frame) {
+        CAPTURE(frame);
+        const auto held = draw();
+        CHECK_FALSE(held.held_mark);
+        CHECK_FALSE(held.loading);
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    }
+    // A new reply at the held cursor makes a new frame; while it uploads, the shown frame stays unmarked.
+    input.tensors["probs"] = {{1}, "f64", {2.0}};
+    input.source_revision = 2;
+    const auto arriving = draw();
+    CHECK_FALSE(arriving.held_mark);
+    provider.complete = true;
+    const auto answered = draw();
+    CHECK_FALSE(answered.loading);
+    CHECK_FALSE(answered.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+// A panel that mixes a timed source with a newest evaluation reply takes its gate step from the timed
+// source. A move of the cursor to another step of that source is a real step change: while the new
+// frame uploads, the panel keeps its frame and marks it with the step it shows.
+TEST_CASE("ui_piece: a panel that mixes a timed source with a newest reply holds on a real step change") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = true;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("mixed", "mixed", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local left = sources.tensor("left")
+    local probs = sources.tensor("probs")
+    canvas.begin("mixed", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if left and left.values[1] == 20 then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("shown_reply", if probs then probs.values[1] else -1)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"left", "left", caliper::SourceState::ready, 48},
+                           {"eval_reply", "probs", caliper::SourceState::ready, {}, true}};
+    input.tensors["left"] = {{1}, "f64", {48.0}};
+    input.tensors["probs"] = {{1}, "f64", {1.0}};
+    input.source_revision = 1;
+    input.cursor.live = true;
+    input.cursor.step = 48;
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Mixed Panel");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    auto live = draw();
+    REQUIRE_FALSE(live.loading);
+    CHECK(live.shown_step == 48);
+    // The cursor holds at step 20, where the timed source has another value, while an upload is pending.
+    provider.complete = false;
+    input.cursor.live = false;
+    input.cursor.step = 20;
+    input.bound_sources[0].step = 20;
+    input.tensors["left"] = {{1}, "f64", {20.0}};
+    input.source_revision = 2;
+    const auto held = draw();
+    CHECK(held.loading);
+    CHECK(held.kept_last_good_frame);
+    CHECK(held.held_mark);
+    CHECK(held.shown_step == 48);
+    provider.complete = true;
+    const auto shown = draw();
+    CHECK_FALSE(shown.loading);
+    CHECK_FALSE(shown.held_mark);
+    CHECK(shown.shown_step == 20);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
 }
 
 TEST_CASE("ui_piece: upload promotion releases previous texture pins") {

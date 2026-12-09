@@ -170,8 +170,9 @@ public:
                  int64_t stamp_wall_ns);
     void publish_snap(int64_t group, std::shared_ptr<const Snap> snap);
 
-    void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns);
-    void series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns);
+    void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns, uint64_t stamps_ptr = 0);
+    void series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns,
+                              const int64_t* stamps = nullptr);
 
     Stats collect();
 
@@ -183,11 +184,14 @@ private:
 
     struct History {
         std::vector<float> buf = std::vector<float>(4096);
+        std::vector<int64_t> stamps = std::vector<int64_t>(4096 * 2);
+        bool has_stamps = false;
         uint64_t total = 0, stamp_ns = 0;
         size_t retain = 1 << 20;
         uint64_t first() const { return total > buf.size() ? total - buf.size() : 0; }
-        void append(const float* v, size_t n, uint64_t stamp);
+        void append(const float* v, size_t n, uint64_t stamp, const int64_t* s = nullptr);
         void values(uint64_t start, uint64_t stop, std::vector<float>* out) const;
+        void stamps_slice(uint64_t start, uint64_t stop, std::vector<int64_t>* out) const;
     };
 
     struct Sub {
@@ -326,6 +330,7 @@ private:
     bool programs_ = false;
     bool interventions_ = false;
     std::vector<float> scratch_;
+    std::vector<int64_t> stamps_scratch_;
     uint64_t published_ = 0, http_requests_ = 0, refused_ = 0, series_values_ = 0;
     uint64_t overflow_closed_ = 0;
 

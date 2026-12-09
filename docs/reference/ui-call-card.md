@@ -22,6 +22,7 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 | `ui.indent()` | `(w: number, fn: () -> ()) -> ()` |
 | `ui.disabled()` | `(disabled: boolean, fn: () -> ()) -> ()` |
 | `ui.set_cursor_pos()` | `(x: number, y: number) -> ()` |
+| `ui.cursor_pos()` | `() -> (number, number)` |
 | `ui.set_next_width()` | `(w: number) -> ()` |
 | `ui.text_width()` | `(text: string, mono: boolean?) -> number` |
 | `ui.frame_height()` | `() -> number` |
@@ -224,6 +225,8 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 | `sources.series_bounds()` | `(slot: string, x_log: boolean?, y_log: boolean?) -> { count: number, x_min: number?, x_max: number?, y_min: number?, y_max: number? }?` |
 | `sources.series_nearest()` | `(slot: string, x: number) -> (number?, number?)` |
 | `sources.tensor()` | `(slot: string) -> TensorData?` |
+| `sources.tensor_step()` | `(slot: string) -> number?` |
+| `sources.evaluation_id()` | `(slot: string) -> (string?, string?)` |
 | `sources.table()` | `(slot: string) -> TableData?` |
 | `sources.resource()` | `(name: string) -> ResourceData?` |
 
@@ -261,7 +264,7 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 
 | Call or Token | Declaration |
 |---|---|
-| `cmd.run()` | `(name: string, args: { [string]: any }?) -> ()` |
+| `cmd.run()` | `(name: string, args: { [string]: any }?, parent_evaluation: string?) -> string?` |
 
 ## Axes
 

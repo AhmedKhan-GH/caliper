@@ -35,3 +35,4 @@ export const ARROW_IPC_LIBRARY = '19.0.1';
 export const ARROW_IPC_LIBRARY_MAJOR = 19;
 export const ARROW_IPC_LIBRARY_MINOR = 0;
 export const ARROW_IPC_LIBRARY_PATCH = 1;
+export const PRODUCER_ABI = 6;

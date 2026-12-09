@@ -5,7 +5,7 @@ from collections import deque
 import math
 
 from . import _controls
-from ._codes_gen import PROGRAM_OVER_BUDGET
+from ._codes_gen import PROGRAM_OVER_BUDGET, PROGRAM_SLOW_PASS
 from ._programs_types import _Program
 
 
@@ -398,9 +398,51 @@ def _mark(marks, step: int, now: float, is_pass: bool) -> list:
     return done
 
 
+def _program_every(p: _Program) -> int:
+    """The fewest steps between two passes of program ``p``: its ``every``, and its own rate when its
+    passes take longer than its stated ``time_ms``, one cadence pass in ``slow_every``."""
+    from . import _programs as _mod
+
+    cad = _mod._CAD
+    return min(_mod.EVERY_MAX, max(p.every_min, p.slow_every * (cad.n or cad.n_min())))
+
+
 def _every_ok(p: _Program, step: int) -> bool:
-    """Whether ``every`` lets program ``p`` run at ``step``."""
-    return p.last_step is None or step < p.last_step or step - p.last_step >= p.every_min
+    """Whether ``every`` and the program's own rate let program ``p`` run at ``step``."""
+    return p.last_attempt is None or step < p.last_attempt or step - p.last_attempt >= _program_every(p)
+
+
+def _note_pass_time(p: _Program) -> None:
+    """Set the program's slow factor from the median of its measured passes and its stated time."""
+    from . import _programs as _mod
+
+    if p.last_pass_ms is not None and p.last_pass_ms >= 0:
+        p.pass_ms.append(p.last_pass_ms)
+    if p.time_ms and len(p.pass_ms) >= _mod.PACED_SAMPLES:
+        p.slow_every = max(1, min(_mod.EVERY_MAX, _ceil_div(_median(p.pass_ms), p.time_ms)))
+
+
+def _update_program_rate(p: _Program, *, capture: bool = False) -> bool:
+    """Update the item's rate and warning with the current shared cadence."""
+    from . import _programs as _mod
+
+    cad = _mod._CAD
+    every = 1 if capture else cad.period(_program_every(p))
+    changed = p.every != every
+    p.every = every
+    slow = p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS
+    if p.slow_every > 1 and every > cad.period(p.every_min):
+        median = _median(p.pass_ms)
+        message = (f"The program runs at a lower rate: one pass in {p.slow_every}, because its median pass of "
+                   f"{median:.2f} ms is above its limits.time_ms of {p.time_ms:g} ms. It continues to run, and "
+                   "its rate comes back when its passes are faster.")
+        if not slow or p.warning.get("message") != message:
+            p.warning = {"code": PROGRAM_SLOW_PASS, "message": message, "line": None, "column": None}
+            return True
+    elif slow:
+        p.warning = None
+        return True
+    return changed
 
 
 def _floor_due(ring, now: float) -> bool:
@@ -461,8 +503,7 @@ def _update_over_budget() -> list:
     """Set or clear recoverable ``program.over_budget`` warnings in a training run.
 
     Built-in library pieces get no hard stop and no budget warning. Agent-written pieces and
-    other programs carry a warning while keeping running; a hard stop happens only on a real
-    hang (``program.timeout``).
+    other programs carry a warning while they keep running.
     """
     from . import _programs as _mod
 
@@ -488,6 +529,8 @@ def _update_over_budget() -> list:
                 p.warning = None
                 changed.append(p)
             continue
+        if p.warning is not None and p.warning.get("code") == PROGRAM_SLOW_PASS:
+            continue                         # its own lower rate says more about it
         was_warned = p.warning is not None and p.warning.get("code") == PROGRAM_OVER_BUDGET
         p.warning = dict(warning)
         if not was_warned:

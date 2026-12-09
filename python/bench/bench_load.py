@@ -33,7 +33,7 @@ from class_separation_instrument import (  # noqa: E402
     stop_proc,
 )
 
-TABS = ("digit_occlusion", "draw", "spatial_invariance", "class_separation")
+TABS = ("digit_occlusion", "stroke_evidence", "morph", "spatial_robustness", "class_separation")
 # The first five live passes recorded publications up to 6.10 seconds after a switch.
 # Ten seconds is an observation window estimate and carries no readiness requirement.
 OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}
@@ -368,16 +368,20 @@ def demo_id(session):
 
 def scan_progress(session, tab, state, start_ns):
     # The MNIST probe piece scans a 23-by-23 cover or nine shifts of 512 digits.
-    total = {"digit_occlusion": 23 * 23, "spatial_invariance": 512 * 9}.get(tab)
+    total = {"digit_occlusion": 23 * 23, "spatial_robustness": 512 * 9}.get(tab)
     if total is None or state == "ended":
         return {}
     deadline = time.monotonic() + (15 if state == "paused" else 0)
     while True:
-        values = {v["id"]: v["value"] for v in session.call(
-            "state_get", {"ids": ["completed", "scan_step"]})["states"]}
+        ids = (["sr_scan_digits", "sr_scan_total", "sr_scan_step_lo", "sr_scan_step_hi"]
+               if tab == "spatial_robustness" else ["completed", "scan_step"])
+        values = {v["id"]: v["value"] for v in session.call("state_get", {"ids": ids})["states"]}
         now = time.monotonic_ns()
-        if values["completed"] == total or time.monotonic() >= deadline:
-            return {"scan": {**values, "total": total, "observed_ns": now - start_ns}}
+        complete = (values["sr_scan_digits"] == values["sr_scan_total"] == 512
+                    if tab == "spatial_robustness" else values["completed"] == total)
+        if complete or time.monotonic() >= deadline:
+            return {"scan": {**values, "total": 512 if tab == "spatial_robustness" else total,
+                             "observed_ns": now - start_ns}}
         time.sleep(POLL_S)
 
 

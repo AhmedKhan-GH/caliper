@@ -133,7 +133,8 @@ struct ProgramRecord {
 // A change of a program that its `program` event reports.
 struct ProgramChange {
     std::string id;
-    std::string change;                // "compiled", "warned", "refused" or "stopped"
+    std::string change;                // "compiled", "warned", "failed", "refused" or "stopped"
+    caliper_net::Json failure{};        // the diagnostic at the time of a failure
 };
 
 class ProgramSync {
@@ -161,7 +162,9 @@ private:
         int sends = 0;                 // sets of sent_sha in this epoch
         uint32_t pending = 0;          // the request id of the last set
         std::string seen;              // "<state>/<error code>/<warning code>/<sha256>" of the last change
-        std::string seen_state, seen_sha, seen_warning;
+        std::string seen_state, seen_sha, seen_warning, seen_error;
+        uint64_t seen_failed_passes = 0;
+        std::string seen_failure;
         bool params_dirty = false;     // the values changed after the set of this epoch
     };
     void apply_item(const caliper_net::Json& item);
@@ -276,12 +279,22 @@ inline void ProgramSync::want(std::vector<WantedProgram> programs) {
 inline void ProgramSync::note_change(Entry& e) {
     const std::string sha = program_sync_detail::str_of(e.rec.item, "sha256");
     const std::string key = e.rec.state + "/" + e.rec.error_code + "/" + e.rec.warning_code + "/" + sha;
-    if (key == e.seen) return;
-    const std::string before = e.seen_state, before_sha = e.seen_sha, before_warn = e.seen_warning;
+    const auto* last_failure = e.rec.item.find("last_failure");
+    const std::string failure_key = last_failure && last_failure->is_object() ? last_failure->dump() : "";
+    uint64_t failed_passes = 0;
+    if (const auto* count = e.rec.item.find("failed_passes")) count->get_u64(&failed_passes);
+    const bool new_failure = !failure_key.empty() &&
+        (failed_passes != e.seen_failed_passes || failure_key != e.seen_failure || sha != e.seen_sha);
+    if (key == e.seen && !new_failure) return;
+    e.seen_failed_passes = failed_passes;
+    e.seen_failure = failure_key;
+    const std::string before = e.seen_state, before_sha = e.seen_sha, before_warn = e.seen_warning,
+                      before_error = e.seen_error;
     e.seen = key;
     e.seen_state = e.rec.state;
     e.seen_sha = sha;
     e.seen_warning = e.rec.warning_code;
+    e.seen_error = e.rec.error_code;
     const std::string& st = e.rec.state;
     const bool ok = st == "compiled" || st == "running";
     const bool was_ok = before == "compiled" || before == "running";
@@ -289,6 +302,13 @@ inline void ProgramSync::note_change(Entry& e) {
     else if (ok && (!was_ok || sha != before_sha)) changes_.push_back({e.rec.want.id, "compiled"});
     if (ok && !e.rec.warning_code.empty() && e.rec.warning_code != before_warn)
         changes_.push_back({e.rec.want.id, "warned"});
+    // A failed pass (program.pass_failed): the program keeps running with the error of that pass. A
+    // lost device (program.device_lost): the program waits to compile again on a new runtime.
+    const bool failed = (ok && e.rec.error_code == caliper_codes::kProgramPassFailed) ||
+                        (st == "waiting" && e.rec.error_code == caliper_codes::kProgramDeviceLost);
+    if (const auto* diagnostic = new_failure ? last_failure : e.rec.item.find("error");
+        diagnostic && (new_failure || (failed && e.rec.error_code != before_error)))
+        changes_.push_back({e.rec.want.id, "failed", *diagnostic});
 }
 
 inline void ProgramSync::apply_item(const caliper_net::Json& item) {
@@ -357,6 +377,9 @@ inline void ProgramSync::poll(ProgramLink& link) {
                 e.seen_state.clear();
                 e.seen_sha.clear();
                 e.seen_warning.clear();
+                e.seen_error.clear();
+                e.seen_failed_passes = 0;
+                e.seen_failure.clear();
             }
             removing_.clear();
         }
@@ -704,9 +727,14 @@ public:
         std::vector<ProgramChange> changes = sync_.take_changes();
         if (!sink || changes.empty()) return;
         const std::vector<ProgramRecord> recs = sync_.records();
-        for (const ProgramChange& c : changes)
-            for (const ProgramRecord& r : recs)
-                if (r.want.id == c.id) caliper_builder::push_program_event(*sink, to_status(r), c.change);
+        for (const ProgramChange& c : changes) {
+            for (const ProgramRecord& r : recs) {
+                if (r.want.id != c.id) continue;
+                auto status = to_status(r);
+                if (c.failure.is_object()) status.error = program_error(&c.failure);
+                caliper_builder::push_program_event(*sink, status, c.change);
+            }
+        }
     }
 
     // The wanted program of `p`: its declaration without the source, the
@@ -892,6 +920,17 @@ public:
         return w;
     }
 
+    static std::optional<caliper_builder::ProgramError> program_error(const caliper_net::Json* value) {
+        using namespace program_sync_detail;
+        if (!value || !value->is_object()) return std::nullopt;
+        std::uint64_t count = 0;
+        const auto* occurrence = value->find("occurrence");
+        const bool has_occurrence = occurrence && occurrence->get_u64(&count);
+        return caliper_builder::ProgramError{str_of(*value, "code"), str_of(*value, "message"),
+                                             u32_of(*value, "line"), u32_of(*value, "column"),
+                                             has_occurrence ? std::optional(count) : std::nullopt};
+    }
+
     // The status item of program.status of `r`.
     static caliper_builder::ProgramStatus to_status(const ProgramRecord& r) {
         caliper_builder::ProgramStatus s;
@@ -920,6 +959,7 @@ public:
         s.every = u32("every");
         s.every_min = u32("every_min");
         s.last_pass_ms = num("last_pass_ms");
+        s.median_pass_ms = num("median_pass_ms");
         s.last_cost_ms = num("last_cost_ms");
         s.step_ms = num("step_ms");
         s.overhead_share = num("overhead_share");
@@ -929,6 +969,8 @@ public:
             if (j->get_i64(&v)) s.last_step = v;
         }
         s.runs = u64("runs");
+        s.failed_passes = u64("failed_passes");
+        s.last_failure = program_error(it.find("last_failure"));
         s.memory_bytes = u64("memory_bytes");
         s.memory_limit_bytes = u64("memory_limit_bytes");
         if (const caliper_net::Json* j = it.is_object() ? it.find("sha256") : nullptr)
@@ -1069,6 +1111,11 @@ private:
             if (p.piece) {
                 piece = find_piece(*p.piece);
                 if (piece) {
+                    const auto ui_file = piece->files.find("ui.luau");
+                    // The panel host runs UI-only pieces. This host sends only GPU work to the script.
+                    if (piece->ui && !piece->derive && !piece->draw &&
+                        ui_file != piece->files.end() && !ui_file->second.empty())
+                        continue;
                     resource_info_[p.id] = resource_infos(*piece);
                     for (const sp::PieceParam& pp : piece->params)
                         fields.push_back({pp.name, static_cast<caliper_builder::programs::ParamType>(pp.type)});

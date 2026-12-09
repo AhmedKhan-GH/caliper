@@ -50,8 +50,14 @@ extern "C" {
 #endif
 
 /* 2: the tensor output, the uniform `params` and caliper_producer_set_params().
- * 3: the derive half of a piece (caliper_producer_derive.h). */
-#define CALIPER_PRODUCER_ABI_VERSION 3u
+ * 3: the derive half of a piece (caliper_producer_derive.h).
+ * 4: no over_time_passes in the program status, and a time_limit_ms of 0 for none: a pass over its
+ *    time limit never stops a program.
+ * 5: failed passes: caliper_producer_pass.failed, and failed_passes and last_failure in the program
+ *    status.
+ * 6: no timeout: caliper_producer_run() waits for each pass until the GPU ends it, without the
+ *    timeout_ms argument and CALIPER_PRODUCER_TIMEOUT. */
+#define CALIPER_PRODUCER_ABI_VERSION 6u
 
 typedef struct caliper_producer caliper_producer;
 
@@ -62,14 +68,14 @@ typedef enum caliper_producer_status {
     CALIPER_PRODUCER_REFUSED = 3,         /* a sandbox check or the compiler refused the program     */
     CALIPER_PRODUCER_IMPORT_REFUSED = 4,  /* another device, not contiguous, or a short buffer       */
     CALIPER_PRODUCER_OVER_BUDGET = 5,     /* the outputs and bound tensors are above memory_bytes    */
-    CALIPER_PRODUCER_TIMEOUT = 6,         /* the wait of a pass timed out; every program stopped      */
+    /* 6 was CALIPER_PRODUCER_TIMEOUT, the end of Caliper's wait for a pass (ABI 5 and earlier) */
     CALIPER_PRODUCER_DEVICE_LOST = 7,     /* the device was lost; every program stopped               */
     CALIPER_PRODUCER_INTERNAL = 8
 } caliper_producer_status;
 
 typedef struct caliper_producer_error {
     caliper_producer_status status;
-    const char* code;   /* a static string of sandbox.h, such as "program.over_time"; never freed     */
+    const char* code;   /* a static string of sandbox.h, such as "program.device_lost"; never freed   */
     uint32_t line;      /* in the program's WGSL, from 1; 0 when the error has no place                */
     uint32_t column;
     char* message;      /* one plain sentence, owned; caliper_producer_error_free() frees it           */
@@ -157,7 +163,7 @@ typedef struct caliper_producer_program_desc {
     size_t param_count;                      /* at most 16                                    */
     /* dispatch and limits */
     uint32_t workgroups[3];                  /* zeros: derived (sandbox.h dispatch_size())    */
-    double time_limit_ms;
+    double time_limit_ms;                    /* the stated limits.time_ms: 0 or up to 50; 0 for none */
     uint64_t memory_limit_bytes;
 } caliper_producer_program_desc;
 
@@ -193,9 +199,11 @@ typedef struct caliper_producer_program_status {
     uint64_t runs;                 /* passes run                                               */
     int64_t last_step;             /* -1 before the first pass                                 */
     double last_pass_ms;           /* GPU time of its last dispatch; < 0 when unknown          */
-    uint32_t over_time_passes;     /* passes over time_limit_ms in a row                       */
     uint64_t memory_bytes;         /* its outputs and its bound tensors                        */
     const char* stop_code;         /* the code that stopped it, or NULL; static                */
+    uint64_t failed_passes;        /* passes whose command buffer the driver ended with an error */
+    const char* last_failure;      /* the text of the last failed pass, or NULL; valid until the
+                                      next run, compile or remove of the program               */
 } caliper_producer_program_status;
 
 /* The result of one pass. */
@@ -203,7 +211,9 @@ typedef struct caliper_producer_pass {
     double wall_ms;        /* from the submit to the end of the wait, on the calling thread */
     double gpu_ms;         /* the sum of the dispatches' GPU times; < 0 when unknown        */
     uint32_t ran;          /* programs that ran                                             */
-    uint32_t stopped;      /* programs that this pass stopped (time limit)                  */
+    uint32_t stopped;      /* programs that this pass stopped                               */
+    uint32_t failed;       /* programs whose command buffer the driver ended with an error:
+                              not run; each runs again at its next pass                     */
 } caliper_producer_pass;
 
 uint32_t caliper_producer_abi_version(void);
@@ -243,19 +253,24 @@ caliper_producer_status caliper_producer_prepare(void* device, const char* wgsl,
 caliper_producer_status caliper_producer_rebind(caliper_producer* runtime, uint32_t program, uint32_t old_tensor,
                                                 uint32_t tensor, caliper_producer_error* error);
 
-/* Runs one pass of `programs` (one submit for each, in order) and waits for it,
- * at most `timeout_ms`. The caller calls it only after the framework's work on
- * the bound tensors is complete (TorchAdapter.framework_done()). A program over
- * its time limit on 3 passes in a row stops with "program.over_time". A timeout
- * stops every program and returns CALIPER_PRODUCER_TIMEOUT. The pass itself
- * cannot be stopped: the GPU runs it until the driver ends the work, and the
- * runtime only stops waiting for it. */
+/* Runs one pass of `programs` (one submit for each, in order) and waits for it
+ * until the GPU ends it. The caller calls it only after the framework's work on
+ * the bound tensors is complete (TorchAdapter.framework_done()). A pass over a
+ * program's time limit does not stop it: the caller lowers its rate. A pass whose
+ * command buffer the driver ends with an error is a failed pass (pass.failed, the
+ * status's last_failure); the program runs again at its next pass. An error that
+ * lost the device (Metal: access revoked or device removed) stops every program
+ * and returns CALIPER_PRODUCER_DEVICE_LOST; a new runtime can run them again. The
+ * pass itself cannot be stopped, and Caliper has no clock of its own for it: a
+ * long pass holds the caller until the GPU ends it, as the framework's own work
+ * on a hung GPU does. */
 caliper_producer_status caliper_producer_run(caliper_producer* runtime, const uint32_t* programs, size_t count,
-                                             const caliper_producer_frame* frame, double timeout_ms,
-                                             caliper_producer_pass* pass, caliper_producer_error* error);
+                                             const caliper_producer_frame* frame, caliper_producer_pass* pass,
+                                             caliper_producer_error* error);
 
-/* One output of a program after its last pass: an array by name for geometry,
- * "pixels", or "out" for a tensor. */
+/* One output from a successful pass: an array by name for geometry, "pixels",
+ * or "out" for a tensor. A failed pass invalidates native output until the next
+ * successful pass. */
 caliper_producer_status caliper_producer_read_output(caliper_producer* runtime, uint32_t program, const char* name,
                                                 caliper_producer_output* out, caliper_producer_error* error);
 
@@ -273,9 +288,8 @@ caliper_producer_status caliper_producer_read_status(caliper_producer* runtime, 
 void caliper_producer_remove(caliper_producer* runtime, uint32_t program);
 
 /* Stops every program, releases every import and frees the runtime. NULL is a
- * no-op. It never waits for the GPU: while a pass still runs, as after a
- * timeout, the runtime's GPU objects, with the buffers of its imports, wait in
- * a reaper until the driver ends that work. */
+ * no-op. Call after the last use of the runtime on its owning thread. The backend
+ * keeps resources for pending GPU work in a reaper until that work ends. */
 void caliper_producer_destroy(caliper_producer* runtime);
 
 /* The number of destroyed runtimes whose last pass still runs on the GPU. The

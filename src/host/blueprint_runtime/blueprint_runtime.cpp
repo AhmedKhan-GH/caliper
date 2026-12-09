@@ -498,14 +498,16 @@ caliper_ui::UiForeignReviewInfo build_foreign_review_info(const blueprint::Bluep
         std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= 8 MiB, steps <= 100,000", info.frame_ms);
         info.limits_summary = buf;
     } else {
-        info.frame_ms = piece.draw ? piece.draw->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)
-                                   : blueprint::piece_limits::kFrameMsDefault;
+        info.frame_ms = piece.draw ? piece.draw->frame_ms.value_or(0.0) : 0.0;   // 0: the piece states none
         const std::uint32_t mem_mb = piece.draw
                                          ? piece.draw->memory_mb.value_or(blueprint::piece_limits::kDrawMemoryMbDefault)
                                          : blueprint::piece_limits::kDrawMemoryMbDefault;
         char buf[160];
-        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= %u MiB", info.frame_ms,
-                      static_cast<unsigned>(mem_mb));
+        if (info.frame_ms > 0)
+            std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= %u MiB", info.frame_ms,
+                          static_cast<unsigned>(mem_mb));
+        else
+            std::snprintf(buf, sizeof buf, "memory <= %u MiB", static_cast<unsigned>(mem_mb));
         info.limits_summary = buf;
     }
     info.source_preview = build_piece_source_preview(piece);
@@ -2806,6 +2808,7 @@ BlueprintLiveHost BlueprintRuntime::instrument_host(const blueprint::Blueprint* 
     h.values = values_;
     h.history = history_;
     h.blueprint = shown;
+    h.sources = source_ ? source_->frame_sources() : nullptr;
     return h;
 }
 
@@ -3040,11 +3043,12 @@ BlueprintRuntime::~BlueprintRuntime() {
 }
 
 void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
-    if (blueprint_ && *blueprint_ == s) return;
+    const bool owner_changed = blueprint_ && blueprint_->evaluation_owner != s.evaluation_owner;
+    if (blueprint_ && *blueprint_ == s && !owner_changed) return;
     ui_states_->active_program_host().host.reconcile(s);   // the programs of its scene panels
     // A panel whose fragment or sources changed is resolved again; sources
     // are shared, so any change of a source marks every panel.
-    const bool sources_changed = !blueprint_ || blueprint_->sources != s.sources;
+    const bool sources_changed = !blueprint_ || owner_changed || blueprint_->sources != s.sources;
     blueprint_ = s;
     key_.reset(s);
     std::map<std::string, Entry> kept;
@@ -3578,7 +3582,43 @@ void BlueprintRuntime::clear_blueprint_preview() {
     ++ui_states_->blueprint_gen;
 }
 
+// The panels whose script program runs at a lower rate by its own limits.time_ms
+// (program.slow_pass), each with the largest median pass time of such programs: the panel of a
+// geometry output or of a piece instance, and a panel that shows the view program.<id> of a
+// pixels or tensor output.
+std::map<std::string, double> slow_program_panels(const blueprint::Blueprint& bp,
+                                                  const std::vector<caliper_builder::ProgramStatus>& statuses) {
+    std::map<std::string, double> out;
+    for (const caliper_builder::ProgramStatus& s : statuses) {
+        if (s.state != "running" || !s.warning || s.warning->code != caliper_codes::kProgramSlowPass) continue;
+        const double ms = s.median_pass_ms.value_or(s.last_pass_ms.value_or(0.0));
+        auto note = [&](const std::string& panel) {
+            double& v = out[panel];
+            v = std::max(v, ms);
+        };
+        if (!s.panel.empty()) {
+            note(s.panel);
+            continue;
+        }
+        const std::string catalog = "live:program." + s.id;
+        for (const blueprint::Panel& panel : bp.panels)
+            for (const auto& [slot, value] : panel.bind)
+                for (const std::string& b : value.bindings) {
+                    bool shows = b == catalog;
+                    if (!shows && b.find(':') == std::string::npos) {
+                        const std::string root = blueprint_root_source_id(bp, b);
+                        for (const blueprint::Source& src : bp.sources)
+                            if (src.id == root && src.catalog && *src.catalog == catalog) shows = true;
+                    }
+                    if (shows) note(panel.id);
+                }
+    }
+    return out;
+}
+
 void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
+    slow_panels_.clear();
+    if (script_statuses_ && blueprint_) slow_panels_ = slow_program_panels(*blueprint_, script_statuses_());
     textures_.collect();
     // A refusal belongs to the run it happened in.
     if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run)
@@ -3601,10 +3641,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     dl->AddRectFilled(area.Min, area.Max, L.rule);
     layout_ = {};
     if (!blueprint_) return;
+    const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
+    BlueprintLiveHost instruments = instrument_host(&shown);
+    const std::string displayed_run = history_ ? history_->run() : std::string();
     // Every read of a served source in this frame comes from one state of it (DataSources::Frame).
     std::optional<caliper_builder::DataSources::Frame> frame;
-    if (caliper_builder::DataSources* sources = source_ ? source_->frame_sources() : nullptr) frame.emplace(*sources);
-    // The blueprint shown: the open one, or a preview of the whole blueprint.
+    if (instruments.sources) frame.emplace(*instruments.sources);
     {
         std::optional<bool> attached;
         ui_states_->run_state.reset();
@@ -3615,10 +3657,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
         ui_states_->active_program_host().host.set_attachment(attached);
     }
-    const blueprint::Blueprint& shown = blueprint_preview_ ? *blueprint_preview_ : *blueprint_;
     // The instruments' keys and the transport's play, once a frame
     // (blueprint_shortcuts.h, blueprint_transport.h).
-    BlueprintLiveHost instruments = instrument_host(&shown);
     const bool shortcuts_changed = handle_instrument_keys(shown, instruments);
     const bool transport_keys_changed = handle_transport_keys(shown, instruments);
     ui_states_->last_draw_links.shortcuts_changed = shortcuts_changed;
@@ -3834,7 +3874,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
+                e.view.ui = [this, &shown, displayed_run, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              title_strip = e.view.show_title, out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
@@ -3900,6 +3940,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
                     input.run_state = ui_states_->run_state;
+                    input.run = displayed_run;
                     input.held_mark_in_chrome = title_strip;
 
                     // Scene uniforms use private values until the complete frame is visible.
@@ -4098,6 +4139,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             note_panel(lp.id, now.waits != reported.waits ? PanelAnswer::waiting :
                               now.holds != reported.holds ? PanelAnswer::held : PanelAnswer::answered);
             if (e.view.blueprint_panel) draw_panel_overlays(*e.view.blueprint_panel, f.content, L, instruments);   // blueprint_annotations.h
+            if (const auto slow = slow_panels_.find(lp.id); slow != slow_panels_.end())   // program.slow_pass
+                caliper_ui::draw_ui_slow_frame_mark(f.content.Min, f.content.Max, slow->second, to_ui_look(L),
+                                                    ImGui::GetWindowDrawList());
             if (e.view.added) {
                 // A panel the preview adds: a dashed bronze frame inside its rectangle.
                 ImDrawList* pdl = ImGui::GetWindowDrawList();

@@ -1,0 +1,616 @@
+caliper_blueprint = 4
+
+[instrument]
+title = "Spatial Robustness"
+description = "Measure prediction changes and classification consistency under one-pixel shifts, and see the loss landscape of rotation and shift."
+
+[[source]]
+id = "eval_reply_scan"
+catalog = "live:eval.reply.scan"
+
+[[source]]
+id = "eval_reply_landscape"
+catalog = "live:eval.reply.landscape"
+
+[[source]]
+id = "eval_reply_grid"
+catalog = "live:eval.reply.grid"
+
+# The script publishes the draws as a tensor for programs, thus a copy program makes them a view.
+[[source]]
+id = "robust_draws"
+catalog = "live:program.robust_draws"
+history = 1024
+
+# Each accuracy series keeps its value at each kept step, and a window of those steps is the line of the chart.
+[[source]]
+id = "robust_natural"
+catalog = "live:robust.natural"
+history = 1024
+
+[[source]]
+id = "robust_natural_steps"
+from = "robust_natural"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
+id = "robust_random"
+catalog = "live:robust.random"
+history = 1024
+
+[[source]]
+id = "robust_random_steps"
+from = "robust_random"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
+id = "robust_worst"
+catalog = "live:robust.worst10"
+history = 1024
+
+[[source]]
+id = "robust_worst_steps"
+from = "robust_worst"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
+id = "labels"
+catalog = "live:program.probe_labels"
+history = 0
+
+[[source]]
+id = "images_0"
+catalog = "live:program.probe_images_0"
+history = 0
+
+[[source]]
+id = "images_1"
+catalog = "live:program.probe_images_1"
+history = 0
+
+[[source]]
+id = "images_2"
+catalog = "live:program.probe_images_2"
+history = 0
+
+[[source]]
+id = "images_3"
+catalog = "live:program.probe_images_3"
+history = 0
+
+[[source]]
+id = "images_4"
+catalog = "live:program.probe_images_4"
+history = 0
+
+[[source]]
+id = "images_5"
+catalog = "live:program.probe_images_5"
+history = 0
+
+[[source]]
+id = "images_6"
+catalog = "live:program.probe_images_6"
+history = 0
+
+[[source]]
+id = "images_7"
+catalog = "live:program.probe_images_7"
+history = 0
+
+[[state]]
+id = "probe_digit"
+title = "Test Digit"
+type = "integer"
+default = 0
+min = 0.0
+max = 511.0
+
+[[state]]
+id = "sr_dx"
+title = "Horizontal Shift"
+type = "number"
+default = 0.0
+min = -3.0
+max = 3.0
+
+[[state]]
+id = "sr_dy"
+title = "Vertical Shift"
+type = "number"
+default = 0.0
+min = -3.0
+max = 3.0
+
+[[state]]
+id = "sr_angle"
+title = "Rotation"
+type = "integer"
+default = 0
+min = -30.0
+max = 30.0
+
+[[state]]
+id = "sr_color"
+title = "Landscape Color"
+type = "integer"
+default = 1
+min = 1.0
+max = 3.0
+
+[[state]]
+id = "sr_acc_natural"
+title = "Natural Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_acc_random"
+title = "Random Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_acc_worst"
+title = "Worst Of 10 Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_acc_grid"
+title = "Grid Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_acc_step"
+title = "Accuracy Step"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_0"
+title = "Class 0 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_1"
+title = "Class 1 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_2"
+title = "Class 2 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_3"
+title = "Class 3 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_4"
+title = "Class 4 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_5"
+title = "Class 5 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_6"
+title = "Class 6 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_7"
+title = "Class 7 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_8"
+title = "Class 8 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_score_9"
+title = "Class 9 Probability"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_scan_total"
+title = "Probe Digits"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_scan_digits"
+title = "Scanned Digits"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_scan_step_lo"
+title = "Scan First Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_scan_step_hi"
+title = "Scan Last Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_true"
+title = "True Class"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_pred"
+title = "Predicted Class"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_loss"
+title = "Loss At Transform"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_wrong"
+title = "Wrong Grid Points"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_worst_dx"
+title = "Worst Horizontal Shift"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_worst_dy"
+title = "Worst Vertical Shift"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_worst_angle"
+title = "Worst Rotation"
+type = "number"
+default = 0.0
+
+[[state]]
+id = "sr_digit"
+title = "Scored Digit"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_land_done"
+title = "Landscape Shifts Done"
+type = "integer"
+default = 0
+
+[[state]]
+id = "sr_land_total"
+title = "Landscape Shifts"
+type = "integer"
+default = 13
+
+[[state]]
+id = "sr_grid_step"
+title = "Grid Pass Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_grid_value"
+title = "Grid Pass Accuracy"
+type = "number"
+default = -1.0
+
+[[state]]
+id = "sr_step_lo"
+title = "Landscape First Step"
+type = "integer"
+default = -1
+
+[[state]]
+id = "sr_step_hi"
+title = "Landscape Last Step"
+type = "integer"
+default = -1
+
+[[panel]]
+id = "landscape"
+primitive = "ui"
+title = "Spatial Robustness"
+bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_landscape", draws = "robust_draws" }
+
+[[program]]
+id = "landscape_ui"
+title = "Spatial Robustness UI"
+panel = "landscape"
+piece = { from = "workspace", name = "spatial_robustness", version = 1, hash = "sha256:6b41419f043b5c158a662a81e6900c713674ab8cfcdf724346eeab24b8c4d0f2" }
+
+[[panel]]
+id = "probe_scores"
+primitive = "ui"
+title = "Scores And Measures"
+bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", images_3 = "images_3", images_4 = "images_4", images_5 = "images_5", images_6 = "images_6", images_7 = "images_7", labels = "labels", eval_reply = "eval_reply_scan", grid_reply = "eval_reply_grid" }
+
+[[program]]
+id = "probe_scores_ui"
+panel = "probe_scores"
+piece = { from = "workspace", name = "mnist_probe_scores", version = 2, hash = "sha256:9e44e6be09a48eaf2019e5e5cee1988afa50c01512173518eacdb0f640457660" }
+
+[[panel]]
+id = "robustness_chart"
+primitive = "ui"
+title = "Accuracy Over Training"
+bind = { natural = "robust_natural_steps", random = "robust_random_steps", worst = "robust_worst_steps" }
+
+[[program]]
+id = "robustness_chart_ui"
+title = "Accuracy Over Training UI"
+panel = "robustness_chart"
+piece = { from = "workspace", name = "robustness_chart", version = 1, hash = "sha256:829b4ab672a2774dba40b2b0bdc81da65023e10791f125768677876ca8f53f1a" }
+
+[[control]]
+id = "step_transport"
+kind = "transport"
+title = "Training Steps"
+bind = "cursor"
+options = { keys = true, speed = 2.0 }
+
+[[control]]
+id = "run_pause_btn"
+kind = "button"
+title = "Pause / Resume"
+bind = "run:pause"
+
+[[program]]
+id = "probe_images_0"
+title = "Probe Images Page 0"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 0u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_1"
+title = "Probe Images Page 1"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 50176u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_2"
+title = "Probe Images Page 2"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 100352u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_3"
+title = "Probe Images Page 3"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 150528u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_4"
+title = "Probe Images Page 4"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 200704u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_5"
+title = "Probe Images Page 5"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 250880u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_6"
+title = "Probe Images Page 6"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 301056u];
+    }
+}
+"""
+
+[[program]]
+id = "probe_images_7"
+title = "Probe Images Page 7"
+entry = "copy_images"
+inputs = [{ source = "live:probe.images", var = "src" }]
+output = { kind = "tensor", shape = [224, 224] }
+limits = { every = 20, memory_mb = 32, time_ms = 10.0 }
+workgroups = [196, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(256)
+fn copy_images(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 50176u) {
+        out[i] = src[i + 351232u];
+    }
+}
+"""
+
+[[program]]
+id = "robust_draws"
+title = "Robustness Draws Bridge"
+entry = "copy_draws"
+inputs = [{ source = "live:robust.draws", var = "src" }]
+output = { kind = "tensor", shape = [512, 51] }
+limits = { every = 1, memory_mb = 16, time_ms = 4.0 }
+workgroups = [408, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn copy_draws(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 26112u) {
+        let col = i % 51u;
+        let row = i / 51u;
+        let old_format = arrayLength(&src) < 26112u;
+        if (old_format && col == 50u) {
+            out[i] = -1.0;
+        } else {
+            let stride = select(51u, 50u, old_format);
+            let index = row * stride + col;
+            if (index < arrayLength(&src)) {
+                out[i] = src[index];
+            } else {
+                out[i] = -1.0;
+            }
+        }
+    }
+}
+"""
+
+[[program]]
+id = "probe_labels"
+title = "Probe Labels Bridge"
+entry = "copy_labels"
+inputs = [{ source = "live:probe.labels", var = "src" }]
+output = { kind = "tensor", shape = [512] }
+limits = { every = 10, memory_mb = 16, time_ms = 4.0 }
+workgroups = [8, 1, 1]
+wgsl = """
+@group(0) @binding(0) var<storage, read> src: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn copy_labels(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < 512u) {
+        out[i] = f32(src[i]);
+    }
+}
+"""
+
+[layout]
+split = "vertical"
+shares = [14.0, 1.0]
+children = [{ split = "vertical", shares = [70.0, 30.0], children = [{ split = "horizontal", shares = [66.0, 34.0], children = [{ panel = "landscape", min = [60, 40] }, { panel = "probe_scores", min = [24, 25] }] }, { panel = "robustness_chart", min = [60, 40] }] }, { split = "horizontal", shares = [82.0, 18.0], children = ["step_transport", "run_pause_btn"] }]
