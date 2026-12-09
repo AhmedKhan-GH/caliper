@@ -16,6 +16,7 @@
 #include "renderer/host_renderer.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_frame_diagnostics.h"
 #include "ui_piece/ui_vm.h"
 
 #if defined(__APPLE__)
@@ -348,6 +349,17 @@ caliper_builder::CommandOutput panel_render_output(const PanelPng& png) {
 }
 
 namespace {
+
+bool describe_settle_warning(std::vector<BlueprintCheckLint>& lint, const char* kind, const std::string& id,
+                             double frame_ms, double cap_ms) {
+    for (auto& finding : lint) {
+        if (finding.code != caliper_codes::kPieceUiLintSlowFrame) continue;
+        finding.message = caliper_ui::slow_frame_warning(kind, id, "settle", frame_ms, cap_ms);
+        finding.severity = "warning";
+        return true;
+    }
+    return false;
+}
 
 void push_unique_str(std::vector<std::string>& dst, std::string value) {
     if (value.empty()) return;
@@ -1246,6 +1258,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
     live_host.blueprint = &s;
     live_host.sources = sources_;
 
+    std::map<std::string, double> panel_slow_frame_ms;
     for (const blueprint::Panel& panel : s.panels) {
         PanelCheckResult pr;
         pr.id = panel.id;
@@ -1633,6 +1646,9 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         for (const std::string& nv : pr.nan_sources) push_unique_str(out.nan_values, panel.id + ": " + nv);
         for (const std::string& ct : pr.clipped_text) push_unique_str(out.clipped_text, panel.id + ": " + ct);
         for (const std::string& ot : pr.overlapping_text) push_unique_str(out.overlapping_text, panel.id + ": " + ot);
+        if (describe_settle_warning(pr.lint, "Panel", panel.id, pr.frame_ms, pr.frame_ms_cap)) {
+            panel_slow_frame_ms[panel.id] = pr.frame_ms;
+        }
         for (const auto& l : pr.lint) out.lint.push_back(l);
         out.panels.push_back(std::move(pr));
     }
@@ -1758,6 +1774,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         }
         for (const std::string& ct : cr.clipped_text) push_unique_str(out.clipped_text, control.id + ": " + ct);
         for (const std::string& ot : cr.overlapping_text) push_unique_str(out.overlapping_text, control.id + ": " + ot);
+        describe_settle_warning(cr.lint, "Control", control.id, cr.frame_ms, cr.frame_ms_cap);
         for (const auto& l : cr.lint) out.lint.push_back(l);
         out.controls.push_back(std::move(cr));
     }
@@ -2034,8 +2051,21 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
                             push_unique_str(out.overlapping_text, p.id + ": " + text);
                             replay_finding(caliper_codes::kPieceUiLintTextOverlap, text);
                         }
-                        if (uo->frame_ms > frame_cap)
-                            replay_finding(caliper_codes::kPieceUiLintSlowFrame, "Replay frame exceeded the panel quality budget.");
+                        if (uo->error.ok() && !uo->partial_frame && uo->frame_ms > frame_cap) {
+                            double& worst_ms = panel_slow_frame_ms[p.id];
+                            if (uo->frame_ms > worst_ms) {
+                                worst_ms = uo->frame_ms;
+                                BlueprintCheckLint warning{
+                                    caliper_codes::kPieceUiLintSlowFrame,
+                                    caliper_ui::slow_frame_warning("Panel", p.id, "replay", worst_ms, frame_cap),
+                                    "panel." + p.id, 0, 0, "warning"};
+                                auto existing = std::find_if(out.lint.begin(), out.lint.end(), [&](const auto& item) {
+                                    return item.code == warning.code && item.where == warning.where;
+                                });
+                                if (existing == out.lint.end()) out.lint.push_back(std::move(warning));
+                                else *existing = std::move(warning);
+                            }
+                        }
                         if (uo->partial_frame) {
                             out.lint.push_back(BlueprintCheckLint{caliper_codes::kBlueprintLintPartialFrame,
                                 "Gesture replay found an incomplete view frame.", "panel." + p.id, 0, 0});
@@ -2477,6 +2507,7 @@ caliper_builder::CommandOutput blueprint_check_output(const BlueprintCheckResult
     nlohmann::json lint = nlohmann::json::array();
     for (const BlueprintCheckLint& l : result.lint) {
         lint.push_back({
+            {"severity", l.severity == "warning" ? "warning" : "error"},
             {"code", l.code},
             {"message", l.message},
             {"where", l.where},

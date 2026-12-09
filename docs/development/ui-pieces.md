@@ -1072,6 +1072,8 @@ Replay records state, pick, cursor, parameter, and source reads inside each area
 
 The `checks` array contains the images and telemetry for each size and fixture. Expected empty and NaN inputs remain in those reports. Runtime errors and layout faults also enter the aggregate result and prevent reveal. Gesture replay uses real data at each selected size.
 
+The `piece.ui_lint_slow_frame` warning identifies the panel or control, the measured phase, and the time and quality budget. A panel warning reports the slowest successful settle or gesture frame that exceeded its budget. Reduce the work in each frame or move it into a program. The warning does not prevent reveal.
+
 The [Custom Interface Call Card](../reference/ui-call-card.md) lists every public declaration. [Instrument Design](../agents/instrument-design.md) defines the method and static token and gesture rules.
 
 ### Gesture Step Schema

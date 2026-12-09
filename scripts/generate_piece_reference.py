@@ -418,6 +418,9 @@ def render_markdown(parsed: dict) -> str:
             "",
             "The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, and host runtimes return structured `piece.*` and `program.*` codes.",
             "",
+            "The offscreen quality budget for a UI piece panel is 16 ms or a smaller declared `[ui].frame_ms`.",
+            "The settle check uses the component budget for a library panel or control.",
+            "",
             "| Code | Constant | Stage | Condition |",
             "|---|---|---|---|",
         ]

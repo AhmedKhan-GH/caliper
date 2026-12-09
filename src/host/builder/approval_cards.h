@@ -201,6 +201,12 @@ struct ApprovalCard {
 // same key pair up as a change.
 std::vector<WidgetDiffLine> approval_diff_from_unified(const std::string& diff, size_t max_value = 40);
 
+// Wraps `text` into lines whose widths measured by `measure_width` fit within
+// `max_width`, breaking at spaces first and on UTF-8 codepoint boundaries when
+// a single token exceeds `max_width`. Preserves every non-break character.
+std::vector<std::string> wrap_card_text(const std::string& text, float max_width,
+                                        const std::function<float(const std::string&)>& measure_width);
+
 // ---- where the cards come from -------------------------------------------------------------
 
 // Where the cards read the approvals that wait for the person and send the person's decisions.
@@ -328,6 +334,7 @@ struct ApprovalCardShape {
     bool review = false;      // diff lines and the Diff button
     int diff_lines = 0;
     bool warnings = false;
+    std::vector<std::string> warning_texts; // full warning lines for wrapped layout sizing
     bool decided = false;     // an outcome line and no buttons
     bool rules = false;       // a row of the two rule answers above the buttons
     std::string what_command; // the rule key a rule names, for the rule labels (permission_rule_key())
