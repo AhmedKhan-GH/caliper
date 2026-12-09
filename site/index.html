@@ -397,70 +397,6 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
     </div>
   </section>
 
-  <section class="features" id="capabilities" aria-labelledby="capabilities-title">
-    <div class="inner">
-      <h2 class="start-title" id="capabilities-title">Capabilities</h2>
-      <p class="sec-lead">These parts of Caliper are complete on the roadmap. Each one links to its documentation.</p>
-      <div class="feat-grid">
-        <article class="feat">
-          <h3>Live GPU Views</h3>
-          <p>Caliper draws tensors straight from GPU memory while the model runs. You see activations, weights and gradients as they change.</p>
-          <a class="feat-link" href="docs/python/zero-copy-tensors/">Docs →</a>
-        </article>
-        <article class="feat">
-          <h3>Agent-Built Instruments</h3>
-          <p>An agent builds live panels and controls on the running model. You describe what you want to see, and the instrument appears beside the run.</p>
-          <a class="feat-link" href="docs/agents/">Docs →</a>
-        </article>
-        <article class="feat">
-          <h3>GPU Programs</h3>
-          <p>Sandboxed GPU programs compute new views from live model tensors. Projections, filters and derived measures run on the GPU, next to the data.</p>
-          <a class="feat-link" href="docs/agents/gpu-programs/">Docs →</a>
-        </article>
-        <article class="feat">
-          <h3>Steering and Intervention</h3>
-          <p>Clamp features, patch activations and trace attributions on the running model. You change what the model computes and see the effect at once.</p>
-          <a class="feat-link" href="docs/agents/interpretation/">Docs →</a>
-        </article>
-        <article class="feat">
-          <h3>Managed Runs</h3>
-          <p>Start, pause, fork and stop model runs. Each run keeps its history, so you can scrub back through what happened.</p>
-          <a class="feat-link" href="docs/agents/managed-runs/">Docs →</a>
-        </article>
-        <article class="feat">
-          <h3>Linked Views</h3>
-          <p>Controls and GPU views update together in the same frame. A selection or a scrub in one view moves every linked view with it.</p>
-          <a class="feat-link" href="docs/examples/mnist/">Docs →</a>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <section class="showcase" id="examples" aria-labelledby="examples-title">
-    <div class="inner">
-      <h2 class="start-title" id="examples-title">Examples</h2>
-      <div class="ex-grid">
-        <article class="ex-card">
-          <img src="assets/mnist-instrument.jpg" width="1600" height="1000" alt="Class Separation in Caliper App at step 400 of MNIST training. The left panel projects 512 test digits across 10 class axes beside the Test Digit Inspector, confusion matrix, and batch accuracy curve. The top bar holds tabs for Digit Occlusion, Morph, Spatial Robustness, and Stroke Evidence." loading="lazy" decoding="async">
-          <div class="ex-body">
-            <span class="ex-kind">Built in</span>
-            <h3 class="ex-title"><a class="ex-link" href="docs/examples/mnist/">MNIST</a></h3>
-            <p class="ex-text">Caliper App runs MNIST training live with Class Separation, Stroke Evidence, Spatial Robustness, Morph, and Digit Occlusion. Class Separation plots model scores for test digits in 2-D and marks class centroids. Turn on Trail to see how the selected digit’s scores change across training steps. During the run, you can also inspect drawn-digit activations, shift-and-rotation loss landscapes, and decision-boundary blends. Pause or finish training for a complete Digit Occlusion map at one model step.</p>
-          </div>
-        </article>
-        <article class="ex-card">
-          <img src="assets/examples/circuit-trace.jpg" width="2400" height="1172" alt="Circuit Trace in Caliper App: the attribution graph for the Dallas prompt, the output probabilities with Austin first, feature clamp controls and feature examples" loading="lazy" decoding="async">
-          <div class="ex-body">
-            <span class="ex-kind">External example</span>
-            <h3 class="ex-title"><a class="ex-link" href="examples/#example-circuit-trace">Circuit Trace</a></h3>
-            <p class="ex-text">Circuit Trace shows the attribution graph, output probabilities and feature examples for Gemma 2 2B, with controls that clamp features.</p>
-          </div>
-        </article>
-      </div>
-      <p class="sec-more"><a href="examples/">All examples →</a></p>
-    </div>
-  </section>
-
   <section class="download" id="download" data-ocean="start" aria-labelledby="download-title">
     <div class="inner">
       <p class="demo-index">Version 0.1.0</p>
@@ -553,6 +489,70 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           </div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section class="features" id="capabilities" aria-labelledby="capabilities-title">
+    <div class="inner">
+      <h2 class="start-title" id="capabilities-title">Capabilities</h2>
+      <p class="sec-lead">These parts of Caliper are complete on the roadmap. Each one links to its documentation.</p>
+      <div class="feat-grid">
+        <article class="feat">
+          <h3>Live GPU Views</h3>
+          <p>Caliper draws tensors straight from GPU memory while the model runs. You see activations, weights and gradients as they change.</p>
+          <a class="feat-link" href="docs/python/zero-copy-tensors/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Agent-Built Instruments</h3>
+          <p>An agent builds live panels and controls on the running model. You describe what you want to see, and the instrument appears beside the run.</p>
+          <a class="feat-link" href="docs/agents/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>GPU Programs</h3>
+          <p>Sandboxed GPU programs compute new views from live model tensors. Projections, filters and derived measures run on the GPU, next to the data.</p>
+          <a class="feat-link" href="docs/agents/gpu-programs/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Steering and Intervention</h3>
+          <p>Clamp features, patch activations and trace attributions on the running model. You change what the model computes and see the effect at once.</p>
+          <a class="feat-link" href="docs/agents/interpretation/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Managed Runs</h3>
+          <p>Start, pause, fork and stop model runs. Each run keeps its history, so you can scrub back through what happened.</p>
+          <a class="feat-link" href="docs/agents/managed-runs/">Docs →</a>
+        </article>
+        <article class="feat">
+          <h3>Linked Views</h3>
+          <p>Controls and GPU views update together in the same frame. A selection or a scrub in one view moves every linked view with it.</p>
+          <a class="feat-link" href="docs/examples/mnist/">Docs →</a>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="showcase" id="examples" aria-labelledby="examples-title">
+    <div class="inner">
+      <h2 class="start-title" id="examples-title">Examples</h2>
+      <div class="ex-grid">
+        <article class="ex-card">
+          <img src="assets/mnist-instrument.jpg" width="1600" height="1000" alt="Class Separation in Caliper App at step 400 of MNIST training. The left panel projects 512 test digits across 10 class axes beside the Test Digit Inspector, confusion matrix, and batch accuracy curve. The top bar holds tabs for Digit Occlusion, Morph, Spatial Robustness, and Stroke Evidence." loading="lazy" decoding="async">
+          <div class="ex-body">
+            <span class="ex-kind">Built in</span>
+            <h3 class="ex-title"><a class="ex-link" href="docs/examples/mnist/">MNIST</a></h3>
+            <p class="ex-text">Caliper App runs MNIST training live with Class Separation, Stroke Evidence, Spatial Robustness, Morph, and Digit Occlusion. Class Separation plots model scores for test digits in 2-D and marks class centroids. Turn on Trail to see how the selected digit’s scores change across training steps. During the run, you can also inspect drawn-digit activations, shift-and-rotation loss landscapes, and decision-boundary blends. Pause or finish training for a complete Digit Occlusion map at one model step.</p>
+          </div>
+        </article>
+        <article class="ex-card">
+          <img src="assets/examples/circuit-trace.jpg" width="2400" height="1172" alt="Circuit Trace in Caliper App: the attribution graph for the Dallas prompt, the output probabilities with Austin first, feature clamp controls and feature examples" loading="lazy" decoding="async">
+          <div class="ex-body">
+            <span class="ex-kind">External example</span>
+            <h3 class="ex-title"><a class="ex-link" href="examples/#example-circuit-trace">Circuit Trace</a></h3>
+            <p class="ex-text">Circuit Trace shows the attribution graph, output probabilities and feature examples for Gemma 2 2B, with controls that clamp features.</p>
+          </div>
+        </article>
+      </div>
+      <p class="sec-more"><a href="examples/">All examples →</a></p>
     </div>
   </section>
 </main>
