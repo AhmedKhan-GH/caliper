@@ -177,7 +177,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
     s.until("initial pause", lambda: s.runs()[run]["state"] == "paused")
     results = {}
     specs = [
-        ("class_separation", "class_projection", .784, .472, .66, .56),   # the handle of class 2 at 1440x900
+        ("class_separation", "class_projection", .627, .531, .66, .56),   # the handle of class 2 at 1440x900
         ("stroke_evidence", "conv_layers", .12, .32, .40, .48),
         ("decision_boundary", "morph_stage", .35, .49, .65, .49),
         ("digit_occlusion", "probe_stage", .24, .42, .33, .48),
@@ -287,7 +287,7 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
             for width, height in [(960, 600), (1440, 900)]:
                 replay = [dict(gesture) for gesture in gestures]
                 if name == "class_separation":
-                    replay[0]["fx"], replay[0]["fy"] = (.707, .539) if width == 960 else (.784, .472)
+                    replay[0]["fx"], replay[0]["fy"] = (.592, .583) if width == 960 else (.627, .531)
                 elif name == "stroke_evidence" and width == 1440:
                     replay[0].update(fy=.25, fy2=.25)
                 elif name == "decision_boundary":

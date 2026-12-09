@@ -218,9 +218,9 @@ TEST_CASE("gallery: five MNIST exemplars retain same-frame links at two sizes") 
                  {"fx2", spec.x2}, {"fy2", spec.y2}, {"frames", 4}},
             });
             if (std::string(spec.name) == "class_separation") {
-                // The drag starts on the handle of class 2, which the data radius puts at 16 pixels from the plot edge.
-                gestures[0]["fx"] = size.first == 960 ? .707 : .784;
-                gestures[0]["fy"] = size.first == 960 ? .539 : .472;
+                // The drag starts on the handle of class 2 on the equal-weight ring (r = sqrt(0.2)) inside the view-sized unit ring.
+                gestures[0]["fx"] = size.first == 960 ? .592 : .627;
+                gestures[0]["fy"] = size.first == 960 ? .583 : .531;
                 gestures.push_back({{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}});
             } else if (std::string(spec.name) != "spatial_robustness") {
                 gestures[0]["expect_linked_change"] = true;
