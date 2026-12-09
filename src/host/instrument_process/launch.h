@@ -3,8 +3,9 @@
 #include <functional>
 
 namespace caliper_host {
-struct InstrumentEntry;
+class InstrumentLoader;
 struct LaunchOutcome;
 
-LaunchOutcome launch_library(const InstrumentEntry& entry, bool on_page, const std::function<bool()>& open_page);
+LaunchOutcome launch_library(const InstrumentLoader& loader, int index, bool on_page,
+                             const std::function<bool()>& open_page);
 }

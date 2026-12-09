@@ -675,21 +675,24 @@ TEST_CASE("loader: Stop reaches a closing child after the workspace changes") {
 }
 
 TEST_CASE("loader: launch refuses a faulted host until child reap and service completion") {
+    int hosts_started = 0;
     InstrumentLoader loader({4, "0.6.0", {}}, CALIPER_TEST_DATA_ROOT);
-    loader.set_process_factory([](InstrumentEntry&) {
+    loader.set_process_factory([&](InstrumentEntry&) {
+        ++hosts_started;
         auto session = std::make_unique<StalledCleanup>();
         session->waiting_for_frame = true;
         return session;
     });
+    const std::string id = "ai.caliperapp.test.throwing";
     loader.scan(CALIPER_TEST_FIXTURES_DIR);
-    const int index = loader.find("ai.caliperapp.test.throwing");
+    int index = loader.find(id);
     REQUIRE(index >= 0);
     REQUIRE(loader.launch(index, {}));
-    InstrumentEntry& entry = loader.at(index);
-    REQUIRE(entry.process);
-    auto& previous = static_cast<StalledCleanup&>(*entry.process);
-    entry.status = InstrumentStatus::Quarantined;
-    entry.process_fault = true;
+    InstrumentEntry& faulted = loader.at(index);
+    REQUIRE(faulted.process);
+    auto& previous = static_cast<StalledCleanup&>(*faulted.process);
+    faulted.status = InstrumentStatus::Quarantined;
+    faulted.process_fault = true;
     previous.waiting_for_frame = false;
     previous.services_closed = false;
 
@@ -698,21 +701,42 @@ TEST_CASE("loader: launch refuses a faulted host until child reap and service co
         ++open_page_calls;
         return loader.launch(index, {});
     };
-    for (bool child_reaped : {false, true}) {
-        CAPTURE(child_reaped);
-        previous.exited = child_reaped;
-        const LaunchOutcome refused = launch_library(entry, false, open_page);
-        CHECK(refused.status == 409);
-        CHECK(refused.body == "The previous instrument process is still closing.");
-        CHECK(refused.code == caliper_codes::kAppLaunchRefused);
-        REQUIRE(open_page_calls == 0);
+    const auto check_refusal_during_cleanup = [&] {
+        for (bool child_reaped : {false, true}) {
+            CAPTURE(child_reaped);
+            previous.exited = child_reaped;
+            const LaunchOutcome refused = launch_library(loader, index, false, open_page);
+            CHECK(refused.status == 409);
+            CHECK(refused.body == "The previous instrument process is still closing.");
+            CHECK(refused.code == caliper_codes::kAppLaunchRefused);
+            REQUIRE(open_page_calls == 0);
+            CHECK(hosts_started == 1);
+        }
+    };
+
+    SUBCASE("the selected entry is quarantined") {
+        check_refusal_during_cleanup();
+        previous.services_closed = true;
+    }
+    SUBCASE("a catalog reset and scan select a ready entry with the same ID") {
+        loader.close_all();
+        REQUIRE(loader.closing_catalog_entries().size() == 1);
+        CHECK(previous.closing);
+        REQUIRE(loader.scan(CALIPER_TEST_FIXTURES_DIR) > 0);
+        index = loader.find(id);
+        REQUIRE(index >= 0);
+        REQUIRE(loader.at(index).status == InstrumentStatus::Ready);
+        REQUIRE_FALSE(loader.at(index).process);
+        check_refusal_during_cleanup();
+        previous.services_closed = true;
+        loader.poll_processes();
+        REQUIRE(loader.closing_catalog_entries().empty());
     }
 
-    // The launch can proceed after cleanup, before the next loader poll.
-    previous.services_closed = true;
-    const LaunchOutcome launched = launch_library(entry, false, open_page);
+    const LaunchOutcome launched = launch_library(loader, index, false, open_page);
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(open_page_calls == 1);
+    CHECK(hosts_started == 2);
     caliper_net::Json reply;
     std::string error;
     REQUIRE_MESSAGE(caliper_net::Json::parse(launched.body.data(), launched.body.size(), &reply, &error), error);

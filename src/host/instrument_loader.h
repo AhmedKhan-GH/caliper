@@ -210,6 +210,7 @@ public:
     // The app keeps its event loop and Stop control until child cleanup ends.
     bool close_processes_for_quit();
     const std::vector<std::unique_ptr<InstrumentEntry>>& closing_catalog_entries() const { return closing_catalog_entries_; }
+    bool has_closing_catalog_entry(const InstrumentEntry& entry) const;
     bool stop_process(const std::string& id);
 
     // In a child host, the parent approves each required service before create().

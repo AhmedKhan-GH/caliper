@@ -27,7 +27,9 @@ std::string launched_json(const std::string& id, const std::string& version, boo
     return j.dump();
 }
 
-LaunchOutcome launch_library(const InstrumentEntry& entry, bool on_page, const std::function<bool()>& open_page) {
+LaunchOutcome launch_library(const InstrumentLoader& loader, int index, bool on_page,
+                             const std::function<bool()>& open_page) {
+    const InstrumentEntry& entry = loader.at(index);
     const auto& id = entry.manifest.id;
     const auto& version = entry.manifest.version;
     const bool already_open = on_page && entry.status == InstrumentStatus::Active;
@@ -36,7 +38,8 @@ LaunchOutcome launch_library(const InstrumentEntry& entry, bool on_page, const s
             return {409, id + " cannot be launched (" + instrument_status_word(entry.status) + "): " + entry.status_text,
                     entry.refusal_code.empty() ? caliper_codes::kAppLaunchRefused : entry.refusal_code};
         }
-        if (entry.process_fault && entry.process && !entry.process->reaped())
+        if ((entry.process_fault && entry.process && !entry.process->reaped()) ||
+            loader.has_closing_catalog_entry(entry))
             return {409, "The previous instrument process is still closing.", caliper_codes::kAppLaunchRefused};
         if (!open_page())
             return {409, id + " failed to launch: " + entry.status_text, caliper_codes::kAppLaunchFailed};
