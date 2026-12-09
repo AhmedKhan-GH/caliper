@@ -692,7 +692,8 @@ def drive(a) -> dict:
                 if live_catalog.get(source, {}).get("shape") != shape:
                     raise Fail(f"expected live probe source {source} with shape {shape}, got {live_catalog.get(source)}")
         else:
-            # The evaluation pieces use a fixed checkpoint, as in finished_stock.py.
+            # Wait for a checkpoint before pause, as in finished_stock.py.
+            budget.until("first MNIST checkpoint", lambda: mcp.run_step(run_id) >= 1)
             approve(approvals, "approve run.pause mcp")
             mcp.call("run_pause", {"op": "pause", "run": run_id})
             budget.until("MNIST run paused for evaluation", lambda: mcp.runs()[run_id]["state"] == "paused")
