@@ -15,7 +15,7 @@
 //   leave                the pointer leaves the window (no hover is left behind)
 //   key <chord>          a press and release of a chord: cmd, shift and one
 //                        key (a letter, a digit, enter, escape, backspace,
-//                        tab, f3, f4, f5, f6, up, down, comma), such as "cmd+k"
+//                        tab, f2, f3, f4, f5, f6, up, down, comma), such as "cmd+k"
 //                        (Ctrl+K off macOS) or "cmd+shift+z"
 //   type <text>          the text as the keyboard's characters; "\n" is a
 //                        line break
@@ -107,6 +107,19 @@
 //   page <name>          wait until the app shows that page (landing, blueprint,
 //                        live, instrument)
 //   tab <id>             wait for the selected project tab with this workspace ID
+//   tab ready <id>       wait until there is a project tab of that workspace ID
+//                        whose instrument loaded (READY or ACTIVE), so the tab
+//                        opens (ProjectTabs::available)
+//   tab marks <id> <marks>|none
+//                        wait until there is a project tab of that workspace ID
+//                        and it shows those marks ("Original", "unsaved", or
+//                        both joined by " · ", ProjectTabs::marks), or none
+//   tabs <id>,...|none   wait until the project tabs are exactly those
+//                        workspace IDs, in their order, or none
+//   hold <a> until <b>   wait until the page shows the item <b>, and fail on
+//                        any frame before it that shows neither <a> nor <b>
+//                        (a page that goes from one complete frame to the
+//                        next, never through a blank one)
 //   browser note <text>|none
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
@@ -122,9 +135,16 @@
 //   landing selected <instrument id>
 //                        wait until the landing's selected row is the instrument
 //                        with that manifest id
-//   landing projects <instrument id>,...|none
-//                        wait until Projects lists exactly those dashboards
-//                        (manifest ids, in their order), or none
+//   landing section <projects|demos|instruments|sessions>
+//                        wait until the rail shows that section
+//   landing recent <name>[:<STATUS>],...|none
+//                        wait until Projects lists exactly those recent
+//                        projects, by folder name with OPEN or NOT FOUND, in
+//                        their order, or none
+//   landing choose <folder>
+//                        answers the folder request that waits (Open Project,
+//                        New Project's Browse) with the folder, as the
+//                        chooser's Open does (no chooser's own list is driven)
 //   widget <label>       presses the inline surface's action of that label
 //                        ("Setup", "Ask in chat", ...) once the surface offers it,
 //                        through the surface's own act(), as its button does
@@ -280,14 +300,16 @@ public:
     void set_page(std::string page) { page_ = std::move(page); }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
-    // The landing's selected row (its manifest id, "" for none) and the
-    // dashboards Projects lists, for the `landing` steps; the app sets them.
-    void set_landing(const LandingScreen& landing, std::string selected, std::vector<std::string> projects) {
+    // The landing's selected row (its manifest id, "" for none), for the
+    // `landing` steps; the app sets it.
+    void set_landing(const LandingScreen& landing, std::string selected) {
         landing_ = &landing;
         landing_selected_ = std::move(selected);
-        landing_projects_ = std::move(projects);
     }
     void set_drop(std::function<void(std::vector<std::string>)> drop) { drop_ = std::move(drop); }
+    // The landing's folder dialog's OK (LandingScreen::choose_folder), for
+    // `landing choose`; the app sets it.
+    void set_choose_folder(std::function<bool(const std::string&)> choose) { choose_folder_ = std::move(choose); }
     // A press or a release as the platform delivers it, through the app's GLFW callbacks, with
     // (x, y) as the pointer's place, for the `stale` drags; the app sets it.
     void set_platform_button(std::function<void(int, bool, float, float)> f) { platform_button_ = std::move(f); }
@@ -692,6 +714,62 @@ public:
             next("dropped " + std::to_string(paths.size()) + " files");
             return;
         }
+        if (s.verb == "tab" && s.arg.rfind("ready ", 0) == 0) {
+            const std::string id = s.arg.substr(6);
+#if CALIPER_WITH_BUILDER
+            const bool ready = save_prompt_ && save_prompt_->instruments.tabs.available(id);
+#else
+            const bool ready = false;
+#endif
+            if (page_ != "blueprint" || !ready) return patience("the tab " + id + " does not open yet");
+            next("the tab " + id + " opens");
+            return;
+        }
+        if (s.verb == "tab" && s.arg.rfind("marks ", 0) == 0) {
+            std::stringstream words(s.arg.substr(6));
+            std::string id, want;
+            words >> id;
+            std::getline(words >> std::ws, want);
+            if (want == "none") want.clear();
+#if CALIPER_WITH_BUILDER
+            const bool has = save_prompt_ && save_prompt_->instruments.tabs.has(id);
+            const std::string now = has ? save_prompt_->instruments.tabs.marks(id) : std::string();
+#else
+            const bool has = false;
+            const std::string now;
+#endif
+            if (!has) return patience("there is no tab " + id);
+            if (page_ != "blueprint" || now != want)
+                return patience("the tab " + id + " shows " + (now.empty() ? std::string("no marks") : now));
+            next("the tab " + id + " shows " + (want.empty() ? std::string("no marks") : want));
+            return;
+        }
+        if (s.verb == "hold") {
+            std::stringstream words(s.arg);
+            std::string held, until, target;
+            words >> held >> until >> target;
+            if (until != "until" || target.empty()) return void(error_ = "hold takes <item> until <item>");
+            float x = 0, y = 0;
+            if (item_point(page, target, 0.5f, 0.5f, &x, &y)) {
+                next("held " + held + " until " + target);
+                return;
+            }
+            if (!item_point(page, held, 0.5f, 0.5f, &x, &y))
+                return void(error_ = "hold: a frame showed neither " + held + " nor " + target);
+            return patience("the page holds " + held);
+        }
+        if (s.verb == "tabs") {
+#if CALIPER_WITH_BUILDER
+            const std::string now = save_prompt_ ? save_prompt_->instruments.tabs.ids() : std::string();
+#else
+            const std::string now;
+#endif
+            const std::string want = s.arg == "none" ? std::string() : s.arg;
+            if (page_ != "blueprint" || now != want)
+                return patience("the project tabs are " + (now.empty() ? std::string("none") : now));
+            next("the project tabs are " + s.arg);
+            return;
+        }
         if (s.verb == "tab") {
             float rect[4];
             if (page_ != "blueprint" || !page.item_rect("selected-tab:" + s.arg, rect))
@@ -757,13 +835,29 @@ public:
                 const bool visible = landing_ && landing_->item_rect("instrument-actions", rect);
                 if (page_ != "landing" || visible != (want == "available")) return patience("waiting for landing actions " + want);
                 next("landing actions " + want);
-            } else if (what == "projects") {
-                std::string listed;
-                for (const auto& id : landing_projects_) listed += (listed.empty() ? "" : ",") + id;
-                if (shown(listed) != want) return patience("Projects lists " + shown(listed));
-                next("Projects lists " + want);
+            } else if (what == "section") {
+                static const char* const names[] = {"projects", "demos", "instruments", "sessions"};
+                const std::string now = landing_ ? names[(int)landing_->section()] : "";
+                if (page_ != "landing" || now != want) return patience("the landing shows " + shown(now));
+                next("the landing shows " + want);
+            } else if (what == "recent") {
+                std::string rest = want;
+                std::string more;
+                std::getline(words, more);
+                rest += more;
+                const std::string listed = landing_ ? landing_->recent_rows() : "";
+                if (page_ != "landing" || shown(listed) != rest) return patience("Projects lists recent " + shown(listed));
+                next("Projects lists recent " + rest);
+            } else if (what == "choose") {
+                std::string folder = want;
+                std::string more;
+                std::getline(words, more);
+                folder += more;
+                if (!choose_folder_) return void(error_ = "landing choose: the app gave no folder request");
+                if (page_ != "landing" || !choose_folder_(folder)) return patience("no folder request waits");
+                next("chose " + folder);
             } else {
-                error_ = "landing takes selected, projects, actions or status";
+                error_ = "landing takes selected, actions, status, section, recent or choose";
             }
             return;
         }
@@ -839,7 +933,11 @@ public:
             if (!armed_) {
                 facts_ = "surface " + page.widget_state() + ", focus " +
                          (page.focused_panel().empty() ? std::string("none") : page.focused_panel()) + ", undo " +
-                         std::to_string(undo_steps(app)) + (chat ? ", chat " + chat->state() : std::string());
+                         // The undo count reads the command registry, which a command on the
+                         // session's worker holds: while it runs the fact says "busy", so the
+                         // shot never waits on the worker and shows the frame a person sees.
+                         (app.worker_busy() ? std::string("busy") : std::to_string(undo_steps(app))) +
+                         (chat ? ", chat " + chat->state() : std::string());
 #if CALIPER_WITH_BUILDER
                 if (settings_) facts_ += std::string(", settings ") + (settings_->is_open() ? "open" : "closed");
 #endif
@@ -1047,6 +1145,8 @@ private:
                 keys.push_back(ImGuiKey_Backspace);
             } else if (p == "tab") {
                 keys.push_back(ImGuiKey_Tab);
+            } else if (p == "f2") {
+                keys.push_back(ImGuiKey_F2);
             } else if (p == "f3") {
                 keys.push_back(ImGuiKey_F3);
             } else if (p == "f4") {
@@ -1119,8 +1219,8 @@ private:
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
     bool click_hovered_ = false;
     const LandingScreen* landing_ = nullptr;
-    std::vector<std::string> landing_projects_;
     std::function<void(std::vector<std::string>)> drop_;
+    std::function<bool(const std::string&)> choose_folder_;
     std::function<void(int, bool, float, float)> platform_button_;
     std::function<int()> cards_;
     SavePrompt* save_prompt_ = nullptr;

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -74,12 +75,20 @@ public:
     JobSystem();
     ~JobSystem();
 
+    // A nonzero ID can also name an entry that failed before its function ran.
     uint64_t submit(std::string label, CaliperJobFn fn, void* user);
+    struct Submission {
+        uint64_t id;
+        // A refusal can have an ID so the Jobs panel can show the reason.
+        // A refused submission never calls its function.
+        std::string refusal;
+    };
+    Submission submit(std::string label, std::function<void()> fn);
     // Attributed to JobOwnerScope::current() on the calling thread.
     uint64_t submit_guarded(std::string label, CaliperJobFn fn, void* user);
     void     request_cancel(uint64_t id);
     bool     is_running(uint64_t id) const;
-    bool     failed(uint64_t id) const;    // fn threw/faulted; message says why
+    bool     failed(uint64_t id) const;    // a refusal or a worker failure; the message gives the reason
     float    progress_of(uint64_t id) const;
 
     struct JobView {
@@ -138,8 +147,8 @@ private:
         bool pressure_stopped = false;
     };
     static JobView view_of(const Job& job, std::size_t text_bytes = std::string::npos);
-    uint64_t start(std::string label, CaliperJobFn fn, void* user, bool guarded,
-                   std::shared_ptr<JobOwner> owner);
+    Submission start(std::string label, std::function<void(const CaliperJobControl*)> fn,
+                     bool guarded, std::shared_ptr<JobOwner> owner);
     Job* find(uint64_t id) const;         // caller holds mutex_
     int  reap_finished_locked();          // caller holds mutex_
     mutable std::mutex mutex_;

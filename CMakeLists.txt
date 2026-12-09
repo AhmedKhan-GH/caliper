@@ -485,11 +485,15 @@ set_target_properties(caliper_tensor_bridge PROPERTIES
 # lives here because every binary that renders on macOS links this library:
 # the caliper executable (for `caliper shot`) and the test binaries that open
 # hidden windows.
+#
+# folder_picker_mac.mm (src/host/folder_picker.h) is the start screen's native
+# folder chooser, an NSOpenPanel sheet on the app's window.
 if(APPLE)
     add_library(caliper_metal_backend STATIC
         src/host/renderer/metal_renderer.mm
         src/host/background_process_mac.mm
         src/host/mouse_latency_mac.mm
+        src/host/folder_picker_mac.mm
         ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_metal.mm
     )
     target_include_directories(caliper_metal_backend PRIVATE
@@ -504,6 +508,7 @@ if(APPLE)
         src/host/renderer/metal_renderer.mm
         src/host/background_process_mac.mm
         src/host/mouse_latency_mac.mm
+        src/host/folder_picker_mac.mm
         ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_metal.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(caliper_metal_backend PROPERTIES
@@ -725,8 +730,11 @@ add_subdirectory(src/host/ui_piece)
 add_executable(caliper
     src/main.cpp
     src/host/instrument_process/launch.cpp
-    # The landing screen, drawn with ImGui on every renderer backend.
+    # The landing screen, drawn with ImGui on every renderer backend, with its
+    # recent projects and the Caliper icon of its rail.
     src/host/pages/landing_screen.cpp
+    src/host/pages/recent_projects.cpp
+    src/host/pages/app_icon.cpp
     src/host/pages/instrument_actions.cpp
     src/host/pages/project_loading.cpp
     src/host/pages/workspace_restore.cpp
@@ -771,6 +779,17 @@ target_include_directories(caliper PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
 # do: <exe dir>/assets/fonts. A development build also reads the token fonts
 # where the package keeps them (CALIPER_TOKEN_FONTS_DIR).
 sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/assets/fonts")
+# The start screen's rail shows the Caliper icon in full colour (pages/app_icon.h),
+# from the token package's PNG, beside the executable in assets/icons.
+get_target_property(_caliper_icon_png sternbild::tokens STERNBILD_ICON_CALIPER_PNG_256)
+add_custom_command(TARGET caliper POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:caliper>/assets/icons"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_caliper_icon_png}" "$<TARGET_FILE_DIR:caliper>/assets/icons"
+    COMMENT "Copying the Caliper icon for caliper"
+)
+unset(_caliper_icon_png)
+# pages/app_icon.cpp decodes the icon with the vendored stb_image.
+target_include_directories(caliper PRIVATE ${THIRD_PARTY_DIR}/stb)
 
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
@@ -1151,9 +1170,10 @@ if(TARGET caliper_builder_session)
             # stream that ends, files dropped on the live page, a pan and an orbit
             # of a scene panel read from the frame log, the slow start of each and
             # the right click's tolerance, and "Save
-            # changes to <name>?" before F3, an open from the landing and a
-            # close over unsaved changes, and an agent's launch over unsaved
-            # changes held on an approval card.
+            # changes to <name>?" before F3, the Save dialog of a first save
+            # (Cmd+S in it, and another document replacing the open one), an
+            # open from the landing and a close over unsaved changes, and an
+            # agent's launch over unsaved changes held on an approval card.
             foreach(_case IN ITEMS
                     "live_entropy|app live: attention entropy per layer*"
                     "live_f4_stream|app live: F4 lists a caliper.serve() stream*"
@@ -1163,9 +1183,10 @@ if(TARGET caliper_builder_session)
                     "live_scene_pan|app live: a right-button pan of a scene panel*"
                     "live_scene_stale|app live: an orbit and a pan whose press comes before*"
                     "live_scene_slow|app live: a slow orbit and pan of a scene panel*"
-                    "save_new|app save: F3 New dashboard over unsaved changes*"
-                    "save_open|app save: opening another dashboard*"
-                    "restore|app restore: a landing row*"
+                    "save_new|app save: F3 New Instrument over unsaved changes*"
+                    "save_dialog|app save: the Save dialog of a first save*"
+                    "save_open|app save: opening another instrument*"
+                    "restore|app restore: opening the project*"
                     "save_close|app save: closing the window*"
                     "launch_mcp|app launch: an outside agent's launch*"
                     "launch_agent|app launch: an in-app agent's launch*"

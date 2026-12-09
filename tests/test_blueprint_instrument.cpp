@@ -444,7 +444,7 @@ TEST_CASE("blueprint-based instruments: min_host is checked, the keys of a libra
     REQUIRE(future >= 0);
     REQUIRE(epoch >= 0);
     CHECK(L.at(future).status == InstrumentStatus::Refused);
-    CHECK(L.at(future).status_text == "Requires host 9.0.0 or newer; this host is 0.6.0.");
+    CHECK(L.at(future).status_text == "Requires host compatibility version 9.0.0 or newer; this Caliper App has 0.6.0.");
     CHECK(L.at(epoch).status == InstrumentStatus::Failed);
     CHECK(L.at(epoch).manifest.kind == InstrumentKind::Blueprint);
     CHECK(L.at(epoch).status_text ==

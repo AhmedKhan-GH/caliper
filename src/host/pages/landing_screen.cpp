@@ -1,27 +1,34 @@
 // ============================================================================
-// The landing screen (see landing_screen.h for the layout). A workstation
-// home in the density of a Bloomberg terminal or Foundry: a command bar, four
-// docked panes of dense tables, a status bar. Everything is drawn with the
-// Sternbild primitives (sternbild_theme.h); this file only arranges them.
+// The landing screen (see landing_screen.h for the layout): the start screen
+// of Caliper App. A rail of four sections beside one content area, between the
+// command bar and the status bar. Everything is drawn with the Sternbild
+// primitives (sternbild_theme.h); this file only arranges them.
 //
 // Patterns, named where they are applied below:
-//   status bar (VS Code / JetBrains)       backend, GPU, memory, instrument count
-//   command bar of key buttons             Bloomberg command line and function
-//                                          keys: each button holds its key
-//   dense tables                           Bloomberg, W&B run tables: tabular
-//                                          figures, ↑↓ + Enter, one accent
-//   docked panes with headers and keys     Bloomberg Launchpad, VS Code panel
-//                                          focus: ⌘1–⌘4, bronze when focused
-//   numbered menu of ways in               Bloomberg menus, VS Code Welcome
-//   log with relative times                VS Code Output, Datadog logs
-//   overview first, details on demand      Shneiderman: Instruments, Inspector
-//   Fitts / Hick                           one primary action, full-row hits
-//   pre-attentive colour                   bronze marks focus and selection
-//   error prevention and honesty           disabled actions say why
+//   left rail of sections, list on the right   JetBrains Welcome screen
+//   New Project, Open Project, Attach Session  JetBrains (New Project, Open, Get
+//                                              from VCS), VS Code Start
+//   recent row: name, then the parent path     VS Code Recent (gettingStarted.ts)
+//   projects only, a project opens in its      JetBrains Welcome screen, VS Code
+//   workspace                                  Welcome page, Xcode's welcome window
+//   the command line searches the projects     JetBrains Search projects, filtering
+//                                              as the person types
+//   remove from the list only                  JetBrains, VS Code
+//   empty list: one sentence, one action       Xcode "No Recent Projects"
+//   folder chooser                             NSOpenPanel on macOS (VS Code, Xcode);
+//                                              the in-app dialog elsewhere
+//   status bar (VS Code / JetBrains)           backend, GPU, memory, instrument count
+//   command bar of key buttons                 Bloomberg command line and function
+//                                              keys: each button holds its key
+//   dense tables                               Bloomberg, W&B run tables: tabular
+//                                              figures, ↑↓ + Enter
+//   overview first, details on demand          Shneiderman: list, then inspector
+//   error prevention and honesty               disabled actions say why
 // ============================================================================
 
 #include "pages/landing_screen.h"
 
+#include "pages/app_icon.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
@@ -31,8 +38,9 @@
 #include "job_system.h"
 #include "live/live_attach.h"
 
+#include <ImGuiFileDialog.h>
 #include <imgui.h>
-#include <imgui_internal.h>   // DockBuilder*, SetKeyOwner, GetActiveID
+#include <imgui_internal.h>   // SetKeyOwner, GetActiveID, ItemAdd, RenderTextEllipsis
 
 #include <algorithm>
 #include <cctype>
@@ -40,6 +48,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -65,6 +74,7 @@ using caliper_host::InstrumentStatus;
 namespace col = sternbild::col;
 namespace metric = sternbild::metric;
 namespace font_size = sternbild::font_size;
+namespace tokens = sternbild::tokens;
 
 // ---- Key caps ---------------------------------------------------------------
 // One table, so a face without a glyph is a one-line swap. On macOS the fonts
@@ -98,8 +108,8 @@ constexpr KeyCap kKeyPane[4] = {{"Ctrl 1", "Ctrl 1", 0}, {"Ctrl 2", "Ctrl 2", 0}
                                 {"Ctrl 3", "Ctrl 3", 0}, {"Ctrl 4", "Ctrl 4", 0}};
 #endif
 constexpr KeyCap kKeyEscape  = {"esc", "esc", 0};
-// The command-line prompt (bronze, like the design's), not a key, but kept
-// here with the other glyphs.
+// The command-line prompt (teal light, as the site draws its carets), not a
+// key, but kept here with the other glyphs.
 constexpr const char* kPrompt = "\xe2\x80\xba";                               // ›
 
 const char* key(const KeyCap& k) {
@@ -168,7 +178,7 @@ std::string demo_status_text(const LandingScreen::DemoEntry& entry) {
 }
 
 ImU32 demo_status_colour(const LandingScreen::DemoEntry& entry) {
-    if (!entry.installing_feature.empty()) return col::bronze;
+    if (!entry.installing_feature.empty()) return col::caliper_teal_light;
     if (entry.checking) return col::secondary;
     if (!entry.missing_features.empty()) return col::warning;
     return col::secondary;
@@ -232,23 +242,23 @@ const char* status_word(InstrumentStatus s) {
     return "UNKNOWN";
 }
 
-// Pre-attentive colour: the running instrument is the one bronze status;
-// launchable is secondary; anything that cannot launch recedes to faint.
-// No red, no green (SPEC §9).
+// Pre-attentive colour: the running instrument is the one teal status, as
+// state is teal on the start screen; launchable is secondary; anything that
+// cannot launch recedes to faint. No red, no green (SPEC §9).
 ImU32 status_colour(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:  return col::secondary;
-        case InstrumentStatus::Active: return col::bronze;
+        case InstrumentStatus::Active: return col::caliper_teal_light;
         default:                       return col::faint;
     }
 }
 
 bool launchable(const InstrumentEntry& e) { return e.status == InstrumentStatus::Ready; }
 
-// One of the person's dashboards: a blueprint-based instrument of the open
-// workspace, listed under Projects; every other entry is an installed
-// instrument.
-bool dashboard(const InstrumentLoader& loader, int i) {
+// One of the open project's own instruments: a blueprint-based instrument of
+// the open workspace, which the project's workspace shows and the start screen
+// does not; every other entry is an installed instrument, listed in Instruments.
+bool project_instrument(const InstrumentLoader& loader, int i) {
     return loader.at(i).manifest.kind == caliper_host::InstrumentKind::Blueprint && loader.in_workspace(i) &&
            loader.at(i).manifest.tag != "Demo";
 }
@@ -322,9 +332,14 @@ constexpr ImVec2 kEmptyTableSize(0.0f, metric::row * 2.0f + 2.0f);
 void empty_row(const char* text) {
     ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
     ImGui::TableNextColumn();
-    ImGui::PushStyleColor(ImGuiCol_Text, col::faint);
-    ImGui::TextUnformatted(text);
-    ImGui::PopStyleColor();
+    // The sentence runs across the row, not only the first column.
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float right = ImGui::GetCurrentTable() ? ImGui::GetCurrentTable()->WorkRect.Max.x : dl->GetClipRectMax().x;
+    dl->PushClipRect(ImVec2(at.x, dl->GetClipRectMin().y), ImVec2(right, dl->GetClipRectMax().y), false);
+    dl->AddText(at, col::faint, text);
+    dl->PopClipRect();
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeight()));
 }
 
 // Total physical memory in bytes, 0 when the platform will not say.
@@ -363,42 +378,183 @@ int running_jobs() {
     return n;
 }
 
-constexpr size_t kLogCap = 500;   // Activity keeps the latest lines only
+constexpr size_t kLogCap = 500;   // the log keeps the latest lines only
 
-// Pane titles double as dock-by-title keys and imgui.ini window names.
-constexpr const char* kProjects    = "Projects";
-constexpr const char* kInstruments = "Instruments";
-constexpr const char* kInspector   = "Inspector";
-constexpr const char* kActivity    = "Activity";
-// ⌘1–⌘4 in this order (kKeyPane).
-constexpr const char* kPanes[4] = {kProjects, kInstruments, kInspector, kActivity};
+// ⌘1–⌘4 select the rail's sections in this order (kKeyPane).
+constexpr const char* kSectionNames[4] = {"Projects", "Demos", "Instruments", "Sessions"};
+constexpr const char* kSectionIds[4] = {"projects", "demos", "instruments", "sessions"};
 
-// Pane window. The style's WindowPadding stays: pane_header() pins its strip
-// to the window top regardless and starts the content one padding below the
-// strip, so a table's toprule never sits on the strip's rule. The pane never
-// scrolls as a whole (its tables scroll inside), so nothing slides under the
-// header.
-bool begin_pane(const char* title, ImGuiWindowFlags extra = 0) {
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse |
-                             ImGuiWindowFlags_NoScrollbar |
-                             ImGuiWindowFlags_NoScrollWithMouse;
-    return ImGui::Begin(title, nullptr, flags | extra);
+// The rail: the icon at 96 px, so its teal rim reads at a glance, with half
+// its size clear around it (the rail is that wide), then the wordmark.
+constexpr float kRailWidth = 200.0f;
+constexpr float kIconSize = 96.0f;
+constexpr float kIconClear = kIconSize * 0.5f;
+constexpr float kRailRow = metric::row + metric::pad;   // a section's row
+// The share of a section's width that its list takes beside its inspector:
+// the old landing's split (0.62).
+constexpr float kListShare = 0.62f;
+constexpr float kPlate = 24.0f;   // primary_button's documented height
+constexpr float kFormField = 360.0f;   // New Project's fields
+// Headings track as the site's labels do (letter-spacing .16em, site/landing.css).
+constexpr float kHeadingTracking = 0.16f;
+
+// A whole-row hit target as sternbild::table_row_selectable, in the start
+// screen's teal: caliper_teal_faint under a hovered or selected row, and a 2 px
+// caliper_teal bar at the selected row's left edge. The row's text keeps its
+// colour. Returns true on click; *double_clicked is set on a double click.
+bool teal_row(const char* id, bool selected, bool* double_clicked = nullptr) {
+    const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
+    const float pad_y = ImGui::GetStyle().CellPadding.y;
+    ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(spacing.x, 2.0f * pad_y));
+    const bool pressed = ImGui::Selectable(
+        id, selected,
+        ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick |
+            ImGuiSelectableFlags_AllowOverlap,
+        ImVec2(0.0f, metric::row - 2.0f * pad_y));
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    if (double_clicked)
+        *double_clicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    if (selected) {
+        // The row spans the table's outer padding, which the first column's
+        // clip rect leaves out: the bar gets a clip rect of its own, in the
+        // rows' vertical clip.
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        const ImVec2 mx = ImGui::GetItemRectMax();
+        const float x = std::floor(mn.x);
+        dl->PushClipRect(ImVec2(x, dl->GetClipRectMin().y), ImVec2(x + 2.0f, dl->GetClipRectMax().y), false);
+        dl->AddRectFilled(ImVec2(x, std::floor(mn.y)), ImVec2(x + 2.0f, std::floor(mx.y)), col::caliper_teal);
+        dl->PopClipRect();
+    }
+    return pressed;
 }
 
-// Pane header (Bloomberg Launchpad, VS Code panels): title, subtitle and the
-// pane's own shortcut on a strip; bronze while the pane has focus. Must be
-// the pane's first call. Content is then held below the strip whatever
-// cursor the header leaves.
-void pane_header(const char* title, const char* subtitle, const KeyCap& shortcut) {
-    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    sternbild::pane_header(title, subtitle, key(shortcut), focused);
-    const float content_y = ImGui::GetWindowPos().y + metric::pane_header;
-    const ImVec2 cursor = ImGui::GetCursorScreenPos();
-    if (cursor.y < content_y) ImGui::SetCursorScreenPos(ImVec2(cursor.x, content_y));
+// The start screen's tables: sternbild::begin_table with the outer padding on,
+// across the column's whole width (the column window's padding is the cell
+// padding), so the rows' ground, the selection bar and the booktabs rules run
+// edge to edge while the text keeps the inset of the headings above it. Ends
+// with sternbild::end_table(), which pops the cell padding pushed here.
+bool list_table(const char* id, int columns, ImVec2 size, ImGuiTableFlags extra) {
+    const ImGuiTableFlags sizing = (extra & ImGuiTableFlags_SizingMask_) ? 0 : ImGuiTableFlags_SizingStretchProp;
+    const ImGuiTableFlags flags =
+        ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoBordersInBody | ImGuiTableFlags_PadOuterX | sizing | extra;
+    ImGui::SetCursorPosX(0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImGui::GetStyle().CellPadding);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32_BLACK_TRANS);
+    ImGui::PushStyleColor(ImGuiCol_TableBorderStrong, IM_COL32_BLACK_TRANS);
+    const bool open = ImGui::BeginTable(id, columns, flags, ImVec2(ImGui::GetWindowWidth(), size.y));
+    ImGui::PopStyleColor(2);
+    if (!open) ImGui::PopStyleVar();
+    return open;
 }
 
-// Activity WHEN column: relative, coarse, recomputed every frame, so it never
-// needs a clock and never shows a time zone (VS Code Output, Datadog logs).
+// A heading inside the content area: the title in caliper_teal_light, the UI
+// face at the label size, uppercase and tracked as the site does, then the
+// subtitle in secondary, on a key-button-tall line over a caliper_teal_rule
+// rule across the column's whole width. `right_w` (measured by the caller) leaves room at
+// the line's right end, where the cursor is left for a key button; otherwise
+// the cursor goes below the rule.
+void section_heading(const char* title, const char* subtitle, float right_w = 0.0f) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float line = metric::key_button;
+    ImFont* ui = sternbild::fonts().ui;
+    const float size = tokens::font::size::label;
+    char upper_title[96];
+    std::snprintf(upper_title, sizeof upper_title, "%s", upper(title).c_str());
+    ImGui::PushFont(ui, size);
+    const float text_h = ImGui::GetFontSize();
+    ImGui::PopFont();
+    const float ty = std::floor(at.y + (line - text_h) * 0.5f);
+    const float tracking = kHeadingTracking * size;
+    sternbild::text_tracked(dl, ui, size, ImVec2(std::floor(at.x), ty), col::caliper_teal_light, upper_title, tracking);
+    float x = at.x + sternbild::text_tracked_width(ui, size, upper_title, tracking);
+    if (subtitle && *subtitle) {
+        ImGui::PushFont(ui, font_size::ui_small);
+        const float sh = ImGui::GetFontSize();
+        dl->AddText(ImVec2(std::floor(x + metric::pad * 1.5f), std::floor(at.y + (line - sh) * 0.5f)), col::secondary,
+                    subtitle);
+        ImGui::PopFont();
+    }
+    const float rule_y = std::floor(at.y + line + tokens::space::s1);
+    const ImVec2 win = ImGui::GetWindowPos();
+    sternbild::rule_h(dl, std::floor(win.x), std::floor(win.x + ImGui::GetWindowWidth()), rule_y, col::caliper_teal_rule);
+    if (right_w > 0.0f) {
+        ImGui::SetCursorScreenPos(ImVec2(at.x + width - right_w, at.y));
+        return;
+    }
+    ImGui::SetCursorScreenPos(ImVec2(at.x, rule_y + 1.0f + metric::pad));
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+}
+
+// After a heading's right-end item: the cursor below the rule of the heading
+// that section_heading() drew at `at`.
+void heading_done(ImVec2 at) {
+    const float rule_y = std::floor(at.y + metric::key_button + tokens::space::s1);
+    ImGui::SetCursorScreenPos(ImVec2(at.x, rule_y + 1.0f + metric::pad));
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+}
+
+// A ruled fill-in line (SPEC §6.4): no box, no fill, only a 1 px rule under
+// the text that turns caliper_teal while editing. Returns true on Enter.
+bool ruled_input(const char* id, const char* hint, std::string* text, float width, bool* active) {
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32_BLACK_TRANS);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32_BLACK_TRANS);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
+    ImGui::SetNextItemWidth(width);
+    const bool entered = ImGui::InputTextWithHint(id, hint, text->data(), text->capacity() + 1,
+                                                  ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
+                                                  grow_string, text);
+    *active = ImGui::IsItemActive();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(3);
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const ImVec2 mx = ImGui::GetItemRectMax();
+    sternbild::rule_h(ImGui::GetWindowDrawList(), std::floor(mn.x), std::floor(mx.x), std::floor(mx.y) - 1.0f,
+                      *active ? col::caliper_teal : col::rule);
+    return entered;
+}
+
+// Text cut with an ellipsis at `max_w` from the cursor, in one face and colour.
+void clipped_text(const char* text, ImFont* face, float size, ImU32 colour, float max_w) {
+    ImGui::PushFont(face, size);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float h = ImGui::GetTextLineHeight();
+    const float w = std::max(1.0f, max_w);
+    ImGui::PushStyleColor(ImGuiCol_Text, colour);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, ImVec2(at.x + w, at.y + h), at.x + w, text, nullptr,
+                              nullptr);
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(std::min(w, ImGui::CalcTextSize(text).x), h));
+    ImGui::PopFont();
+}
+
+// A folder as the start screen shows it: the home folder written "~", as VS
+// Code's recent list does.
+std::string tilde(const std::string& path) {
+#ifdef _WIN32
+    const char* home = std::getenv("USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    if (!home || !*home) return path;
+    const std::string h = std::filesystem::path(home).lexically_normal().string();
+    if (path == h) return "~";
+    if (path.size() > h.size() && path.compare(0, h.size(), h) == 0 &&
+        (path[h.size()] == '/' || path[h.size()] == '\\'))
+        return "~" + path.substr(h.size());
+    return path;
+}
+
+// The Event Log's When column: relative, coarse, recomputed every frame, so it
+// never needs a clock and never shows a time zone (VS Code Output, Datadog logs).
 std::string ago(double seconds) {
     char buf[32];
     if (seconds < 5.0) return "just now";
@@ -453,35 +609,73 @@ const LandingScreen::DemoEntry* LandingScreen::find_selected_demo(const Context&
     return nullptr;
 }
 
-void LandingScreen::apply_selection_step(int step) {
-    const size_t demo_count = demo_row_ids_.size();
-    const size_t total = demo_count + rows_.size();
-    if (step == 0 || total == 0) return;
+int LandingScreen::selected_index() const {
+    if (pending_select_ >= 0) return pending_select_;
+    return sel_instrument_;
+}
 
-    int cur = -1;
-    if (!selected_demo_.empty()) {
-        const auto it = std::find(demo_row_ids_.begin(), demo_row_ids_.end(), selected_demo_);
-        if (it != demo_row_ids_.end()) cur = (int)(it - demo_row_ids_.begin());
-    } else if (selected_ >= 0) {
-        const auto it = std::find(rows_.begin(), rows_.end(), selected_);
-        if (it != rows_.end()) cur = (int)(demo_count + (size_t)(it - rows_.begin()));
-    }
+bool LandingScreen::choose_folder(const std::string& folder) {
+    if (folder_for_ == FolderFor::none || folder.empty()) return false;
+    chosen_folder_ = folder;
+    return true;
+}
 
-    const int last = (int)total - 1;
-    const int pos = cur < 0 ? (step > 0 ? 0 : last) : std::clamp(cur + step, 0, last);
-    if ((size_t)pos < demo_count) {
-        selected_demo_ = demo_row_ids_[(size_t)pos];
-        selected_ = -1;
-    } else {
-        selected_ = rows_[(size_t)pos - demo_count];
-        selected_demo_.clear();
+// ↑ ↓ in the shown list: the recent projects, the demos, or the instruments.
+void LandingScreen::step_list(int step) {
+    if (step == 0) return;
+    auto move = [step](const auto& rows, auto& sel) {
+        if (rows.empty()) return;
+        const auto it = std::find(rows.begin(), rows.end(), sel);
+        const int last = (int)rows.size() - 1;
+        const int cur = it == rows.end() ? -1 : (int)(it - rows.begin());
+        const int pos = cur < 0 ? (step > 0 ? 0 : last) : std::clamp(cur + step, 0, last);
+        sel = rows[(size_t)pos];
+    };
+    switch (section_) {
+        case Section::projects: {
+            std::vector<std::string> paths;
+            for (const size_t i : recent_shown_) paths.push_back(recent_[i].path);
+            move(paths, selected_project_);
+            break;
+        }
+        case Section::demos: move(demo_row_ids_, selected_demo_); break;
+        case Section::instruments: move(instrument_rows_, sel_instrument_); break;
+        case Section::sessions: return;   // draw_sessions() moves its own rows
     }
     scroll_to_selected_ = true;
 }
 
+// Enter: opens the selected row of the shown list, or its top row when nothing
+// is selected; a row that cannot open does nothing (its inspector says why).
+void LandingScreen::activate(const Context& ctx) {
+    auto launch = [&](const std::vector<int>& rows, int& sel) {
+        const bool visible = std::find(rows.begin(), rows.end(), sel) != rows.end();
+        const int target = visible ? sel : (rows.empty() ? -1 : rows.front());
+        if (target >= 0 && ctx.loader && launchable(ctx.loader->at(target))) {
+            sel = target;
+            pending_launch_ = target;
+        }
+    };
+    switch (section_) {
+        case Section::projects: {
+            const RecentRow* row = nullptr;
+            for (const size_t i : recent_shown_)
+                if (recent_[i].path == selected_project_) row = &recent_[i];
+            if (!row && !recent_shown_.empty()) row = &recent_[recent_shown_.front()];
+            if (row) open_project(*row);
+            break;
+        }
+        case Section::demos:
+            if (const DemoEntry* demo = find_selected_demo(ctx)) activate_demo(*demo, ctx);
+            else if (!demo_rows_.empty()) activate_demo(ctx.demos[demo_rows_.front()], ctx);
+            break;
+        case Section::instruments: launch(instrument_rows_, sel_instrument_); break;
+        case Section::sessions: break;   // draw_sessions() attaches
+    }
+}
+
 void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
     selected_demo_ = entry.demo.id;
-    selected_ = -1;
     if (!entry.demo.launchable) {
         log("demo", entry.demo.title, entry.demo.launch_note);
         return;
@@ -495,169 +689,179 @@ void LandingScreen::activate_demo(const DemoEntry& entry, const Context& ctx) {
     if (ctx.launch_demo) pending_demo_launch_ = entry.demo.id;
 }
 
+// A recent project opens when its folder is there; the open project shows its
+// workspace again.
+void LandingScreen::open_project(const RecentRow& row) {
+    selected_project_ = row.path;
+    if (row.exists) pending_open_project_ = row.path;
+}
+
+// The folder dialog starts in the selected project's parent folder when it is
+// there, else in the home folder (JetBrains' Open starts beside the last
+// project).
+std::string LandingScreen::dialog_start() const {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (const RecentRow& row : recent_) {
+        if (row.path != selected_project_) continue;
+        const fs::path parent = fs::path(row.path).parent_path();
+        if (!parent.empty() && fs::is_directory(parent, ec)) return parent.string();
+    }
+#ifdef _WIN32
+    const char* home = std::getenv("USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    return home && *home ? std::string(home) : std::string(".");
+}
+
+// Keeps a row selected in every list while any is visible, so each inspector
+// has something to show and Enter has something to open. With nothing
+// selected yet, the first launchable row takes the selection; when typing
+// hides the selected row, the top match takes it, as in the VS Code palette.
+void LandingScreen::keep_selections(const Context& ctx) {
+    auto keep = [&](int& sel, const std::vector<int>& rows) {
+        if (rows.empty() || std::find(rows.begin(), rows.end(), sel) != rows.end()) return;
+        int pick = rows.front();
+        if (sel < 0 && ctx.loader) {
+            for (const int i : rows) {
+                if (launchable(ctx.loader->at(i))) {
+                    pick = i;
+                    break;
+                }
+            }
+        }
+        sel = pick;
+        scroll_to_selected_ = true;
+    };
+    keep(sel_instrument_, instrument_rows_);
+    if (std::find(demo_row_ids_.begin(), demo_row_ids_.end(), selected_demo_) == demo_row_ids_.end())
+        selected_demo_ = demo_row_ids_.empty() ? std::string() : demo_row_ids_.front();
+
+    // The project that just opened takes the selection; otherwise a hidden or
+    // missing selection goes to the open project, else the top row.
+    const bool opened = ctx.open_project != open_project_;
+    open_project_ = ctx.open_project;
+    bool visible = false;
+    std::string open_row;
+    for (const size_t i : recent_shown_) {
+        visible = visible || recent_[i].path == selected_project_;
+        if (recent_[i].open) open_row = recent_[i].path;
+    }
+    if (opened && !open_row.empty()) selected_project_ = open_row;
+    else if (!visible)
+        selected_project_ = !open_row.empty()       ? open_row
+                            : recent_shown_.empty() ? std::string()
+                                                    : recent_[recent_shown_.front()].path;
+    // select_project(), once its row is listed.
+    if (!pending_project_select_.empty()) {
+        for (const size_t i : recent_shown_) {
+            if (!caliper_host::same_project(recent_[i].path, pending_project_select_)) continue;
+            selected_project_ = recent_[i].path;
+            pending_project_select_.clear();
+            break;
+        }
+    }
+}
+
 void LandingScreen::draw(const Context& ctx) {
     item_rects_.clear();
     row_status_.clear();
     inspector_requires_text_.clear();
-    // The landing (re)appears on the first frame and after every Home. Its
-    // panes "just appeared", so ImGui would hand focus to whichever was begun
-    // last; the overview table takes it instead, so ↑↓ and Enter work without
-    // a click. Asked on two frames: a pane docked on the first frame can take
-    // focus back on the next.
+    // The landing (re)appears on the first frame and after every Home: the
+    // recent projects' folders are checked again then.
     const int frame = ImGui::GetFrameCount();
-    if (last_frame_ < 0 || frame - last_frame_ > 1) {
-        focus_instruments_ = 2;
-        // Home from a live page returns to the session list it attached from.
-        if (attach_mode_) focus_projects_ = 2;
-    }
+    if (last_frame_ < 0 || frame - last_frame_ > 1) recent_revision_ = ~uint64_t(0);
     last_frame_ = frame;
 
-    if (selected_ >= (ctx.loader ? ctx.loader->count() : 0)) selected_ = -1;
+    const int count = ctx.loader ? ctx.loader->count() : 0;
+    if (pending_select_ >= 0 && pending_select_ < count && !project_instrument(*ctx.loader, pending_select_))
+        sel_instrument_ = pending_select_;
+    pending_select_ = -2;
+    if (sel_instrument_ >= count) sel_instrument_ = -1;
+    take_folder_answer();
 
+    // Teal for selection and focus on this screen: the shared controls' focus
+    // rings, key hints and sort marks (sternbild::kCaliperAccent), ImGui's own
+    // keyboard focus outline, and selected text in a field. Bronze stays only
+    // on New Project.
+    const sternbild::AccentScope accent(sternbild::kCaliperAccent);
     ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, col::caliper_teal);
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, sternbild::with_alpha(col::caliper_teal, 64));
 
     // Chrome first: both bars, and the jobs tray's strip while it is open,
-    // are viewport side bars, so they are submitted before the dock space
-    // that fills the work area they leave.
+    // are viewport side bars, so they are submitted before the screen that
+    // fills the work area they leave.
     agent_settings_ = ctx.agent_settings;
     has_live_ = ctx.live && ctx.show_live;
     if (has_live_) live_ = *ctx.live;
     show_live_ = ctx.show_live;
     // F5: the attached live session's page, from anywhere on the landing.
     if (has_live_ && ImGui::IsKeyPressed(ImGuiKey_F5, false) && !any_popup_open()) pending_show_live_ = true;
-    open_blueprint_ = ctx.show_blueprint ? ctx.open_blueprint : std::string();
-    show_blueprint_ = ctx.show_blueprint;
-    // F6: the open dashboard's page, from anywhere on the landing.
-    if (!open_blueprint_.empty() && ImGui::IsKeyPressed(ImGuiKey_F6, false) && !any_popup_open()) pending_show_blueprint_ = true;
     draw_command_bar();
     draw_status_bar(ctx);
-    if (ctx.after_bars) ctx.after_bars();
+    // The jobs tray's progress bars are state: teal on this screen.
+    if (ctx.after_bars) {
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col::caliper_teal);
+        ctx.after_bars();
+        ImGui::PopStyleColor();
+    }
 
-    // Overview first, details on demand, keyboard first: a row is always
-    // selected while any is visible, so the Inspector has something to show
-    // and Enter has something to launch. With nothing selected yet, the first
-    // launchable row takes the selection (or the first built-in demo when no
-    // instruments are listed); when typing hides the selected row, the top
-    // match takes it, as in the VS Code palette, so the bronze row is always
-    // what Enter will launch.
     if (ctx.loader) rebuild_rows(ctx);
     else {
         rows_.clear();
-        project_rows_.clear();
-        dashboards_ = 0;
+        instrument_rows_.clear();
+        project_instruments_ = 0;
     }
     rebuild_demo_rows(ctx);
+    rebuild_recent(ctx);
+    keep_selections(ctx);
 
-    if (!selected_demo_.empty()) {
-        const bool demo_visible =
-            std::find(demo_row_ids_.begin(), demo_row_ids_.end(), selected_demo_) != demo_row_ids_.end();
-        if (demo_visible) {
-            selected_ = -1;
-        } else {
-            selected_demo_.clear();
-        }
-    }
-    if (selected_demo_.empty()) {
-        const bool visible =
-            std::find(rows_.begin(), rows_.end(), selected_) != rows_.end();
-        if (!visible) {
-            if (!rows_.empty()) {
-                int pick = rows_.front();
-                if (selected_ < 0) {
-                    for (const int i : rows_) {
-                        if (launchable(ctx.loader->at(i))) {
-                            pick = i;
-                            break;
-                        }
-                    }
-                }
-                selected_ = pick;
-                scroll_to_selected_ = true;
-            } else if (!demo_row_ids_.empty()) {
-                selected_demo_ = demo_row_ids_.front();
-                selected_ = -1;
-                scroll_to_selected_ = true;
-            }
-        }
-    }
-
-    // ⌘1–⌘4 focus a pane (VS Code panel focus, Bloomberg panel keys); the
-    // same Cmd/Ctrl chord logic as ⌘K. Applied after the frame, like the
-    // other focus requests, so a pane appearing this frame cannot take it.
-    static const ImGuiKey pane_keys[4] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3,
-                                          ImGuiKey_4};
+    const bool popup = any_popup_open();
+    // ⌘1–⌘4 select a section (JetBrains Welcome screen); the same Cmd/Ctrl
+    // chord logic as ⌘K.
+    static const ImGuiKey section_keys[4] = {ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
     for (int i = 0; i < 4; ++i)
-        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | pane_keys[i]))
-            focus_pane_ = kPanes[i];
-    // ⌘R: the Inspector's Restart, while the selected row offers it.
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_R) && ctx.loader &&
-        ctx.loader->restartable(selected_))
-        pending_restart_ = selected_;
-    // F3: New dashboard, the Projects way in, titled by the command line's
-    // text (without a leading "new "), from anywhere on the landing.
-    if (ctx.new_blueprint && ImGui::IsKeyPressed(ImGuiKey_F3, false) && !any_popup_open()) {
-        pending_new_ = true;
-        pending_new_title_ = command_.rfind("new ", 0) == 0 ? command_.substr(4) : command_;
+        if (!popup && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | section_keys[i])) section_ = (Section)i;
+    // ⌘R: the Inspector's Restart, while the selected instrument offers it.
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_R) && ctx.loader && section_ == Section::instruments &&
+        ctx.loader->restartable(sel_instrument_))
+        pending_restart_ = sel_instrument_;
+    // F2: Open Project, from anywhere on the landing.
+    if (ctx.open_project_folder && ImGui::IsKeyPressed(ImGuiKey_F2, false) && !popup) open_dialog_ = true;
+    // F4: Attach Session, from anywhere on the landing.
+    if (ctx.sessions && ctx.attach && ImGui::IsKeyPressed(ImGuiKey_F4, false) && !popup) open_sessions_ = true;
+
+    // The shown list takes the arrows, and Enter while no field has the keys
+    // (a field reads its own Enter). The keys are claimed so ImGui's nav
+    // cursor does not also walk through the rows; the command bar's ↑ ↓
+    // buttons add their step.
+    if (section_ != Section::sessions && !popup) {
+        const bool field = command_active_;
+        const ImGuiID owner = ImGui::GetID("##landing_keys");
+        ImGui::SetKeyOwner(ImGuiKey_UpArrow, owner);
+        ImGui::SetKeyOwner(ImGuiKey_DownArrow, owner);
+        int step = select_step_;
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) step += 1;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) step -= 1;
+        if (!field) {
+            ImGui::SetKeyOwner(ImGuiKey_Enter, owner);
+            ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, owner);
+            if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
+                enter_requested_ = true;
+        }
+        step_list(step);
     }
-    // F4: Attach to process, the Projects way in, from anywhere on the landing.
-    if (ctx.sessions && ctx.attach && ImGui::IsKeyPressed(ImGuiKey_F4, false) &&
-        !any_popup_open())
-        open_sessions_ = true;
 
-    draw_dock_space();
-    if (begin_pane(kProjects)) draw_projects(ctx);
-    ImGui::End();
-    // The table owns the arrows and Enter (SetKeyOwner in draw_instruments);
-    // NoNavInputs keeps ImGui's nav cursor from also moving in this pane.
-    if (begin_pane(kInstruments, ImGuiWindowFlags_NoNavInputs)) draw_instruments(ctx);
-    ImGui::End();
-    if (begin_pane(kInspector)) draw_inspector(ctx);
-    ImGui::End();
-    if (begin_pane(kActivity)) draw_activity();
-    ImGui::End();
-    select_step_ = 0;   // spent by draw_instruments, or moot with no rows
+    draw_body(ctx);
+    select_step_ = 0;   // spent by step_list or draw_sessions
 
+    ImGui::PopStyleColor(2);
     ImGui::PopFont();
 
-    // Enter launches the selected row, or the top row when nothing is
-    // selected; a row that cannot launch does nothing (the Inspector already
-    // says why). From the command line, focus then moves to the table with
-    // the filter kept, so ↑↓ can pick another row without the mouse.
-    // "new <title>" and Enter on the command line: a new dashboard.
-    if (enter_requested_ && enter_from_command_ && ctx.new_blueprint && command_.rfind("new ", 0) == 0) {
-        pending_new_ = true;
-        pending_new_title_ = command_.substr(4);
-        enter_requested_ = enter_from_command_ = false;
-    }
-    if (pending_new_) {
-        pending_new_ = false;
-        command_.clear();
-        // While the line has the keyboard its own text wins over the buffer,
-        // so it reloads the cleared one; otherwise the title stayed in the
-        // line and filtered the instruments when the person came back Home.
-        if (ImGuiInputTextState* line = ImGui::GetInputTextState(command_id_)) line->ReloadUserBufAndMoveToEnd();
-        std::string title = pending_new_title_;
-        while (!title.empty() && title.front() == ' ') title.erase(title.begin());
-        while (!title.empty() && title.back() == ' ') title.pop_back();
-        ctx.new_blueprint(title);
-    }
     if (enter_requested_) {
-        if (const DemoEntry* demo = find_selected_demo(ctx)) {
-            activate_demo(*demo, ctx);
-        } else {
-            const bool visible =
-                std::find(rows_.begin(), rows_.end(), selected_) != rows_.end();
-            const int target = visible ? selected_
-                                       : (rows_.empty() ? -1 : rows_.front());
-            if (target >= 0 && ctx.loader && launchable(ctx.loader->at(target))) {
-                selected_ = target;
-                pending_launch_ = target;
-            } else if (target < 0 && !demo_rows_.empty()) {
-                activate_demo(ctx.demos[demo_rows_.front()], ctx);
-            } else if (enter_from_command_) {
-                focus_instruments_ = std::max(focus_instruments_, 1);
-            }
-        }
+        activate(ctx);
         enter_requested_ = enter_from_command_ = false;
     }
 
@@ -692,13 +896,12 @@ void LandingScreen::draw(const Context& ctx) {
         if (ctx.loader && ctx.restart && ctx.loader->restartable(i))
             ctx.restart(i);
     }
-    // F4 or its button: Projects lists the live sessions, freshly listed, and
-    // takes the keys. An attach waits for the end of the frame like a launch:
-    // the live page opens on the next frame, never inside this one.
+    // F4 or Attach Session: Sessions shows the live sessions, freshly listed.
+    // An attach waits for the end of the frame like a launch: the live page
+    // opens on the next frame, never inside this one.
     if (open_sessions_) {
         open_sessions_ = false;
-        attach_mode_ = true;
-        focus_projects_ = 2;
+        section_ = Section::sessions;
         if (ctx.sessions) ctx.sessions->refresh(/*force=*/true);
     }
     if (!pending_attach_.empty()) {
@@ -715,30 +918,38 @@ void LandingScreen::draw(const Context& ctx) {
         pending_show_live_ = false;
         if (has_live_ && show_live_) show_live_();
     }
-    if (pending_show_blueprint_) {
-        pending_show_blueprint_ = false;
-        if (!open_blueprint_.empty() && show_blueprint_) show_blueprint_();
+    if (!pending_open_project_.empty()) {
+        const std::string folder = std::move(pending_open_project_);
+        pending_open_project_.clear();
+        // The search that found the project ends with its opening, so Home
+        // shows the whole list again (JetBrains' Welcome screen comes back
+        // with an empty search). While the line has the keyboard its own text
+        // wins over the buffer, so it reloads the cleared one.
+        command_.clear();
+        if (ImGuiInputTextState* line = ImGui::GetInputTextState(command_id_)) line->ReloadUserBufAndMoveToEnd();
+        if (ctx.open_project_folder) ctx.open_project_folder(folder);
     }
+    if (!pending_remove_recent_.empty()) {
+        const std::string folder = std::move(pending_remove_recent_);
+        pending_remove_recent_.clear();
+        if (ctx.remove_recent) ctx.remove_recent(folder);
+    }
+    if (!pending_show_in_finder_.empty()) {
+        const std::string folder = std::move(pending_show_in_finder_);
+        pending_show_in_finder_.clear();
+        if (ctx.show_in_finder) ctx.show_in_finder(folder);
+    }
+}
 
-    if (focus_pane_) {
-        ImGui::SetWindowFocus(focus_pane_);
-        focus_pane_ = nullptr;
-        focus_instruments_ = 0;   // an explicit ⌘n wins over the default
-        focus_projects_ = 0;
-    } else if (focus_projects_ > 0) {
-        ImGui::SetWindowFocus(kProjects);
-        --focus_projects_;
-        focus_instruments_ = 0;
-    } else if (focus_instruments_ > 0) {
-        ImGui::SetWindowFocus(kInstruments);
-        --focus_instruments_;
-    }
+void LandingScreen::log_own(std::string event, std::string object, std::string detail) {
+    log(std::move(event), std::move(object), std::move(detail));
+    log_.back().kind = LogKind::own;
 }
 
 void LandingScreen::log(std::string event, std::string object,
                         std::string detail) {
     log_.push_back({now_epoch(), std::move(event), std::move(object),
-                    std::move(detail)});
+                    std::move(detail), LogKind::event});
     if (log_.size() > kLogCap)
         log_.erase(log_.begin(),
                    log_.begin() + (std::ptrdiff_t)(log_.size() - kLogCap));
@@ -749,7 +960,8 @@ void LandingScreen::log(std::string event, std::string object,
 // ============================================================================
 
 // Command bar of key buttons (Bloomberg command line and function keys): the
-// line filters the Instruments table as you type and Enter launches, and each
+// line searches or filters the shown section's list as you type and Enter
+// opens its selected row, and each
 // action that drives it is a button holding its key, so nothing has to be
 // remembered (recognition over recall) and no label repeats a button. The
 // bar holds the actions; the status bar holds only facts about the machine.
@@ -762,19 +974,19 @@ void LandingScreen::draw_command_bar() {
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K))
         focus_command_ = true;
 
+    // The rail shows the logo, so the bar starts with the command line.
     sternbild::command_bar_begin();
-    sternbild::masthead();   // ends on the same line, metric::gap after
 
-    // The prompt: a mono › in bronze, the accent marking where keys go.
+    // The prompt: a mono › in teal light, marking where keys go.
     ImGui::PushFont(mono, font_size::mono);
     ImGui::AlignTextToFramePadding();
-    ImGui::PushStyleColor(ImGuiCol_Text, col::bronze);
+    ImGui::PushStyleColor(ImGuiCol_Text, col::caliper_teal_light);
     ImGui::TextUnformatted(kPrompt);
     ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, metric::pad * 0.75f);
 
     // The field is a ruled fill-in line (SPEC §6.4): no box, no fill, only a
-    // 1 px rule under the text that turns parchment while editing.
+    // 1 px rule under the text that turns caliper_teal while editing.
     const ImGuiID command_id = ImGui::GetID("##command");
     command_id_ = command_id;
     const bool was_active = ImGui::GetActiveID() == command_id;
@@ -789,21 +1001,29 @@ void LandingScreen::draw_command_bar() {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
+    // The hint names what the line does in the section that shows: in
+    // Projects it searches the projects (JetBrains Search projects). In
+    // Sessions it filters nothing there; it still filters the other sections,
+    // so the hint names the line itself.
+    static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
     ImGui::SetNextItemWidth(320.0f);
+    // One focus mark only: the teal rule under the line, not ImGui's nav
+    // rectangle that ⌘K's keyboard focus would draw around it.
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
     const bool entered = ImGui::InputTextWithHint(
-        "##command", "Filter instruments",
+        "##command", hints[(int)section_],
         command_.data(), command_.capacity() + 1,
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
         grow_string, &command_);
     command_active_ = ImGui::IsItemActive();
     ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();
         sternbild::rule_h(ImGui::GetWindowDrawList(), std::floor(mn.x),
                           std::floor(mx.x), std::floor(mx.y) - 1.0f,
-                          command_active_ ? col::parchment : col::rule);
+                          command_active_ ? col::caliper_teal : col::rule);
     }
     ImGui::PopFont();
 
@@ -812,16 +1032,13 @@ void LandingScreen::draw_command_bar() {
         enter_from_command_ = true;
     }
     // Esc cancels the line in one press: clear the filter and leave the field
-    // for the table (ImGui's own Esc only reverts the edit). With the field
+    // for the list (ImGui's own Esc only reverts the edit). With the field
     // idle, Esc still clears a standing filter, so one key always returns to
-    // the full list. While the session list has the keys, its Esc (back to
-    // the ways in) is the only one.
+    // the full list.
     if (esc && was_active) {
         command_.clear();
         command_active_ = false;
-        focus_instruments_ = std::max(focus_instruments_, 1);
-    } else if (esc && !command_.empty() && !ImGui::GetIO().WantTextInput &&
-               !any_popup_open() && !projects_focused_) {
+    } else if (esc && !command_.empty() && !ImGui::GetIO().WantTextInput && !any_popup_open()) {
         command_.clear();
     }
 
@@ -868,17 +1085,6 @@ void LandingScreen::draw_command_bar() {
         if (sternbild::key_button("F5", "Live page")) pending_show_live_ = true;
         ImGui::SameLine(0.0f, metric::gap);
     }
-    // The builder session's open dashboard: its title and F6 Dashboard, the
-    // way back to its page.
-    if (!open_blueprint_.empty()) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-        ImGui::TextUnformatted(open_blueprint_.c_str());
-        ImGui::PopStyleColor();
-        ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F6", "Dashboard")) pending_show_blueprint_ = true;
-        ImGui::SameLine(0.0f, metric::gap);
-    }
     if (const int jobs = running_jobs(); jobs > 0) {
         // The live diamond, filled while work runs. Its opacity breathes
         // 100% -> 45% -> 100% over 2.4 s (SPEC §6.5), so liveness reads
@@ -906,14 +1112,16 @@ void LandingScreen::draw_command_bar() {
     }
     // ⌘K: focus the command line (applied next frame, like the chord).
     if (sternbild::key_button(key(kKeyCommand), "Command")) focus_command_ = true;
-    // ↑ ↓: move the selection one row, as the arrows do; focus then goes to
-    // the table so the arrow keys carry on from the click. Drawn when they
-    // fit, and once at start-up so their width is known.
+    // ↑ ↓: move the selection of the shown list one row, as the arrows do.
+    // Drawn when they fit, and once at start-up so their width is known.
     const bool updown_drawn = updown_fits || updown_w_ == 0.0f;
     if (updown_drawn) {
         const float x = ImGui::GetItemRectMax().x;
-        const bool any = !rows_.empty() || !demo_row_ids_.empty();
-        const char* none = "no demos or instruments to select";
+        const bool any = section_ == Section::projects      ? !recent_shown_.empty()
+                         : section_ == Section::demos       ? !demo_row_ids_.empty()
+                         : section_ == Section::instruments ? !instrument_rows_.empty()
+                                                            : false;
+        const char* none = "no rows to select";
         ImGui::SameLine(0.0f, metric::pad);
         if (sternbild::key_button(key(kKeyUp), nullptr, any, none)) select_step_ -= 1;
         if (any) ImGui::SetItemTooltip("Previous item");
@@ -921,16 +1129,13 @@ void LandingScreen::draw_command_bar() {
         if (sternbild::key_button(key(kKeyDown), nullptr, any, none)) select_step_ += 1;
         if (any) ImGui::SetItemTooltip("Next item");
         updown_w_ = ImGui::GetItemRectMax().x - x;   // gap included
-        if (select_step_ != 0) focus_instruments_ = std::max(focus_instruments_, 1);
     }
-    // esc: clear the filter and hand the keys to the table, as Esc does from
-    // the line. With no filter there is nothing to clear, and it says so.
+    // esc: clear the filter, as Esc does from the line. With no filter there
+    // is nothing to clear, and it says so.
     ImGui::SameLine(0.0f, metric::pad);
     if (sternbild::key_button(key(kKeyEscape), "Clear", !command_.empty(),
-                              "no filter to clear")) {
+                              "no filter to clear"))
         command_.clear();
-        focus_instruments_ = std::max(focus_instruments_, 1);
-    }
     // ⌘, Agent: the widget agent's settings, the landing's way in to them.
     if (agent_settings_) {
         ImGui::SameLine(0.0f, metric::pad);
@@ -992,14 +1197,13 @@ void LandingScreen::rebuild_rows(const Context& ctx) {
         return natural_compare(a.manifest.name, b.manifest.name) < 0;
     });
 
-    // The person's dashboards first, as Projects lists them above the
-    // instruments, so that ↑↓ and the command line's top match walk one list
-    // through both panes.
-    const auto first_instrument = std::stable_partition(
-        rows_.begin(), rows_.end(), [&](int i) { return dashboard(loader, i); });
-    project_rows_.assign(rows_.begin(), first_instrument);
-    dashboards_ = 0;
-    for (int i = 0; i < loader.count(); ++i) dashboards_ += dashboard(loader, i);
+    // The installed instruments (Instruments), without the open project's own,
+    // which its workspace shows.
+    instrument_rows_.clear();
+    for (const int i : rows_)
+        if (!project_instrument(loader, i)) instrument_rows_.push_back(i);
+    project_instruments_ = 0;
+    for (int i = 0; i < loader.count(); ++i) project_instruments_ += project_instrument(loader, i);
 }
 
 void LandingScreen::rebuild_demo_rows(const Context& ctx) {
@@ -1021,251 +1225,413 @@ void LandingScreen::rebuild_demo_rows(const Context& ctx) {
     }
 }
 
+// The recent projects as Projects lists them: each folder's name, its parent
+// with the home folder written "~", whether it is there (checked when the list
+// changes and when the screen appears, not every frame), whether it is the
+// open project, and which rows the command line matches (every term, in any
+// case, in the name or the path), as the person types.
+void LandingScreen::rebuild_recent(const Context& ctx) {
+    namespace fs = std::filesystem;
+    const bool changed = recent_revision_ != ctx.recent_revision || !ctx.recent;
+    if (changed) {
+        recent_revision_ = ctx.recent_revision;
+        recent_.clear();
+        if (ctx.recent) {
+            for (const caliper_host::RecentProject& p : *ctx.recent) {
+                RecentRow row;
+                row.path = p.path;
+                const fs::path path(p.path);
+                row.name = path.filename().string();
+                if (row.name.empty()) row.name = p.path;
+                row.parent = tilde(path.parent_path().string());
+                std::error_code ec;
+                row.exists = fs::is_directory(path, ec);
+                recent_.push_back(std::move(row));
+            }
+        }
+    }
+    // Which row is the open project, worked out again when the list or the
+    // project changes (it reads the disk). The open project is there: the
+    // session makes a new --workspace folder after the list has checked it.
+    if (changed || recent_open_for_ != ctx.open_project) {
+        recent_open_for_ = ctx.open_project;
+        for (RecentRow& row : recent_) {
+            row.open = !ctx.open_project.empty() && caliper_host::same_project(row.path, ctx.open_project);
+            row.exists = row.exists || row.open;
+        }
+    }
+    const std::vector<std::string> terms = split_filter_terms(command_);
+    recent_shown_.clear();
+    recent_text_.clear();
+    for (size_t i = 0; i < recent_.size(); ++i) {
+        const std::string hay = lower(recent_[i].name) + '\n' + lower(recent_[i].path);
+        bool all = true;
+        for (const auto& t : terms) all = all && hay.find(t) != std::string::npos;
+        if (!all) continue;
+        recent_shown_.push_back(i);
+        if (!recent_text_.empty()) recent_text_ += ',';
+        recent_text_ += recent_[i].name;
+        if (recent_[i].open) recent_text_ += ":OPEN";
+        else if (!recent_[i].exists) recent_text_ += ":NOT FOUND";
+    }
+}
+
 // ============================================================================
-// Dock space
+// Body
 // ============================================================================
 
-// Panes via ImGui docking (Bloomberg Launchpad, Blender areas): one
-// undecorated host between the two fixed bars, four panes tiled on 1 px
-// rules, each opened by its own header strip (pane_header) instead of a
-// docking tab. The tab bar is removed outright (NoTabBar): AutoHideTabBar
-// would leave ImGui's "unhide" triangle in every pane's corner, on top of
-// the header title. Undocking and the per-node window menu are off: the four
-// panes are the landing, not a desktop to rearrange, so the only edit is
-// moving a splitter, and that persists in the app-data imgui.ini like the
-// instrument layout does.
-void LandingScreen::draw_dock_space() {
-    // The command and status bars and the jobs tray are viewport side bars:
-    // they reserve their height from the work area, so the host is simply the
-    // work area they leave in this frame (work_area.h), with no bar heights
-    // to subtract, and it never runs under a bar that has just appeared.
+// The screen between the bars: one undecorated window over the work area they
+// leave (work_area.h), with the rail at its left and the shown section beside
+// it. The command and status bars and the jobs tray are viewport side bars, so
+// the window never runs under a bar that has just appeared.
+void LandingScreen::draw_body(const Context& ctx) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImRect area = caliper_host::work_area();
-    const float height = std::max(1.0f, area.GetHeight());
     ImGui::SetNextWindowPos(area.Min);
-    ImGui::SetNextWindowSize(ImVec2(area.GetWidth(), height));
+    ImGui::SetNextWindowSize(ImVec2(area.GetWidth(), std::max(1.0f, area.GetHeight())));
     ImGui::SetNextWindowViewport(vp->ID);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::Begin("##sternbild_landing", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoBringToFrontOnFocus |
-                     ImGuiWindowFlags_NoNavFocus | ImGuiWindowFlags_NoDocking);
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(3);
 
-    const ImGuiID dock_id = ImGui::GetID("sternbild_landing_dockspace");
+    const float rail_x1 = std::floor(area.Min.x + kRailWidth);
+    draw_rail(ctx, area.Min.x, area.Min.y, rail_x1, area.Max.y);
+    content_rect_[0] = rail_x1 + 1.0f;
+    content_rect_[1] = area.Min.y;
+    content_rect_[2] = area.Max.x;
+    content_rect_[3] = area.Max.y;
 
-    // First-run layout, attempted once per process, with the same guard as
-    // the instrument page in main.cpp:
-    //  - fresh dockspace (no imgui.ini history): build the four-pane tiling,
-    //    left 0.62 (Projects 0.32 over Instruments: Projects holds the
-    //    workspace's dashboards over the ways in), right 0.38 (Inspector over
-    //    Activity).
-    //  - restored dockspace: dock ONLY panes that have no saved settings yet
-    //    (a pane added after the ini was written); the user's splits win.
-    if (!layout_built_) {
-        static const char* const panes[] = {kProjects, kInstruments, kInspector,
-                                            kActivity};
-        auto unseen = [](const char* w) {
-            return ImGui::FindWindowSettingsByID(ImHashStr(w)) == nullptr;
-        };
-        ImGuiDockNode* node = ImGui::DockBuilderGetNode(dock_id);
-        if (node == nullptr || node->IsEmpty()) {
-            ImGui::DockBuilderRemoveNode(dock_id);
-            ImGui::DockBuilderAddNode(dock_id, ImGuiDockNodeFlags_DockSpace);
-            ImGui::DockBuilderSetNodeSize(dock_id, ImVec2(area.GetWidth(), height));
-            ImGuiID left = 0, right = 0;
-            ImGui::DockBuilderSplitNode(dock_id, ImGuiDir_Left, 0.62f, &left, &right);
-            ImGuiID projects = 0, instruments = 0;
-            ImGui::DockBuilderSplitNode(left, ImGuiDir_Up, 0.32f, &projects,
-                                        &instruments);
-            ImGuiID inspector = 0, activity = 0;
-            ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.55f, &inspector,
-                                        &activity);
-            ImGui::DockBuilderDockWindow(kProjects, projects);
-            ImGui::DockBuilderDockWindow(kInstruments, instruments);
-            ImGui::DockBuilderDockWindow(kInspector, inspector);
-            ImGui::DockBuilderDockWindow(kActivity, activity);
-            ImGui::DockBuilderFinish(dock_id);
-        } else {
-            bool any_unseen = false;
-            for (const char* w : panes) any_unseen |= unseen(w);
-            if (any_unseen) {
-                ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dock_id);
-                const ImGuiID target = central ? central->ID : dock_id;
-                for (const char* w : panes)
-                    if (unseen(w)) ImGui::DockBuilderDockWindow(w, target);
-                ImGui::DockBuilderFinish(dock_id);
-            }
-        }
-        layout_built_ = true;
+    if (open_dialog_) {
+        open_dialog_ = false;
+        if (ctx.open_project_folder && folder_for_ == FolderFor::none)
+            request_folder(ctx, FolderFor::open_project, dialog_start());
     }
 
-    ImGuiDockNodeFlags dock_flags = ImGuiDockNodeFlags_NoUndocking;
-    dock_flags |= ImGuiDockNodeFlags_NoWindowMenuButton;
-    dock_flags |= ImGuiDockNodeFlags_NoTabBar;
-    ImGui::DockSpace(dock_id, ImVec2(0.0f, 0.0f), dock_flags);
+    // The section's content, one gap in from every edge, as a list and its
+    // inspector side by side (overview first, details on demand).
+    const float x0 = rail_x1 + 1.0f + metric::gap, y0 = area.Min.y + metric::gap;
+    const float x1 = area.Max.x - metric::gap, y1 = area.Max.y - metric::gap;
+    // The columns start one cell padding out, so their text lines up with the
+    // top row's while their rules and rows reach a little past it.
+    const float inset = ImGui::GetStyle().CellPadding.x;
+    auto columns = [&](float top, float share, const auto& left, const auto& right) {
+        const float w = std::max(1.0f, x1 - x0 + 2.0f * inset);
+        const float h = std::max(1.0f, y1 - top);
+        const float left_w = std::floor((w - metric::gap) * share);
+        const ImGuiWindowFlags flags =
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ImGui::GetStyle().CellPadding.x, 0.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x0 - inset, top));
+        if (ImGui::BeginChild("##list", ImVec2(left_w, h), ImGuiChildFlags_AlwaysUseWindowPadding, flags)) left();
+        ImGui::EndChild();
+        ImGui::SetCursorScreenPos(ImVec2(x0 - inset + left_w + metric::gap, top));
+        if (ImGui::BeginChild("##detail", ImVec2(w - left_w - metric::gap, h), ImGuiChildFlags_AlwaysUseWindowPadding, flags)) right();
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+    };
+    ImGui::PushID(kSectionIds[(int)section_]);
+    switch (section_) {
+        case Section::projects:
+            draw_projects(ctx, x0, y0, x1, y1);
+            break;
+        case Section::demos:
+            columns(y0, kListShare, [&] { draw_demos(ctx); }, [&] {
+                if (const DemoEntry* demo = find_selected_demo(ctx)) draw_demo_inspector(*demo, ctx);
+                else {
+                    section_heading("Inspector", "none selected");
+                    faint_line("Select a demo.");
+                }
+            });
+            break;
+        case Section::instruments:
+            columns(y0, kListShare, [&] { draw_instruments(ctx); }, [&] { draw_inspector(ctx); });
+            break;
+        case Section::sessions: {
+            const ImGuiWindowFlags flags =
+                ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ImGui::GetStyle().CellPadding.x, 0.0f));
+            ImGui::SetCursorScreenPos(ImVec2(x0 - inset, y0));
+            if (ImGui::BeginChild("##sessions_list", ImVec2(std::max(1.0f, x1 - x0 + 2.0f * inset), std::max(1.0f, y1 - y0)),
+                                  ImGuiChildFlags_AlwaysUseWindowPadding, flags))
+                draw_sessions(ctx);
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
+            break;
+        }
+    }
+    ImGui::PopID();
+
+    draw_new_project(ctx);
+    draw_folder_dialog(FolderFor::open_project);
     ImGui::End();
 }
 
-// ============================================================================
-// Panes
-// ============================================================================
-
-// Projects: the person's own work over the ways to start more. The open
-// workspace's dashboards (its blueprint-based instruments, which F3 New dashboard
-// makes and ⌘S saves) are a dense table like Instruments, one selection with it: ↑↓
-// walk both as one list, Enter or a double click opens. Under them, or alone
-// while there are none, the numbered menu of ways in (Bloomberg numbered
-// menus, VS Code Welcome; landing/final): number, the way in as a key button
-// holding its function key, and the command-line words, so the eventual
-// paths are learnable now (progressive disclosure, Hick: two choices). F4
-// Attach to process works: it turns the pane into the list of live sessions
-// (draw_sessions). F2 Open folder waits for the project model, so its button
-// is disabled, faint, and says why on hover (honesty: never a silent dead
-// control); the command-line words stay faint, since the command line does
-// not take them yet.
-void LandingScreen::draw_projects(const Context& ctx) {
-    if (attach_mode_ && ctx.sessions) {
-        draw_sessions(ctx);
-        return;
+// The rail (JetBrains Welcome screen): the Caliper icon in full colour at
+// 96 px with half its size clear around it, CALIPER in Caliper Display under
+// it and the version in faint, then the four sections. A flat ground one step
+// deeper than the content, parted from it by a caliper_teal_rule line. The
+// selected section has the selected rows' caliper_teal_faint ground with a
+// 2 px caliper_teal bar at its left edge, parchment text and its key in
+// caliper_teal_light; the others are muted. ⌘1–⌘4 select them as a click does.
+void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, float y1) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col::deep);
+    sternbild::rule_v(dl, x1, y0, y1, col::caliper_teal_rule);
+    const float cx = std::floor((x0 + x1) * 0.5f);
+    float y = y0 + kIconClear;
+    if (ImTextureData* icon = caliper_host::app_icon_texture())
+        dl->AddImage(icon->GetTexRef(), ImVec2(cx - kIconSize * 0.5f, y), ImVec2(cx + kIconSize * 0.5f, y + kIconSize));
+    y += kIconSize + kIconClear;
+    y += sternbild::wordmark_centred(dl, ImVec2(cx, y), col::parchment);
+    if (ctx.version && *ctx.version) {
+        ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
+        const ImVec2 size = ImGui::CalcTextSize(ctx.version);
+        dl->AddText(ImVec2(std::floor(cx - size.x * 0.5f), std::floor(y)), col::faint, ctx.version);
+        y += size.y;
+        ImGui::PopFont();
     }
-    projects_focused_ = false;
+    y += tokens::space::s8;
 
-    // The sessions are listed (once a second) while the menu shows too, so the
-    // pane can say a script is waiting to be attached to.
-    int live = 0;
-    if (ctx.sessions) {
-        ctx.sessions->refresh();
-        for (const auto& e : ctx.sessions->sessions()) live += caliper_live::can_attach(e);
-    }
-    {
-        std::string subtitle;
-        if (!ctx.demos.empty()) {
-            subtitle = ctx.demos.size() == 1 ? std::string("1 demo")
-                                             : std::to_string(ctx.demos.size()) + " demos";
-        }
-        if (dashboards_ > 0) {
-            if (!subtitle.empty()) subtitle += " \xc2\xb7 ";
-            subtitle += dashboards_ == 1 ? std::string("1 dashboard")
-                                         : std::to_string(dashboards_) + " dashboards";
-        } else if (subtitle.empty()) {
-            subtitle = "none yet";
-        }
-        if (live > 0)
-            subtitle += " \xc2\xb7 " + std::to_string(live) + (live == 1 ? " live session" : " live sessions");
-        pane_header(kProjects, subtitle.c_str(), kKeyPane[0]);
-    }
-
-    // Keyboard: while Projects has focus, the arrows and Enter move and open
-    // as in Instruments, over the one list of demos, dashboards and instruments
-    // (the step is applied in draw_instruments()).
-    if ((dashboards_ > 0 || !ctx.demos.empty()) &&
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-        !command_active_ && !any_popup_open()) {
-        const ImGuiID owner = ImGui::GetID("##project_keys");
-        ImGui::SetKeyOwner(ImGuiKey_UpArrow, owner);
-        ImGui::SetKeyOwner(ImGuiKey_DownArrow, owner);
-        ImGui::SetKeyOwner(ImGuiKey_Enter, owner);
-        ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, owner);
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) select_step_ += 1;
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) select_step_ -= 1;
-        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))
-            enter_requested_ = true;
-    }
-
-    struct WayIn {
-        const char* n;
-        const char* key;
-        const char* action;
-        const char* command;
-        bool attach;          // F4: the live sessions
-        bool make;            // F3: a new dashboard
-    };
-    static const WayIn ways[] = {
-        {"1", "F2", "Open folder", "open <folder>", false, false},
-        {"2", "F3", "New dashboard", "new <title>", false, true},
-        {"3", "F4", "Attach to process", "attach <pid>", true, false},
-    };
-    const bool can_list = ctx.sessions && ctx.attach;
+    ImFont* ui = sternbild::fonts().ui;
     ImFont* mono = sternbild::fonts().mono;
-    // A way-in row is its key button and the cell padding around it. The
-    // button reports its text line to the row, so the words after it share
-    // that line; the number before it is dropped by the same inset by hand.
-    const float way_row = metric::key_button + 2.0f * ImGui::GetStyle().CellPadding.y;
-    const float text_dy = std::floor((metric::key_button - font_size::ui) * 0.5f);
-    const float ways_h = metric::row + way_row * 3.0f + 2.0f;
-    const float gap = std::round(metric::row * 0.5f);
-
-    // Built-in demos, right above dashboards / Way in.
-    const bool show_demos = !ctx.demos.empty();
-    const bool show_dash = dashboards_ > 0 && ctx.loader != nullptr;
-    if (show_demos) {
-        const float need_demos = metric::row * (1.0f + (float)std::max<size_t>(1, demo_rows_.size())) + 2.0f;
-        const float reserve_below = ways_h + gap + (show_dash ? kEmptyTableSize.y + gap : 0.0f);
-        const float room = ImGui::GetContentRegionAvail().y - reserve_below;
-        const float h = std::max(kEmptyTableSize.y, std::min(need_demos, room));
-        draw_demos(ctx, h);
-        ImGui::Dummy(ImVec2(1.0f, gap));
-    }
-
-    // The dashboards, over the ways in, in what the ways leave (at least a
-    // row; the table scrolls inside).
-    if (show_dash) {
-        const float need = metric::row * (1.0f + (float)std::max<size_t>(1, project_rows_.size())) + 2.0f;
-        const float room = ImGui::GetContentRegionAvail().y - ways_h - gap;
-        const float h = std::max(kEmptyTableSize.y, std::min(need, room));
-        draw_dashboards(ctx, h);
-        ImGui::Dummy(ImVec2(1.0f, gap));
-    }
-    const float height = std::max(1.0f, std::min(ways_h, ImGui::GetContentRegionAvail().y));
-    if (sternbild::begin_table("##projects", 3, ImVec2(0.0f, height),
-                               ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("Way in", ImGuiTableColumnFlags_WidthFixed);
-        ImGui::TableSetupColumn("Command", ImGuiTableColumnFlags_WidthStretch);
-        sternbild::table_header_row();
-        for (const WayIn& w : ways) {
-            ImGui::TableNextRow(ImGuiTableRowFlags_None, way_row);
-            ImGui::TableNextColumn();
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + text_dy);
-            cell_text(w.n, mono, font_size::mono, col::faint, true);
-            ImGui::TableNextColumn();
-            if (w.attach) {
-                if (sternbild::key_button(w.key, w.action, can_list,
-                                          "live sessions are not available in this build"))
-                    open_sessions_ = true;
-            } else if (w.make) {
-                if (sternbild::key_button(w.key, w.action, (bool)ctx.new_blueprint,
-                                          "the builder is not in this build")) {
-                    pending_new_ = true;
-                    pending_new_title_ = command_.rfind("new ", 0) == 0 ? command_.substr(4) : command_;
-                }
-            } else {
-                sternbild::key_button(w.key, w.action, false, "not yet available");
-            }
-            ImGui::TableNextColumn();
-            cell_text(w.command, mono, font_size::mono, col::faint);
-        }
-        sternbild::end_table();
+    for (int i = 0; i < 4; ++i) {
+        const bool selected = (int)section_ == i;
+        const ImVec2 mn(x0, std::floor(y));
+        const ImVec2 mx(x1, std::floor(y + kRailRow));
+        ImGui::SetCursorScreenPos(mn);
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##section", ImVec2(mx.x - mn.x, mx.y - mn.y))) section_ = (Section)i;
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        remember_rect(std::string("section:") + kSectionIds[i]);
+        if (hovered || selected) dl->AddRectFilled(mn, mx, col::caliper_teal_faint);
+        if (selected) dl->AddRectFilled(mn, ImVec2(mn.x + 2.0f, mx.y), col::caliper_teal);
+        ImGui::PushFont(ui, font_size::ui);
+        const float th = ImGui::GetFontSize();
+        dl->AddText(ImVec2(mn.x + tokens::space::s4, std::floor(mn.y + (kRailRow - th) * 0.5f)),
+                    selected || hovered ? col::parchment : col::secondary, kSectionNames[i]);
+        ImGui::PopFont();
+        ImGui::PushFont(mono, font_size::ui_small);
+        const char* k = key(kKeyPane[i]);
+        const ImVec2 ks = ImGui::CalcTextSize(k);
+        dl->AddText(ImVec2(std::floor(mx.x - tokens::space::s4 - ks.x), std::floor(mn.y + (kRailRow - ks.y) * 0.5f)),
+                    selected ? col::caliper_teal_light : col::faint, k);
+        ImGui::PopFont();
+        y += kRailRow;
     }
 }
 
-// Built-in demos under Projects: title, parts and readiness status, sharing
-// selection and keyboard navigation with dashboards and instruments.
-void LandingScreen::draw_demos(const Context& ctx, float height) {
+// Projects (JetBrains Welcome screen, Xcode's welcome window): the Recent
+// Projects heading with New Project (the screen's one bronze button), F2 Open
+// Project and F4 Attach Session at its right end, and the recent projects under
+// it across the whole width. The command line searches them. With no recent
+// project, the section holds one sentence and New Project, and nothing else.
+void LandingScreen::draw_projects(const Context& ctx, float x0, float y0, float x1, float y1) {
+    const float inset = ImGui::GetStyle().CellPadding.x;
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(inset, 0.0f));
+    ImGui::SetCursorScreenPos(ImVec2(x0 - inset, y0));
+    if (ImGui::BeginChild("##projects", ImVec2(std::max(1.0f, x1 - x0 + 2.0f * inset), std::max(1.0f, y1 - y0)),
+                          ImGuiChildFlags_AlwaysUseWindowPadding, flags)) {
+        if (recent_.empty()) draw_no_projects(ctx);
+        else draw_recent(ctx);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
+// The empty list (Xcode: "No Recent Projects"): one sentence, then New Project
+// (the screen's one bronze button) and F2 Open Project beside it, as the empty
+// JetBrains Welcome screen offers New Project and Open, in the middle of the
+// section.
+void LandingScreen::draw_no_projects(const Context& ctx) {
+    const char* sentence = "No recent projects.";
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
+    const ImVec2 text = ImGui::CalcTextSize(sentence);
+    const ImVec2 button = sternbild::solid_button_size("New Project");
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float block_h = text.y + metric::gap + button.y;
+    const float top = std::floor(origin.y + std::max(0.0f, (avail.y - block_h) * 0.5f));
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - text.x) * 0.5f), top));
+    ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
+    ImGui::TextUnformatted(sentence);
+    ImGui::PopStyleColor();
+    remember_rect("empty:sentence");
+    // The pair is centred by its width last frame (ImGui has no centred flow).
+    const float pair_w = empty_actions_w_ > 0.0f ? empty_actions_w_ : button.x;
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - pair_w) * 0.5f), top + text.y + metric::gap));
+    const float x0 = ImGui::GetCursorScreenPos().x;
+    if (sternbild::solid_button("New Project")) new_project_open_ = true;
+    remember_rect("empty:new-project");
+    ImGui::SameLine(0.0f, metric::pad);
+    if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
+        open_dialog_ = true;
+    remember_rect("empty:open-project");
+    empty_actions_w_ = ImGui::GetItemRectMax().x - x0;
+    ImGui::PopFont();
+}
+
+// The recent projects, newest first (JetBrains Welcome list, Xcode's recent
+// list): one two-line row per project, the folder's name on the first line and
+// its full path, with the home folder written "~", in the muted colour and the
+// smaller size on the second. The open project says "Open" at the right in
+// the teal of state, selected or not, since a project stays open while the
+// start screen shows; a folder that is gone is muted and says "Not found"
+// there, and does not open. A click selects, a double click or Enter opens the project in its
+// workspace (the open project's too). The row's menu has Open, Show in Finder
+// and Remove from Recent Projects (JetBrains' Welcome row menu).
+void LandingScreen::draw_recent(const Context& ctx) {
     ImFont* ui = sternbild::fonts().ui;
-    if (!sternbild::begin_table("##demos", 3, ImVec2(0.0f, height),
+    // The heading, with the section's three buttons at its right end, placed
+    // by their width last frame (ImGui has no right-to-left flow). A search
+    // says how many projects it shows of all.
+    const ImVec2 heading_at = ImGui::GetCursorScreenPos();
+    // The rows' text keeps the heading's left edge and the buttons' right edge.
+    const float text_x0 = heading_at.x;
+    const float text_x1 = heading_at.x + ImGui::GetContentRegionAvail().x;
+    const std::string all = std::to_string(recent_.size());
+    const std::string count = split_filter_terms(command_).empty()
+                                  ? (recent_.size() == 1 ? std::string("1 project") : all + " projects")
+                                  : std::to_string(recent_shown_.size()) + " of " + all +
+                                        (recent_.size() == 1 ? " project" : " projects");
+    section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
+    const float bx0 = ImGui::GetCursorScreenPos().x;
+    if (sternbild::solid_button("New Project")) new_project_open_ = true;
+    remember_rect("button:new-project");
+    ImGui::SameLine(0.0f, metric::pad);
+    if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
+        open_dialog_ = true;
+    remember_rect("button:open-project");
+    ImGui::SameLine(0.0f, metric::pad);
+    if (sternbild::key_button("F4", "Attach Session", ctx.sessions && ctx.attach,
+                              "live sessions are not available in this build"))
+        open_sessions_ = true;
+    remember_rect("button:attach-session");
+    project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
+    heading_done(heading_at);
+
+    if (recent_shown_.empty()) {
+        faint_line(("No projects match \"" + command_ + "\".").c_str());
+        return;
+    }
+    // A row: the name line and the path line with a space-s1 gap, and space-s2
+    // above and below, so the row reads as one object.
+    ImGui::PushFont(ui, font_size::ui);
+    const float name_h = ImGui::GetFontSize();
+    ImGui::PopFont();
+    ImGui::PushFont(ui, font_size::ui_small);
+    const float path_h = ImGui::GetFontSize();
+    ImGui::PopFont();
+    const float pad_y = tokens::space::s2;
+    const float row_h = std::ceil(pad_y + name_h + tokens::space::s1 + path_h + pad_y);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoBackground;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
+    ImGui::SetCursorPosX(0.0f);
+    const bool open = ImGui::BeginChild("##recent_rows", ImVec2(ImGui::GetWindowWidth(), std::max(row_h, ImGui::GetContentRegionAvail().y)),
+                                        ImGuiChildFlags_None, flags);
+    ImGui::PopStyleVar(2);
+    if (open) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (const size_t i : recent_shown_) {
+            const RecentRow& row = recent_[i];
+            const bool selected = row.path == selected_project_;
+            ImGui::PushID(row.path.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+            if (ImGui::Selectable("##recent", selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, row_h)))
+                selected_project_ = row.path;
+            ImGui::PopStyleColor(3);
+            const bool double_clicked = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+            remember_item("recent:" + row.name);
+            ImGui::SetItemTooltip("%s", row.path.c_str());
+            const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+            // The list's child pushed its own padding; the menu takes the theme's.
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, sternbild::menu_padding());
+            const bool menu_open = ImGui::BeginPopupContextItem("##recent_menu");
+            ImGui::PopStyleVar();
+            if (menu_open) {
+                selected_project_ = row.path;
+                if (ImGui::MenuItem("Open", nullptr, false, row.exists && ctx.open_project_folder)) open_project(row);
+                remember_item("menu:open");
+                if (ctx.show_in_finder) {
+                    if (ImGui::MenuItem("Show in Finder", nullptr, false, row.exists)) pending_show_in_finder_ = row.path;
+                    remember_item("menu:show-in-finder");
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Remove from Recent Projects")) pending_remove_recent_ = row.path;
+                remember_item("menu:remove-recent");
+                sternbild::menu_end();
+                ImGui::EndPopup();
+            }
+            if (double_clicked) open_project(row);
+            if (selected && scroll_to_selected_) ImGui::SetScrollHereY(0.5f);
+            // The selected row's bar, as the other lists draw it.
+            if (selected) dl->AddRectFilled(ImVec2(std::floor(mn.x), std::floor(mn.y)), ImVec2(std::floor(mn.x) + 2.0f, std::floor(mx.y)),
+                                            col::caliper_teal);
+            // Right end: "Open" for the open project, "Not found" for one that is gone.
+            float right = text_x1;
+            if (row.open || !row.exists) {
+                const char* word = row.open ? "Open" : "Not found";
+                ImGui::PushFont(ui, font_size::ui_small);
+                const ImVec2 ws = ImGui::CalcTextSize(word);
+                right -= ws.x;
+                dl->AddText(ImVec2(std::floor(right), std::floor(mn.y + (row_h - ws.y) * 0.5f)),
+                            row.open ? col::caliper_teal_light : col::secondary, word);
+                ImGui::PopFont();
+                right -= metric::gap;
+            }
+            // The two lines, cut with an ellipsis where the right end starts.
+            const float x = text_x0;
+            const float w = std::max(1.0f, right - x);
+            ImGui::PushFont(ui, font_size::ui);
+            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::parchment : col::faint);
+            const float ny = std::floor(mn.y + pad_y);
+            ImGui::RenderTextEllipsis(dl, ImVec2(x, ny), ImVec2(x + w, ny + name_h), x + w, row.name.c_str(), nullptr, nullptr);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            const std::string shown = tilde(row.path);
+            ImGui::PushFont(ui, font_size::ui_small);
+            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::secondary : col::faint);
+            const float py = std::floor(ny + name_h + tokens::space::s1);
+            ImGui::RenderTextEllipsis(dl, ImVec2(x, py), ImVec2(x + w, py + path_h), x + w, shown.c_str(), nullptr, nullptr);
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    if (section_ == Section::projects) scroll_to_selected_ = false;
+}
+
+// Demos (JetBrains Learn, VS Code Walkthroughs, Rerun Examples): the built-in
+// demos with title, parts and readiness status. A click selects, a double
+// click or Enter launches a ready demo. A demo keeps its own workspace under
+// app data and does not enter the recent projects.
+void LandingScreen::draw_demos(const Context& ctx) {
+    ImFont* ui = sternbild::fonts().ui;
+    {
+        const std::string subtitle = ctx.demos.size() == 1 ? std::string("1 demo")
+                                                           : std::to_string(ctx.demos.size()) + " demos";
+        section_heading("Demos", subtitle.c_str());
+    }
+    const float height = std::max(kEmptyTableSize.y, ImGui::GetContentRegionAvail().y);
+    if (!list_table("##demos", 3, ImVec2(0.0f, height),
                                 ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
         return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("Demo", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 96.0f);
     ImGui::TableSetupColumn("Parts", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.25f);
-    sternbild::table_header_row();
+    sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
     for (const size_t idx : demo_rows_) {
         const DemoEntry& entry = ctx.demos[idx];
         const BuiltInDemo& d = entry.demo;
@@ -1275,10 +1641,7 @@ void LandingScreen::draw_demos(const Context& ctx, float height) {
         ImGui::TableNextColumn();
         const float cell_x = ImGui::GetCursorPosX();
         bool double_clicked = false;
-        if (sternbild::table_row_selectable("##demo", selected, &double_clicked)) {
-            selected_demo_ = d.id;
-            selected_ = -1;
-        }
+        if (teal_row("##demo", selected, &double_clicked)) selected_demo_ = d.id;
         {
             const ImVec2 mn = ImGui::GetItemRectMin();
             const ImVec2 mx = ImGui::GetItemRectMax();
@@ -1294,72 +1657,23 @@ void LandingScreen::draw_demos(const Context& ctx, float height) {
         }
         ImGui::SameLine();
         ImGui::SetCursorPosX(cell_x);
-        cell_text(d.title.c_str(), ui, font_size::ui, sternbild::row_text(selected, col::parchment));
+        cell_text(d.title.c_str(), ui, font_size::ui, col::parchment);
         ImGui::TableNextColumn();
         const std::string parts = d.part_names.empty() ? std::string("none")
                                                        : join_strings(d.part_names, ", ");
-        cell_text(parts.c_str(), ui, font_size::ui,
-                  sternbild::row_text(selected, d.part_names.empty() ? col::faint : col::secondary));
+        clipped_text(parts.c_str(), ui, font_size::ui, d.part_names.empty() ? col::faint : col::secondary,
+                     ImGui::GetContentRegionAvail().x);
         ImGui::TableNextColumn();
         const std::string status = demo_status_text(entry);
-        cell_text(status.c_str(), ui, font_size::ui,
-                  sternbild::row_text(selected, demo_status_colour(entry)));
+        cell_text(status.c_str(), ui, font_size::ui, demo_status_colour(entry));
         ImGui::PopID();
     }
-    if (demo_rows_.empty()) empty_row(("No demos match \"" + command_ + "\".").c_str());
+    if (demo_rows_.empty())
+        empty_row(ctx.demos.empty() ? "No demos." : ("No demos match \"" + command_ + "\".").c_str());
     sternbild::end_table();
 }
 
-// The workspace's dashboards under Projects: name, id and status, as the
-// Instruments rows show them, with the same selection, hover and bronze.
-void LandingScreen::draw_dashboards(const Context& ctx, float height) {
-    const InstrumentLoader& loader = *ctx.loader;
-    ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
-    if (!sternbild::begin_table("##dashboards", 3, ImVec2(0.0f, height),
-                                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
-        return;
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("Dashboard", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoHide, 150.0f);
-    ImGui::TableSetupColumn("Id", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    sternbild::table_header_row();
-    for (const int idx : project_rows_) {
-        const InstrumentEntry& e = loader.at(idx);
-        const auto* saved = saved_row(ctx, idx);
-        const bool selected = selected_demo_.empty() && idx == selected_;
-        ImGui::PushID(idx);
-        ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
-        ImGui::TableNextColumn();
-        const float cell_x = ImGui::GetCursorPosX();
-        bool double_clicked = false;
-        if (sternbild::table_row_selectable("##dash", selected, &double_clicked)) {
-            selected_ = idx;
-            selected_demo_.clear();
-        }
-        if (saved) remember_item("instrument:" + saved->id);
-        if (double_clicked && launchable(e)) pending_launch_ = idx;
-        if (selected && scroll_to_selected_) {
-            const ImVec2 clip_min = ImGui::GetWindowDrawList()->GetClipRectMin();
-            const ImVec2 clip_max = ImGui::GetWindowDrawList()->GetClipRectMax();
-            if (ImGui::GetItemRectMin().y < clip_min.y || ImGui::GetItemRectMax().y > clip_max.y)
-                ImGui::SetScrollHereY(0.5f);
-            scroll_to_selected_ = false;
-        }
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(cell_x);
-        cell_text(e.manifest.name.c_str(), ui, font_size::ui, sternbild::row_text(selected, col::parchment));
-        ImGui::TableNextColumn();
-        cell_text(row_id(e, saved).c_str(), mono, font_size::mono, sternbild::row_text(selected, col::secondary));
-        ImGui::TableNextColumn();
-        draw_row_status(e, saved, selected, ctx);
-        ImGui::PopID();
-    }
-    if (project_rows_.empty()) empty_row(("No dashboards match \"" + command_ + "\".").c_str());
-    sternbild::end_table();
-}
-
-// Projects in attach mode (F4): the live sessions of training scripts on this
+// Sessions (F4 Attach Session): the live sessions of training scripts on this
 // machine, read from their session files (<app data>/live/<pid>.json), and
 // the streams of caliper.serve() from their stream files (<app data>/streams/
 // <pid>.json, state "stream", attached by their stream URL), relisted once a
@@ -1367,24 +1681,27 @@ void LandingScreen::draw_dashboards(const Context& ctx, float height) {
 // time, state and the views it shows. The live core's listing rules apply: a
 // killed script's row is reclaimed (its file and shared memory go) at the next
 // listing, and a closing or already-viewed one stays, marked, and cannot be
-// attached. ↑↓ move, Enter or a double click attaches, esc goes back to the
-// ways in; under the table the ⏎ Attach plate (disabled with the reason beside
-// it when the row cannot attach) and the esc Back key button.
+// attached. ↑↓ move, Enter or a double click attaches; under the table the
+// ⏎ Attach plate (disabled with the reason beside it when the row cannot
+// attach) and the stream link field.
 bool LandingScreen::attached(const caliper_live::SessionEntry& e) const {
     return has_live_ && !live_.session.empty() && e.session == live_.session;
 }
 
 void LandingScreen::draw_sessions(const Context& ctx) {
+    if (!ctx.sessions || !ctx.attach) {
+        section_heading("Sessions", nullptr);
+        faint_line("Live sessions are not available in this build.");
+        return;
+    }
     caliper_live::SessionList& list = *ctx.sessions;
     list.refresh();
     const auto& rows = list.sessions();
     {
         char subtitle[64];
         const int n = (int)rows.size();
-        std::snprintf(subtitle, sizeof subtitle,
-                      n == 1 ? "attach to process \xc2\xb7 %d session"
-                             : "attach to process \xc2\xb7 %d sessions", n);
-        pane_header(kProjects, subtitle, kKeyPane[0]);
+        std::snprintf(subtitle, sizeof subtitle, n == 1 ? "%d session" : "%d sessions", n);
+        section_heading("Sessions", subtitle);
     }
     ImFont* ui = sternbild::fonts().ui;
     ImFont* mono = sternbild::fonts().mono;
@@ -1402,20 +1719,14 @@ void LandingScreen::draw_sessions(const Context& ctx) {
         }
     }
 
-    // Keys while this pane has focus, claimed like the Instruments table's so
-    // ImGui's nav cursor does not also act on them; the command bar leaves its
-    // Esc to this pane (projects_focused_).
-    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    projects_focused_ = focused;
+    // The section's keys, claimed like the other lists' so ImGui's nav cursor
+    // does not also act on them. While a field has the keys, they are its own.
     bool attach = false;
-    bool back = false;
-    // While the stream link field has the keys, they are its own.
-    if (focused && !any_popup_open() && !stream_link_active_) {
+    if (!any_popup_open() && !stream_link_active_ && !command_active_) {
         const ImGuiID owner = ImGui::GetID("##session_keys");
-        for (const ImGuiKey k : {ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_Enter,
-                                 ImGuiKey_KeypadEnter, ImGuiKey_Escape})
+        for (const ImGuiKey k : {ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_Enter, ImGuiKey_KeypadEnter})
             ImGui::SetKeyOwner(k, owner);
-        int step = 0;
+        int step = select_step_;
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) step += 1;
         if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) step -= 1;
         if (step != 0 && !rows.empty()) {
@@ -1424,19 +1735,17 @@ void LandingScreen::draw_sessions(const Context& ctx) {
         }
         attach = ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                  ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-        back = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     }
 
     // The footer is the plate and a padding above and below it, as in the
     // Inspector (plus the stream link row when the host takes links); the
-    // table takes the rest of the pane.
-    constexpr float kPlate = 24.0f;   // primary_button's documented height
+    // table takes the rest of the section.
     const float footer_h =
         kPlate + 2.0f * metric::pad + (ctx.attach_url ? kPlate + metric::gap : 0.0f);
     const float table_y = ImGui::GetCursorPosY();
     const float table_h =
         std::max(metric::row * 2.0f, ImGui::GetContentRegionAvail().y - footer_h);
-    if (sternbild::begin_table("##sessions", 5, ImVec2(0.0f, table_h),
+    if (list_table("##sessions", 5, ImVec2(0.0f, table_h),
                                ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Script", ImGuiTableColumnFlags_WidthFixed, 150.0f);
@@ -1444,7 +1753,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
         ImGui::TableSetupColumn("Started", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableSetupColumn("Views", ImGuiTableColumnFlags_WidthStretch);
-        sternbild::table_header_row();
+        sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
 
         for (int i = 0; i < (int)rows.size(); ++i) {
             const caliper_live::SessionEntry& e = rows[(size_t)i];
@@ -1457,7 +1766,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
             ImGui::TableNextColumn();
             const float cell_x = ImGui::GetCursorPosX();
             bool double_clicked = false;
-            if (sternbild::table_row_selectable("##row", selected, &double_clicked)) sel = i;
+            if (teal_row("##row", selected, &double_clicked)) sel = i;
             if (double_clicked && can) {
                 sel = i;
                 attach = true;
@@ -1476,22 +1785,19 @@ void LandingScreen::draw_sessions(const Context& ctx) {
             const ImU32 meta = can ? col::secondary : col::faint;
             ImGui::SameLine();
             ImGui::SetCursorPosX(cell_x);
-            cell_text(e.script.empty() ? e.session.c_str() : e.script.c_str(), ui,
-                      font_size::ui, sternbild::row_text(selected, ink));
+            cell_text(e.script.empty() ? e.session.c_str() : e.script.c_str(), ui, font_size::ui, ink);
             ImGui::TableNextColumn();
-            cell_text(std::to_string(e.pid).c_str(), mono, font_size::mono,
-                      sternbild::row_text(selected, ink), true);
+            cell_text(std::to_string(e.pid).c_str(), mono, font_size::mono, ink, true);
             ImGui::TableNextColumn();
             const std::string started = caliper_live::clock_time(e.start_unix_ms) + "  " +
                                         caliper_live::age_text(e.start_unix_ms);
-            cell_text(started.c_str(), mono, font_size::mono,
-                      sternbild::row_text(selected, meta));
+            cell_text(started.c_str(), mono, font_size::mono, meta);
             ImGui::TableNextColumn();
+            // The attached session's state is the live mark, in teal light.
             cell_text(here ? "attached" : caliper_live::state_text(e).c_str(), ui, font_size::ui,
-                      sternbild::row_text(selected, here ? ink : meta));
+                      here ? col::caliper_teal_light : meta);
             ImGui::TableNextColumn();
-            cell_text(caliper_live::view_names(e).c_str(), mono, font_size::mono,
-                      sternbild::row_text(selected, meta));
+            cell_text(caliper_live::view_names(e).c_str(), mono, font_size::mono, meta);
             ImGui::PopID();
         }
         if (rows.empty())
@@ -1505,7 +1811,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     session_selected_ = sel >= 0 ? rows[(size_t)sel].session : std::string();
 
     // Footer: ⏎ Attach, disabled with the reason beside it when the selected
-    // row cannot attach, then esc Back.
+    // row cannot attach.
     ImGui::SetCursorPosY(table_y + table_h + metric::pad);
     const caliper_live::SessionEntry* cur = sel >= 0 ? &rows[(size_t)sel] : nullptr;
     const bool cur_attached = cur && attached(*cur);
@@ -1515,9 +1821,8 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     // The attached session's row opens its page, as F5 Live page does.
     if (sternbild::primary_button(cur_attached ? "Live page" : "Attach", ImVec2(0.0f, kPlate), key(kKeyEnter)))
         attach = true;
+    remember_rect("session:attach");
     ImGui::EndDisabled();
-    ImGui::SameLine(0.0f, metric::gap);
-    if (sternbild::key_button(key(kKeyEscape), "Back")) back = true;
     if (!can) {
         const char* reason = "no session to attach to";
         if (cur) {
@@ -1535,9 +1840,8 @@ void LandingScreen::draw_sessions(const Context& ctx) {
                     break;
             }
         }
+        // The plate gave its label's line to the row, so the reason sits on it.
         ImGui::SameLine(0.0f, metric::gap);
-        const float text_h = ImGui::GetTextLineHeight();
-        ImGui::SetCursorPosY(button_y + std::max(0.0f, (kPlate - text_h) * 0.5f));
         ImGui::PushStyleColor(ImGuiCol_Text, col::faint);
         ImGui::TextUnformatted(reason);
         ImGui::PopStyleColor();
@@ -1569,27 +1873,21 @@ void LandingScreen::draw_sessions(const Context& ctx) {
         else if (!cur->stream_url.empty() && ctx.attach_url) pending_attach_url_ = cur->stream_url;
         else if (cur->stream_url.empty()) pending_attach_ = cur->session;
     }
-    if (back) {
-        attach_mode_ = false;
-        projects_focused_ = false;
-        focus_projects_ = 0;
-        focus_instruments_ = std::max(focus_instruments_, 1);
-    }
 }
 
 // Instruments: the overview (Shneiderman). Dense table (Bloomberg, W&B run
 // tables): tabular mono figures for ids and versions, a sortable header, row
-// hover, the selected row in bronze, full-row hit targets (Fitts), ↑↓ to move
+// hover, the selected row in teal, full-row hit targets (Fitts), ↑↓ to move
 // and Enter or a double click to launch.
 void LandingScreen::draw_instruments(const Context& ctx) {
     const InstrumentLoader* loader = ctx.loader;
-    // The installed instruments: every entry but the workspace's dashboards,
-    // which Projects lists.
-    const int installed = (loader ? loader->count() : 0) - dashboards_;
+    // The installed instruments: every entry but the open project's own, which
+    // its workspace shows.
+    const int installed = (loader ? loader->count() : 0) - project_instruments_;
     {
         int unavailable = 0;
         for (int i = 0; loader && i < loader->count(); ++i)
-            unavailable += !dashboard(*loader, i) && !launchable(loader->at(i)) &&
+            unavailable += !project_instrument(*loader, i) && !launchable(loader->at(i)) &&
                            loader->at(i).status != InstrumentStatus::Active;
         char subtitle[64];
         if (unavailable > 0)
@@ -1597,52 +1895,27 @@ void LandingScreen::draw_instruments(const Context& ctx) {
                           "%d installed \xc2\xb7 %d unavailable", installed, unavailable);
         else
             std::snprintf(subtitle, sizeof subtitle, "%d installed", installed);
-        pane_header(kInstruments, subtitle, kKeyPane[1]);
+        section_heading("Instruments", subtitle);
     }
     ImFont* ui = sternbild::fonts().ui;
     ImFont* mono = sternbild::fonts().mono;
 
-    // Keyboard: arrows move the selection while this pane has focus, or while
-    // the command line is being edited (Bloomberg: type, arrow, Enter, never
-    // leaving the line). The arrows are claimed for the pane every frame so
-    // ImGui's own keyboard nav does not also walk a nav cursor through the
-    // rows; Enter is claimed only when the command line is not editing, since
-    // the field reads Enter itself. The command bar's ↑ ↓ buttons add their
-    // step to the keys'.
-    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    int step = select_step_;
-    if ((focused || command_active_) && !any_popup_open()) {
-        const ImGuiID owner = ImGui::GetID("##instrument_keys");
-        ImGui::SetKeyOwner(ImGuiKey_UpArrow, owner);
-        ImGui::SetKeyOwner(ImGuiKey_DownArrow, owner);
-        if (!command_active_) {
-            ImGui::SetKeyOwner(ImGuiKey_Enter, owner);
-            ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, owner);
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) step += 1;
-        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) step -= 1;
-        if (!command_active_ && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                                 ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
-            enter_requested_ = true;
-    }
-    if (step != 0) apply_selection_step(step);
     if (!loader || installed <= 0) {
         faint_line("No instruments found. Drop a dylib + <name>.caliper.toml "
                    "into the instruments folder.");
         return;
     }
-    // The instruments are the rows after the dashboards (rebuild_rows()).
-    const std::vector<int> shown(rows_.begin() + (std::ptrdiff_t)project_rows_.size(), rows_.end());
+    const std::vector<int>& shown = instrument_rows_;
 
     // An empty result keeps the header (the columns stay legible) and says
-    // so in the body, instead of a blank pane.
+    // so in the body, instead of a blank list.
     const ImVec2 size = shown.empty() ? kEmptyTableSize : ImVec2(0.0f, 0.0f);
     // Columns sit tight on their content, terminal style; the last column
     // takes the slack so the eye never crosses a gap to reach the next value.
     // ID auto-fits; VERSION leaves room for the sort chevron. No saved
     // settings: only the sort column was persisted, which reordered the
     // columns after a restart; the column order and the tag sort are fixed.
-    if (sternbild::begin_table("##instruments", 5, size,
+    if (list_table("##instruments", 5, size,
                                ImGuiTableFlags_Sortable |
                                    ImGuiTableFlags_SizingFixedFit |
                                    ImGuiTableFlags_NoSavedSettings)) {
@@ -1679,22 +1952,19 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             }
             specs->SpecsDirty = false;
         }
-        sternbild::table_header_row();
+        sternbild::table_header_row(/*top_rule=*/false);   // the heading's rule stands in for it
 
         for (const int idx : shown) {
             const InstrumentEntry& e = loader->at(idx);
             const auto* saved = saved_row(ctx, idx);
-            const bool selected = selected_demo_.empty() && idx == selected_;
+            const bool selected = idx == sel_instrument_;
             ImGui::PushID(idx);
             ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
 
             ImGui::TableNextColumn();
             const float cell_x = ImGui::GetCursorPosX();
             bool double_clicked = false;
-            if (sternbild::table_row_selectable("##row", selected, &double_clicked)) {
-                selected_ = idx;
-                selected_demo_.clear();
-            }
+            if (teal_row("##row", selected, &double_clicked)) sel_instrument_ = idx;
             if (saved) remember_item("instrument:" + saved->id);
             if (double_clicked && launchable(e)) pending_launch_ = idx;
 
@@ -1714,17 +1984,13 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             // cell's own left edge, aligned with its header.
             ImGui::SameLine();
             ImGui::SetCursorPosX(cell_x);
-            cell_text(e.manifest.name.c_str(), ui, font_size::ui,
-                      sternbild::row_text(selected, col::parchment));
+            cell_text(e.manifest.name.c_str(), ui, font_size::ui, col::parchment);
             ImGui::TableNextColumn();
-            cell_text(row_id(e, saved).c_str(), mono, font_size::mono,
-                      sternbild::row_text(selected, col::secondary));
+            cell_text(row_id(e, saved).c_str(), mono, font_size::mono, col::secondary);
             ImGui::TableNextColumn();
-            cell_text(e.manifest.version.c_str(), mono, font_size::mono,
-                      sternbild::row_text(selected, col::parchment), true);
+            cell_text(e.manifest.version.c_str(), mono, font_size::mono, col::parchment, true);
             ImGui::TableNextColumn();
-            cell_text(e.manifest.tag.c_str(), ui, font_size::ui,
-                      sternbild::row_text(selected, col::secondary));
+            cell_text(e.manifest.tag.c_str(), ui, font_size::ui, col::secondary);
             ImGui::TableNextColumn();
             draw_row_status(e, saved, selected, ctx);
             ImGui::PopID();
@@ -1733,17 +1999,18 @@ void LandingScreen::draw_instruments(const Context& ctx) {
             empty_row(("No instruments match \"" + command_ + "\".").c_str());
         sternbild::end_table();
     }
-    // A dashboard's or demo's row scrolls into view in Projects on the next frame.
-    if (selected_demo_.empty() &&
-        std::find(project_rows_.begin(), project_rows_.end(), selected_) == project_rows_.end())
-        scroll_to_selected_ = false;
+    scroll_to_selected_ = false;
 }
 
 void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx) {
+    (void)selected;   // the row's bar and ground mark the selection; its text keeps its colour
     if (saved_unavailable(ctx, entry)) {
-        if (ctx.saved_loading)
+        if (ctx.saved_loading) {
+            // Progress is state: teal.
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col::caliper_teal);
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-1, ImGui::GetTextLineHeight()), "Loading");
-        else
+            ImGui::PopStyleColor();
+        } else
             ImGui::TextUnformatted(ctx.saved_error.c_str());
         row_status_[ctx.loader->saved_id(entry)] = ctx.saved_loading ? "Loading" : ctx.saved_error;
         return;
@@ -1751,8 +2018,7 @@ void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow
     std::string status = status_word(entry.status);
     if (saved && saved->original) status += " · Original";
     if (saved && saved->dirty) status += " · unsaved";
-    cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui,
-              sternbild::row_text(selected, status_colour(entry.status)));
+    cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui, status_colour(entry.status));
     if (saved) row_status_[saved->id] = std::move(status);
 }
 
@@ -1765,32 +2031,49 @@ void LandingScreen::remember_item(const std::string& name) {
     item_rects_[name] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
 }
 
+// The last item's whole rectangle, clipped or not (buttons and rail rows).
+void LandingScreen::remember_rect(const std::string& name) {
+    const ImVec2 mn = ImGui::GetItemRectMin();
+    const ImVec2 mx = ImGui::GetItemRectMax();
+    item_rects_[name] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
+}
+
 void LandingScreen::draw_file_actions(const SavedRow& row, const Context& ctx) {
     ImGui::SameLine(0.0f, metric::gap);
     if (sternbild::word_button("Actions")) ImGui::OpenPopup("##instrument_actions");
     remember_item("instrument-actions");
-    if (ImGui::BeginPopup("##instrument_actions")) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, sternbild::menu_padding());
+    const bool menu_open = ImGui::BeginPopup("##instrument_actions");
+    ImGui::PopStyleVar();
+    if (menu_open) {
         auto item = [&](const char* label, const char* name, FileAction action) {
             if (ImGui::MenuItem(label)) ctx.file_action(action, row.id);
             remember_item(name);
         };
-        item("Open as Copy", "action:open-copy", FileAction::open_copy);
-        item("Duplicate", "action:duplicate", FileAction::duplicate);
+        // As a project tab's menu: an ellipsis on each item that opens a dialog
+        // or asks first, and Remove apart (macOS menus).
+        item("Open as Copy\xe2\x80\xa6", "action:open-copy", FileAction::open_copy);
+        item("Duplicate\xe2\x80\xa6", "action:duplicate", FileAction::duplicate);
         if (!row.read_only) {
-            item("Rename", "action:rename", FileAction::rename);
-            item("Remove", "action:remove", FileAction::remove);
+            item("Rename\xe2\x80\xa6", "action:rename", FileAction::rename);
+            ImGui::Separator();
+            item("Remove\xe2\x80\xa6", "action:remove", FileAction::remove);
         }
+        sternbild::menu_end();
         ImGui::EndPopup();
     }
 }
 
 // Inspector: details on demand (Shneiderman) for the selected row, as a
 // two-column definition list that scrolls on its own, over a fixed footer
-// holding the one primary action (Fitts: a single target per pane, always in
+// holding the one primary action (Fitts: a single target per column, always in
 // the same place and never scrolled out of reach by a long summary).
 void LandingScreen::draw_inspector(const Context& ctx) {
-    if (ctx.loader && ctx.stop_instrument) {
-        for (const auto& closing : ctx.loader->closing_catalog_entries()) {
+    const InstrumentLoader* loader = ctx.loader;
+    const bool any = loader && sel_instrument_ >= 0 && sel_instrument_ < loader->count();
+    section_heading("Inspector", any ? loader->at(sel_instrument_).manifest.name.c_str() : "none selected");
+    if (loader && ctx.stop_instrument) {
+        for (const auto& closing : loader->closing_catalog_entries()) {
             ImGui::PushID(closing->manifest.id.c_str());
             ImGui::Text("Closing %s", closing->manifest.name.c_str());
             ImGui::SameLine();
@@ -1798,64 +2081,56 @@ void LandingScreen::draw_inspector(const Context& ctx) {
             ImGui::PopID();
         }
     }
-    if (const DemoEntry* demo = find_selected_demo(ctx)) {
-        draw_demo_inspector(*demo, ctx);
-        return;
-    }
-    const InstrumentLoader* loader = ctx.loader;
-    const bool any = loader && selected_ >= 0 && selected_ < loader->count();
-    pane_header(kInspector,
-                any ? loader->at(selected_).manifest.name.c_str() : "none selected",
-                kKeyPane[2]);
     if (!any) {
-        faint_line("Select a demo or instrument.");
+        faint_line("Select an instrument.");
         return;
     }
-    const InstrumentEntry& e = loader->at(selected_);
+    const InstrumentEntry& e = loader->at(sel_instrument_);
 
-    const auto* saved = saved_row(ctx, selected_);
+    const auto* saved = saved_row(ctx, sel_instrument_);
     if (saved && saved->read_only) faint_line("Original. Make a copy to rename or remove it.");
 
     // The footer is the plate and a padding above and below it; the list
-    // takes the rest of the pane.
-    constexpr float kPlate = 24.0f;   // primary_button's documented height
+    // takes the rest of the column.
     const float footer_h = kPlate + 2.0f * metric::pad;
     const float table_y = ImGui::GetCursorPosY();
     const float table_h =
         std::max(metric::row, ImGui::GetContentRegionAvail().y - footer_h);
-    if (sternbild::begin_table("##inspector", 2, ImVec2(0.0f, table_h),
-                               ImGuiTableFlags_SizingFixedFit)) {
+    if (list_table("##inspector", 2, ImVec2(0.0f, table_h), ImGuiTableFlags_SizingFixedFit)) {
         draw_inspector_rows(e, ctx);
         sternbild::end_table();
     }
-
-    // Footer: the one ⏎ Launch plate, its key inside it, since Enter on the
-    // table or the command line does the same. Disabled when the row cannot
-    // launch, with the reason beside it in faint (honesty: a disabled control
-    // says why); one line, cut with an ellipsis, since the STATUS row above
-    // carries the full text. A quarantined instrument says instead what brings
-    // it back: after a C++ exception (the stack unwound, nothing is corrupt) a
-    // ⌘R Restart key button that unloads and relaunches it; after a signal
-    // (memory may be corrupt) only a restart of Caliper itself.
     ImGui::SetCursorPosY(table_y + table_h + metric::pad);
+    draw_launch_footer(sel_instrument_, ctx);
+}
+
+// The one ⏎ Launch (or Open, for a saved instrument) plate, its key inside it,
+// since Enter on the list or the command line does the same. Disabled when the
+// row cannot launch, with the reason beside it in faint (honesty: a disabled
+// control says why); one line, cut with an ellipsis, since the STATUS row
+// carries the full text. A quarantined instrument says instead what brings it
+// back: after a C++ exception (the stack unwound, nothing is corrupt) a ⌘R
+// Restart key button that unloads and relaunches it; after a signal (memory
+// may be corrupt) only a restart of Caliper itself.
+void LandingScreen::draw_launch_footer(int index, const Context& ctx) {
+    const InstrumentLoader* loader = ctx.loader;
+    if (!loader || index < 0 || index >= loader->count()) return;
+    const InstrumentEntry& e = loader->at(index);
+    const auto* saved = saved_row(ctx, index);
     const bool ready = launchable(e) && !saved_unavailable(ctx, e);
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!ready);
     if (sternbild::primary_button(saved ? "Open" : "Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
-        pending_launch_ = selected_;
-    {
-        const ImVec2 mn = ImGui::GetItemRectMin();
-        const ImVec2 mx = ImGui::GetItemRectMax();
-        item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
-    }
+        pending_launch_ = index;
+    remember_rect("inspector:primary");
     ImGui::EndDisabled();
     if (saved && ctx.file_action) draw_file_actions(*saved, ctx);
-    if (!ready && loader->restartable(selected_)) {
+    if (!ready && loader->restartable(index)) {
         // key_button sits on the plate's text baseline, so the two share a
         // line without any offset here.
         ImGui::SameLine(0.0f, metric::gap);
         if (sternbild::key_button(key(kKeyRestart), "Restart"))
-            pending_restart_ = selected_;
+            pending_restart_ = index;
     } else if (e.process && ctx.stop_instrument && e.status != InstrumentStatus::Active) {
         ImGui::SameLine(0.0f, metric::gap);
         if (ImGui::Button("Stop")) ctx.stop_instrument(e.manifest.id);
@@ -1989,9 +2264,8 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
     ImFont* ui = sternbild::fonts().ui;
     ImFont* mono = sternbild::fonts().mono;
 
-    pane_header(kInspector, d.title.c_str(), kKeyPane[2]);
+    section_heading("Inspector", d.title.c_str());
 
-    constexpr float kPlate = 24.0f;
     const float footer_h = kPlate + 2.0f * metric::pad;
     const float table_y = ImGui::GetCursorPosY();
     const float table_h = std::max(metric::row, ImGui::GetContentRegionAvail().y - footer_h);
@@ -2004,7 +2278,7 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
                     : std::string();
     if (has_missing) inspector_requires_text_ = req_text;
 
-    if (sternbild::begin_table("##inspector", 2, ImVec2(0.0f, table_h), ImGuiTableFlags_SizingFixedFit)) {
+    if (list_table("##inspector", 2, ImVec2(0.0f, table_h), ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
@@ -2135,79 +2409,281 @@ void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& c
     }
 }
 
-// Activity: what the machine is doing (running jobs, live) above what it did
-// (the host log, newest last). Mono throughout so times and percentages sit
-// in fixed columns.
-void LandingScreen::draw_activity() {
-    pane_header(kActivity, "this machine \xc2\xb7 newest first", kKeyPane[3]);
-    ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
-    ImGui::PushFont(mono, font_size::mono);
+// ============================================================================
+// New Project and the folder dialog
+// ============================================================================
 
-    bool any_running = false;
-    for (const auto& v : caliper_host::host_job_system().views()) {
-        if (!v.running) continue;
-        any_running = true;
-        char pct[8];
-        std::snprintf(pct, sizeof pct, "%3d%%", (int)std::lround(v.progress * 100.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, col::parchment);
-        ImGui::TextUnformatted(pct);
-        ImGui::SameLine(0.0f, metric::pad);
-        ImGui::TextUnformatted(v.label.c_str());
+// New Project (JetBrains New Project: a name and a location, with a button
+// beside the location that opens the folder chooser): a small form with Name
+// and Location, where Browse asks for the location's folder.
+// Create makes <Location>/<Name> through Context::new_project, which opens it
+// as the workspace and adds it to the list; a refusal stays in the form. Enter
+// creates and Esc cancels, as in the other forms of the app.
+void LandingScreen::draw_new_project(const Context& ctx) {
+    const char* title = "New Project";
+    if (new_project_open_) {
+        new_project_open_ = false;
+        new_name_.clear();
+        new_location_.clear();
+        new_error_.clear();
+        ImGui::OpenPopup(title);
+    }
+    const ImVec2 centre((content_rect_[0] + content_rect_[2]) * 0.5f, (content_rect_[1] + content_rect_[3]) * 0.5f);
+    ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+        return;
+    remember_rect("new-project");
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    sternbild::label("Name");
+    ImGui::SetNextItemWidth(kFormField);
+    if (ImGui::InputText("##name", new_name_.data(), new_name_.capacity() + 1, ImGuiInputTextFlags_CallbackResize,
+                         grow_string, &new_name_))
+        new_error_.clear();
+    remember_rect("new-project:name");
+    ImGui::Dummy(ImVec2(0.0f, tokens::space::s1));
+    sternbild::label("Location");
+    const float browse_x = ImGui::GetCursorPosX() + kFormField;
+    ImGui::SetNextItemWidth(kFormField);
+    if (ImGui::InputText("##location", new_location_.data(), new_location_.capacity() + 1,
+                         ImGuiInputTextFlags_CallbackResize, grow_string, &new_location_))
+        new_error_.clear();
+    remember_rect("new-project:location");
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::SetCursorPosX(browse_x + metric::pad);
+    if (sternbild::key_button("", "Browse") && folder_for_ == FolderFor::none) {
+        std::error_code ec;
+        request_folder(ctx, FolderFor::location,
+                       std::filesystem::is_directory(new_location_, ec) ? new_location_ : dialog_start());
+    }
+    remember_rect("new-project:browse");
+    // Enter and Esc belong to the folder request while it waits, also on the
+    // frame it ends.
+    const bool dialog = folder_for_ != FolderFor::none;
+    draw_folder_dialog(FolderFor::location);
+    if (!new_error_.empty()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kFormField);
+        ImGui::PushStyleColor(ImGuiCol_Text, col::warning);
+        ImGui::TextWrapped("%s", new_error_.c_str());
         ImGui::PopStyleColor();
-        if (!v.message.empty()) {
-            ImGui::SameLine(0.0f, metric::pad);
-            ImGui::PushStyleColor(ImGuiCol_Text, col::faint);
-            ImGui::TextUnformatted(v.message.c_str());
-            ImGui::PopStyleColor();
-        }
+        ImGui::PopTextWrapPos();
     }
-    if (any_running) ImGui::Separator();
-    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0.0f, metric::pad));
+    const bool ready = !new_name_.empty() && !new_location_.empty() && ctx.new_project;
+    ImGui::BeginDisabled(!ready);
+    const bool create = sternbild::primary_button("Create") ||
+                        (!dialog && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                                     ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)));
+    remember_rect("new-project:create");
+    ImGui::EndDisabled();
+    ImGui::SameLine(0.0f, metric::gap);
+    const bool cancel = sternbild::key_button("esc", "Cancel") || (!dialog && ImGui::IsKeyPressed(ImGuiKey_Escape, false));
+    remember_rect("new-project:cancel");
+    bool done = cancel;
+    if (!cancel && create && ready) {
+        std::string why;
+        done = ctx.new_project(new_name_, new_location_, &why);
+        if (!done) new_error_ = why.empty() ? std::string("The project was not made.") : why;
+    }
+    if (done) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
 
-    // The host log as a table (VS Code Output, Datadog log explorer), newest
-    // first so the latest event is where the eye lands, with a relative WHEN
-    // instead of a clock. Objects are paths and ids: never wrapped, so the
-    // table scrolls sideways (ScrollX) rather than cutting them at the edge.
-    if (log_.empty()) {
-        faint_line("No activity.");
+// A folder for Open Project or New Project's location. On macOS the platform's
+// chooser (folder_picker.h), an NSOpenPanel sheet as VS Code and Xcode use, or
+// in a hidden app a request that the driver answers; elsewhere the in-app
+// dialog. The answer arrives between frames, and take_folder_answer() takes it.
+void LandingScreen::request_folder(const Context& ctx, FolderFor what, const std::string& start) {
+    if (folder_for_ != FolderFor::none) return;
+    if (!ctx.choose_folder) {
+        open_folder_dialog(what, start);
         return;
     }
-    if (!sternbild::begin_table("##activity", 4, ImVec2(0.0f, 0.0f),
-                                ImGuiTableFlags_SizingFixedFit |
-                                    ImGuiTableFlags_ScrollX))
-        return;
-    // WHEN is as wide as its widest value ("59 min ago"), so the column never
-    // jitters as the times tick over.
-    ImGui::PushFont(mono, font_size::mono);
-    const float when_w = ImGui::CalcTextSize("59 min ago").x;
-    ImGui::PopFont();
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("When", ImGuiTableColumnFlags_WidthFixed, when_w);
-    ImGui::TableSetupColumn("Event", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("Object", ImGuiTableColumnFlags_WidthFixed);
-    ImGui::TableSetupColumn("Detail", ImGuiTableColumnFlags_WidthFixed);
-    sternbild::table_header_row();
+    folder_for_ = what;
+    native_request_ = true;
+    chosen_folder_.clear();
+    folder_answer_ = std::make_shared<FolderAnswer>();
+    caliper_host::FolderRequest request;
+    request.prompt = what == FolderFor::open_project ? "Open" : "Choose";
+    request.start = start;
+    // VS Code's folder chooser offers New Folder for Open Folder too.
+    request.can_create = true;
+    std::weak_ptr<FolderAnswer> answer = folder_answer_;
+    ctx.choose_folder(request, [answer](const std::string& folder) {
+        if (const auto a = answer.lock()) {
+            a->answered = true;
+            a->folder = folder;
+        }
+    });
+}
 
-    const double now = now_epoch();
-    ImGuiListClipper clipper;
-    clipper.Begin((int)log_.size(), metric::row);
-    while (clipper.Step()) {
-        for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
-            const LogLine& line = log_[log_.size() - 1 - (size_t)r];   // newest first
-            ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
-            ImGui::TableNextColumn();
-            cell_text(ago(std::max(0.0, now - line.time_sec)).c_str(), mono,
-                      font_size::mono, col::faint);
-            ImGui::TableNextColumn();
-            cell_text(line.event.c_str(), ui, font_size::ui, col::parchment);
-            ImGui::TableNextColumn();
-            cell_text(line.object.c_str(), mono, font_size::mono, col::parchment);
-            ImGui::TableNextColumn();
-            cell_text(line.detail.c_str(), mono, font_size::mono, col::secondary);
+void LandingScreen::take_folder_answer() {
+    if (!native_request_ || folder_for_ == FolderFor::none) return;
+    std::string folder;
+    if (!chosen_folder_.empty()) folder = chosen_folder_;   // the driver's `landing choose`
+    else if (folder_answer_ && folder_answer_->answered) folder = folder_answer_->folder;
+    else return;
+    const FolderFor what = folder_for_;
+    folder_for_ = FolderFor::none;
+    native_request_ = false;
+    folder_answer_.reset();
+    chosen_folder_.clear();
+    if (folder.empty()) return;   // Cancel
+    if (what == FolderFor::open_project) pending_open_project_ = caliper_host::project_folder(folder);
+    else new_location_ = folder;
+}
+
+// The in-app folder dialog (the vendored ImGuiFileDialog, as JetBrains shows its
+// own Select Path dialog), over the content area beside the rail, on the
+// platforms without a native chooser: Open Project's folder, or New Project's
+// location.
+void LandingScreen::open_folder_dialog(FolderFor what, const std::string& start) {
+    IGFD::FileDialogConfig config;
+    config.path = start;
+    config.flags = ImGuiFileDialogFlags_Modal | ImGuiFileDialogFlags_DontShowHiddenFiles;
+    const bool open = what == FolderFor::open_project;
+    // A null filter makes it a folder chooser.
+    ImGuiFileDialog::Instance()->openDialog(open ? "open_project" : "location", open ? "Open Project" : "Location",
+                                            nullptr, config);
+    folder_for_ = what;
+    chosen_folder_.clear();
+}
+
+void LandingScreen::draw_folder_dialog(FolderFor what) {
+    if (folder_for_ != what || native_request_) return;
+    ImGuiFileDialog* dialog = ImGuiFileDialog::Instance();
+    const char* key = what == FolderFor::open_project ? "open_project" : "location";
+    const ImVec2 at(content_rect_[0], content_rect_[1]);
+    const ImVec2 size(std::max(1.0f, content_rect_[2] - content_rect_[0]), std::max(1.0f, content_rect_[3] - content_rect_[1]));
+    ImGui::SetNextWindowPos(at);
+    ImGui::SetNextWindowSize(size);
+    std::string chosen;
+    bool closed = false;
+    // The dialog's rows select in the screen's teal.
+    ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+    const bool answered = dialog->display(key, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                                 ImGuiWindowFlags_NoSavedSettings,
+                        size, size);
+    ImGui::PopStyleColor(3);
+    if (answered) {
+        if (dialog->isOk()) chosen = dialog->getCurrentPath();
+        closed = true;
+    }
+    if (!closed && dialog->isOpened(key)) {
+        item_rects_["folder-dialog"] = Rect4{{at.x, at.y, size.x, size.y}};
+        // The driver's `landing choose`, as OK; Esc, as Cancel, while no field
+        // of the dialog has the keys.
+        if (!chosen_folder_.empty()) {
+            chosen = chosen_folder_;
+            closed = true;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput) {
+            closed = true;
         }
     }
-    sternbild::end_table();
+    if (!closed) return;
+    dialog->close();
+    folder_for_ = FolderFor::none;
+    chosen_folder_.clear();
+    if (chosen.empty()) return;
+    if (what == FolderFor::open_project) pending_open_project_ = caliper_host::project_folder(chosen);
+    else new_location_ = chosen;
+}
+
+// ============================================================================
+// Event Log
+// ============================================================================
+
+// Event Log behind the status bar (JetBrains: the status bar shows the newest
+// event, and a click opens the Event Log): the newest event at the bar's left,
+// cut to the room that the bar's facts leave, and a click on it opens or closes
+// the Event Log window over the content area's lower half with the log as a
+// table (When, Event, Object, Detail), newest first and with a relative When.
+// The log stays in memory, kLogCap lines. Drawn from the status bar only.
+void LandingScreen::draw_event_log(float room) {
+    // The newest entry that is not the person's own action, which the log
+    // keeps but the start screen does not show: on Home no instrument is
+    // current (the JetBrains Welcome window shows no project or file).
+    const LogLine* newest = nullptr;
+    for (auto it = log_.rbegin(); it != log_.rend() && !newest; ++it)
+        if (it->kind == LogKind::event) newest = &*it;
+    status_event_.clear();
+    // With no entry to show, the place reads "Event Log", so the window always
+    // opens from the same place, also when the log holds only the person's own
+    // actions (JetBrains keeps its Event Log in the status bar with or without
+    // news).
+    std::string text = "Event Log";
+    if (newest) {
+        text = newest->event;
+        if (!newest->object.empty()) text += "  " + newest->object;
+        status_event_ = text;
+    }
+    ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float h = ImGui::GetFrameHeight();
+    const float w = std::max(1.0f, std::min(ImGui::CalcTextSize(text.c_str()).x, room));
+    if (ImGui::InvisibleButton("##newest_event", ImVec2(w, h))) event_log_open_ = !event_log_open_;
+    remember_rect("status:event");
+    const bool hovered = ImGui::IsItemHovered();
+    if (newest) ImGui::SetItemTooltip("Event Log");
+    const float ty = at.y + ImGui::GetStyle().FramePadding.y;
+    ImGui::PushStyleColor(ImGuiCol_Text, hovered || event_log_open_ ? col::parchment : newest ? col::secondary : col::faint);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(at.x, ty), ImVec2(at.x + w, ty + h), at.x + w,
+                              text.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    if (!event_log_open_) return;
+
+    const ImRect area = caliper_host::work_area();
+    const float x0 = content_rect_[2] > content_rect_[0] ? content_rect_[0] : area.Min.x;
+    const float half = std::floor(area.GetHeight() * 0.5f);
+    ImGui::SetNextWindowPos(ImVec2(x0, area.Max.y - half), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(area.Max.x - x0, half), ImGuiCond_Appearing);
+    if (ImGui::Begin("Event Log", &event_log_open_,
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking)) {
+        const ImVec2 mn = ImGui::GetWindowPos();
+        const ImVec2 size = ImGui::GetWindowSize();
+        item_rects_["event-log"] = Rect4{{mn.x, mn.y, size.x, size.y}};
+        if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            event_log_open_ = false;
+        ImFont* ui = sternbild::fonts().ui;
+        ImFont* mono = sternbild::fonts().mono;
+        if (log_.empty()) {
+            faint_line("No events.");
+        } else if (sternbild::begin_table("##event_log", 4, ImVec2(0.0f, 0.0f),
+                                          ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX)) {
+            // When is as wide as its widest value ("59 min ago"), so the column
+            // never jitters as the times tick over.
+            ImGui::PushFont(mono, font_size::mono);
+            const float when_w = ImGui::CalcTextSize("59 min ago").x;
+            ImGui::PopFont();
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("When", ImGuiTableColumnFlags_WidthFixed, when_w);
+            ImGui::TableSetupColumn("Event", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("Object", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("Detail", ImGuiTableColumnFlags_WidthFixed);
+            sternbild::table_header_row();
+            const double now = now_epoch();
+            ImGuiListClipper clipper;
+            clipper.Begin((int)log_.size(), metric::row);
+            while (clipper.Step()) {
+                for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+                    const LogLine& line = log_[log_.size() - 1 - (size_t)r];   // newest first
+                    ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
+                    ImGui::TableNextColumn();
+                    cell_text(ago(std::max(0.0, now - line.time_sec)).c_str(), mono, font_size::mono, col::faint);
+                    ImGui::TableNextColumn();
+                    cell_text(line.event.c_str(), ui, font_size::ui, col::parchment);
+                    ImGui::TableNextColumn();
+                    cell_text(line.object.c_str(), mono, font_size::mono, col::parchment);
+                    ImGui::TableNextColumn();
+                    cell_text(line.detail.c_str(), mono, font_size::mono, col::secondary);
+                }
+            }
+            sternbild::end_table();
+        }
+    }
+    ImGui::End();
 }
 
 // ============================================================================
@@ -2247,13 +2723,25 @@ void draw_host_status_items(const char* renderer_name) {
 
 // Status bar (VS Code / JetBrains): the machine at a glance, always in the
 // same place: backend, device, memory, what is installed. Facts only: every
-// action is a key button in the command bar or a pane, so none appears twice
-// (the panes' ⌘1–⌘4 are their header strips, which focus the pane on click).
+// action is a key button in the command bar or a section, so none appears
+// twice (the sections' ⌘1–⌘4 are the rail's rows, which show the section on click).
 void LandingScreen::draw_status_bar(const Context& ctx) {
     const auto& dev = caliper_host::device_info();
     static const uint64_t total_memory = physical_memory_bytes();
 
     sternbild::status_bar_begin();
+    // The newest event at the bar's left, in the room that the facts, placed
+    // at the right end by their width last frame, leave.
+    const float bar_x = ImGui::GetCursorScreenPos().x;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    draw_event_log(std::max(0.0f, avail - status_facts_w_ - metric::gap));
+    if (status_facts_w_ > 0.0f) {
+        ImGui::SameLine(0.0f, 0.0f);
+        ImGui::SetCursorScreenPos(ImVec2(std::max(ImGui::GetCursorScreenPos().x + metric::gap,
+                                                  bar_x + avail - status_facts_w_),
+                                         ImGui::GetCursorScreenPos().y));
+    }
+    const float facts_x = ImGui::GetCursorScreenPos().x;
     // status_item() places itself after the previous item, dot-separated.
     draw_host_status_items(ctx.renderer_name);
     if (total_memory > 0) {
@@ -2272,8 +2760,8 @@ void LandingScreen::draw_status_bar(const Context& ctx) {
         int n = 0;
         for (int i = 0; i < ctx.loader->count(); ++i) {
             const InstrumentStatus s = ctx.loader->at(i).status;
-            // The workspace's dashboards are the person's, under Projects.
-            if (s == InstrumentStatus::Shadowed || dashboard(*ctx.loader, i)) continue;
+            // The open project's own instruments are in its workspace.
+            if (s == InstrumentStatus::Shadowed || project_instrument(*ctx.loader, i)) continue;
             n++;
             unavailable += (s != InstrumentStatus::Ready && s != InstrumentStatus::Active);
         }
@@ -2286,6 +2774,7 @@ void LandingScreen::draw_status_bar(const Context& ctx) {
             sternbild::status_item(text);
         }
     }
+    status_facts_w_ = ImGui::GetItemRectMax().x - facts_x;
 
     sternbild::status_bar_end();
 }

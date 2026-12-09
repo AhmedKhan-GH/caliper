@@ -77,6 +77,7 @@
 // needs the renderer, so only its parsing is here and main() runs it
 // (run_shot in shot.h).
 // ============================================================================
+#include "../caliper_versions.gen.h"
 #include "env_gen.h"
 #include "instrument_loader.h"
 #include "names_gen.h"
@@ -1196,6 +1197,7 @@ int run_new(const CommandLine& cl, const CliContext& ctx, std::ostream& out,
 // ---- caliper info ----------------------------------------------------------
 inline int run_info(const CommandLine&, const CliContext& ctx, std::ostream& out,
                     std::ostream&) {
+    out << "version " << CALIPER_VERSION_PRODUCT << "\n";
     out << "host " << ctx.caps.version << "\n";
     out << "abi_epoch " << ctx.caps.abi_epoch << "\n";
     out << "sdk " << (ctx.sdk_version.empty() ? "unknown" : ctx.sdk_version) << "\n";
@@ -1209,12 +1211,15 @@ inline int run_info(const CommandLine&, const CliContext& ctx, std::ostream& out
 
 // ---- the same data as JSON (Caliper API v0) ----------------------------------
 
-// What `caliper info` prints, as a JSON object: {"host", "abi_epoch", "sdk",
-// "libtorch", "ui_stack", "services"}, with null for what is unknown or absent.
+// What `caliper info` prints, as a JSON object: {"version", "host", "abi_epoch",
+// "sdk", "libtorch", "ui_stack", "services"}, with null for what is unknown or
+// absent. "version" is the Caliper version; "host" is the host compatibility
+// version that a manifest's min_host checks.
 inline std::string info_json(const CliContext& ctx) {
     using caliper_net::Json;
     auto or_null = [](const std::string& s) { return s.empty() ? Json() : Json(s); };
     Json j = Json::object();
+    j.set("version", CALIPER_VERSION_PRODUCT);
     j.set("host", ctx.caps.version);
     j.set("abi_epoch", (int64_t)ctx.caps.abi_epoch);
     j.set("sdk", or_null(ctx.sdk_version));

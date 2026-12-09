@@ -217,24 +217,7 @@ bool Session::Impl::instrument_saved(const std::string& id) const {
 
 std::string Session::Impl::default_save_id(const Document& d) const {
     if (d.instrument_id) return *d.instrument_id;
-    const std::string title = d.blueprint.instrument.title.value_or("");
-    std::string id;
-    bool dash = false;
-    for (char c : title) {
-        const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9')) {
-            if (dash && !id.empty()) id += '-';
-            dash = false;
-            id += l;
-        } else {
-            dash = true;
-        }
-    }
-    if (id.empty()) id = "dashboard";
-    if (id[0] < 'a' || id[0] > 'z') id = "d-" + id;
-    if (id.size() > 56) id.resize(56);
-    while (!id.empty() && id.back() == '-') id.pop_back();
-    if (id.empty()) id = "dashboard";
+    const std::string id = session_detail::title_save_id(d.blueprint.instrument.title.value_or(""));
     if (!instrument_saved(id)) return id;
     for (int n = 2;; ++n) {
         const std::string suffix = "-" + std::to_string(n);
@@ -827,7 +810,7 @@ std::optional<OpenBlueprint> Session::open_blueprint() const {
     if (!impl_->doc) return std::nullopt;
     const Document& d = *impl_->doc;
     return OpenBlueprint{impl_->evaluation_blueprint(d.blueprint, d.instrument_id, d.id),
-                         d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+                         d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
 }
 
 bool Session::open_blueprint_staged() const {
@@ -841,13 +824,13 @@ std::optional<OpenBlueprint> Session::displayed_open_blueprint() const {
     const Document& d = *impl_->doc;
     if (!d.staged) {
         return OpenBlueprint{impl_->evaluation_blueprint(d.blueprint, d.instrument_id, d.id),
-                             d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint)};
+                             d.instrument_id, d.path, d.dirty(), blueprint::to_toml(d.blueprint), d.id};
     }
     if (!d.displayed_blueprint) return std::nullopt;
     const std::string text = blueprint::to_toml(*d.displayed_blueprint);
     const bool dirty = !d.displayed_path || text != d.displayed_saved_text;
     return OpenBlueprint{impl_->evaluation_blueprint(*d.displayed_blueprint, d.displayed_instrument_id, d.id),
-                         d.displayed_instrument_id, d.displayed_path, dirty, text};
+                         d.displayed_instrument_id, d.displayed_path, dirty, text, d.id};
 }
 
 blueprint::SourceResolver Session::source_resolver() const { return impl_->resolver(); }
@@ -922,7 +905,7 @@ PreviewState Session::preview(std::string_view id) const {
     if (out.error) return out;
     const Document& d = *document;
     const std::string text = blueprint::to_toml(p->shadow);
-    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text};
+    out.blueprint = OpenBlueprint{p->shadow, d.instrument_id, d.path, d.saved_file_changed || !d.path || text != d.saved_text, text, d.id};
     out.edits = p->stack.size();
     out.panel = p->panel;
     out.source = p->source;
