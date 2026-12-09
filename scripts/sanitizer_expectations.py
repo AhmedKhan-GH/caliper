@@ -37,6 +37,8 @@ FAILED_ASSERTION = re.compile(r"^(?P<file>\S+?):(?P<line>\d+): (?:FATAL )?ERROR:
 UNPREFIXED_DOCTEST_ERROR = re.compile(r"^(?:\[doctest\]\s+)?(?:FATAL )?ERROR:")
 TEST_CASE_HEADER = re.compile(r"^TEST CASE:\s+(?P<name>.+?)\s*$")
 SECTION_DIVIDER = re.compile(r"^={20,}\s*$")
+REPORT_DIVIDER = re.compile(r"^={18,}\s*$")
+TSAN_REPORTED_FOOTER = re.compile(r"^ThreadSanitizer: reported (?P<count>\d+) warnings?\s*$")
 DOCTEST_ASSERTIONS = re.compile(
     r"^\[doctest\] assertions:\s*\d+\s*\|\s*\d+\s*passed\s*\|\s*(?P<failed>\d+)\s*failed\b",
     re.MULTILINE,
@@ -498,9 +500,16 @@ def _parse_report_blocks(text: str) -> list[tuple[str, str, str]]:
                 active_lines.append(raw_line)
             continue
 
-        if SECTION_DIVIDER.match(stripped):
+        if REPORT_DIVIDER.match(stripped):
             flush()
             continue
+
+        if active_kind is None:
+            m_footer = TSAN_REPORTED_FOOTER.match(stripped)
+            if m_footer is not None:
+                tsan_blocks = sum(1 for k, h, _ in blocks if k != "orphan" and "ThreadSanitizer" in h)
+                if tsan_blocks > 0 and int(m_footer.group("count")) == tsan_blocks:
+                    continue
 
         if REPORT_HEADER.match(stripped):
             flush()

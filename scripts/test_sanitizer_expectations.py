@@ -741,16 +741,120 @@ TEST CASE:  multi: dual check
                     self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)]), 1)
                 (r_dir / "asan.105").unlink()
 
-                # Any TSan warning fails under tsan even with green JUnit.
+                # Any TSan warning fails under tsan even with green JUnit, with zero orphan rows.
+                s_path.write_text("", encoding="utf-8")
                 t_dir = Path(tmp, "tsan-reports")
                 t_dir.mkdir()
                 (t_dir / "tsan.200").write_text(
+                    "==================\n"
                     "WARNING: ThreadSanitizer: data race (pid=200)\n"
-                    "    #0 0x100 in worker src/host/app.cpp:10\n",
+                    "  Read of size 8 at 0x00010ac14770 by thread T16:\n"
+                    "    #0 0x100 in worker tests/test_live_net.cpp:2091\n"
+                    "SUMMARY: ThreadSanitizer: data race tests/test_live_net.cpp:2091 in worker\n"
+                    "==================\n"
+                    "ThreadSanitizer: reported 1 warnings\n",
                     encoding="utf-8",
                 )
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(se.main(["tsan", str(e_path), str(j_path), "--reports-dir", str(t_dir)]), 1)
+                summary_text = s_path.read_text(encoding="utf-8")
+                self.assertEqual(summary_text.count("| tsan.200 |"), 1)
+                self.assertNotIn("==================", summary_text)
+
+    def test_llvm_tsan_18_char_dividers_and_footer_parse_cleanly(self):
+        tsan_one = (
+            "==================\n"
+            "WARNING: ThreadSanitizer: data race (pid=61188)\n"
+            "  Read of size 8 at 0x00010ac14770 by thread T16:\n"
+            "    #0 -[MetalContext bufferCacheLock] imgui_impl_metal.mm:94 (caliper_live_tests:arm64+0x1004b4f38)\n"
+            "    #1 0x00010a222000 in live_worker tests/test_live_net.cpp:2091 (caliper_live_tests:arm64+0x100122000)\n"
+            "  Previous write of size 8 at 0x00010ac14770 by main thread:\n"
+            "    #0 -[MetalContext setup] imgui_impl_metal.mm:120 (caliper_live_tests:arm64+0x1004b4ff0)\n"
+            "SUMMARY: ThreadSanitizer: data race imgui_impl_metal.mm:94 in -[MetalContext bufferCacheLock]\n"
+            "==================\n"
+            "ThreadSanitizer: reported 1 warnings\n"
+        )
+        blocks = se._parse_report_blocks(tsan_one)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0][0], "other")
+        self.assertEqual(blocks[0][1], "WARNING: ThreadSanitizer: data race (pid=61188)")
+        self.assertNotIn("==================", blocks[0][2])
+        self.assertNotIn("ThreadSanitizer: reported", blocks[0][2])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            r_dir = Path(tmp, "tsan-reports")
+            r_dir.mkdir()
+            (r_dir / "tsan.61188").write_text(tsan_one, encoding="utf-8")
+            deliberate, unexpected = se.review_reports("tsan", r_dir, repo=REPO_ROOT)
+            self.assertEqual(deliberate, [])
+            self.assertEqual(len(unexpected), 1)
+            fn, head, frame, block_text = unexpected[0]
+            self.assertEqual(fn, "tsan.61188")
+            self.assertEqual(head, "WARNING: ThreadSanitizer: data race (pid=61188)")
+            self.assertEqual(frame, "tests/test_live_net.cpp:2091")
+            self.assertNotIn("==================", block_text)
+
+            # Two-warning TSan report parses into two unexpected reports and no orphan footer block.
+            tsan_two = (
+                "==================\n"
+                "WARNING: ThreadSanitizer: data race (pid=61189)\n"
+                "  Read of size 4 at 0x00010ac14770 by thread T2:\n"
+                "    #0 0x00010a222000 in live_worker tests/test_live_net.cpp:2091\n"
+                "SUMMARY: ThreadSanitizer: data race tests/test_live_net.cpp:2091 in live_worker\n"
+                "==================\n"
+                "==================\n"
+                "WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=61189)\n"
+                "  Cycle in lock order graph: M1 => M2 => M1\n"
+                "    #0 0x00010a222100 in live_worker tests/test_live_net.cpp:2095\n"
+                "SUMMARY: ThreadSanitizer: lock-order-inversion tests/test_live_net.cpp:2095 in live_worker\n"
+                "==================\n"
+                "ThreadSanitizer: reported 2 warnings\n"
+            )
+            (r_dir / "tsan.61188").unlink()
+            (r_dir / "tsan.61189").write_text(tsan_two, encoding="utf-8")
+            deliberate, unexpected = se.review_reports("tsan", r_dir, repo=REPO_ROOT)
+            self.assertEqual(deliberate, [])
+            self.assertEqual(len(unexpected), 2)
+            self.assertEqual(unexpected[0][2], "tests/test_live_net.cpp:2091")
+            self.assertEqual(unexpected[1][2], "tests/test_live_net.cpp:2095")
+            for _, _, _, blk in unexpected:
+                self.assertNotIn("==================", blk)
+                self.assertNotIn("ThreadSanitizer: reported", blk)
+
+            # Co-located orphan line before or after an 18-char TSan report is preserved as an orphan.
+            orphan_line = "unclassified diagnostic before or after tsan"
+            for label, payload in (
+                ("before", f"{orphan_line}\n{tsan_one}"),
+                ("after", f"{tsan_one}{orphan_line}\n"),
+            ):
+                blocks = se._parse_report_blocks(payload)
+                self.assertEqual(len(blocks), 2, label)
+                self.assertEqual([k for k, _, _ in blocks].count("orphan"), 1, label)
+                (r_dir / "tsan.61189").write_text(payload, encoding="utf-8")
+                _, unexpected = se.review_reports("tsan", r_dir, repo=REPO_ROOT)
+                self.assertEqual(len(unexpected), 2, label)
+                self.assertTrue(any(orphan_line in blk for _, _, _, blk in unexpected), label)
+
+            # Mismatched count footer or standalone footer fails closed as an orphan report.
+            mismatch_payload = tsan_one.replace("reported 1 warnings", "reported 2 warnings")
+            blocks = se._parse_report_blocks(mismatch_payload)
+            self.assertEqual(len(blocks), 2)
+            self.assertEqual(blocks[1][0], "orphan")
+            self.assertEqual(blocks[1][1], "ThreadSanitizer: reported 2 warnings")
+            (r_dir / "tsan.61189").write_text(mismatch_payload, encoding="utf-8")
+            _, unexpected = se.review_reports("tsan", r_dir, repo=REPO_ROOT)
+            self.assertEqual(len(unexpected), 2)
+
+            for standalone_footer in (
+                "ThreadSanitizer: reported 1 warnings\n",
+                "ThreadSanitizer: reported 0 warnings\n",
+            ):
+                blocks = se._parse_report_blocks(standalone_footer)
+                self.assertEqual(len(blocks), 1)
+                self.assertEqual(blocks[0][0], "orphan")
+                (r_dir / "tsan.61189").write_text(standalone_footer, encoding="utf-8")
+                _, unexpected = se.review_reports("tsan", r_dir, repo=REPO_ROOT)
+                self.assertEqual(len(unexpected), 1)
 
     def test_ubsan_blank_line_before_summary_keeps_summary_in_same_block(self):
         report_with_blank_before_summary = (
