@@ -139,16 +139,43 @@ The script opens a live session and waits up to two minutes for a viewer. Open C
 
 ### MNIST
 
-MNIST is the built-in demo of Caliper App. It trains the PyTorch MNIST network and shows the run live. To start it, open **MNIST** under **Projects** on Home, and then approve its run review card. Caliper App opens the demo workspace and its default instrument, and then starts the training script. When the `examples` Python feature is absent, Caliper App offers its installation.
+MNIST is the built-in demo of Caliper App that trains the PyTorch MNIST network and shows the run live. Select **MNIST** under **Projects** on Home, and select **Launch**. Caliper App opens the demo workspace and its default instrument, Class Separation, and starts the training script with no review card. When the `examples` Python feature is absent, Caliper App offers its installation. The demo includes four hallmark instruments, Class Separation, Stroke Evidence, Spatial Robustness, and Morph, plus Digit Occlusion. [MNIST](docs/examples/mnist.md) documents the model, views, and instruments in detail.
 
-The demo has these instruments on `main`:
+#### Class Separation
 
-- **Grand Tour:** This default instrument projects the 10-D softmax outputs of 512 test digits onto a 2-D plane across the optimizer steps.
-- **Draw:** You sketch or erase a 28x28 digit, and linked views show the activations of each layer at frame rate.
-- **Digit Occlusion:** It shows how a gray square on a digit changes the output of the network.
-- **Spatial Invariance:** It measures how the predictions change when a digit shifts by one pixel on each axis.
+Class Separation is the default instrument and maps 512 test digits onto a 2-D orthonormal plane across optimizer steps. Its Grand Tour projection displays either 10-D softmax probabilities or centered logits for each digit. You can drag class-axis handles to rotate the basis and inspect how digit classes separate. Select any digit to inspect its `28x28` image, class bars, and trajectory across steps. You can also click cells of the `10x10` confusion matrix and scrub retained steps beside batch accuracy and loss curves.
 
-The Beta will add rebuilt hallmark instruments to this demo: Class Separation, Stroke Evidence, Spatial Robustness and Morph. These instruments are not on `main` yet. [MNIST](docs/examples/mnist.md) describes the demo as it is on `main`.
+<p align="center">
+  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation in Caliper App at step 400 of MNIST training. The left panel projects 512 test digits across 10 class axes with 95.1 percent accuracy and 25 errors. The right panel inspects digit 259, with true label 6 and prediction 0, above a 10x10 confusion matrix and the batch accuracy curve.">
+</p>
+
+#### Stroke Evidence
+
+Stroke Evidence evaluates custom inputs live on the model. You sketch, erase, or stamp a `28x28` digit on a vector pad, and Caliper sends it to the network. Linked panels update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations and class probabilities at frame rate. The Stroke Evidence map shows how a movable gray square shifts the probability of the target class across the digit.
+
+<p align="center">
+  <img src="docs/assets/readme/stroke-evidence.webp" width="100%" alt="Stroke Evidence in Caliper App at step 400 with a stamped digit 7. The left panel holds the 28x28 digit canvas and class probability bars at 100.0 percent for class 7. Center panels display conv1, conv2, and pool1 feature maps beside a detail view of one channel. Right panels show the 6-pixel Stroke Evidence heatmap for class 7 above fc1 activations and fc2 logits.">
+</p>
+
+#### Spatial Robustness
+
+Spatial Robustness measures how shifts and rotations affect model predictions on test digits. For one test digit, the landscape maps cross-entropy loss for the true label across 13 horizontal shifts, 13 vertical shifts, and 31 rotations. The score panel reports one-pixel shift consistency and top-1 change measures. The accuracy chart plots natural, random, and worst-of-10 accuracy over training. When the run pauses or finishes, the instrument scans all 512 probe digits against the 775-point spatial grid.
+
+<p align="center">
+  <img src="docs/assets/readme/spatial-robustness.webp" width="100%" alt="Spatial Robustness in Caliper App at step 400 for test digit 0, a 7. The top left panel shows the digit and its shift-by-rotation loss landscape with 242 wrong points out of 775. The top right panel lists 95.1 percent natural, 58.0 percent random, and 3.1 percent worst-of-10 accuracy beside shift consistency and top-1 change. The bottom chart plots natural, random, worst-of-10, and grid accuracy over 400 training steps.">
+</p>
+
+#### Morph
+
+Morph traces the decision boundary between two test digits from an 80-digit probe bank. You select a start digit and a target digit, then blend them in linear, aligned, or sharp mode. The instrument refines the sweep on the live model to locate each class crossing (`alpha*`). The stage shows the start, morphed, flip-point, difference, and target images above a nine-step strip and class probability curves.
+
+<p align="center">
+  <img src="docs/assets/readme/morph.webp" width="100%" alt="Morph in Caliper App at step 400 for a linear blend from digit 4 to digit 9. The left panel selects start digit 4 and target digit 9 from the probe bank. The right stage shows the start, morphed, flip-point, difference, and target images above a nine-step strip. The chart below marks the class flip from 4 to 9 at alpha 0.5385 with 46.9 percent probability.">
+</p>
+
+#### Digit Occlusion
+
+Digit Occlusion scans a gray square across a probe digit to show which regions support the prediction. The square uses the MNIST training mean (`0.1307`) at receptive-field cover sizes of `3`, `5`, `6`, or `28` pixels. The map plots correct-class probability or predicted class across all valid origins.
 
 ### Stable Diffusion
 
