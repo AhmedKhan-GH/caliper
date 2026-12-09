@@ -69,6 +69,7 @@ namespace {
 // open blueprint has unsaved changes.
 constexpr const char* kBrowserLabel = "Open in browser";
 constexpr const char* kNewInstrumentLabel = "New Instrument";
+constexpr const char* kRunAgainLabel = "Run Again";
 constexpr const char* kBrowserNote = "the browser shows the saved instrument";
 
 // The data of the open blueprint's panels through the session, kept off the
@@ -287,6 +288,7 @@ struct BlueprintPage::Impl {
     bool layout_locked = false;
     std::string clicked_tab, tab_target;
     std::function<void()> new_instrument;   // set_new_instrument()
+    std::function<void()> run_again;        // set_run_again()
     std::string project_name;               // set_project_name()
     bool no_instruments = false;            // the project has no saved instrument (its tabs are empty)
     std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
@@ -891,7 +893,14 @@ struct BlueprintPage::Impl {
             const float nw = make ? ImGui::CalcTextSize("F3").x + ImGui::CalcTextSize(kNewInstrumentLabel).x + 32.0f +
                                         ImGui::GetStyle().ItemSpacing.x
                                   : 0.0f;
-            const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - nw - sternbild::metric::pad;
+            // Completed-run Run Again action, modeled on the GitHub Actions workflow run header
+            // Re-run action: absent while a run is live and placed at the leading position of the
+            // top-right header action group once the built-in demo run reaches an ended state.
+            const bool show_run_again = run_again && has_blueprint && !from_file;
+            const float rw = show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x +
+                                                  ImGui::GetStyle().ItemSpacing.x
+                                            : 0.0f;
+            const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - nw - rw - sternbild::metric::pad;
             // The builder's items after the title, in the room the right end
             // leaves (only ⌘B Build when it is short); none for a foreign
             // instrument's file, which the builder does not edit.
@@ -901,6 +910,13 @@ struct BlueprintPage::Impl {
                 ImGui::SameLine();
             }
             if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
+            if (show_run_again) {
+                if (sternbild::solid_button(kRunAgainLabel)) {
+                    auto fn = run_again;
+                    fn();
+                }
+                items["page:run-again"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            }
             if (make) {
                 if (sternbild::key_button("F3", kNewInstrumentLabel)) new_instrument();
                 items["page:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
@@ -1578,6 +1594,8 @@ void BlueprintPage::set_open_in_browser(std::function<std::string(const std::str
 
 void BlueprintPage::set_new_instrument(std::function<void()> make) { impl_->new_instrument = std::move(make); }
 
+void BlueprintPage::set_run_again(std::function<void()> run_again) { impl_->run_again = std::move(run_again); }
+
 void BlueprintPage::set_project_name(std::string name) { impl_->project_name = std::move(name); }
 
 void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const std::string&)> names) {
@@ -1865,6 +1883,7 @@ bool BlueprintPage::widget_action(const std::string&) { return false; }
 void BlueprintPage::set_save_copy(std::function<bool(const std::string&, std::function<void()>)>) {}
 void BlueprintPage::set_open_in_browser(std::function<std::string(const std::string&)>) {}
 void BlueprintPage::set_new_instrument(std::function<void()>) {}
+void BlueprintPage::set_run_again(std::function<void()>) {}
 void BlueprintPage::set_project_name(std::string) {}
 void BlueprintPage::set_dim_names(std::function<std::vector<std::string>(const std::string&)>) {}
 void BlueprintPage::set_live_core(std::function<CaliperCore*()>) {}

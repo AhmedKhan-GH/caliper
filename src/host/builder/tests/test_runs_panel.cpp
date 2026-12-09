@@ -1082,6 +1082,108 @@ TEST_CASE("demo launch: the installed demo notice has its own page title") {
     CHECK(caliper_host::DemoScriptCheck::notice_title(installed) == "Demo Not Started");
 }
 
+TEST_CASE("demo launch: Run Again is offered only after an ended built-in demo run with no live run") {
+    ShippedDemo d("demo-run-again");
+    auto make_demo_run = [&](const std::string& id, const std::string& state) {
+        cb::RunEntry e;
+        e.id = id;
+        e.managed = true;
+        e.script = d.demo.run_script;
+        e.args = d.demo.run_args;
+        e.state = state;
+        return e;
+    };
+
+    // Absent before any run starts.
+    CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, {}, d.check));
+
+    // Absent while a demo run is live in any active state.
+    for (const char* live : {"starting", "running", "paused", "stepping"}) {
+        CAPTURE(live);
+        const std::vector<cb::RunEntry> runs = {make_demo_run("mnist-1", live)};
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, runs, d.check));
+    }
+
+    // Present for every ended demo run state when no run is live.
+    for (const char* ended : {"finished", "failed", "stopped", "exited"}) {
+        CAPTURE(ended);
+        const std::vector<cb::RunEntry> runs = {make_demo_run("mnist-1", ended)};
+        CHECK(caliper_host::can_run_demo_again(d.demo, d.ws, runs, d.check));
+    }
+
+    // Absent if an ended demo run exists alongside any live run (managed demo run, other managed run, or attached user run).
+    for (const char* live : {"starting", "running", "paused", "stepping"}) {
+        CAPTURE(live);
+        const std::vector<cb::RunEntry> with_live_demo = {
+            make_demo_run("mnist-1", "finished"),
+            make_demo_run("mnist-2", live),
+        };
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, with_live_demo, d.check));
+
+        cb::RunEntry other_managed;
+        other_managed.id = "custom-1";
+        other_managed.managed = true;
+        other_managed.script = "other.py";
+        other_managed.state = live;
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, {make_demo_run("mnist-1", "finished"), other_managed},
+                                                     d.check));
+
+        cb::RunEntry attached_user;
+        attached_user.id = cb::kUserRunId;
+        attached_user.managed = false;
+        attached_user.attached = true;
+        attached_user.script = "mnist.py";
+        attached_user.state = live;
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, {make_demo_run("mnist-1", "finished"), attached_user},
+                                                     d.check));
+    }
+
+    // Absent if only a non-demo or unmanaged ended run exists.
+    {
+        cb::RunEntry other_script = make_demo_run("other-1", "finished");
+        other_script.script = "other.py";
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, {other_script}, d.check));
+
+        cb::RunEntry other_args = make_demo_run("mnist-custom", "finished");
+        other_args.args = {"--steps", "10"};
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, {other_args}, d.check));
+
+        cb::RunEntry unmanaged = make_demo_run(cb::kUserRunId, "finished");
+        unmanaged.managed = false;
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, {unmanaged}, d.check));
+    }
+
+    // Absent for installed/external demos, empty script, or empty/missing workspace.
+    const std::vector<cb::RunEntry> ended_run = {make_demo_run("mnist-1", "finished")};
+    {
+        caliper_host::BuiltInDemo installed = d.demo;
+        installed.demo_dir = d.ws;
+        CHECK_FALSE(caliper_host::can_run_demo_again(installed, d.ws, ended_run, d.check));
+
+        caliper_host::BuiltInDemo no_script = d.demo;
+        no_script.run_script.clear();
+        CHECK_FALSE(caliper_host::can_run_demo_again(no_script, d.ws, ended_run, d.check));
+
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, "", ended_run, d.check));
+        CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws + "/missing", ended_run, d.check));
+    }
+
+    // Absent when the workspace script is edited, missing, or a symlink; restored once back to the shipped bytes.
+    write_text(fs::path(d.ws) / "mnist.py", "print('edited')\n");
+    CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, ended_run, d.check));
+
+    fs::remove(fs::path(d.ws) / "mnist.py");
+    CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, ended_run, d.check));
+
+    write_text(fs::path(d.ws) / "other.py", "print('shipped')\n");
+    fs::create_symlink(fs::path(d.ws) / "other.py", fs::path(d.ws) / "mnist.py");
+    CHECK_FALSE(caliper_host::can_run_demo_again(d.demo, d.ws, ended_run, d.check));
+
+    fs::remove(fs::path(d.ws) / "mnist.py");
+    write_text(fs::path(d.ws) / "mnist.py", "print('shipped')\n");
+    CHECK(caliper_host::can_run_demo_again(d.demo, d.ws, ended_run, d.check));
+}
+
 TEST_CASE("runs panel: review card keeps its bound interpreter and invalidates when its source or path changes") {
     const auto ws = fresh_dir("panel-interpreter-invalidation") + "/workspace";
     auto s = open_session(ws);

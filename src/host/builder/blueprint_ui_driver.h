@@ -62,7 +62,7 @@
 //                        waiting cards at its full height (approval_cards.h);
 //                        cards 0 fails at once if any card waits
 //   click <item> [fx fy] a click on a named rectangle of the blueprint page
-//                        (BlueprintPage::item_rect: "page:browser") or of the
+//                        (BlueprintPage::item_rect: "page:browser", "page:run-again") or of the
 //                        builder pane (BuilderPane::item_rect:
 //                        "source:table:metrics", "run:12" (a run of
 //                        metrics in Sources), "runs:all" (its Show all),
@@ -71,6 +71,9 @@
 //                        at the fractions fx, fy of it (0.5 0.5 by default); a
 //                        negative fraction counts pixels from its right or
 //                        bottom edge
+//   item <name> present|absent
+//                        present waits until the named rectangle is drawn;
+//                        absent asserts immediately that it is not drawn
 //   menu <item> [fx fy]  a right click there, such as "panel:loss", which
 //                        opens the panel's menu ("menu:remove" is its Remove
 //                        panel); the page's "remove:<panel>" is the × on a
@@ -558,6 +561,22 @@ public:
             io.AddMouseButtonEvent(0, true);
             mouse_down_ = true;
             next("clicked " + name);
+            return;
+        }
+        if (s.verb == "item") {
+            std::stringstream words(s.arg);
+            std::string name, state;
+            words >> name >> state;
+            if (name.empty() || (state != "present" && state != "absent"))
+                return void(error_ = "item takes <name> present|absent");
+            float x = 0, y = 0;
+            const bool shown = item_point(page, name, 0.5f, 0.5f, &x, &y);
+            if (state == "absent") {
+                if (shown) return void(error_ = "item " + name + " absent: the item is present");
+                return next("item " + name + " is absent");
+            }
+            if (!shown) return patience("item " + name + " is absent");
+            next("item " + name + " is present");
             return;
         }
         if (s.verb == "menu") {

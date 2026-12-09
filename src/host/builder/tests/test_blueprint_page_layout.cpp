@@ -4,13 +4,32 @@
 // host's strips leave, on whole pixels, none overlapping another; the canvas
 // the largest; the chat's column as wide in build mode as outside it, with
 // Properties above it; and outside build mode the chat's own column.
-#include "builder/side_chat.h"
+#include "builder/app_session.h"
+#include "builder/blueprint_page.h"
 #include "builder/blueprint_page_layout.h"
+#include "builder/builder_pane.h"
+#include "builder/side_chat.h"
+#include "ui/sternbild_fonts.h"
+#include "ui/sternbild_theme.h"
+
+#include <caliper_builder/session/session.h>
 
 #include <doctest/doctest.h>
 
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <thread>
 #include <vector>
+
+// BlueprintPage::draw_bars() writes the host status bar via draw_host_status_items() (normally in landing_screen.cpp).
+void draw_host_status_items(const char*) {}
 
 using namespace caliper_host;
 
@@ -118,4 +137,167 @@ TEST_CASE("blueprint page layout: the builder pane's rule is the page's") {
     CHECK(a.canvas.x == b.canvas.x);
     CHECK(a.canvas.w == b.canvas.w);
     CHECK(a.chat_rect.y == b.chat_rect.y);
+}
+
+TEST_CASE("blueprint page: Run Again sits to the left of New Instrument and Open in browser, invokes its callback, and hides when cleared") {
+    namespace fs = std::filesystem;
+    const fs::path ws = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / "blueprint-page-run-again";
+    std::error_code ec;
+    fs::remove_all(ws, ec);
+    fs::create_directories(ws / "instruments" / "demo");
+    {
+        std::ofstream(ws / "instruments" / "demo" / "demo.caliper.toml", std::ios::binary)
+            << "[instrument]\nid = 'test.demo'\nname = 'Demo'\nversion = '1.0.0'\nkind = 'blueprint'\nblueprint = 'demo.blueprint.toml'\n";
+        std::ofstream(ws / "instruments" / "demo" / "demo.blueprint.toml", std::ios::binary)
+            << "caliper_blueprint = 4\n[instrument]\ntitle = 'Demo'\n";
+    }
+    const fs::path foreign = ws / "foreign.blueprint.toml";
+    {
+        std::ofstream(foreign, std::ios::binary) << "caliper_blueprint = 4\n[instrument]\ntitle = 'Foreign'\n";
+    }
+
+    struct HeadlessPageUi {
+        ImGuiContext* prev = ImGui::GetCurrentContext();
+        ImGuiContext* ctx = ImGui::CreateContext();
+
+        HeadlessPageUi() {
+            ImGui::SetCurrentContext(ctx);
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            io.LogFilename = nullptr;
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+            io.DisplaySize = ImVec2(1440.0f, 900.0f);
+            io.DeltaTime = 1.0f / 60.0f;
+            sternbild::FontPaths paths = sternbild::default_font_paths();
+            paths.display_font.clear();
+            REQUIRE(sternbild::load_fonts(paths));
+            sternbild::apply_style();
+        }
+        ~HeadlessPageUi() {
+            sternbild::load_fonts_from_memory(nullptr, 0, nullptr, 0);
+            ImGui::DestroyContext(ctx);
+            ImGui::SetCurrentContext(prev);
+        }
+        void frame(const std::function<void()>& draw) {
+            ImGui::NewFrame();
+            draw();
+            ImGui::Render();
+            for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+                if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                    tex->SetTexID(static_cast<ImTextureID>(static_cast<intptr_t>(1)));
+                    tex->SetStatus(ImTextureStatus_OK);
+                } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                    tex->SetTexID(ImTextureID_Invalid);
+                    tex->SetStatus(ImTextureStatus_Destroyed);
+                }
+            }
+        }
+    } ui;
+
+    AppSession app;
+    std::ostringstream err;
+    AppSession::Options opts;
+    opts.workspace = fs::canonical(ws).string();
+    opts.chosen = true;
+    opts.from = "--workspace";
+    AppSession::Hooks hooks;
+    hooks.err = &err;
+    app.start(opts, hooks);
+    struct SessionGuard {
+        AppSession& app;
+        BlueprintPage& page;
+        ~SessionGuard() {
+            app.close();
+            page.shutdown();
+        }
+    };
+
+    BlueprintPage page;
+    SessionGuard guard{app, page};
+    app.ensure_open();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!app.session() && std::chrono::steady_clock::now() < deadline) {
+        app.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE_MESSAGE(app.session() != nullptr, app.open_error());
+
+    page.set_new_instrument([] {});
+    page.set_open_in_browser([](const std::string&) { return std::string(); });
+    page.set_project_name("Demo");
+
+    // Open the workspace blueprint via the real command queue.
+    REQUIRE(page.request_open(app, "demo"));
+    std::string open_err;
+    while (!page.request_answered(&open_err) && std::chrono::steady_clock::now() < deadline) {
+        app.frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE_MESSAGE(open_err.empty(), open_err);
+    page.enter(app);
+
+    auto draw_once = [&] {
+        app.frame();
+        ui.frame([&] { page.draw(app, "headless", nullptr); });
+    };
+
+    // Absent by default.
+    draw_once();
+    float run_rect[4] = {}, new_rect[4] = {}, browser_rect[4] = {};
+    CHECK_FALSE(page.item_rect("page:run-again", run_rect));
+    REQUIRE(page.item_rect("page:new-instrument", new_rect));
+    REQUIRE(page.item_rect("page:browser", browser_rect));
+
+    // Present in the page bar to the left of New Instrument and Open in browser without overlap.
+    int clicks = 0;
+    page.set_run_again([&] { ++clicks; });
+    draw_once();
+    REQUIRE(page.item_rect("page:run-again", run_rect));
+    REQUIRE(page.item_rect("page:new-instrument", new_rect));
+    REQUIRE(page.item_rect("page:browser", browser_rect));
+    CHECK(run_rect[2] > 0.0f);
+    CHECK(run_rect[3] > 0.0f);
+    CHECK(run_rect[0] + run_rect[2] <= new_rect[0]);
+    CHECK(new_rect[0] + new_rect[2] <= browser_rect[0]);
+    CHECK(run_rect[1] < new_rect[1] + new_rect[3]);
+    CHECK(new_rect[1] < run_rect[1] + run_rect[3]);
+
+    // In build mode, builder page-bar items yield room and do not overlap Run Again.
+    page.set_build_mode(true);
+    draw_once();
+    REQUIRE(page.item_rect("page:run-again", run_rect));
+    REQUIRE(page.item_rect("page:new-instrument", new_rect));
+    CHECK(run_rect[0] + run_rect[2] <= new_rect[0]);
+    if (BuilderPane* b = page.builder()) {
+        BlueprintRect build_btn;
+        if (b->item_rect("bar:build", &build_btn)) CHECK(build_btn.right() <= run_rect[0]);
+        BlueprintRect save_btn;
+        if (b->item_rect("bar:save", &save_btn)) CHECK(save_btn.right() <= run_rect[0]);
+    }
+    page.set_build_mode(false);
+    draw_once();
+    REQUIRE(page.item_rect("page:run-again", run_rect));
+
+    // Clicking Run Again invokes the callback once.
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(run_rect[0] + run_rect[2] * 0.5f, run_rect[1] + run_rect[3] * 0.5f);
+    draw_once();
+    io.AddMouseButtonEvent(0, true);
+    draw_once();
+    io.AddMouseButtonEvent(0, false);
+    draw_once();
+    CHECK(clicks == 1);
+
+    // Clearing set_run_again removes the button on the next frame.
+    page.set_run_again({});
+    draw_once();
+    CHECK_FALSE(page.item_rect("page:run-again", run_rect));
+
+    // Foreign instrument files never offer Run Again even when a callback is set.
+    page.set_run_again([&] { ++clicks; });
+    std::string file_err;
+    REQUIRE_MESSAGE(page.enter_file(app, foreign.string(), &file_err), file_err);
+    draw_once();
+    CHECK_FALSE(page.item_rect("page:run-again", run_rect));
+    CHECK(clicks == 1);
 }
