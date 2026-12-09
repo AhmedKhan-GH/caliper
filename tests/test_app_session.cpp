@@ -192,11 +192,7 @@ struct FrameLoop {
             activity.push_back({e, ob, d});
         };
         h.run_job = [this](const std::string& label, std::function<void()> fn) {
-            auto* user = new std::function<void()>(std::move(fn));
-            jobs.submit(label, [](void* u, const CaliperJobControl*) {
-                std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(u));
-                (*f)();
-            }, user);
+            return jobs.submit(label, std::move(fn)).refusal;
         };
         if (!h.request_capture)
             h.request_capture = [this] {
@@ -497,6 +493,98 @@ TEST_CASE("app session: a long loader runs on the job system and never holds a f
     CHECK(frames_during >= 2);
 }
 
+TEST_CASE("app session: critical pressure refuses a workspace open and lets the session close") {
+    TempDir t("refused-workspace");
+    const std::string workspace = t.str("ws");
+    FrameLoop loop;
+    loop.jobs.on_memory_pressure(caliper_host::MemoryPressureLevel::kCritical);
+    loop.run(options(workspace));
+
+    CHECK(loop.session.wait_open(2s) == nullptr);
+    CHECK_FALSE(loop.session.opening());
+    CHECK(loop.session.open_error().find("critical system memory pressure") != std::string::npos);
+    CHECK_FALSE(fs::exists(workspace));
+    loop.finish();
+
+    FrameLoop next;
+    next.run(options(workspace));
+    CHECK(call(next.open(), inv("blueprint.new", {{"title", "Recovered"}})).ok);
+    next.finish();
+}
+
+TEST_CASE("app session: critical pressure refuses queue workers and leaves the session usable") {
+    TempDir t("refused-worker");
+    const std::string workspace = t.str("ws");
+    FrameLoop loop;
+    loop.run(options(workspace));
+    cb::Session& s = loop.open();
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Draft"}})).ok);
+    loop.jobs.on_memory_pressure(caliper_host::MemoryPressureLevel::kCritical);
+
+    auto save_call = inv("instrument.save", {{"id", "unsaved"}});
+    save_call.id = "save-under-pressure";
+    auto save = s.queue().submit(std::move(save_call));
+    auto list = s.queue().submit(inv("piece.list"));
+    auto read = s.queue().submit(inv("blueprint.get"));
+    REQUIRE(save.wait_for(2s) == std::future_status::ready);
+    const auto refused_save = save.get();
+    CHECK(refused_save.id == "save-under-pressure");
+    CHECK(refused_save.error.code == "command.failed");
+    CHECK(refused_save.error.message.find("critical system memory pressure") != std::string::npos);
+    REQUIRE(list.wait_for(2s) == std::future_status::ready);
+    CHECK(list.get().error.code == "command.failed");
+    REQUIRE(read.wait_for(2s) == std::future_status::ready);
+    CHECK(read.get().ok);
+    CHECK_FALSE(loop.session.worker_busy());
+    CHECK_FALSE(fs::exists(fs::path(workspace) / "instruments" / "unsaved"));
+
+    loop.jobs.on_memory_pressure(caliper_host::MemoryPressureLevel::kNormal);
+    CHECK(call(s, inv("piece.list")).ok);
+    loop.finish();
+
+    const auto jobs = loop.jobs.views();
+    CHECK(std::count_if(jobs.begin(), jobs.end(), [](const auto& job) {
+        return job.failed && !job.running &&
+               (job.label == "piece.list" || job.label == "instrument.save unsaved");
+    }) == 2);
+    CHECK(cb::Session::open(workspace).session != nullptr);
+}
+
+TEST_CASE("app session: a refused worker settles the approval and the original save call") {
+    TempDir t("refused-approval");
+    FrameLoop loop;
+    loop.run(options(t.str("ws")));
+    cb::Session& s = loop.open();
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Draft"}})).ok);
+    REQUIRE(call(s, inv("instrument.save", {{"id", "draft"}})).ok);
+
+    auto save_call = inv("instrument.save", {{"id", "draft"}, {"overwrite", true}}, cb::CommandOrigin::mcp);
+    save_call.id = "approved-save-under-pressure";
+    auto save = s.queue().submit(std::move(save_call));
+    std::string approval;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (approval.empty() && std::chrono::steady_clock::now() < deadline) {
+        for (const auto& pending : s.registry().pending_approvals()) approval = pending.approval;
+        std::this_thread::sleep_for(2ms);
+    }
+    REQUIRE_FALSE(approval.empty());
+    loop.jobs.on_memory_pressure(caliper_host::MemoryPressureLevel::kCritical);
+    auto decide = s.queue().approve(approval);
+    REQUIRE(decide.wait_for(2s) == std::future_status::ready);
+    REQUIRE(save.wait_for(2s) == std::future_status::ready);
+    const auto decision = decide.get();
+    CHECK(decision.id == "approved-save-under-pressure");
+    CHECK(decision.error.code == "command.failed");
+    CHECK(save.get().error.code == decision.error.code);
+    CHECK(s.registry().pending_approvals().empty());
+    const auto saved = s.queue().approval_outcome(approval);
+    REQUIRE(saved);
+    CHECK(saved->error.code == decision.error.code);
+    CHECK(call(s, inv("blueprint.get")).ok);
+    CHECK_FALSE(loop.session.worker_busy());
+    loop.finish();
+}
+
 TEST_CASE("app session: shutdown answers waiting commands and closes the journal and the database") {
     TempDir t("shutdown");
     const std::string ws = t.str("ws");
@@ -561,7 +649,7 @@ TEST_CASE("app session: the host serves app.info, app.instruments, app.launch, c
     h.info_json = [] {
         return std::string(R"({"abi_epoch":)" CALIPER_VERSION_ABI_EPOCH_STR
                            R"(,"host":"0.6.0","libtorch":null,"sdk":")" CALIPER_VERSION_SDK_VERSION
-                           R"(","services":["caliper.log.v1"],"ui_stack":null})");
+                           R"(","services":["caliper.log.v1"],"ui_stack":null,"version":")" CALIPER_VERSION_PRODUCT R"("})");
     };
     h.instruments_json = [] {
         return std::string(R"({"instruments":[{"status":"READY","id":"dev.example.one","version":"1.0.0",)"
@@ -659,6 +747,44 @@ TEST_CASE("app session: one Activity line per journaled command, with its origin
     const std::string err = loop.err.str();
     CHECK(err.find("[session] command blueprint.new (ui)\n") != std::string::npos);
     CHECK(err.find("[session] command panel.create (agent): panel.exists\n") != std::string::npos);
+}
+
+// A command of the person's own that succeeded, from the "ui" origin, goes to
+// log_own, which the start screen's status bar skips; its failure and the other
+// origins go to log, so an error always shows. Without log_own every line goes
+// to log (the test above).
+TEST_CASE("app session: the journal line of a command from the ui origin goes to log_own, and its failure to log") {
+    TempDir t("own");
+    std::mutex m;
+    std::vector<std::array<std::string, 3>> own;
+    auto own_lines = [&] {
+        std::lock_guard<std::mutex> lock(m);
+        return own;
+    };
+    FrameLoop loop;
+    AppSession::Hooks h;
+    h.log_own = [&](const std::string& e, const std::string& ob, const std::string& d) {
+        std::lock_guard<std::mutex> lock(m);
+        own.push_back({e, ob, d});
+    };
+    loop.run(options(t.str("ws")), h);
+    cb::Session& s = loop.open();
+    const json note = {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "a note"}}}};
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Demo"}})).ok);
+    REQUIRE(call(s, inv("panel.create", note, cb::CommandOrigin::api)).ok);
+    CHECK(call(s, inv("panel.create", note)).error.code == "panel.exists");   // the person's own, failed
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    while ((own_lines().empty() || loop.lines().size() < 3) && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(2ms);
+    loop.finish();
+    const auto mine = own_lines();
+    REQUIRE(mine.size() == 1);
+    CHECK(mine[0] == std::array<std::string, 3>{"ui command", "blueprint.new", ""});
+    const auto lines = loop.lines();
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0][0] == "workspace");
+    CHECK(lines[1] == std::array<std::string, 3>{"api command", "panel.create", ""});
+    CHECK(lines[2] == std::array<std::string, 3>{"ui command", "panel.create", "panel.exists"});
 }
 
 TEST_CASE("app session: the default workspace opens only on demand, a chosen one after the first frame") {

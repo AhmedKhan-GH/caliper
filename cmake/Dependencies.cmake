@@ -461,6 +461,11 @@ set(IGFD_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(${THIRD_PARTY_DIR}/ImGuiFileDialog EXCLUDE_FROM_ALL)
 target_link_libraries(ImGuiFileDialog PUBLIC imgui)
 set_target_properties(ImGuiFileDialog PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Caliper's words for the dialog (src/host/ui/file_dialog_config.h) in place of
+# the library's ImGuiFileDialogConfig.h; labels only, so the library's types and
+# the UI-stack hash stay as they are.
+target_include_directories(ImGuiFileDialog PUBLIC ${CMAKE_SOURCE_DIR}/src/host/ui)
+target_compile_definitions(ImGuiFileDialog PUBLIC CUSTOM_IMGUIFILEDIALOG_CONFIG="file_dialog_config.h")
 list(APPEND CALIPER_DEPENDENCY_LIBS ImGuiFileDialog)
 message(STATUS "    ✓ ImGuiFileDialog configured")
 

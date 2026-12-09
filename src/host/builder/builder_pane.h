@@ -631,6 +631,7 @@ private:
     std::vector<caliper_builder::blueprint::Diagnostic> diagnostics_;
 
     std::optional<std::future<caliper_builder::CommandResult>> import_;
+    std::optional<std::future<caliper_builder::CommandResult>> save_;
     std::vector<Refused> refused_;
 
     caliper_builder::Error error_;

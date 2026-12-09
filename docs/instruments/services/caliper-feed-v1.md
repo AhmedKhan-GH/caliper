@@ -23,7 +23,7 @@ A **channel** is one named f32 time series. It has an `id` such as `"sys.cpu.uti
 
 ### Honest-Loss Contract
 
-Each channel keeps a fixed-capacity ring of 4096 samples, and an overflow drops the oldest sample. If a reader falls behind, its `seq` values jump. When `*cursor` points below the oldest buffered sample, the copy resumes at the oldest available sample, so the returned `seq` values skip past `*cursor + 1`. The size of the jump is exactly the number of lost samples, so a loss is visible and never silent. A dashboard can show the jump as a gap counter. A stale channel with no new samples shows in its timestamps, and the service never interpolates.
+Each channel keeps a fixed-capacity ring of 4096 samples, and an overflow drops the oldest sample. If a reader falls behind, its `seq` values jump. When `*cursor` points below the oldest buffered sample, the copy resumes at the oldest available sample, so the returned `seq` values skip past `*cursor + 1`. The size of the jump is exactly the number of lost samples, so a loss is visible and never silent. A chart can show the jump as a gap counter. A stale channel with no new samples shows in its timestamps, and the service never interpolates.
 
 ### Thread Callability
 
