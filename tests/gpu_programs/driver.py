@@ -472,22 +472,41 @@ class Check:
             if self.status(s["no_status"]) is not None:
                 raise Fail(f"{name}: the refused program {s['no_status']} is in program.status")
             return
-        if "over_time" in s:
-            w = s["over_time"]
+        if "slow_pass" in s:
+            # A program whose passes take longer than its time_ms runs at a lower rate and keeps
+            # drawing: never a stop. Its status says so in words.
+            w = s["slow_pass"]
             args = self.with_wgsl(w, dict(w["arguments"]))
             before = self.step_of_run()
             r = m.call("program_create", args)
             if r.get("isError"):
                 self.compiler_check(r)
                 raise Fail(f"program_create {w['id']} answered an error: {json.dumps(r)[:600]}")
-            ev = self.event("the slow program stopped", {"kind": "program", "program": w["id"],
-                                                         "change": "stopped"}, 120)
+            ev = self.event("the slow program runs at a lower rate",
+                            {"kind": "program", "program": w["id"], "change": "warned",
+                             "code": "program.slow_pass"}, 120)
             st = self.status(w["id"])
-            if not st or (st.get("error") or {}).get("code") != "program.over_time":
-                raise Fail(f"{w['id']} did not stop with program.over_time: {st}")
-            at = self.step_of_run()
-            self.until("training goes on after the stop", lambda: self.step_of_run() > at + w["steps_after"], 60)
-            self.result[name] = {"event": ev, "before_install": before, "at_stop": at, "later": self.step_of_run()}
+            warning = (st or {}).get("warning") or {}
+            if not st or st.get("state") != "running" or st.get("error"):
+                raise Fail(f"{w['id']} is not running after slow passes: {st}")
+            if warning.get("code") != "program.slow_pass" or "runs at a lower rate" not in warning.get("message", ""):
+                raise Fail(f"{w['id']} has no status words for its lower rate: {st}")
+            if not isinstance(st.get("every"), int) or st["every"] <= st.get("every_min", 1):
+                raise Fail(f"the every of {w['id']} did not rise above its every_min: {st}")
+            runs, at = st.get("runs") or 0, self.step_of_run()
+            self.until("the slow program keeps drawing",
+                       lambda: ((self.status(w["id"]) or {}).get("runs") or 0) > runs, 120)
+            self.until("training goes on", lambda: self.step_of_run() > at + w["steps_after"], 60)
+            stops = [e for e in self.events if e.get("kind") == "program" and e.get("program") == w["id"]
+                     and e.get("change") == "stopped"]
+            later = self.status(w["id"]) or {}
+            if stops or later.get("state") != "running":
+                raise Fail(f"{w['id']} stopped: {stops} {later}")
+            self.result[name] = {"event": ev, "before_install": before, "at_warning": at,
+                                 "later": self.step_of_run(), "every": later.get("every"),
+                                 "every_min": later.get("every_min"), "last_pass_ms": later.get("last_pass_ms"),
+                                 "runs_at_warning": runs, "runs_later": later.get("runs"),
+                                 "warning": (later.get("warning") or {}).get("message")}
             return
         if "status_fields" in s:
             w = s["status_fields"]

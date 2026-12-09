@@ -39,6 +39,11 @@ struct BuiltInDemo {
 // characters in [a-z0-9_-].
 bool is_valid_demo_id(const std::string& id);
 
+// The instrument that a launch without a named instrument opens: default_instrument when the demo has a folder
+// of that name, else the first instrument in tab order (an edited demo.toml may still name an instrument that an
+// update renamed or removed), else default_instrument unchanged when the demo lists no instrument.
+std::string demo_start_instrument(const BuiltInDemo& demo);
+
 // Scans <examples_root>/*/demo.toml (validating caliper_demo == 1 and safe id),
 // reads instrument names from <source_dir>/instruments/*/*.caliper.toml, and
 // returns built-in demos sorted by title (then id). Skips symlinks and invalid
@@ -56,12 +61,16 @@ std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltI
 // instruments/, pieces/) while skipping source symlinks, refusing symlinked
 // destinations or traversal, and ignoring build/cache artifacts.
 // Without a previous list, installs all bundled files and records their digests.
-// Later updates replace an existing file only if its digest matches the list.
+// Later updates replace an existing file only if its digest matches the list or it
+// holds the new bundled bytes already (left by an update that stopped early).
 // Reports the relative path of each skipped file, piece version or instrument.
+// An unchanged instrument that left the bundle is deleted, and `on_note` reports it, as it
+// reports a changed one that stays in place.
 bool materialize_demo_workspace(const BuiltInDemo& demo,
                                 const std::string& demos_root,
                                 std::string* workspace_out,
                                 std::string* err = nullptr,
-                                const std::function<void(const std::string&)>& on_skip = {});
+                                const std::function<void(const std::string&)>& on_skip = {},
+                                const std::function<void(const std::string&, const std::string&)>& on_note = {});
 
 }  // namespace caliper_host

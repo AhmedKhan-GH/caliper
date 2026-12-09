@@ -1,5 +1,6 @@
 // Caliper API v0 for the caliper executable (app_api.h).
 #include "api/app_api.h"
+#include "stderr_line.h"
 
 #include "api/blueprint_page.h"
 #include "../app_paths.h"   // executable_dir, for the blueprint page's views
@@ -90,7 +91,7 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     o.encode_png = [](const uint8_t* rgba, uint32_t w, uint32_t h, std::string* png) {
         return export_encode_png(rgba, w, h, png);
     };
-    o.log = [](const std::string& line) { std::cerr << "[api] " << line << std::endl; };
+    o.log = [](const std::string& line) { caliper_host::StderrLine() << "[api] " << line; };
     auto server = std::make_unique<caliper_api::Server>(std::move(o));
     server->set_command_gateway(gateway_);
     if (!server->start(err)) {
@@ -197,30 +198,28 @@ bool AppApi::viewer_link_possible(const std::string& instrument, std::string* wh
     return true;
 }
 
-std::string AppApi::viewer_link(const std::string& instrument, std::string* why) const {
+std::string AppApi::browser_link(const std::string& instrument, std::string* why) {
     auto refuse = [&](const std::string& reason) {
         if (why) *why = reason;
         return std::string();
     };
     if (!viewer_link_possible(instrument, why)) return {};
     if (!server_) return refuse(std::string(caliper_names::kProductHttpApiTitle) + " is not running");
-    const std::string base = server_->blueprint_url();
-    const std::string mark = std::string("?") + CALIPER_NET_TOKEN_PARAM + "=";
-    const size_t at = base.find(mark);
-    if (base.empty() || at == std::string::npos)
-        return refuse(std::string(caliper_names::kProductHttpApiTitle) + " has no viewer token");
-    const std::string token = base.substr(at + mark.size());
-    // The link is easily copied and kept in a browser's history: it carries
-    // the viewer token alone.
-    if (token.empty() || token == server_->token() || token == server_->mcp_token())
-        return refuse("the link would carry a token that opens more than the viewer");
-    return base + "&instrument=" + instrument;
+    // A single-use launch code, which the page exchanges for the browser
+    // session token; the link is easily copied and kept in a browser's
+    // history, and the code in it is dead once used or a minute old.
+    const std::string code = server_->issue_launch_code();
+    if (code.empty() || code == server_->token() || code == server_->mcp_token())
+        return refuse("the link would carry a token that opens more than the browser session");
+    return "http://127.0.0.1:" + std::to_string(server_->port()) + caliper_api::kBlueprintPagePath + "?" +
+           CALIPER_NET_TOKEN_PARAM + "=" + code + "&instrument=" + instrument;
 }
 
 void AppApi::stop() {
     if (!server_) return;
-    // Every agent's file and token go with the API.
+    // Every agent's file and token go with the API, and the browser session.
     while (!agent_files_.empty()) revoke_agent_file(agent_files_.front().path);
+    server_->end_session("the app stopped its API");
     server_->stop();
     server_.reset();
     if (!file_text_.empty()) caliper_net::remove_hub_file(file_, file_text_);

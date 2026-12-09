@@ -128,6 +128,31 @@ public:
     // CatalogDataSource
     std::uint64_t generation(const std::string& id) override;
     caliper_builder::ServedData read(const std::string& id, const caliper_builder::ServedRequest& request) override;
+    // What a read needs of one view: its newest copy, or why it has none.
+    struct ViewCopy {
+        std::string name;
+        caliper_builder::TensorData copy;
+        std::uint64_t generation = 0;
+        std::optional<std::int64_t> copy_step;
+        bool has_payload = false;
+        bool copy_too_large = false;
+        bool readable = true;
+        std::uint64_t bytes = 0;
+    };
+    // The served state: every view's copy with the attachment and the publication. A state never
+    // changes. The catalog makes a new one only after a view, the attachment or the publication
+    // changed, and the new state keeps the entry of every view that did not change.
+    struct ServedState {
+        std::map<std::string, std::shared_ptr<const ViewCopy>> views;   // by name
+        bool attached = false;
+        LivePublicationState publication;
+    };
+    // The current served state: one shared pointer taken under the lock while nothing changed.
+    std::shared_ptr<const ServedState> served_state();
+    // A frame's reads of the current served state. A read from the set answers as read() would have
+    // answered when the state was made. The views the set serves are marked as read when the set
+    // ends, so they stay copied for as long as frames read them, as with read().
+    std::unique_ptr<caliper_builder::ServedSet> served_set() override;
 
     // Copies made since construction (for tests and measurements).
     std::uint64_t copies() const;
@@ -162,6 +187,10 @@ public:
         // The step stamp of the newest snapshot (the `step` timeline of wire
         // protocol 3.2); nullopt when the producer sent none.
         std::optional<std::int64_t> step;
+        // A series view's absolute count (first + values.size()) and per-value
+        // step stamps when the producer sent `stamps` (INT64_MIN where absent).
+        std::uint64_t series_total = 0;
+        std::vector<std::int64_t> series_steps;
         // Why the view updates less often than it asks: the script's shared
         // cadence of its snapshots thinned it (cadence_note()); empty otherwise.
         std::string note;
@@ -191,17 +220,39 @@ private:
         // frame thread only
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
+        std::uint64_t kept_series_total = 0;
+        std::shared_ptr<const std::vector<std::int64_t>> kept_series_steps;
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
         std::string note;                   // ViewFrame::note, as a warning of the entry
     };
+    static ViewCopy copy_of(const View& v);
+    // Why a read of `id` (view `name`) finds no copy in `view` (null: no such view); "" when it has one.
+    std::string no_copy(const ViewCopy* view, bool attached, const std::optional<std::string>& name,
+                        const std::string& id) const;
+    // A read of `id` from one state of the catalog: the view (null: none of that name), the
+    // attachment and the publication.
+    caliper_builder::ServedData serve(const ViewCopy* view, bool attached, const LivePublicationState& publication,
+                                      const std::optional<std::string>& name, const std::string& id,
+                                      const caliper_builder::ServedRequest& request) const;
+    // Marks the named views as read now.
+    void mark_read(const std::set<std::string>& names);
+    class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
+    struct SeriesUpdate {
+        std::uint64_t first;
+        std::size_t offset;
+        std::uint64_t previous_total;
+        caliper_builder::TensorData previous_values;
+        std::shared_ptr<const std::vector<std::int64_t>> previous_steps;
+    };
     // Appends the copies of the views whose steps the history keeps, at
     // their steps, outside the catalog's lock.
     void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
-                    const std::map<std::string, std::int64_t>& steps);
+                    const std::map<std::string, std::int64_t>& steps,
+                    const std::map<std::string, SeriesUpdate>& series_updates);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;
@@ -215,6 +266,9 @@ private:
     std::uint64_t revision_ = 1;
     std::uint64_t next_generation_ = 1;
     std::uint64_t copies_ = 0;
+    std::uint64_t served_version_ = 1;   // grows with each change of what a read answers
+    std::uint64_t served_built_ = 0;     // the version that served_ was made at
+    std::shared_ptr<const ServedState> served_;
 };
 
 }  // namespace caliper_host

@@ -19,6 +19,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -96,7 +97,7 @@ private:
 std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     auto live = std::make_shared<SyntheticLiveSource>();
 
-    // Grand Tour tensors: 512 probe digits x 10 classes + labels + split 28x28 images.
+    // Class Separation publishes 512 probe digits with 10 scores, a label, and 784 pixels each.
     std::vector<float> logits(512 * 10, -2.0f);
     std::vector<float> labels(512, 0.0f);
     for (int i = 0; i < 512; ++i) {
@@ -106,17 +107,16 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
             logits[i * 10 + c] = (c == cls) ? 4.5f : (-1.5f + 0.1f * static_cast<float>((i + c) % 5));
         }
     }
-    live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
-    live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
+    live->set_tensor("live:probe.class_separation.logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.class_separation.labels", make_f32_tensor({1, 512}, labels));
 
-    std::vector<float> half_img(512 * 392, 0.0f);
+    std::vector<float> images(512 * 784, 0.0f);
     for (int i = 0; i < 512; ++i) {
-        for (int p = 0; p < 392; ++p) {
-            half_img[i * 392 + p] = static_cast<float>((p % 28) > 6 && (p % 28) < 22) * 0.8f;
+        for (int p = 0; p < 784; ++p) {
+            images[i * 784 + p] = static_cast<float>((p % 28) > 6 && (p % 28) < 22) * 0.8f;
         }
     }
-    live->set_tensor("live:program.probe_img_top", make_f32_tensor({512, 392}, half_img));
-    live->set_tensor("live:program.probe_img_bot", make_f32_tensor({512, 392}, half_img));
+    live->set_tensor("live:probe.class_separation.images", make_f32_tensor({512, 784}, images));
 
     // Scalar training series.
     std::vector<std::pair<int, double>> loss_pts, acc_pts;
@@ -127,7 +127,7 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
     live->set_series("live:loss", "loss", loss_pts);
     live->set_series("live:accuracy", "accuracy", acc_pts);
 
-    // Draw conv1 filters [32, 1, 3, 3].
+    // Stroke Evidence conv1 filters [32, 1, 3, 3].
     std::vector<float> filters(32 * 9, 0.0f);
     for (size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.37f) * 0.5f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
@@ -189,6 +189,17 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
                                  "fc2.act", "output", "probs", "classification"}) {
             const std::string base = std::string("live:eval.") + name;
             live->set_tensor("live:eval.single." + std::string(name), live->read(base, {}).tensor);
+        }
+        {
+            // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+            std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
+            for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
+                reply[r * 12] = 1;
+                reply[r * 12 + 1] = 40;
+                for (int c = 0; c < 10; ++c)
+                    reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
+            }
+            live->set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
         }
     }
     return live;
@@ -431,7 +442,7 @@ return {
 }
 #endif
 
-TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-check with zero lint or text faults") {
+TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Morph pass offscreen self-check with zero lint or text faults") {
     if (!canvas()) return;
     namespace fs = std::filesystem;
 
@@ -457,9 +468,9 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
         std::size_t expected_panels;
     };
     const Case cases[] = {
-        {"grand_tour", "instruments/grand_tour/grand_tour.blueprint.toml", true, 2},
-        {"draw_primed", "instruments/draw/draw.blueprint.toml", true, 4},
-        {"draw_unprimed", "instruments/draw/draw.blueprint.toml", false, 4},
+        {"class_separation", "instruments/class_separation/class_separation.blueprint.toml", true, 2},
+        {"stroke_evidence_primed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", true, 5},
+        {"stroke_evidence_unprimed", "instruments/stroke_evidence/stroke_evidence.blueprint.toml", false, 5},
         {"morph", "instruments/morph/morph.blueprint.toml", true, 2},
     };
 
@@ -479,11 +490,11 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
 
         REQUIRE(ok(s, "blueprint.open", {{"path", c.rel_bp}}).contains("path"));
         // Seed the trajectory and accuracy windows from the fixture.
-        if (std::string(c.name) == "grand_tour") {
-            const auto logits_served = live->read("live:program.probe_logits", {});
+        if (std::string(c.name) == "class_separation") {
+            const auto logits_served = live->read("live:probe.class_separation.logits", {});
             const auto accuracy = live->read("live:accuracy", {});
             for (int step = 10; step <= 40; step += 10) {
-                s.history().append("live:program.probe_logits", step, logits_served.tensor);
+                s.history().append("live:probe.class_separation.logits", step, logits_served.tensor);
                 s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
             }
             // Accuracy updates every optimizer step, including between the 1,024 kept projections.
@@ -492,6 +503,9 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
             const auto early = s.history().window("accuracy", 10, 20);
             REQUIRE(early.size() == 2);
             CHECK(early.front().second.element(0) == accuracy.tensor.element(0));
+        } else if (std::string(c.name) == "morph") {
+            const auto meta = live->read("live:program.probe_digit_meta", {});
+            s.history().append_view("live:program.probe_digit_meta", 40, meta.tensor);
         }
 
         const json res = ok(s, "blueprint.check", {{"width", 1440}, {"height", 900}});
@@ -523,6 +537,84 @@ TEST_CASE("blueprint.check: Grand Tour, Draw, and Morph pass offscreen self-chec
         s.close();
     }
 }
+
+TEST_CASE("Morph offers steps with retained digit metadata for both panels") {
+    const std::string ws = fresh_dir("morph-retained-metadata");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE(opened.error.ok());
+    auto& s = *opened.session;
+    auto live = make_mnist_live_source(true);
+    s.data_sources().set(caliper_builder::CatalogKind::live, live);
+    const auto morph = std::filesystem::path(CALIPER_EXAMPLES_DIR) /
+                       "mnist/instruments/morph/morph.blueprint.toml";
+    REQUIRE(ok(s, "blueprint.new", {{"title", "Morph History"}}).contains("text"));
+    REQUIRE(ok(s, "blueprint.set_text", {{"text", read_file_text(morph.string())}}).contains("diff"));
+
+    std::map<int, caliper_builder::TensorData> metadata;
+    for (const int step : {0, 10, 400}) {
+        std::vector<float> values(80 * 4);
+        for (std::size_t i = 0; i < values.size(); ++i)
+            values[i] = static_cast<float>(step) + static_cast<float>(i) / 1024;
+        const auto tensor = make_f32_tensor({80, 4}, values);
+        metadata.emplace(step, tensor);
+        live->set_tensor("live:program.probe_digit_meta", tensor);
+        s.history().append_view("live:program.probe_digit_meta", step, tensor);
+    }
+    for (const int step : {0, 10, 11, 399}) {
+        s.history().append_series("live:accuracy", step, 0.9);
+        s.history().append_series("live:loss", step, 0.6);
+    }
+
+    const auto check = [&](int requested, int expected, int probe, int metric) {
+        CAPTURE(requested);
+        auto want = s.history().cursor();
+        want.step = requested;
+        want.live = false;
+        const auto held = s.history().set_cursor(want);
+        REQUIRE_FALSE(held.live);
+        REQUIRE(held.step == expected);
+        s.values().set_cursor(held);
+        for (const std::string panel : {"morph_stage", "digit_selector"}) {
+            CAPTURE(panel);
+            const auto resolved = s.resolve(panel);
+            REQUIRE(resolved.error.ok());
+            REQUIRE(caliper::source_gate(resolved.sources, held.step).complete());
+            const auto slot = std::find_if(resolved.slots.begin(), resolved.slots.end(),
+                                           [](const auto& value) { return value.slot == "meta"; });
+            REQUIRE(slot != resolved.slots.end());
+            CHECK(slot->snapshot_step == probe);
+            const auto& expected_meta = metadata.at(probe);
+            REQUIRE(slot->tensor.shape() == expected_meta.shape());
+            REQUIRE(slot->tensor.nbytes() == expected_meta.nbytes());
+            CHECK(std::memcmp(slot->tensor.data(), expected_meta.data(), expected_meta.nbytes()) == 0);
+            if (panel == "digit_selector") {
+                for (const std::string name : {"acc", "loss"}) {
+                    const auto metric_source = std::find_if(resolved.sources.begin(), resolved.sources.end(),
+                                                            [&](const auto& source) { return source.slot == name; });
+                    REQUIRE(metric_source != resolved.sources.end());
+                    CHECK(metric_source->step == metric);
+                }
+            }
+        }
+    };
+
+    check(0, 0, 0, 0);
+    check(10, 10, 10, 10);
+    check(11, 11, 10, 11);
+    check(400, 400, 400, 399);
+
+    auto current = s.history().cursor();
+    current.live = true;
+    s.history().set_cursor(current);
+    s.history().shrink_for_pressure();
+    REQUIRE(s.history().at("train_accuracy", 399));
+    REQUIRE(s.history().at("train_loss", 399));
+    CHECK_FALSE(s.history().at("digit_meta", 399));
+    CHECK(s.history().kept_steps() == std::vector<std::int64_t>{400});
+    check(10, 400, 400, 399);
+    check(399, 400, 400, 399);
+}
+
 
 TEST_CASE("blueprint.check: old M9 MNIST dashboard is rejected with dashboard lint codes") {
     if (!canvas()) return;
@@ -953,6 +1045,41 @@ return {
 
     s.set_host(nullptr);
     s.close();
+}
+
+TEST_CASE("blueprint.check: an empty keyed reply source keeps its true view name, a trailing dot included") {
+    if (!canvas()) return;
+    // eval.reply.<key> takes the view name grammar of caliper.show, which allows a key that ends with a dot.
+    for (const std::string catalog : {std::string("live:eval.reply.scan"), std::string("live:eval.reply.scan.")}) {
+        INFO(catalog);
+        caliper_builder::blueprint::Blueprint bp;
+        bp.version = caliper_builder::blueprint::kFormatVersion;
+        bp.instrument.title = "Keyed Reply";
+        caliper_builder::blueprint::Source src;
+        src.id = "reply";
+        src.catalog = catalog;
+        bp.sources.push_back(src);
+        caliper_builder::blueprint::Panel panel;
+        panel.id = "scores";
+        panel.primitive = caliper_builder::blueprint::Primitive::heatmap;
+        panel.title = "Scores";
+        panel.bind["values"] = caliper_builder::blueprint::SlotValue{{"reply"}};
+        bp.panels.push_back(panel);
+        OffscreenPanelRenderer direct(canvas());
+        // The resolver names the source in the place of the error or only in its message.
+        for (const std::string where : {catalog, std::string()}) {
+            INFO("where " << where);
+            caliper_builder::PanelData pd;
+            pd.panel = "scores";
+            pd.primitive = caliper_builder::blueprint::Primitive::heatmap;
+            pd.error = caliper_builder::Error("resolve.unavailable", "Live source " + catalog + " is not populated.", where);
+            const BlueprintCheckResult res = direct.check_blueprint(bp, {pd}, 960, 540);
+            REQUIRE_MESSAGE(res.ok(), res.error);
+            CHECK(res.missing_sources.empty());
+            REQUIRE(res.empty_sources.size() == 1);
+            CHECK(res.empty_sources[0] == "scores: " + catalog);
+        }
+    }
 }
 
 TEST_CASE("blueprint.check reports peak heap, heap growth, guard_usage, and slow-frame lint") {

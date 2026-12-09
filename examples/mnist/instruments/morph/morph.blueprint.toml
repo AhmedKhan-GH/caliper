@@ -7,10 +7,18 @@ description = "Morph one MNIST test digit into another and inspect where the pre
 [[source]]
 id = "digit_bank"
 catalog = "live:program.probe_digit_bank"
+# The fixed probe images and labels supply the same atlas at all checkpoints.
+history = 0
 
 [[source]]
 id = "digit_meta"
 catalog = "live:program.probe_digit_meta"
+
+[[source]]
+id = "retained_digit_meta"
+from = "digit_meta"
+# Each pane reads one retained metadata row in the original tensor shape.
+transform = [{ op = "window", steps = 1 }, { op = "slice", axis = 0, index = 0 }]
 
 [[source]]
 id = "eval_result"
@@ -31,10 +39,13 @@ catalog = "live:eval.fc1.act"
 [[source]]
 id = "train_accuracy"
 catalog = "live:accuracy"
+# Keep as many samples as the cursor lists (kViewerCursorStepsMax).
+history = 4096
 
 [[source]]
 id = "train_loss"
 catalog = "live:loss"
+history = 4096
 
 [[state]]
 id = "digit_a"
@@ -141,13 +152,13 @@ default = false
 id = "morph_stage"
 primitive = "ui"
 title = "Morph & Decision Boundary"
-bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "digit_meta" }
+bind = { bank = "digit_bank", eval_fc1 = "eval_fc1", eval_result = "eval_result", eval_output = "eval_output", eval_probs = "eval_probs", meta = "retained_digit_meta" }
 
 [[panel]]
 id = "digit_selector"
 primitive = "ui"
 title = "Test Digits A -> B"
-bind = { acc = "train_accuracy", bank = "digit_bank", loss = "train_loss", meta = "digit_meta" }
+bind = { acc = "train_accuracy", bank = "digit_bank", loss = "train_loss", meta = "retained_digit_meta" }
 
 [[program]]
 id = "probe_digit_bank"
@@ -280,13 +291,13 @@ fn build_meta(@builtin(global_invocation_id) gid: vec3<u32>) {
 [[program]]
 id = "digit_selector_ui"
 title = "Test Digit Selector"
-piece = { from = "workspace", hash = "sha256:0b0459f93f35d1dabee836d58d4acf553095677838f41a2a09fa2771aa053766", name = "morph_digit_selector", version = 1 }
+piece = { from = "workspace", hash = "sha256:3515db25ccab91817e817d56de3c29dfbb592f0770fdd99c5c7ed8220b6503b8", name = "morph_digit_selector", version = 2 }
 panel = "digit_selector"
 
 [[program]]
 id = "morph_stage_ui"
 title = "Morph & Decision Boundary"
-piece = { from = "workspace", hash = "sha256:0842b7370c9e3bf52d660de753a68e4de057157afbaba9b275150401bad98758", name = "morph_boundary_stage", version = 2 }
+piece = { from = "workspace", hash = "sha256:3936b770e66192311382f158d6dd344aa70b1dd03bcd09eab0d5f334bc43fd6a", name = "morph_boundary_stage", version = 3 }
 panel = "morph_stage"
 
 [layout]

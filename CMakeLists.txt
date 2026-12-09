@@ -93,6 +93,15 @@ option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core
 option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
+# A sanitizer build runs a test many times slower than a release build, and a test TIMEOUT is a hang guard
+# that a sanitizer run must not exceed. The sanitizer gate sets this factor to 4. A test
+# whose bound a sanitizer run exceeds takes its TIMEOUT through caliper_scaled_timeout(). The factor is 1 in
+# every other build, thus a release timeout does not change.
+set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor that caliper_scaled_timeout() applies to a test TIMEOUT (sanitizer builds)")
+function(caliper_scaled_timeout out seconds)
+    math(EXPR _scaled "${seconds} * ${CALIPER_TEST_TIMEOUT_SCALE}")
+    set(${out} ${_scaled} PARENT_SCOPE)
+endfunction()
 option(CALIPER_PACKAGE_BUILD "Omit local source and build-tree fallback paths for distributable packages" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
@@ -719,6 +728,7 @@ add_executable(caliper
     # The landing screen, drawn with ImGui on every renderer backend.
     src/host/pages/landing_screen.cpp
     src/host/pages/instrument_actions.cpp
+    src/host/pages/project_loading.cpp
     src/host/pages/workspace_restore.cpp
     src/host/pages/project_tabs.cpp
     # The instrument page (page bar, status bar, dock space, docking by role,
@@ -766,6 +776,10 @@ sternbild_tokens_copy_assets(caliper FONTS_DIR "$<TARGET_FILE_DIR:caliper>/asset
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
 target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+if(APPLE)
+    # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
+    target_link_libraries(caliper PRIVATE "-framework CoreServices")
+endif()
 
 if(USE_CUDA)
     target_compile_definitions(caliper PRIVATE USE_CUDA)

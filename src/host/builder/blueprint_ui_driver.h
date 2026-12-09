@@ -59,7 +59,8 @@
 //                        answers each open agent permission card with its
 //                        allow or deny option as it arrives (manual stops)
 //   cards <n>            wait until the approval cards' strip shows at least n
-//                        waiting cards at its full height (approval_cards.h)
+//                        waiting cards at its full height (approval_cards.h);
+//                        cards 0 fails at once if any card waits
 //   click <item> [fx fy] a click on a named rectangle of the blueprint page
 //                        (BlueprintPage::item_rect: "page:browser") or of the
 //                        builder pane (BuilderPane::item_rect:
@@ -110,6 +111,8 @@
 //                        wait until the blueprint page's note about ⌘O Open in
 //                        browser (BlueprintPage::browser_note()) is that text, or
 //                        none
+//   browser back         the page comes back from the browser to the app: the
+//                        app ends the browser session (set_browser_back())
 //   dialog <title>       wait for the visible modal to take keyboard focus
 //   command-line <text>|none
 //                        wait until the landing's command line holds that
@@ -294,6 +297,8 @@ public:
     // request for `close`; the app sets both.
     void set_save_prompt(SavePrompt* prompt) { save_prompt_ = prompt; }
     void set_close(std::function<void()> close) { close_ = std::move(close); }
+    // The page's return from the browser to the app, for `browser back`; the app sets it.
+    void set_browser_back(std::function<void()> back) { browser_back_ = std::move(back); }
 #if CALIPER_WITH_BUILDER
     // The widget agent's settings, for the `settings` steps; the app sets them.
     void set_agent_settings(AgentSettings* settings) { settings_ = settings; }
@@ -705,7 +710,13 @@ public:
             words >> what;
             std::getline(words, rest);
             while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
-            if (what != "note") return void(error_ = "browser takes note <text>|none");
+            if (what == "back") {
+                if (!browser_back_) return void(error_ = "browser back: the app gave no return from the browser");
+                browser_back_();
+                next("the page came back from the browser");
+                return;
+            }
+            if (what != "note") return void(error_ = "browser takes note <text>|none, or back");
             const std::string want = rest == "none" ? std::string() : rest;
             const std::string now = page.browser_note();
             if (now != want) return patience("the browser note is " + (now.empty() ? std::string("none") : "\"" + now + "\""));
@@ -916,8 +927,13 @@ public:
         } else if (s.verb == "cards") {
             if (!cards_) return void(error_ = "cards: the app gave no approval cards");
             const int want = std::atoi(s.arg.c_str());
-            if (want < 1) return void(error_ = "cards takes a number of cards from 1");
+            if (want < 0 || (want == 0 && s.arg != "0")) return void(error_ = "cards takes a number of cards from 0");
             const int shown = cards_();
+            // cards 0 asserts that none waits now, as a run that the app starts by itself raises no card.
+            if (want == 0) {
+                if (shown > 0) return void(error_ = "cards 0: the approval strip shows " + std::to_string(shown) + " waiting cards");
+                return next("the approval strip shows no waiting card");
+            }
             if (shown < want) return patience("the approval strip shows " + std::to_string(shown) + " waiting cards");
             next("the approval strip shows " + std::to_string(shown) + (shown == 1 ? " waiting card" : " waiting cards"));
         } else if (s.verb == "patience") {
@@ -1109,6 +1125,7 @@ private:
     std::function<int()> cards_;
     SavePrompt* save_prompt_ = nullptr;
     std::function<void()> close_;
+    std::function<void()> browser_back_;
     float drag_a_[2] = {0, 0}, drag_b_[2] = {0, 0}, drag_c_[2] = {0, 0};
     int drag_frame_ = 0;   // the frame of a drag in progress, 0 before its press
     std::optional<std::chrono::steady_clock::time_point> started_;   // a step's first frame, for a wait in seconds

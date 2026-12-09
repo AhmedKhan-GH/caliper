@@ -9,7 +9,7 @@ per-digit accuracy ring (digit_ring@1) in one scene panel and a 10x10 row-normal
 probe log-probabilities with a legend, a two-tab loss/accuracy strip, and a toggle bound to an intervention
 point. The driver checks foreign-blueprint piece review, piece_check and piece_update, cursor scrubbing between an
 early kept step and trained step, selection_set picking with linked state and panel update, intervention
-shifting accuracy/loss, run_fork divergence under ablation, an over-time draw warning while training continues,
+shifting accuracy/loss, run_fork refusal with run.fork_unavailable in the beta, an over-time draw warning while training continues,
 measured overhead_share reported against target, unchanged file hashes, and zero leftover child processes.
 
 The driver waits on events and on published state, never for a fixed time, and runs without a window and without the
@@ -55,12 +55,11 @@ TRAIN_CAP = 800
 # Ablating fc1 zeroes the hidden layer before fc2, dropping probe accuracy to ~0.10 (chance)
 # and raising training NLL loss toward ln(10) ~= 2.30.
 ABLATED_ACC_MAX = 0.30
-FORK_STEPS = 40
 STALL_S = 120       # hang guard: fail if the training step stops advancing
 TRAIN_WAIT_S = 600  # hang guard: fail if a training wait never finishes
 LOG = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
 # The commands that wait on a card of the person; the driver approves each as the person would.
-CARDS = {"blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_fork", "run_stop", "piece_update",
+CARDS = {"blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_stop", "piece_update",
          "state_create", "state_set", "panel_create", "panel_patch", "program_create", "source_add", "layout_place",
          "layout_set", "control_create", "cursor_set", "selection_set", "intervene_set", "intervene_clear",
          "program_remove", "panel_remove"}
@@ -469,34 +468,22 @@ def steps(r):
         "ablated_acc": round(ablated_acc, 4), "restored_acc": round(restored_acc, 4),
     }
 
-    # 12. Fork from early kept step with fc1 ablated diverges from parent (never learns).
-    r.step("a fork from an early step with fc1 ablated stays unlearned and diverges from parent")
+    # 12. run_fork refuses in the beta without raising a card or starting a child run.
+    r.step("run_fork refuses with run.fork_unavailable in the beta without starting a child run")
     parent = c.run
-    fork = r.call("run_fork", {"run": parent, "step": first_step,
-                               "interventions": [{"point": "fc1", "op": "ablate"}]})["run"]
-    child = fork["id"]
-    c.run = child
-    c.until("the child runs and is attached",
-            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(child)), 120)
-    c.pids.update(gp.pids_of(c.ws / SCRIPT))
-    target = newest["step"] + FORK_STEPS
-    def child_reached():
-        b, _, hh = r.metrics()
-        return (b, hh) if (b.get("step") or 0) >= target and len(hh) == 10 else None
-    cb, ch = until_trained(
-        c, r, child,
-        f"the forked child reaches step {target}",
-        child_reached, None,
-    )
-    child_acc = sum(ch) / 10.0
-    if child_acc >= ABLATED_ACC_MAX:
-        raise Fail(f"the ablated child reached mean accuracy {child_acc:.3f} at step {cb['step']}")
-    cap("digits-child")
-    n = c.differs("digits-parent", "digits-child", 300)
-    r.result["fork"] = {
-        "child": child, "step": cb["step"], "child_mean_acc": round(child_acc, 4),
-        "ring_pixels_changed": n,
-    }
+    fork_reply = r.call("run_fork", {"run": parent, "step": first_step,
+                                     "interventions": [{"point": "fc1", "op": "ablate"}]}, allow_error=True)
+    if not fork_reply.get("isError"):
+        raise Fail(f"run_fork unexpectedly succeeded: {fork_reply}")
+    fork_err = json.loads(fork_reply["content"][0]["text"]).get("error", {})
+    if fork_err.get("code") != "run.fork_unavailable":
+        raise Fail(f"run_fork returned {fork_err.get('code')!r}, expected 'run.fork_unavailable'")
+    expected_msg = "Forking a run arrives with the Training Debugger. This version cannot fork a run."
+    if fork_err.get("message") != expected_msg:
+        raise Fail(f"run_fork message was {fork_err.get('message')!r}, expected {expected_msg!r}")
+    if list(c.runs()) != [parent]:
+        raise Fail(f"run_fork started an unexpected run: {list(c.runs())}")
+    r.result["fork"] = {"code": fork_err["code"], "message": fork_err["message"]}
 
     # 13. An over-time draw piece records a program.draw_over_time warning while training goes on.
     r.step("an over-time draw records a warning and keeps drawing while training goes on")
@@ -504,9 +491,9 @@ def steps(r):
     slow["name"] = "digit_ring_slow"
     slow["params"] = list(slow["params"]) + [{"name": "burn", "default": 25000.0, "min": 0.0, "max": 100000.0}]
     slow["derive"] = dict(slow["derive"], time_ms=50.0)
-    slow["draw"] = dict(slow["draw"], passes=list(slow["draw"]["passes"]) + [
+    slow["draw"] = dict(slow["draw"], frame_ms=4.0, passes=list(slow["draw"]["passes"]) + [
         {"kind": "render", "fragment": "burn_fs", "blend": "alpha", "depth": "none"}
-    ])
+    ])   # a stated frame_ms: a draw half without one has no frame-time warning
     burn_code = """
 @fragment
 fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
@@ -521,7 +508,7 @@ fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
     r.call("piece_update", {"piece": slow})
     r.call("panel_create", {"id": "slow", "primitive": "scene", "title": "Slow Ring", "bind": {"scene": "live:model"},
                             "options": {"exclude": ["**"]}})
-    step_at = r.run_step(child)
+    step_at = r.run_step(parent)
     r.call("program_create", {
         "id": "slow_ring", "title": "Slow Ring",
         "piece": {"name": "digit_ring_slow", "version": 1, "from": "workspace"},
@@ -542,7 +529,7 @@ fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
     dr = (c.status("digit_bars") or {}).get("draw") or {}
     if dr.get("state") != "running":
         raise Fail(f"digit_bars does not draw: {dr}")
-    c.until("training goes on", lambda: r.run_step(child) > step_at + 5, 60)
+    c.until("training goes on", lambda: r.run_step(parent) > step_at + 5, 60)
     r.result["draw_warning"] = {"code": warn["code"], "where": warn["where"], "message": warn["message"]}
 
     # 14. Measure and report derive overhead shares against the 2 % target (docs/agents/gpu-programs.md:132).
@@ -556,10 +543,9 @@ fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
         shares[prog] = s
     r.result["overhead_share"] = shares
 
-    # 15. Stop the runs; nothing the test started stays alive, and no file changed.
-    r.step("stop the runs and compare the hashes")
-    for run in (child, parent):
-        r.call("run_stop", {"run": run})
+    # 15. Stop the run; nothing the test started stays alive, and no file changed.
+    r.step("stop the run and compare the hashes")
+    r.call("run_stop", {"run": parent})
     c.until("the runs stopped", lambda: all(x["state"] not in ("running", "starting", "paused", "pausing")
                                              for x in c.runs().values()), 90)
     after_hashes = {str(f): gp.sha256(f) for f in [Path(c.app), Path(c.mcp_path)] + gp.package_files()}

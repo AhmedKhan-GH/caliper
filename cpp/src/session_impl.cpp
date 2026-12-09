@@ -752,16 +752,16 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
             if (it != peers_.end()) info = it->second;
         }
         if (info.controls) {
-            wire::Controls cmsg = controls_->build_controls_msg();
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) net_->send_after_views_message(ctl.conn, cmsg);
+            controls_->deliver_controls_snapshot([&](const wire::Controls& cmsg) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->send_after_views_message(ctl.conn, cmsg);
+            });
         }
         if (info.selection) {
-            auto smsgs = controls_->build_selection_msgs();
-            std::lock_guard<std::mutex> lk(mu_);
-            if (net_) {
-                for (const auto& sm : smsgs) net_->send_after_views_message(ctl.conn, sm);
-            }
+            controls_->deliver_selection_snapshot([&](const wire::Selection& smsg) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (net_) net_->send_after_views_message(ctl.conn, smsg);
+            });
         }
         if (info.programs) {
             programs_.on_peer_attached(ctl.conn, info.programs, info.resources);
@@ -1140,6 +1140,7 @@ void SessionImpl::handle_view_request(ConnId conn, const wire::ViewRequest& msg)
 }
 
 void SessionImpl::sync_views() {
+    std::lock_guard<std::mutex> publish(views_publish_mu_);
     Json plain = Json::array();
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -1189,7 +1190,8 @@ std::shared_ptr<NetSender::Snap> SessionImpl::make_net_snap(const std::string& v
     s->aux = ps.aux;
     s->has_stamp = true;
     const int64_t st = controls_->current_step();
-    s->stamp[0] = st > 0 ? st : CALIPER_NET_STAMP_ABSENT;
+    constexpr int64_t kMaxSafeInt = (int64_t(1) << 53) - 1;
+    s->stamp[0] = (st >= 0 && st <= kMaxSafeInt) ? st : CALIPER_NET_STAMP_ABSENT;
     s->stamp[1] = static_cast<int64_t>(wall_ns());
     if (s->stats.empty()) NetSender::host_stats(*s);
     return s;
@@ -1563,6 +1565,10 @@ bool SessionImpl::series(const float* values, size_t count, const std::string& n
     if (!valid_view_name(name)) throw std::invalid_argument("invalid view name: '" + name + "'");
     if (count == 0 || !values) return false;
     const uint64_t now = mono_ns();
+    const int64_t st = controls_->current_step();
+    constexpr int64_t kMaxSafeInt = (int64_t(1) << 53) - 1;
+    const int64_t stamp_step = (st >= 0 && st <= kMaxSafeInt) ? st : CALIPER_NET_STAMP_ABSENT;
+    const int64_t stamp_wall = static_cast<int64_t>(wall_ns());
 
     bool views_changed = false;
     bool emitted = false;
@@ -1592,7 +1598,14 @@ bool SessionImpl::series(const float* values, size_t count, const std::string& n
         vr.seq++;
         const bool local_pub = local_.is_open() ? local_.append_series(name, values, count, now, publish_local) : false;
         const bool net_rec = net_ != nullptr;
-        if (net_) net_->series_append_values(name, values, count, now);
+        if (net_) {
+            std::vector<int64_t> stamps(count * 2);
+            for (size_t i = 0; i < count; ++i) {
+                stamps[i * 2] = stamp_step;
+                stamps[i * 2 + 1] = stamp_wall;
+            }
+            net_->series_append_values(name, values, count, now, stamps.data());
+        }
         emitted = local_pub || net_rec || (!local_.is_open() && publish_local);
     }
 

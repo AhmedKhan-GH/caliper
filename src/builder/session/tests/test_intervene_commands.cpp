@@ -522,6 +522,88 @@ TEST_CASE("interpretation: run.eval encodes float32 chunks, validates inputs, an
         CHECK(run.binary_payloads.back().bytes->size() == 16385u * 4u);
     }
     CHECK(run.interpretations.size() == 5);
+
+    // A scores request keeps reply, tag and expand in the wire parameters beside its payload.
+    {
+        const json expand = {{"occlude", {{"size", 1}, {"stride", 1}, {"fill", -0.5}}}};
+        const CommandResult r = invoke(*session, "run.eval",
+            {{"shape", {1, 1, 2, 2}}, {"values", {0.0, 0.5, 0.5, 1.0}}, {"reply", "scores"}, {"tag", 16777215},
+             {"expand", expand}}, CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, r.error.code << ": " << r.error.message);
+        REQUIRE(run.interpretations.size() == 6);
+        const json& sent = run.interpretations.back();
+        CHECK(sent["reply"] == "scores");
+        CHECK(sent["tag"] == 16777215);
+        CHECK(sent["expand"] == expand);
+        CHECK(sent["data_b64"][0] == "AAAAAAAAAD8AAAA/AACAPw==");
+    }
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "logits"}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"tag", 1}}, CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "full"}, {"expand", {{"occlude", json::object()}}}},
+              CommandOrigin::mcp) == "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "scores"}, {"tag", 16777216}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    CHECK(err(*session, "run.eval", {{"values", {1.0}}, {"reply", "scores"}, {"expand", {1, 2}}}, CommandOrigin::mcp) ==
+          "command.invalid_args");
+    {
+        // A scores reply above 4,096 rows is refused before the transport, by its row count.
+        json dx = json::array(), dy = json::array();
+        for (int i = 0; i < 64; ++i) {
+            dx.push_back(i);
+            dy.push_back(i);
+        }
+        const json args = {{"shape", {1, 1, 2, 2}}, {"values", {0.0, 0.5, 0.5, 1.0}}, {"reply", "scores"},
+                           {"expand", {{"affine", {{"dx", dx}, {"dy", dy}, {"angles", {0}}, {"fill", 0}}}}}};
+        const CommandResult r = invoke(*session, "run.eval", args, CommandOrigin::mcp);
+        REQUIRE_FALSE(r.ok);
+        CHECK(r.error.code == "command.invalid_args");
+        CHECK(r.error.message == "This evaluation asks for 4,097 rows. The limit is 4,096.");
+    }
+    CHECK(run.interpretations.size() == 6);
+    session->set_run_control(nullptr);
+}
+
+TEST_CASE("interpretation: run.eval sends the key of a scores request and refuses a key that names no view") {
+    auto session = open_session(fresh_dir("run_eval_key") + "/workspace");
+    FakeRun run = training();
+    session->set_run_control(&run);
+    const json values = {0.0, 0.5, 0.5, 1.0};
+    auto scores = [&](json key) {
+        json args = {{"shape", {1, 1, 2, 2}}, {"values", values}, {"reply", "scores"}, {"tag", 3}};
+        if (!key.is_null()) args["key"] = std::move(key);
+        return args;
+    };
+    // eval.reply.<key> fills the 63 bytes of a view name with a key of 52 bytes.
+    const std::string longest(52, 'k');
+    for (const std::string key : {std::string("scan"), std::string("_Az09.-_"), longest}) {
+        const CommandResult r = invoke(*session, "run.eval", scores(key), CommandOrigin::mcp);
+        REQUIRE_MESSAGE(r.ok, key << ": " << r.error.code << ": " << r.error.message);
+        CHECK(run.interpretations.back()["key"] == key);
+        CHECK(run.interpretations.back()["reply"] == "scores");
+        CHECK(run.interpretations.back()["tag"] == 3);
+    }
+    // A request without a key, or with a null key, sends none, as before keys.
+    REQUIRE(invoke(*session, "run.eval", scores(json()), CommandOrigin::mcp).ok);
+    CHECK_FALSE(run.interpretations.back().contains("key"));
+    json null_key = scores(json());
+    null_key["key"] = nullptr;
+    REQUIRE(invoke(*session, "run.eval", null_key, CommandOrigin::mcp).ok);
+    CHECK_FALSE(run.interpretations.back().contains("key"));
+    REQUIRE(run.interpretations.size() == 5);
+
+    auto refusal = [&](const json& args) {
+        const CommandResult r = invoke(*session, "run.eval", args, CommandOrigin::mcp);
+        return r.ok ? std::string("sent") : r.error.code + " at " + r.error.where;
+    };
+    const std::string refused = "command.invalid_args at args.key";
+    CHECK(refusal({{"values", values}, {"key", "scan"}}) == refused);
+    CHECK(refusal({{"values", values}, {"reply", "full"}, {"key", "scan"}}) == refused);
+    CHECK(refusal(scores(longest + "k")) == refused);
+    // An empty key is refused too: it never joins the requester without a key, which Draw's full form is.
+    for (const char* key : {"", ".scan", "-scan", "a b", "a/b", "\xc3\xa9"}) CHECK(refusal(scores(key)) == refused);
+    CHECK(refusal(scores(1)) == refused);
+    CHECK(run.interpretations.size() == 5);
     session->set_run_control(nullptr);
 }
 

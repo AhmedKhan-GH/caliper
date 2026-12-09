@@ -7,6 +7,7 @@
 #include <implot3d.h>
 
 #include "pages/instrument_page.h"
+#include "stderr_line.h"
 #include "ui/dock_layout.h"
 #include "pages/landing_screen.h"
 #include "pages/workspace_restore.h"
@@ -16,6 +17,7 @@
 #include "host/instrument_loader.h"
 #include "host/instrument_process/launch.h"
 #include "host/demo_workspace.h"
+#include "host/builder/demo_files.h"
 #include "host/host_cli.h"
 #include "host/login_shell_env.h"
 #include "caliper_codes.gen.h"
@@ -49,7 +51,6 @@
 #if CALIPER_WITH_BUILDER
 #include "host/cli_setup.h"
 #include "host/builder/agent_settings.h"
-#include "host/builder/runs_panel.h"
 #include "host/builder/demo_launch.h"
 #include "host/builder/widget_app.h"
 #include "host/runner/model_runner.h"
@@ -392,7 +393,7 @@ public:
             glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
         }
         if (!glfwInit()) {
-            std::cerr << "GLFW init failed" << std::endl;
+            caliper_host::StderrLine() << "GLFW init failed";
             return false;
         }
         if (hidden_) caliper_host::use_background_activation_policy();
@@ -405,7 +406,7 @@ public:
         std::string refusal;
         renderer_ = caliper_host::core_select_renderer(&refusal);
         if (!renderer_) {
-            std::cerr << "caliper: " << refusal << std::endl;
+            caliper_host::StderrLine() << "caliper: " << refusal;
             glfwTerminate();
             return false;
         }
@@ -464,24 +465,23 @@ public:
         sternbild::apply_style();
 
         if (!create_window_and_init(ww, wh)) {
-            std::cerr << "caliper: "
+            caliper_host::StderrLine() << "caliper: "
                       << caliper_host::renderer_start_refusal(
                              renderer_->name(), window_ ? renderer_->start_error()
-                                                        : std::string("GLFW could not create a window"))
-                      << std::endl;
+                                                        : std::string("GLFW could not create a window"));
             glfwTerminate();
             return false;
         }
-        std::cerr << "[renderer] " << renderer_->name() << std::endl;
+        caliper_host::StderrLine() << "[renderer] " << renderer_->name();
         landing_.log("renderer", renderer_->name());
         if (hidden_) {
             int fw = 0, fh = 0;
             glfwGetFramebufferSize(window_, &fw, &fh);
-            std::cerr << "[hidden] the window is not shown (visible "
+            caliper_host::StderrLine() << "[hidden] the window is not shown (visible "
                       << glfwGetWindowAttrib(window_, GLFW_VISIBLE) << ", focused "
                       << glfwGetWindowAttrib(window_, GLFW_FOCUSED) << ", background policy "
                       << caliper_host::background_activation_policy_active() << ", framebuffer " << fw
-                      << "x" << fh << ")" << std::endl;
+                      << "x" << fh << ")";
         }
         caliper_host::services_init();
         // caliper.ui.v1_1 dock hints go to the instrument page's layout.
@@ -510,7 +510,7 @@ public:
         if (const char* want_id = std::getenv(caliper_env::kAutolaunch)) {
             const int i = loader_->find(want_id);
             if (i >= 0) {
-                std::cerr << "[autolaunch] " << want_id << std::endl;
+                caliper_host::StderrLine() << "[autolaunch] " << want_id;
                 landing_.log("autolaunch", want_id);
                 launch_instrument(i);
             }
@@ -539,20 +539,20 @@ public:
                 ui_driver_ = std::make_unique<caliper_live::UiDriver>(ui);
                 give_ui_driver_blueprint_hooks();
             }
-            else if (*ui) std::cerr << "[ui] " << caliper_env::kTestUi << " needs --hidden; ignored" << std::endl;
+            else if (*ui) caliper_host::StderrLine() << "[ui] " << caliper_env::kTestUi << " needs --hidden; ignored";
         }
         // The same for the blueprint page (builder/blueprint_ui_driver.h), whose shots
         // go to CALIPER_TEST_BLUEPRINT_UI_SHOTS.
         if (const char* su = std::getenv(caliper_env::kTestBlueprintUi)) {
             const char* dir = std::getenv(caliper_env::kTestBlueprintUiShots);
             if (hidden_ && *su) blueprint_ui_ = std::make_unique<caliper_host::BlueprintUiDriver>(su, dir ? dir : ".");
-            else if (*su) std::cerr << "[ui] " << caliper_env::kTestBlueprintUi << " needs --hidden; ignored" << std::endl;
+            else if (*su) caliper_host::StderrLine() << "[ui] " << caliper_env::kTestBlueprintUi << " needs --hidden; ignored";
         }
         // CALIPER_FRAME_LOG=<file>: one line per frame of the visible or hidden app
         // (host/frame_log.h, log_frame()), for a person who records a stall.
         if (const char* fl = std::getenv(caliper_env::kFrameLog); fl && *fl) {
-            if (frame_log_.open(fl, kFrameLogHeader)) std::cerr << "[frame log] " << fl << std::endl;
-            else std::cerr << "[frame log] cannot open " << fl << std::endl;
+            if (frame_log_.open(fl, kFrameLogHeader)) caliper_host::StderrLine() << "[frame log] " << fl;
+            else caliper_host::StderrLine() << "[frame log] cannot open " << fl;
         }
 
         return true;
@@ -577,7 +577,7 @@ public:
                 // window that became visible is hidden again at once.
                 if (glfwGetWindowAttrib(window_, GLFW_VISIBLE)) {
                     glfwHideWindow(window_);
-                    std::cerr << "[hidden] the window became visible and was hidden again" << std::endl;
+                    caliper_host::StderrLine() << "[hidden] the window became visible and was hidden again";
                 }
             }
             if (frame_log_.on()) {
@@ -623,12 +623,6 @@ public:
                     landing_.select(-1);
                 }
             }
-            if (!pending_history_run_.empty()) {
-                live_.detach();
-                live_url_.clear();
-                providers_.restore(pending_history_run_);
-                pending_history_run_.clear();
-            }
             frame_runner();
             providers_.frame(*session_, live_, program_host_);
             // GPU programs (design/gpu-programs.md, Attachment): the attached
@@ -638,7 +632,6 @@ public:
             providers_.refresh_retention(program_host_);
             program_host_.pump(program_link_, session_->session());
 #endif
-            save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             if (!pending_demo_launch_id_.empty()) {
                 const std::string demo_id = std::move(pending_demo_launch_id_);
                 pending_demo_launch_id_.clear();
@@ -646,7 +639,12 @@ public:
                 pending_demo_instrument_.clear();
                 launch_builtin_demo_now(demo_id, instrument);
             }
+            save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
+            // The same note in the instrument's status bar while the demo is open and no run is attached.
+            blueprint_page_->set_status_note(
+                active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
+                active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
             note_drops();
@@ -670,7 +668,6 @@ public:
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
             agent_settings_.read_keys();
-            runs_panel_.read_keys();
 #endif
 
             // Jobs tray (§7.5), on every page while a job runs or a failure
@@ -803,6 +800,9 @@ public:
                 if (go_back) pending_home_ = active_instrument_;
             }
 
+            blueprint_page_->draw_opening(!pending_demo_launch_id_.empty(),
+                                          demo_open_inflight_ || (!pending_blueprint_open_.empty() && pending_blueprint_source_.origin == "ui"));
+
             // "Save changes to <name>?" over whatever page is shown, while open.
             save_prompt_.draw();
 #if CALIPER_WITH_BUILDER
@@ -817,34 +817,23 @@ public:
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 agent_settings_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
                                      caliper_host::house_blueprint_look());
-            } else if (page_ == AppPage::Landing && !runs_panel_.is_open() &&
-                       agent_settings_.has_first_launch_offer()) {
+            } else if (page_ == AppPage::Landing && agent_settings_.has_first_launch_offer()) {
                 const ImGuiViewport* vp = ImGui::GetMainViewport();
                 agent_settings_.draw_first_launch(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
                                                   caliper_host::house_blueprint_look());
             }
-            // The managed runs (design/hosted-runs.md), over whatever page is
-            // shown; ⌘⇧R opens them anywhere. A start or a fork shows the
-            // session's card in the panel, the same card as the tray's.
-            runs_panel_.frame(session_->session(), runner_.get(), session_->worker_busy(),
-                              runs_panel_.is_open() ? providers_.metrics_runs() : nullptr);
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
-                    if (caliper_host::review_demo_run(*active_demo_, pending_demo_run_, runs_panel_, *runner_,
-                        [this](const std::string& run) {
-                            if (session_->session()->history().run() == run) return;
-                            pending_history_run_ = run;
-                        }))
-                        pending_demo_run_.clear();
+                    // The person's own launch of the unchanged shipped demo starts its run at once. No card
+                    // and no panel come up, and a launch by an agent or the API starts nothing.
+                    std::string run_error;
+                    caliper_host::start_demo_run(*active_demo_, workspace_dir_, *runner_, demo_launch_by_person_, &run_error);
+                    if (!run_error.empty()) landing_.log("run failed", active_demo_->title, run_error);
+                    pending_demo_run_.clear();
                 }
                 const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
                 if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
-            }
-            if (runs_panel_.is_open()) {
-                const ImGuiViewport* vp = ImGui::GetMainViewport();
-                runs_panel_.draw(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
-                                 caliper_host::house_blueprint_look());
             }
 #endif
 
@@ -968,7 +957,7 @@ public:
 
     // --url: the stream to attach to once the app has started.
     void attach_at_start(const std::string& link) {
-        std::cerr << "[live] attaching to " << link.substr(0, link.find('?')) << std::endl;
+        caliper_host::StderrLine() << "[live] attaching to " << link.substr(0, link.find('?'));
         attach_stream(link);
     }
 
@@ -987,7 +976,7 @@ public:
                 ? std::string()
                 : caliper_host::WindowCaptures::unsupported(renderer_->name());
         if (!api_.start(cl, capture_unavailable, caliper::app_data_location(), std::cout, &why)) {
-            std::cerr << "[api] not started: " << why << std::endl;
+            caliper_host::StderrLine() << "[api] not started: " << why;
             landing_.log("api not started", why);
             api_.set_command_gateway(nullptr);
             return;
@@ -1004,7 +993,7 @@ public:
         caliper_host::AppSession::Options so = caliper_host::app_session_options(cl, hidden_, &refused);
         so.workspace = workspace_dir_;
         if (!refused.empty()) {
-            std::cerr << "[session] " << refused << std::endl;
+            caliper_host::StderrLine() << "[session] " << refused;
             landing_.log("command script refused", caliper_env::kCommandScript, "needs --hidden");
         }
         // Every page's status bar shows the API's address while it runs.
@@ -1135,6 +1124,7 @@ public:
         // The hosts of GPU programs: the programs run in the attached script,
         // and the blueprint runtime's scene panels draw the pieces.
         session_->set_program_host(&program_host_);
+        blueprint_page_->set_script_statuses([this] { return program_host_.status(); });
         session_->set_draw_host(caliper_host::app_draw_status_host());
         // The model runner of Hosted Runs (design/hosted-runs.md): its runs
         // live in the workspace's runs folder, and run.list, run.start,
@@ -1205,8 +1195,8 @@ public:
             api_.stop();
             api_started_here_ = false;
             landing_.log("api stopped", address, "the side chat's agent ended");
-            std::cerr << "[chat] " << caliper_names::kProductHttpApiTitle << " stopped on " << address
-                      << ": the side chat's agent ended" << std::endl;
+            caliper_host::StderrLine() << "[chat] " << caliper_names::kProductHttpApiTitle << " stopped on " << address
+                      << ": the side chat's agent ended";
         };
         chh.show_approval = [this](const std::string& id) { approvals_->point_to(id); };
         // The header's GPU note: a live run is attached.
@@ -1277,8 +1267,8 @@ public:
                 *started = api_address();
                 const bool chat = user == ApiUser::chat;
                 landing_.log("api started", *started, chat ? "for the side chat" : "for the browser");
-                std::cerr << (chat ? "[chat] " : "[browser] ") << caliper_names::kProductHttpApiTitle << " started on "
-                          << *started << (chat ? " for the side chat" : " for the browser") << std::endl;
+                caliper_host::StderrLine() << (chat ? "[chat] " : "[browser] ") << caliper_names::kProductHttpApiTitle << " started on "
+                          << *started << (chat ? " for the side chat" : " for the browser");
             }
         }
         return api_.running();
@@ -1286,7 +1276,8 @@ public:
 
     // ⌘O Open in browser on the blueprint page: the saved dashboard `instrument`
     // (its workspace id) in the person's default browser, at the blueprint page of
-    // Caliper API with the viewer token. Without --api the API starts for
+    // Caliper API with a single-use launch code, which the page exchanges for
+    // the browser session (api_server.h, THE BROWSER SESSION). Without --api the API starts for
     // it as for the side chat, and stays until the app quits, since a page
     // open in a browser keeps reading. A hidden app opens no browser: it
     // writes the link to the file CALIPER_TEST_OPEN_URL names, and without
@@ -1297,8 +1288,8 @@ public:
     std::string open_in_browser(const std::string& instrument) {
         const char* hook = hidden_ ? std::getenv(caliper_env::kTestOpenUrl) : nullptr;
         if (hidden_ && (!hook || !*hook)) {
-            std::cerr << "[browser] not opened: the app runs hidden, and " << caliper_env::kTestOpenUrl
-                      << " names no file for the link" << std::endl;
+            caliper_host::StderrLine() << "[browser] not opened: the app runs hidden, and " << caliper_env::kTestOpenUrl
+                      << " names no file for the link";
             landing_.log("browser refused", instrument, "the app runs hidden");
             return "the app runs hidden";
         }
@@ -1312,34 +1303,49 @@ public:
             return std::string(caliper_names::kProductHttpApiTitle) + " did not start; see Activity";
         const auto refuse = [&](const std::string& reason) {
             landing_.log("browser refused", instrument, reason);
+            // A launch code that no link carried out dies at once.
+            api_.end_browser_session("no link was handed over");
             if (!was_running && api_started_here_ && !api_for_chat_ && !api_for_browser_ && api_.running()) {
                 const std::string address = api_address();
                 api_.stop();
                 api_started_here_ = false;
                 landing_.log("api stopped", address, "no link was handed over");
-                std::cerr << "[browser] " << caliper_names::kProductHttpApiTitle << " stopped on " << address
-                          << ": no link was handed over" << std::endl;
+                caliper_host::StderrLine() << "[browser] " << caliper_names::kProductHttpApiTitle << " stopped on " << address
+                          << ": no link was handed over";
             }
             return reason;
         };
-        const std::string url = api_.viewer_link(instrument, &why);
+        // A new link ends the browser session that an earlier link opened.
+        const std::string url = api_.browser_link(instrument, &why);
         if (url.empty()) return refuse(why);
         if (hook) {
             std::ofstream out(hook, std::ios::app);
             if (out) out << url << "\n";
             out.close();
             if (!out) return refuse("the test hook's file cannot be written");
-            std::cerr << "[browser] the link of " << instrument << " on " << api_address() << " went to "
-                      << caliper_env::kTestOpenUrl << std::endl;
+            caliper_host::StderrLine() << "[browser] the link of " << instrument << " on " << api_address() << " went to "
+                      << caliper_env::kTestOpenUrl;
         } else if (!caliper_host::open_in_default_browser(url, &why)) {
             return refuse(why);
         } else {
-            std::cerr << "[browser] opened " << instrument << " on " << api_address() << std::endl;
+            caliper_host::StderrLine() << "[browser] opened " << instrument << " on " << api_address();
         }
         // A link is out: the API is the browser's too, until the app quits.
         if (api_started_here_) api_for_browser_ = true;
         landing_.log("browser", instrument, api_address() + (hook ? " (test hook)" : ""));
         return {};
+    }
+
+    // The page comes back from the browser to the app: the browser session
+    // ends, and its tokens are refused at once on every endpoint.
+    // An unused link's launch code ends too. The app has no control for it
+    // yet; the hidden app's test driver (`browser back`) calls it.
+    void take_back_from_browser() {
+        const bool open = api_.browser_session_open();
+        api_.end_browser_session("the page came back to the app");
+        if (!open) return;
+        landing_.log("browser", "session ended", "the page came back to the app");
+        std::cerr << "[browser] the browser session ended: the page came back to the app" << std::endl;
     }
 
     void cleanup() {
@@ -1406,6 +1412,19 @@ private:
         caliper_surface::configure(*loader_, *renderer_, [this] {
             return agent_settings_open() || save_prompt_.is_open();
         }, [this](const std::string& id) { session_->request_instrument_stop(id); });
+#if CALIPER_WITH_BUILDER
+        // A folder that waits in staging after a stopped update is resolved in a job. The UI thread only looks.
+        if (!workspace_dir_.empty() && caliper_host::has_staged_removals(workspace_dir_, {}))
+            caliper_host::host_job_system().submit(
+                "demo removals",
+                [](void* user, const CaliperJobControl*) {
+                    std::unique_ptr<std::string> workspace(static_cast<std::string*>(user));
+                    caliper_host::resolve_demo_removals(*workspace, {}, [](const std::string& event, const std::string& detail) {
+                        std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                    });
+                },
+                new std::string(workspace_dir_));
+#endif
         loader_->set_workspace(workspace_dir_);
         for (const std::string& dir : caliper_host::instrument_search_dirs(
                  instrument_dirs_, std::getenv(caliper_env::kInstrumentPath),
@@ -1428,7 +1447,6 @@ private:
 #if CALIPER_WITH_BUILDER
         save_prompt_.instruments.reset();
         pending_demo_run_.clear();
-        pending_history_run_.clear();
         if (from != "demo") {
             active_demo_.reset();
             demo_capture_ = {};
@@ -1464,7 +1482,6 @@ private:
         providers_.close(*session_);
 #if CALIPER_WITH_BUILDER
         close_runner();
-        runs_panel_.frame(nullptr, nullptr, false);
 #endif
         approvals_->close();
         blueprint_page_->leave();
@@ -1626,6 +1643,10 @@ private:
                     }
                 }
             }
+            // A changed demo script is never started. The inspector says so, until a run attaches.
+            if (item.install_note.empty())
+                item.install_note = demo_script_check_.notice(
+                    d, (std::filesystem::path(caliper::demo_workspaces_root()) / d.id / "workspace").string(), live_.attached());
             out.push_back(std::move(item));
         }
         for (const auto& demo : external_demos_) {
@@ -1636,6 +1657,8 @@ private:
                 item.demo.launchable = false;
             }
             item.install_note = item.demo.launch_note;
+            if (item.install_note.empty() && item.demo.launchable)
+                item.install_note = demo_script_check_.notice(item.demo, {}, live_.attached());
             out.push_back(std::move(item));
         }
         return out;
@@ -1652,9 +1675,10 @@ private:
         }
     }
 
-    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}) {
+    void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}, bool by_person = true) {
         const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
+        demo_launch_by_person_ = by_person;
         for (const auto& item : build_landing_demos()) {
             if (item.demo.id != demo_id) continue;
             if (!item.demo.launchable || !item.missing_features.empty()) {
@@ -1679,7 +1703,12 @@ private:
         if (!same) {
             std::string workspace, error;
             auto skipped = [&](const std::string& path) { landing_.log("demo update skipped", demo.title, path); };
-            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error, skipped)) {
+            auto noted = [&](const std::string& event, const std::string& detail) {
+                std::cerr << "[demo] " << event << ": " << detail << std::endl;
+                landing_.log(event, demo.title, detail);
+            };
+            if (!caliper_host::materialize_demo_workspace(demo, caliper::demo_workspaces_root(), &workspace, &error,
+                                                          skipped, noted)) {
                 landing_.log("demo failed", demo.title, error);
                 return;
             }
@@ -1697,7 +1726,9 @@ private:
             session_->ensure_open();
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
-        caliper_host::open_demo_document(save_prompt_, *active_demo_, instrument,
+        // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
+        const bool requested_present = instrument.empty() || std::filesystem::is_directory(target / "instruments" / instrument, ec);
+        caliper_host::open_demo_document(save_prompt_, *active_demo_, requested_present ? instrument : std::string(),
             {pending_blueprint_open_, pending_blueprint_source_, demo_open_inflight_, pending_demo_run_},
             [this] { open_blueprint_page(); return blueprint_page_->instrument_id(); });
         landing_.log("demo", active_demo_->title, home_relative(workspace_dir_));
@@ -1885,7 +1916,8 @@ private:
     bool launch_blueprint_instrument(int idx, std::string* why, const caliper_api::CommandSource& source = {"ui"}) {
 #if CALIPER_WITH_BUILDER
         if (const auto demo = demo_for_instrument(loader_->at(idx)); !demo.empty()) {
-            request_launch_demo(demo, std::filesystem::path(loader_->at(idx).folder).filename().string());
+            request_launch_demo(demo, std::filesystem::path(loader_->at(idx).folder).filename().string(),
+                                source.origin == "ui");
             return true;
         }
 #endif
@@ -2017,8 +2049,10 @@ private:
         const std::string title = caliper_host::BlueprintPage::open_title(*session_);
         agent_blueprint_note_ = title.empty() ? std::string("a dashboard") : title;
         landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Dashboard");
-        std::cerr << "[blueprint] an agent opened " << agent_blueprint_note_
-                  << "; the instrument's page stays (esc Home, then F6 Dashboard)" << std::endl;
+        // The session worker writes its own lines to standard error, so this line goes through the shared
+        // writer, with one write and one mutex for it.
+        caliper_host::write_stderr_line("[blueprint] an agent opened " + agent_blueprint_note_ +
+                                        "; the instrument's page stays (esc Home, then F6 Dashboard)");
     }
 
     // The entry of the workspace's blueprint-based instrument `id` (its folder's
@@ -2270,11 +2304,10 @@ private:
     // the previous frame on purpose: WantTextInput is computed from last
     // frame's active field, and ImGui closes a popup on Esc inside NewFrame(),
     // before this code can see it open.
-    // The widget agent's settings and the runs panel take Escape while they
-    // are open.
+    // The widget agent's settings take Escape while they are open.
     bool agent_settings_open() const {
 #if CALIPER_WITH_BUILDER
-        return agent_settings_.is_open() || runs_panel_.is_open() ||
+        return agent_settings_.is_open() ||
                (page_ == AppPage::Landing && agent_settings_.has_first_launch_offer());
 #else
         return false;
@@ -2361,7 +2394,7 @@ private:
 #endif
         if (!live_.attach(renderer_.get(), token, &err)) {
             landing_.log("attach failed", script, err);
-            std::cerr << "[live] attach failed: " << script << ": " << err << std::endl;
+            caliper_host::StderrLine() << "[live] attach failed: " << script << ": " << err;
             restore_previous(previous);
             return;
         }
@@ -2386,7 +2419,7 @@ private:
             caliper_builder::Session* s = session_->session();
             if (s && !session_->worker_busy()) {
                 const caliper_builder::Error e = s->catalog().add_provider("runs", runner_->catalog_provider());
-                if (!e.ok()) std::cerr << "[session] run sources: " << e.message << std::endl;
+                if (!e.ok()) caliper_host::StderrLine() << "[session] run sources: " << e.message;
                 s->data_sources().set(caliper_builder::CatalogKind::run, runner_->data_source());
                 runner_->set_event_sink(&s->events());
                 runner_session_ = s;
@@ -2456,7 +2489,7 @@ private:
 #endif
         if (!live_.attach_url(renderer_.get(), link, &err)) {
             landing_.log("attach failed", shown, err);
-            std::cerr << "[live] attach failed: " << shown << ": " << err << std::endl;
+            caliper_host::StderrLine() << "[live] attach failed: " << shown << ": " << err;
             restore_previous(previous);
             return;
         }
@@ -2476,7 +2509,7 @@ private:
     void note_control_lines() {
         caliper_live::RunControls* rc = live_.controls();
         if (!rc) return;
-        for (const std::string& line : rc->take_log()) std::cerr << "[live] " << line << std::endl;
+        for (const std::string& line : rc->take_log()) caliper_host::StderrLine() << "[live] " << line;
     }
 
     // The UI drivers' presses as the platform delivers them (CALIPER_TEST_UI's and
@@ -2509,6 +2542,7 @@ private:
                                   std::move(projects));
         }
         blueprint_ui_->set_save_prompt(&save_prompt_);
+        blueprint_ui_->set_browser_back([this] { take_back_from_browser(); });
         blueprint_ui_->set_close([this] {   // as GLFW does: the flag, then the request
             glfwSetWindowShouldClose(window_, GLFW_TRUE);
             on_close_request();
@@ -2518,10 +2552,10 @@ private:
 #endif
         blueprint_ui_->feed(*blueprint_page_, *session_, chat_.get());
         if (blueprint_ui_->take_shot_request()) captures_.add(caliper_host::BlueprintUiDriver::kShotTicket);
-        for (const std::string& line : blueprint_ui_->take_log()) std::cerr << "[ui] " << line << std::endl;
+        for (const std::string& line : blueprint_ui_->take_log()) caliper_host::StderrLine() << "[ui] " << line;
         if (blueprint_ui_->quit()) glfwSetWindowShouldClose(window_, GLFW_TRUE);
         if (blueprint_ui_->done() && blueprint_ui_->released()) {   // a last click is released first
-            std::cerr << "[ui] " << (blueprint_ui_->error().empty() ? "done" : "stopped: " + blueprint_ui_->error()) << std::endl;
+            caliper_host::StderrLine() << "[ui] " << (blueprint_ui_->error().empty() ? "done" : "stopped: " + blueprint_ui_->error());
             blueprint_ui_.reset();
         }
     }
@@ -2594,9 +2628,9 @@ private:
 
     void feed_ui_driver() {
         ui_driver_->feed(live_.core(), live_.controls());
-        for (const std::string& line : ui_driver_->take_log()) std::cerr << "[ui] " << line << std::endl;
+        for (const std::string& line : ui_driver_->take_log()) caliper_host::StderrLine() << "[ui] " << line;
         if (ui_driver_->done()) {
-            std::cerr << "[ui] " << (ui_driver_->error().empty() ? "done" : "stopped") << std::endl;
+            caliper_host::StderrLine() << "[ui] " << (ui_driver_->error().empty() ? "done" : "stopped");
             ui_driver_.reset();
         }
     }
@@ -2609,7 +2643,7 @@ private:
         if (!caliper_live::can_attach(e)) return;
         autoattach_pid_ = 0;
         const std::string token = e.session;
-        std::cerr << "[autoattach] " << token << std::endl;
+        caliper_host::StderrLine() << "[autoattach] " << token;
         landing_.log("autoattach", token);
         if (!e.stream_url.empty()) attach_stream(e.stream_url);   // a caliper.serve() stream
         else attach_session(token);
@@ -2641,8 +2675,7 @@ private:
                     live_url_.clear();
                     break;
             }
-            std::cerr << "[live] " << what << ": " << live_script_ << " (" << pid << ")"
-                      << std::endl;
+            caliper_host::StderrLine() << "[live] " << what << ": " << live_script_ << " (" << pid << ")";
         }
     }
 
@@ -2962,15 +2995,15 @@ private:
     std::unique_ptr<caliper_runner::ModelRunner> runner_;   // the managed runs (design/hosted-runs.md)
     caliper_builder::Session* runner_session_ = nullptr;    // the session that holds its run sources
     caliper_host::AgentSettings agent_settings_;   // the widget agent's settings, a popup over any page
-    caliper_host::RunsPanel runs_panel_;           // the managed runs, a popup over any page
     caliper_live::AppProgramHost program_host_;    // the open blueprint's programs in the attached script
     caliper_live::AttachmentProgramLink program_link_{live_};
     std::vector<caliper_host::BuiltInDemo> external_demos_;
     std::optional<caliper_host::BuiltInDemo> active_demo_;
     caliper_builder::blueprint::Blueprint demo_capture_;
     std::set<std::string> demo_forks_attempted_;
-    std::string pending_history_run_;
     std::string pending_demo_run_;
+    bool demo_launch_by_person_ = false;   // the launch that set pending_demo_run_ was the person's own action
+    mutable caliper_host::DemoScriptCheck demo_script_check_;
     double demo_refresh_at_ = 0;
     std::vector<caliper_host::BuiltInDemo> builtin_demos_;  // discovered from shipped_examples_dir()
     std::map<std::string, DemoFeatureProbe> demo_feature_probes_;  // keyed by external runner Python path

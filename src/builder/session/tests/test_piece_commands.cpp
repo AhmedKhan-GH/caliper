@@ -917,7 +917,7 @@ TEST_CASE("pieces: program.create and program.patch target ui panels with at mos
                {"bind", {{"w", "live:w"}}}}) == programs::kProgramBadTarget);
 }
 
-TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and Morph and flag mnist_dashboard and panel walls") {
+TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and instruments and flag mnist_dashboard") {
     const fs::path repo_root = fs::path(CALIPER_BUILDER_SOURCE_DIR).parent_path().parent_path();
     const fs::path mnist_ws = repo_root / "examples" / "mnist";
     const fs::path dash_ws = repo_root / "tests" / "fixtures" / "mnist_dashboard";
@@ -954,22 +954,36 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
         return j;
     };
 
-    // 1. All 8 Grand Tour, Draw, and Morph pieces pass piece.check with ok == true and zero warnings.
-    const char* kGoodPieces[] = {
-        "mnist_class_axes",
-        "mnist_digit_inspector",
-        "digit_draw_pad",
-        "conv_layer_maps",
-        "pool_and_channel_detail",
-        "dense_layer_response",
-        "morph_boundary_stage",
-        "morph_digit_selector",
-        "mnist_transform_probe",
-        "mnist_probe_scores",
+    // 1. The exemplar pieces pass piece.check with ok == true and zero warnings.
+    struct GoodPiece {
+        const char* name;
+        int version;
     };
-    for (const char* name : kGoodPieces) {
-        CAPTURE(name);
-        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / "1"), false, nullptr);
+    const GoodPiece kGoodPieces[] = {
+        {"mnist_class_axes", 1},
+        {"mnist_digit_inspector", 1},
+        {"digit_draw_pad", 1},
+        {"conv_layer_maps", 1},
+        {"pool_and_channel_detail", 1},
+        {"dense_layer_response", 1},
+        {"morph_boundary_stage", 3},
+        {"morph_digit_selector", 2},
+        {"digit_draw_pad", 4},
+        {"conv_layer_maps", 2},
+        {"pool_and_channel_detail", 2},
+        {"dense_layer_response", 2},
+        {"mnist_transform_probe", 4},
+        {"mnist_probe_scores", 1},
+        {"mnist_probe_scores", 2},
+        {"spatial_robustness", 1},
+        {"robustness_chart", 1},
+        {"stroke_evidence", 1},
+    };
+    for (const GoodPiece& piece : kGoodPieces) {
+        CAPTURE(piece.name);
+        CAPTURE(piece.version);
+        const json r = check_piece_json(
+            load_piece_json(mnist_ws / "pieces" / piece.name / std::to_string(piece.version)), false, nullptr);
         CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
         CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
     }
@@ -1010,17 +1024,17 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
 #endif
     }
 
-    // 3. Grand Tour, Draw, and Morph blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. All five exemplar blueprints pass lint and validation with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
 
     const fs::path kGoodBlueprints[] = {
-        mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
-        mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
+        mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
+        mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
         mnist_ws / "instruments" / "morph" / "morph.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
-        mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
+        mnist_ws / "instruments" / "spatial_robustness" / "spatial_robustness.blueprint.toml",
     };
     for (const fs::path& bp_path : kGoodBlueprints) {
         CAPTURE(bp_path.string());
@@ -1068,54 +1082,29 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass Grand Tour, Draw, and
 #endif
     }
 
-    // 5. Synthetic 5-panel blueprint triggers blueprint.lint_panel_wall (and no_continuous_link).
+    // 5. A synthetic blueprint without a continuous link triggers blueprint.lint_no_continuous_link,
+    //    and the same blueprint with a linked slider clears it.
     {
-        const std::string wall_toml =
+        const std::string head =
             "caliper_blueprint = 4\n"
-            "[instrument]\ntitle = \"Wall\"\n"
-            "[[source]]\nid = \"s\"\ncatalog = \"live:loss\"\n"
-            "[[panel]]\nid = \"p1\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
-            "[[panel]]\nid = \"p2\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
-            "[[panel]]\nid = \"p3\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
-            "[[panel]]\nid = \"p4\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n"
-            "[[panel]]\nid = \"p5\"\nprimitive = \"series\"\nbind = { y = \"s\" }\n";
-        const blueprint::ParseResult parsed = blueprint::parse_toml(wall_toml);
-        REQUIRE(parsed.ok());
-        const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), "", parsed.blueprint);
-        CHECK(warning_codes(direct) == std::set<std::string>{
-                                           caliper_codes::kBlueprintLintPanelWall,
-                                           caliper_codes::kBlueprintLintNoContinuousLink,
-                                       });
-        const json validated = ok(*good_session, "blueprint.validate", {{"text", wall_toml}});
-        CHECK(validated["valid"] == true);
-        CHECK(lint_warning_codes_from_json(validated["warnings"]) ==
-              std::set<std::string>{
-                  caliper_codes::kBlueprintLintPanelWall,
-                  caliper_codes::kBlueprintLintNoContinuousLink,
-              });
-    }
-
-    // 6. Synthetic 3-panel stock blueprint without scene/UI triggers blueprint.lint_panel_wall,
-    //    while adding a linked continuous slider clears blueprint.lint_no_continuous_link.
-    {
-        const std::string stock_toml =
-            "caliper_blueprint = 4\n"
-            "[instrument]\ntitle = \"Stock Stack\"\n"
+            "[instrument]\ntitle = \"Link\"\n"
             "[[source]]\nid = \"raw\"\ncatalog = \"live:acts\"\n"
             "[[source]]\nid = \"sliced\"\nfrom = \"raw\"\n"
             "  [[source.transform]]\n  op = \"slice\"\n  axis = 0\n  index = { state = \"layer\" }\n"
-            "[[state]]\nid = \"layer\"\ntype = \"integer\"\ndefault = 0\nmin = 0\nmax = 8\n"
-            "[[control]]\nid = \"layer_slider\"\nkind = \"slider\"\nbind = \"state:layer\"\noptions = { min = 0, max = 8 }\n"
-            "[[panel]]\nid = \"p1\"\nprimitive = \"heatmap\"\nbind = { values = \"sliced\" }\n"
-            "[[panel]]\nid = \"p2\"\nprimitive = \"histogram\"\nbind = { values = \"sliced\" }\n"
-            "[[panel]]\nid = \"p3\"\nprimitive = \"series\"\nbind = { y = \"raw\" }\n";
-        const blueprint::ParseResult parsed = blueprint::parse_toml(stock_toml);
-        REQUIRE(parsed.ok());
-        const auto direct = lint_blueprint_ui(PieceLibrary::builtin(), "", parsed.blueprint);
-        CHECK(warning_codes(direct) == std::set<std::string>{caliper_codes::kBlueprintLintPanelWall});
+            "[[state]]\nid = \"layer\"\ntype = \"integer\"\ndefault = 0\nmin = 0\nmax = 8\n";
+        const std::string panels = "[[panel]]\nid = \"p1\"\nprimitive = \"heatmap\"\nbind = { values = \"sliced\" }\n";
+        const blueprint::ParseResult without = blueprint::parse_toml(head + panels);
+        REQUIRE(without.ok());
+        CHECK(warning_codes(lint_blueprint_ui(PieceLibrary::builtin(), "", without.blueprint)) ==
+              std::set<std::string>{caliper_codes::kBlueprintLintNoContinuousLink});
+        const blueprint::ParseResult with = blueprint::parse_toml(
+            head + "[[control]]\nid = \"layer_slider\"\nkind = \"slider\"\nbind = \"state:layer\"\n"
+                   "options = { min = 0, max = 8 }\n" + panels);
+        REQUIRE(with.ok());
+        CHECK(warning_codes(lint_blueprint_ui(PieceLibrary::builtin(), "", with.blueprint)).empty());
     }
 
-    // 7. Piece embedding > 128 numeric constants triggers piece.ui_lint_baked_data in piece.check and blueprint.validate.
+    // 6. Piece embedding > 128 numeric constants triggers piece.ui_lint_baked_data in piece.check and blueprint.validate.
     {
         std::string arr;
         for (int i = 0; i < 200; ++i) {

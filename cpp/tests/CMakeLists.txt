@@ -4,12 +4,13 @@ set(_cpp_test_scratch "${CMAKE_CURRENT_BINARY_DIR}/scratch")
 file(MAKE_DIRECTORY "${_cpp_test_scratch}")
 
 # 1. Wire protocol golden fixtures + Caliper::Caliper emitted frame tests
-add_executable(caliper_cpp_wire_tests test_cpp_wire.cpp)
+add_executable(caliper_cpp_wire_tests test_cpp_wire.cpp test_cpp_program_rate.cpp)
 target_link_libraries(caliper_cpp_wire_tests PRIVATE Caliper::Caliper caliper_net doctest::doctest)
 target_include_directories(caliper_cpp_wire_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/src/host
     ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/cpp/src             # program_rate.h
 )
 target_compile_definitions(caliper_cpp_wire_tests PRIVATE
     CALIPER_WIRE_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures/wire_v3"
@@ -58,6 +59,20 @@ if(WIN32)
     set_tests_properties(caliper_cpp_sending_tests PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:caliper_cpp>")
 endif()
+
+# 2b. Run control and selection publish order at the ControlsState transport hooks. ControlsState is internal to
+# caliper_cpp (hidden symbols), thus the test compiles it from source and links only caliper_net.
+add_executable(caliper_cpp_controls_tests test_cpp_controls.cpp ${CMAKE_SOURCE_DIR}/cpp/src/controls_state.cpp)
+target_link_libraries(caliper_cpp_controls_tests PRIVATE caliper_net doctest::doctest)
+target_include_directories(caliper_cpp_controls_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/cpp/src
+    ${CMAKE_SOURCE_DIR}/cpp/include
+    ${CMAKE_SOURCE_DIR}/src/host
+    ${CMAKE_SOURCE_DIR}/include
+)
+set_target_properties(caliper_cpp_controls_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME caliper_cpp_controls_tests COMMAND caliper_cpp_controls_tests)
+set_tests_properties(caliper_cpp_controls_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 120)
 
 # 3. Lazy GPU producer runtime tests (Apple Metal)
 if(APPLE AND TARGET caliper_producer_shared)

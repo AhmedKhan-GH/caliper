@@ -2,9 +2,11 @@
 // interventions and interpretation messages (wire_internal.h).
 #include "net/wire_internal.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 namespace caliper_net {
 namespace wire {
@@ -106,6 +108,26 @@ constexpr size_t kEvalInputElementsMax = 4194304;
 constexpr size_t kEvalB64ElementsMax = 16384;
 constexpr size_t kEvalInputRankMax = 8;
 constexpr size_t kEvalInputChunksMax = 22;
+constexpr uint64_t kEvalReplyTagMax = 16777215;
+// A scores reply keeps every row in its view only up to the largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT.
+constexpr uint64_t kEvalReplyRowsMax = 4096;
+// The view of a scores reply. A request with a key replies in eval.reply.<key>, which fits the view name limit.
+constexpr std::string_view kEvalReplyView = "eval.reply";
+constexpr size_t kEvalKeyMax = CALIPER_NET_NAME_MAX - kEvalReplyView.size() - 1;
+
+// The key of a scores request: a view name as caliper.show names it, [A-Za-z0-9_][A-Za-z0-9_.-]*, of at most
+// kEvalKeyMax bytes.
+bool eval_key_ok(const Json& v) {
+    if (!v.is_string()) return false;
+    const std::string& s = v.as_string();
+    if (s.empty() || s.size() > kEvalKeyMax) return false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        const bool word = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+        if (!word && (i == 0 || (c != '.' && c != '-'))) return false;
+    }
+    return true;
+}
 
 int eval_b64_value(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -176,6 +198,64 @@ bool interpretation_value(const Json& v, unsigned depth, size_t& count) {
             return false;
     }
     return true;
+}
+
+bool evaluation_id_ok(const Json& value) {
+    if (!value.is_string()) return false;
+    const auto& id = value.as_string();
+    return id.size() == 32 && std::all_of(id.begin(), id.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    });
+}
+
+// The optional reply, tag, expand and key keys of run.eval: the scores reply of one batch, which an expansion
+// may build from a [1, C, H, W] input, and the key of its requester. `dims` is the validated input shape.
+bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
+    const Json* reply = params.find("reply");
+    const bool scores = reply && reply->is_string() && reply->as_string() == "scores";
+    if (reply && !scores && !(reply->is_string() && reply->as_string() == "full")) return false;
+    const Json* tag = params.find("tag");
+    const Json* expand = params.find("expand");
+    const Json* key = params.find("key");
+    const Json* eval_id = params.find("eval_id");
+    if (eval_id && (!key || !evaluation_id_ok(*eval_id))) return false;
+    const Json* parent_eval_id = params.find("parent_eval_id");
+    if (parent_eval_id && (!eval_id || !scores || !evaluation_id_ok(*parent_eval_id))) return false;
+    if (!scores && (tag || expand || (key && !eval_id))) return false;
+    if (tag && !int_in(*tag, 0, kEvalReplyTagMax)) return false;
+    if (key && !eval_key_ok(*key)) return false;
+    if (scores && !expand && uint64_t(dims.front()) > kEvalReplyRowsMax) return false;
+    if (!expand) return true;
+    if (!expand->is_object() || expand->size() != 1 || dims.size() != 4 || dims[0] != 1) return false;
+    const uint64_t channels = uint64_t(dims[1]), height = uint64_t(dims[2]), width = uint64_t(dims[3]);
+    uint64_t rows = 0;
+    if (const Json* occlude = expand->find("occlude")) {
+        if (!occlude->is_object() || occlude->size() != 3) return false;
+        const Json* size = occlude->find("size");
+        const Json* stride = occlude->find("stride");
+        const Json* fill = occlude->find("fill");
+        if (!size || !stride || !fill || !is_finite(*fill) || !int_in(*size, 1, std::min(height, width)) ||
+            !int_in(*stride, 1, std::max(height, width)))
+            return false;
+        const uint64_t side = u64(*size), step = u64(*stride);
+        rows = 1 + ((height - side) / step + 1) * ((width - side) / step + 1);
+    } else if (const Json* affine = expand->find("affine")) {
+        if (!affine->is_object() || affine->size() != 4) return false;
+        const Json* fill = affine->find("fill");
+        if (!fill || !is_finite(*fill)) return false;
+        uint64_t grid = 1;
+        for (const char* key : {"dx", "dy", "angles"}) {
+            const Json* values = affine->find(key);
+            if (!values || !values->is_array() || values->size() < 1) return false;
+            for (const Json& value : values->items())
+                if (!is_finite(value)) return false;
+            grid *= values->size();
+        }
+        rows = 1 + grid;
+    } else {
+        return false;
+    }
+    return rows <= kEvalReplyRowsMax && rows <= kEvalInputElementsMax / (channels * height * width);
 }
 
 bool intervention_number(const Json& value) {
@@ -340,7 +420,8 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     else if (m == "trace.run") allowed = {"prompt", "max_targets", "max_nodes", "max_edges",
         "max_n_logits", "desired_logit_prob", "node_threshold", "edge_threshold", "batch_size", "update_interval"};
     else if (m == "trace.read") allowed = {"node_offset", "node_limit", "edge_offset", "edge_limit"};
-    else if (m == "run.eval") allowed = {"shape", "data_b64", "section"};
+    else if (m == "run.eval") allowed = {"shape", "data_b64", "section", "reply", "tag", "expand", "key",
+                                         "eval_id", "parent_eval_id"};
     else return false;
     for (const auto& kv : params->members())
         if (!allowed.count(kv.first)) return false;
@@ -379,7 +460,10 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
     if (m == "run.eval") {
         const bool has_b64 = params->has("data_b64");
         const bool has_sec = params->has("section");
-        if (params->size() != 2 || !params->has("shape") || (has_b64 == has_sec)) return false;
+        const size_t options = size_t(params->has("reply")) + size_t(params->has("tag")) +
+                               size_t(params->has("expand")) + size_t(params->has("key")) +
+                               size_t(params->has("eval_id")) + size_t(params->has("parent_eval_id"));
+        if (params->size() != 2 + options || !params->has("shape") || (has_b64 == has_sec)) return false;
         const auto* shape = params->find("shape");
         if (!shape || !shape->is_array() || shape->size() < 1 || shape->size() > kEvalInputRankMax) return false;
         const size_t max_elems = has_sec ? kEvalInputElementsMax : kEvalB64ElementsMax;
@@ -394,6 +478,7 @@ bool interpretation_request(const Json& v, const Section* eval_section) {
             dims.push_back(static_cast<int64_t>(d));
         }
         if (numel < 1 || numel > max_elems) return false;
+        if (!eval_reply_options(*params, dims)) return false;
         const size_t expected_bytes = static_cast<size_t>(numel) * sizeof(float);
         static_assert(sizeof(float) == sizeof(uint32_t), "IEEE-754 float32 expected");
         auto all_finite_f32 = [](const uint8_t* ptr, size_t nbytes) -> bool {

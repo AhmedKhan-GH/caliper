@@ -4,21 +4,27 @@ on:
     branches: [main]
     paths: ['python/**', 'tools/interp/**', 'tests/interp/**', 'src/builder/programs/library/pieces/**', 'pyproject.toml', '.github/workflows/interp.yml']
   pull_request:
+    # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ['python/**', 'tools/interp/**', 'tests/interp/**', 'src/builder/programs/library/pieces/**', 'pyproject.toml', '.github/workflows/interp.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: interp-${{ github.ref }}
-  cancel-in-progress: true
+  group: interp-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  # A newer push cancels the older run of a pull request. A run on main has its own group, thus nothing cancels it
+  # and no queued run of main is replaced.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fixture:
+    if: ${{ github.event.pull_request.draft != true }}
     name: Fixture (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        # Windows does not run on a pull request.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-15"]' || '["macos-15","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 15

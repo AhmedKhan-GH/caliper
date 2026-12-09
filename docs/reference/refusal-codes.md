@@ -164,7 +164,6 @@ Codes under `blueprint.*` originate from `src/builder/blueprint/validate.cpp`.
 | `blueprint.lint_broken_link` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A replayed gesture changed linked state, pick, or cursor data, but no linked sibling panel updated its pixels in that frame. |
 | `blueprint.lint_empty_render` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Offscreen panel rendering produced a blank panel content area with no visible primitives or pixel contrast. |
 | `blueprint.lint_no_continuous_link` | `src/builder/session/ui_lint.cpp` | A blueprint has panels without any continuous control or gesture driving a linked geometric view on the same frame. |
-| `blueprint.lint_panel_wall` | `src/builder/session/ui_lint.cpp` | A blueprint exceeds 4 panels or stacks more than 2 stock non-UI panels without a scene or UI geometric view. |
 | `blueprint.missing_key` | `src/builder/blueprint/validate.cpp` | A blueprint table, transform, annotation, or piece pin omits a required key. |
 | `blueprint.missing_slot` | `src/builder/blueprint/validate.cpp` | A panel or scene entity omits a required data slot. |
 | `blueprint.no_history` | `src/builder/blueprint/validate_history.cpp` | A `window` transform reads a source that keeps no step history. |
@@ -452,7 +451,7 @@ Codes under `interpret.*` originate from `python/caliper/interp/_service.py`.
 | `interpret.result_limit` | `python/caliper/interp/_service.py` | The interpretability reply exceeds the maximum result size limit. |
 | `interpret.stopped` | `python/caliper/interp/_service.py` | The run or interpretability service stops before the request completes. |
 | `interpret.unknown_request` | `src/host/live/live_controls.cpp` | No retained interpretability request matches the polled request ID. |
-| `interpret.unsupported` | `src/builder/include/caliper_builder/session/run_control.h` | The attached run, connection, or hub does not support the `interpretation` wire capability. |
+| `interpret.unsupported` | `src/builder/session/run_control.cpp` | The attached run, connection, or hub does not support the `interpretation` wire capability. |
 | `interpret.watch_changed` | `python/caliper/_publish.py` | The watched model or layer layout changes after publication setup. |
 
 ### Model Interventions
@@ -571,6 +570,7 @@ Codes under `mcp.*` originate from `src/builder/mcp/app_client.cpp`.
 | `mcp.bad_option` | `src/builder/mcp/server.cpp` | A command-line flag passed to `caliper-mcp` holds an invalid value. |
 | `mcp.bad_resource_dir` | `src/builder/mcp/resources.cpp` | A configured Caliper MCP documentation or SDK folder does not exist or is not a directory. |
 | `mcp.bad_response` | `src/builder/mcp/app_client.cpp` | Caliper API returns an unexpected HTTP status or malformed JSON envelope to Caliper MCP. |
+| `mcp.bad_schema_path` | `src/builder/mcp/tools.cpp` | The `path` argument passed to `tool_schema` does not resolve to an argument schema node. |
 | `mcp.cancelled` | `src/builder/mcp/app_client.cpp` | The caller cancels the MCP tool call before Caliper API answers. |
 | `mcp.forbidden` | `src/builder/mcp/app_client.cpp` | Caliper API refuses the Caliper MCP request with HTTP 403. |
 | `mcp.http_error` | `src/builder/mcp/app_client.cpp` | Caliper API returns an unhandled non-200 HTTP status to Caliper MCP. |
@@ -582,6 +582,7 @@ Codes under `mcp.*` originate from `src/builder/mcp/app_client.cpp`.
 | `mcp.response_too_large` | `src/builder/mcp/app_client.cpp` | The HTTP response from Caliper App exceeds the Caliper MCP client size cap. |
 | `mcp.timeout` | `src/builder/mcp/app_client.cpp` | Caliper App does not answer the Caliper MCP request before the client timeout elapses. |
 | `mcp.unauthorized` | `src/builder/mcp/app_client.cpp` | Caliper API rejects the bearer token in `api.json` with HTTP 401. |
+| `mcp.unknown_tool` | `src/builder/mcp/tools.cpp` | The `name` argument passed to `tool_schema` does not match an available MCP tool. |
 
 ### Blueprint Panels
 
@@ -716,7 +717,7 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.camera_conflict` | `src/builder/include/caliper_builder/programs/pieces.h` | Two programs in the same scene panel require incompatible camera modes. |
 | `program.compile_failed` | `src/builder/include/caliper_builder/programs/sandbox.h` | The `caliper-wgsl` compiler fails to parse, validate, or translate the WGSL shader. |
 | `program.compiler_unavailable` | `src/builder/include/caliper_builder/programs/sandbox.h` | This build omits `caliper-wgsl`, so local WGSL compilation cannot run. |
-| `program.device_lost` | `src/builder/include/caliper_builder/programs/sandbox.h` | The GPU device resets during a producer compute pass and halts all programs. |
+| `program.device_lost` | `src/builder/include/caliper_builder/programs/sandbox.h` | The process lost the GPU device during a pass (Metal: access revoked or device removed); the runtime stops every program, and the library runs them again on a new runtime. |
 | `program.directive_not_allowed` | `src/builder/include/caliper_builder/programs/sandbox.h` | A WGSL source contains a forbidden `enable`, `requires`, or `diagnostic` directive. |
 | `program.draw_over_memory` | `src/builder/include/caliper_builder/programs/pieces.h` | The draw half of a piece exceeds the declared `draw.memory_mb` GPU memory limit. |
 | `program.draw_over_time` | `src/builder/include/caliper_builder/programs/pieces.h` | The draw half exceeds `draw.frame_ms` for 30 consecutive frames or stays late. |
@@ -734,16 +735,16 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.not_found` | `src/builder/include/caliper_builder/programs/sandbox.h` | No program with the requested ID exists in the open blueprint. |
 | `program.output_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | A one-pass program output declaration disagrees with WGSL storage slots or output kind. |
 | `program.over_budget` | `src/builder/include/caliper_builder/programs/sandbox.h` | Program compute passes exceed the training-time overhead budget at the cadence cap. |
+| `program.slow_pass` | `python/caliper/_programs_cadence.py` | A program's median pass takes longer than its stated `time_ms`, thus it runs at a lower rate and keeps running. |
 | `program.over_limits` | `src/builder/include/caliper_builder/programs/sandbox.h` | A GPU program exceeds count, workgroup, parameter, time, or memory declaration limits. |
 | `program.over_memory` | `src/builder/include/caliper_builder/programs/sandbox.h` | Producer program outputs and tensors exceed `memory_mb` or the runtime memory budget. |
-| `program.over_time` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer compute pass exceeds the `time_ms` budget and stops. |
 | `program.over_web_limits` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece pass exceeds WebGPU default limits for slots, textures, stage variables, or workgroups. |
 | `program.params_mismatch` | `src/builder/include/caliper_builder/programs/sandbox.h` | The declared `params` names or types disagree with `struct Params` in WGSL. |
+| `program.pass_failed` | `src/host/producer/producer.mm` | The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass. |
 | `program.reserved_name` | `src/builder/include/caliper_builder/programs/pieces.h` | Piece WGSL declares an identifier that starts with `caliper_`, `Caliper`, `CALIPER_`, or contains `__`. |
 | `program.resource_too_large` | `src/builder/include/caliper_builder/programs/pieces.h` | A published resource version exceeds the declared byte or dimension cap of the piece resource. |
 | `program.resources_unavailable` | `src/builder/include/caliper_builder/programs/pieces.h` | The attached producer does not announce the wire `resources` capability required by pieces. |
 | `program.target_cycle` | `src/builder/include/caliper_builder/programs/pieces.h` | A draw pass reads the render target it writes, or reads an unwritten offscreen target. |
-| `program.timeout` | `src/builder/include/caliper_builder/programs/sandbox.h` | A producer GPU compute pass times out and halts all programs on the runtime. |
 | `program.too_large` | `src/builder/include/caliper_builder/programs/sandbox.h` | The program WGSL source exceeds the 64 KiB maximum byte limit. |
 | `program.ui_error` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export. |
 | `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
@@ -815,6 +816,7 @@ Codes under `run.*` originate from `src/builder/include/caliper_builder/session/
 | `run.bad_value` | `src/builder/include/caliper_builder/session/run_control.h` | The value for `run.set_param` has the wrong type, is non-finite, or is not an allowed choice. |
 | `run.control_not_allowed` | `src/builder/include/caliper_builder/session/run_control.h` | The live viewer connection does not permit run control commands. |
 | `run.exists` | `src/builder/include/caliper_builder/session/runner_commands.h` | A managed run with the requested ID already exists under `runs/` in the workspace. |
+| `run.fork_unavailable` | `src/builder/include/caliper_builder/session/runner_commands.h` | The Training Debugger adds run forks. Until then, run.fork refuses. |
 | `run.no_step` | `src/builder/include/caliper_builder/session/run_control.h` | The attached script does not reach step 1 yet and cannot pause or step. |
 | `run.not_attached` | `src/builder/include/caliper_builder/session/run_control.h` | No live training or inference script attaches to Caliper App. |
 | `run.not_found` | `src/builder/include/caliper_builder/session/runner_commands.h` | No managed or user run exists with the requested run ID. |

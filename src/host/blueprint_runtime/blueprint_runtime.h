@@ -38,8 +38,10 @@
 #include "blueprint_runtime/blueprint_prepare.h"
 #include "ui_piece/ui_imgui.h"
 
+#include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <caliper_builder/session/program_host.h>
 
 #include <imgui.h>
 #include "ui/sternbild_fonts.h"
@@ -71,8 +73,9 @@ class EventSink;
 class RunControl;
 struct Event;
 class ValueStore;
-class StepHistory;
+class StepHistorySource;
 class DrawStatusHost;
+class WorkspacePieces;
 }
 
 namespace caliper_host {
@@ -157,6 +160,7 @@ struct BlueprintPanelFrame {
     ImRect band;       // under the strip, the band set_reserve() kept free (empty: none)
     ImRect content;    // under the band, inside the padding
     bool preview = false;
+    std::string notice;   // the notice that the strip showed, as drawn; empty when none
 };
 
 // The height of a panel's title strip: 0 for a tab, whose tab carries the
@@ -169,6 +173,8 @@ class BlueprintPanelSource {
 public:
     virtual ~BlueprintPanelSource() = default;
     virtual caliper_builder::PanelData resolve(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) = 0;
+    // The served sources that a drawn frame reads through one frame (DataSources::Frame), or null.
+    virtual caliper_builder::DataSources* frame_sources() { return nullptr; }
     // Grows when the data behind the panels may have changed.
     virtual uint64_t revision() const { return 0; }
     // The generation of one panel's served data (caliper_builder::
@@ -189,6 +195,7 @@ class SessionPanelSource : public BlueprintPanelSource {
 public:
     explicit SessionPanelSource(caliper_builder::Session& session, caliper_builder::ResolveLimits limits = {});
     caliper_builder::PanelData resolve(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) override;
+    caliper_builder::DataSources* frame_sources() override;
     uint64_t revision() const override;
     uint64_t generation(const caliper_builder::blueprint::Blueprint& blueprint, std::string_view panel_id) override;
 
@@ -244,6 +251,9 @@ struct BlueprintPanelView {
     caliper::SourceGate source_gate;
     bool held_sources = false;
     PreparedPanel data;
+    // The refusal of the last command that a piece of this panel sent, which the title strip shows
+    // when the data has no notice of its own; ready when there is none (note_command_result).
+    PanelState command_notice;
     std::optional<PanelProgress> progress;
     BlueprintColorKey* key = nullptr;    // the blueprint's colour key; null: colours by position
     bool show_title = true;         // false for a tab, whose label carries it
@@ -293,6 +303,20 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
 // detail is not a JSON object.
 bool blueprint_scene_event(const char* type, const std::string& panel_id, const std::string& scene,
                       const std::string& detail, caliper_builder::Event* out);
+
+// The stored state of a data panel in its scope: the run identity, the instrument and the panel id.
+// Loading while the scope has no settled frame; Settled while its settled frame is the newest; Held
+// while it keeps that frame and newer data for the same input is pending. A settled frame is a
+// complete frame or an explicit state (an empty state, an error card, Source Unavailable, a
+// refusal). A control leaf binds no data and has no state.
+enum class BlueprintPanelPhase { loading, settled, held };
+
+// The panels whose script program runs at a lower rate by its own limits.time_ms (the warning
+// program.slow_pass), each with the largest median pass time of such programs, which the panel's
+// Slow badge shows: the panel of a geometry output or of a piece instance, and a panel that shows the
+// view program.<id> of a pixels or tensor output, bound directly or through a source.
+std::map<std::string, double> slow_program_panels(const caliper_builder::blueprint::Blueprint& blueprint,
+                                                  const std::vector<caliper_builder::ProgramStatus>& statuses);
 
 class BlueprintRuntime {
 public:
@@ -362,7 +386,7 @@ public:
     // The session's values and kept steps (design/instrument-interface.md),
     // which the controls, the shortcuts, the transport and the annotations
     // read. Either may be null; neither is owned.
-    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history);
+    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history);
     // What references and kept steps read now (resolve.h): the values, the
     // kept steps and the cursor of set_instrument_state(); the defaults and
     // the newest values without them.
@@ -371,6 +395,12 @@ public:
     // attached script, asked at each draw; null or no getter shows every
     // scene panel as "Source offline".
     void set_live_core(std::function<CaliperCore*()> core) { core_ = std::move(core); }
+    // The statuses of the attached script's programs, asked once a frame. A panel whose program
+    // runs at a lower rate by its own limits.time_ms (program.slow_pass) shows the Slow badge of a
+    // UI piece with the program's median pass time.
+    void set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses) {
+        script_statuses_ = std::move(statuses);
+    }
     // The app's test seam: a pick at (u, v), each from 0 to 1 across the
     // content of the scene panel `panel_id`, at its next draw, as if the
     // person clicked there. False when the blueprint has no such scene panel.
@@ -384,7 +414,7 @@ public:
     void set_scene_layer(SceneLayer layer);
     // Isolates this runtime from the process-wide DrawHost singleton and sets an explicit
     // workspace path for resolving workspace pieces (used by offscreen gesture replay).
-    void set_isolated(std::string workspace = {});
+    void set_isolated(std::string workspace = {}, bool can_evaluate = false);
     // Returns true when any scene panel or UI scene viewport has a GPU click pick in flight.
     bool has_pending_scene_pick() const;
     // Per-frame link-write and geometry summary from the last draw().
@@ -450,8 +480,19 @@ public:
     // A panel's prepared data, or null when it has none yet (a panel in a
     // hidden tab, or a change not drawn yet).
     const PreparedPanel* prepared(const std::string& panel_id) const;
+    // Count ready panels as well as waiting panels when the project needs a source count.
+    void collect_loading_sources() const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    // The stored state of a data panel in the present scope; Loading before its first draw.
+    BlueprintPanelPhase panel_phase(const std::string& panel_id) const;
+    // The page cover of the instrument scope (the run identity and the instrument): covered from the
+    // scope's start until the first frame in which no visible data panel is Loading, then open until
+    // the scope changes. While it is covered the page shows one loading surface for the instrument;
+    // once it is open, a panel that enters Loading shows its own surface and the others keep theirs.
+    bool page_covered() const;
+    // The notice that the panel's title strip showed at its last draw, as drawn; empty when none.
+    std::string panel_notice(const std::string& panel_id) const;
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 
@@ -476,6 +517,14 @@ public:
     std::vector<UiPanelPickWrite> take_ui_pick_writes();
     // Drains outbound cmd.run calls emitted by UI piece scripts during the last draw().
     std::vector<UiPanelCommand> take_ui_commands();
+    // The generation of the open blueprint, which grows when it closes; a command result of an
+    // earlier generation is ignored.
+    std::uint64_t blueprint_generation() const;
+    // The result of a command that a piece of `panel_id` sent, on the frame thread: a refusal shows
+    // as the panel's notice until a later command of that panel succeeds, the blueprint closes or
+    // the run changes; command.needs_approval changes nothing.
+    void note_command_result(const std::string& panel_id, const std::string& command,
+                             const caliper_builder::CommandResult& result, std::uint64_t generation);
     // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
     // Bounding rectangles of "Approve piece" buttons drawn on foreign review cards, by panel id.
@@ -495,6 +544,26 @@ private:
         std::optional<caliper_builder::PanelData> last_good;
     };
     void prepare(Entry& e, const caliper_builder::PanelData& data, const caliper_builder::blueprint::Blueprint* blueprint = nullptr);
+    // Drops a panel's prepared view and kept data; the panel resolves again when it draws.
+    void drop_frame(Entry& e);
+
+    // The scope of the stored panel states: the run identity and the instrument. clear_blueprint
+    // raises the instrument counter, because a blueprint holds no instrument id.
+    struct Scope {
+        std::string run;
+        std::uint64_t instrument = 0;
+        bool operator==(const Scope& o) const { return run == o.run && instrument == o.instrument; }
+    };
+    Scope current_scope() const;
+    // A new scope (transitions 1 and 5): every panel's state and kept frame go in the same frame.
+    void sync_scope();
+    // What one data panel's draw reported: a wait without a frame to show, a kept frame while newer
+    // data is pending, or a complete frame or explicit state.
+    enum class PanelAnswer { waiting, held, answered };
+    // Transitions 2 to 4. With the scope change, the only writer of a panel's stored state.
+    void note_panel(const std::string& panel_id, PanelAnswer answer);
+    // The page opens in the first frame in which no data panel that drew is Loading.
+    void open_page();
     void update_only(const BlueprintLayout* shown);
     void draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLook& look);
     bool draw_control(const caliper_builder::blueprint::Control& control, const ImRect& rect, const BlueprintLook& look);
@@ -514,6 +583,8 @@ private:
     PrepareLimits limits_;
     std::map<std::string, Entry> entries_;
     std::map<std::string, Entry> previews_;
+    // The blueprint that each preview was shown with, so that a preview resolves again in a new scope.
+    std::map<std::string, caliper_builder::blueprint::Blueprint> preview_blueprints_;
     std::optional<caliper_builder::blueprint::Blueprint> blueprint_preview_;
     std::set<std::string> blueprint_preview_added_;
     std::map<std::string, Entry> blueprint_preview_entries_;
@@ -527,21 +598,33 @@ private:
     caliper_builder::EventSink* events_ = nullptr;
     caliper_builder::RunControl* run_ = nullptr;
     caliper_builder::ValueStore* values_ = nullptr;
-    caliper_builder::StepHistory* history_ = nullptr;
+    caliper_builder::StepHistorySource* history_ = nullptr;
     // What the instrument hooks get, for the blueprint shown.
     BlueprintLiveHost instrument_host(const caliper_builder::blueprint::Blueprint* shown) const;
     std::function<CaliperCore*()> core_;
+    std::function<std::vector<caliper_builder::ProgramStatus>()> script_statuses_;
+    std::map<std::string, double> slow_panels_;   // panel id to the median pass time of its slow program
     bool shared_scene_layer(caliper_gfx::Backend** backend, const caliper_gfx::ProgramDesc** programs,
                             std::string* why);
     SceneLayer scene_layer_;
     std::unique_ptr<SceneStates> scenes_;
     std::unique_ptr<UiPanelStates> ui_states_;
+    std::optional<Scope> scope_;          // the scope of phases_; unset before the first draw
+    std::uint64_t instrument_ = 0;        // raised by clear_blueprint
+    std::map<std::string, BlueprintPanelPhase> phases_;   // by panel id; a panel not here is Loading
+    std::vector<std::string> drawn_;      // the data panels that drew in this frame
+    bool page_open_ = false;              // the page cover of scope_
 };
 
 // Where the programs of the blueprint's scene panels find workspace pieces: a function that gives the
 // app's workspace folder, read when the programs are reconciled. Without it a program pinned to a
 // workspace piece is refused with piece.missing. Frame thread.
 void set_program_workspace(std::function<std::string()> workspace);
+
+// The workspace pieces of the workspace folder `workspace`, which the runtime's pins of workspace
+// pieces resolve through. The app's definition, in blueprint_session_source.cpp, reads the folder
+// (caliper_builder::WorkspaceFolderPieces); a host without the folder links its own definition.
+std::unique_ptr<caliper_builder::WorkspacePieces> workspace_pieces(const std::string& workspace);
 
 // The host of the draw halves that the session's program.status reads. The app gives it to its
 // session with AppSession::set_draw_host(). It lives until the process ends. Any thread.
@@ -557,7 +640,7 @@ public:
         const std::string& panel_id,
         const PreparedUi& ui_data,
         caliper_builder::ValueStore* values,
-        caliper_builder::StepHistory* history,
+        caliper_builder::StepHistorySource* history,
         void* native_device,
         void* native_queue,
         std::string workspace = {});

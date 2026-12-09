@@ -418,6 +418,43 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK(p1["unchanged"] == false);
     CHECK(p1["version"] != p0["version"]);
     CHECK(p1["data"]["states"]["gain"] == 2.5);
+
+    // The run state of an attached script reaches the page, and a change of it invalidates the version.
+    CHECK_FALSE(p1["data"].contains("run_state"));
+    FakeRun run;
+    run.st.attached = true;
+    run.st.state = "none";
+    ses->set_run_control(&run);
+    const json paused = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", p1["version"]}}, CommandOrigin::viewer);
+    CHECK(paused["unchanged"] == false);
+    CHECK(paused["data"]["run_state"] == "none");
+    run.st.state = "paused";
+    const json paused2 = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused["version"]}}, CommandOrigin::viewer);
+    CHECK(paused2["unchanged"] == false);
+    CHECK(paused2["data"]["run_state"] == "paused");
+    run.st.state = "running";
+    const json running = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", paused2["version"]}}, CommandOrigin::viewer);
+    CHECK(running["unchanged"] == false);
+    CHECK(running["data"]["run_state"] == "running");
+    run.st.attached = false;
+    const json detached = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"known", running["version"]}}, CommandOrigin::viewer);
+    CHECK(detached["unchanged"] == false);
+    CHECK_FALSE(detached["data"].contains("run_state"));
+    // Attached, but the panel's instrument is not the open document: the page gets no run state.
+    // The open document is saved as a real instrument, and a new document then replaces it, so that the
+    // saved instrument answers and is not the open one.
+    run.st.attached = true;
+    ok(*ses, "instrument.save", {{"id", "ui-saved"}});
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", sp::to_toml(s)}});
+    const json other = ok(*ses, "panel.data", {{"panel", "ui_panel"}, {"instrument", "ui-saved"}}, CommandOrigin::viewer);
+    CHECK(other["primitive"] == "ui");
+    CHECK(other["data"]["ui_piece"]["state"] == "ready");
+    CHECK_FALSE(other["data"].contains("run_state"));
+    // The same panel of the open document, asked without an instrument, still carries it.
+    const json open_doc = ok(*ses, "panel.data", {{"panel", "ui_panel"}}, CommandOrigin::viewer);
+    CHECK(open_doc["data"]["run_state"] == "running");
+    ses->set_run_control(nullptr);
 }
 
 TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbed resources, and selections") {
@@ -867,6 +904,56 @@ options = { format = "Gain {gain:.2f} | Boosts {boosts:d} | Scale {scale:.1f} | 
     ses->set_run_control(nullptr);
 }
 
+// A bound text field reads an evaluation source by the rule of the resolver:
+// the newest reply when the source states no history, also at a held cursor,
+// and the reply kept at the cursor when it states history
+// (docs/builder/time-cursor.md).
+TEST_CASE("panel.data gives a bound text the newest evaluation reply at a held cursor, and a stated history its kept reply") {
+    std::unique_ptr<Session> ses = open_session(fresh_dir("bound-text-eval") + "/workspace");
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", R"toml(caliper_blueprint = 4
+
+[[source]]
+id = "loss"
+catalog = "live:loss"
+
+[[source]]
+id = "score"
+catalog = "live:eval.score"
+
+[[source]]
+id = "recorded"
+catalog = "live:eval.score"
+history = 64
+
+[[panel]]
+id = "readout"
+primitive = "text"
+title = "Readout"
+options = { format = "Now {now:.2f} | Then {then:.2f}", fields = { now = "score", then = "recorded" } }
+)toml"}});
+    auto one = [](float v) {
+        TensorResult r = TensorData::allocate(DType::f32, {1});
+        REQUIRE(r.error.ok());
+        *reinterpret_cast<float*>(r.tensor.mutable_data()) = v;
+        return r.tensor;
+    };
+    ses->history().append_view("live:loss", 10, one(0.5f));
+    ses->history().append_view("live:eval.score", 10, one(1));
+    json d = ok(*ses, "panel.data", {{"panel", "readout"}}, CommandOrigin::viewer);
+    CHECK(d["data"]["fields"]["now"].get<double>() == doctest::Approx(1));
+    CHECK(d["data"]["fields"]["then"].get<double>() == doctest::Approx(1));
+
+    // The cursor holds at step 10, and the run answers again at step 20.
+    ok(*ses, "cursor.set", {{"step", 10}});
+    REQUIRE_FALSE(ses->history().cursor().live);
+    ses->history().append_view("live:loss", 20, one(0.25f));
+    ses->history().append_view("live:eval.score", 20, one(2));
+    d = ok(*ses, "panel.data", {{"panel", "readout"}}, CommandOrigin::viewer);
+    CHECK(d["data"]["fields"]["now"].get<double>() == doctest::Approx(2));
+    CHECK(d["data"]["fields"]["then"].get<double>() == doctest::Approx(1));
+}
+
 TEST_CASE("panel.data delivers cursor_info for ui and scene panels, caps steps at 4096, and coerces boolean params") {
     sp::Piece ui_piece;
     ui_piece.name = "cursor_ui_test";
@@ -1239,4 +1326,28 @@ TEST_CASE("viewer_ui_piece selects ui program after draw program and panel.data 
     CHECK(h1["version"] != h0["version"]);
     CHECK(h1["data"]["states"]["gain"].get<double>() == doctest::Approx(2.75));
     CHECK(h1["data"]["programs"][0]["params"]["gain"].get<double>() == doctest::Approx(2.75));
+}
+
+TEST_CASE("panel.data: a source without data waits for the run, and says so by the run phase") {
+    sp::Blueprint bp;
+    bp.version = 4;
+    sp::Panel panel;
+    panel.id = "ui_wait";
+    panel.primitive = sp::Primitive::ui;
+    bp.panels.push_back(panel);
+    PanelData pd;
+    pd.panel = "ui_wait";
+    pd.sources = {{"probe_logits", "logits", caliper::SourceState::unavailable, {}, false}};
+    // No run attached: the person starts one.
+    json none = panel_data_result(bp, pd, 1, {}, caliper::RunPhase::none);
+    CHECK(none["source_gate"]["title"] == "Waiting for Data");
+    CHECK(none["source_gate"]["detail"] == "Run your script with Python, and Caliper App attaches to it.");
+    // A run attached and going on, also before its first step.
+    json live = panel_data_result(bp, pd, 1, {}, caliper::RunPhase::live);
+    CHECK(live["source_gate"]["title"] == "Waiting for Data");
+    CHECK(live["source_gate"]["detail"] == "No data for the source probe_logits yet.");
+    // A run that ended without the source.
+    json ended = panel_data_result(bp, pd, 1, {}, caliper::RunPhase::ended);
+    CHECK(ended["source_gate"]["title"] == "Source Unavailable");
+    CHECK(ended["source_gate"]["detail"] == "No data for the source probe_logits.");
 }

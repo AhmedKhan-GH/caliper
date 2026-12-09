@@ -1,0 +1,7 @@
+[instrument]
+id = "ai.caliperapp.spatial-robustness"
+name = "Spatial Robustness"
+version = "0.1.0"
+summary = "Measure prediction changes and classification consistency under one-pixel shifts, and see the loss landscape of rotation and shift."
+kind = "blueprint"
+blueprint = "spatial_robustness.blueprint.toml"

@@ -13,6 +13,9 @@ export type UiContext = {
     frame: number,
     step: number?,
     viewer_only: boolean,
+    can_evaluate: boolean,
+    run_state: string?,
+    run: string?,
     props: { [string]: any }?,
 }
 
@@ -609,6 +612,7 @@ declare ui: {
     indent: (w: number, fn: () -> ()) -> (),
     disabled: (disabled: boolean, fn: () -> ()) -> (),
     set_cursor_pos: (x: number, y: number) -> (),
+    cursor_pos: () -> (number, number),
     set_next_width: (w: number) -> (),
     text_width: (text: string, mono: boolean?) -> number,
     frame_height: () -> number,
@@ -648,6 +652,7 @@ declare ui: {
     segmented: (label: string, current: number, items: { string }) -> (number, boolean),
     selectable: (label: string, selected: boolean) -> boolean,
     progress_bar: (fraction: number, label: string?) -> (),
+    scan_progress: (() -> ()) & ((completed: number, total: number) -> ()),
     tooltip: (text: string) -> (),
     image: ((id: string, source: string | TensorData, opts: ImageOpts?) -> ImageInput)
         & ((id: string, values: { number }, width: number, height: number, opts: ImageOpts?) -> ImageInput),
@@ -815,6 +820,8 @@ declare sources: {
     series_bounds: (slot: string, x_log: boolean?, y_log: boolean?) -> { count: number, x_min: number?, x_max: number?, y_min: number?, y_max: number? }?,
     series_nearest: (slot: string, x: number) -> (number?, number?),
     tensor: (slot: string) -> TensorData?,
+    tensor_step: (slot: string) -> number?,
+    evaluation_id: (slot: string) -> (string?, string?),
     table: (slot: string) -> TableData?,
     resource: (name: string) -> ResourceData?,
 }
@@ -844,7 +851,7 @@ declare anim: {
 }
 
 declare cmd: {
-    run: (name: string, args: { [string]: any }?) -> (),
+    run: (name: string, args: { [string]: any }?, parent_evaluation: string?) -> string?,
 }
 
 export type AxisOpts = {
@@ -934,6 +941,7 @@ export type ClassBarsOpts = {
     read index_base: number?,
     read retained: boolean?,
     read max_bars: number?,
+    read min_bar_width: number?,
     read is_logits: boolean?,
     read title: string?,
     read empty_text: string?,

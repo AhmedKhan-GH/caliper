@@ -5,12 +5,21 @@
 
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/loaders/loader.h>
+#include <caliper_builder/session/history.h>
+#include <caliper_builder/session/evaluation_scope.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <functional>
 
 namespace caliper_builder {
 
-Error saved_piece_usage(const std::string& workspace, PieceUsage& usage) {
+namespace {
+
+// Calls `visit` with the id and the parsed blueprint of each saved instrument
+// whose manifest names a blueprint, in the order of the folder.
+Error each_saved_blueprint(const std::string& workspace,
+                           const std::function<void(const std::string&, const blueprint::Blueprint&)>& visit) {
     namespace fs = std::filesystem;
     using namespace session_detail;
     const fs::path root = fs::u8path(workspace) / "instruments";
@@ -44,11 +53,7 @@ Error saved_piece_usage(const std::string& workspace, PieceUsage& usage) {
                                           caliper_codes::kSessionTooLarge)) return e;
         const auto parsed = blueprint::parse_toml(text);
         if (!parsed.ok()) return Error(parsed.diagnostics.front().code, parsed.diagnostics.front().message);
-        for (const auto& program : parsed.blueprint.programs) {
-            const auto& pin = program.piece;
-            if (pin && pin->from == blueprint::PieceFrom::workspace)
-                usage[{pin->name, pin->version}].insert(id);
-        }
+        visit(id, parsed.blueprint);
         return {};
     };
     const auto st = status(root, ec);
@@ -66,6 +71,27 @@ Error saved_piece_usage(const std::string& workspace, PieceUsage& usage) {
             first_warning = Error(e.code, "Instrument " + id + ": " + e.message);
     }
     return ec ? unreadable(root) : first_warning;
+}
+
+}  // namespace
+
+Error saved_piece_usage(const std::string& workspace, PieceUsage& usage) {
+    return each_saved_blueprint(workspace, [&](const std::string& id, const blueprint::Blueprint& saved) {
+        for (const auto& program : saved.programs) {
+            const auto& pin = program.piece;
+            if (pin && pin->from == blueprint::PieceFrom::workspace)
+                usage[{pin->name, pin->version}].insert(id);
+        }
+    });
+}
+
+Error saved_history_depths(const std::string& workspace, std::map<std::string, std::int64_t>& depths,
+                           bool scope_evaluations) {
+    return each_saved_blueprint(workspace, [&](const std::string& id, blueprint::Blueprint saved) {
+        if (scope_evaluations) scope_evaluation_sources(saved, workspace, id, 0);
+        for (const auto& [catalog, depth] : requested_depths(saved))
+            depths[catalog] = std::max(depths[catalog], depth);
+    });
 }
 
 }  // namespace caliper_builder

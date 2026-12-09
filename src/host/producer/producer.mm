@@ -59,8 +59,6 @@ constexpr const char* kUnknownInput = caliper_codes::kProgramUnknownInput;
 constexpr const char* kImportRefused = caliper_codes::kProgramImportRefused;
 constexpr const char* kOverMemory = caliper_codes::kProgramOverMemory;
 constexpr const char* kLayerRefused = caliper_codes::kProgramLayerRefused;
-constexpr const char* kOverTime = caliper_codes::kProgramOverTime;
-constexpr const char* kTimeout = caliper_codes::kProgramTimeout;
 constexpr const char* kDeviceLost = caliper_codes::kProgramDeviceLost;
 constexpr const char* kUnavailable = caliper_codes::kProgramUnavailable;
 constexpr const char* kParamsMismatch = caliper_codes::kProgramParamsMismatch;
@@ -102,15 +100,12 @@ constexpr uint64_t kPublishedResourceBytesMax = uint64_t(128) << 20;  // bluepri
 constexpr uint64_t kPublishedTextureBytesMax = uint64_t(256) << 20;   // blueprint/piece.h, kPublishedTextureBytesMax
 constexpr size_t kCommonBytes = 9 * kSourceBytes;
 [[maybe_unused]] constexpr size_t kComposedBytes = 16 * kSourceBytes;   // used only with the sandbox and the compiler
-constexpr uint32_t kOverTimePasses = 3;
-constexpr double kTimeoutFloorMs = 100.0;
-constexpr double kTimeoutFactor = 10.0;
 
 #if defined(CALIPER_PRODUCER_HAVE_SANDBOX)
 namespace pl = caliper_builder::blueprint::program_limits;
 static_assert(kSourceBytes == pl::kProgramSourceBytes && kInputs == pl::kInputs && kMaxCount == pl::kMaxCount &&
                   kPixelsSide == pl::kPixelsSide && kWorkgroupInvocations == pl::kWorkgroupInvocations &&
-                  kFrameBytes == pl::kFrameUniformBytes && kOverTimePasses == pl::kOverTimePasses,
+                  kFrameBytes == pl::kFrameUniformBytes,
               "the runtime's limits are those of blueprint/program.h");
 #endif
 
@@ -149,7 +144,7 @@ caliper_producer_status fail(caliper_producer_error* e, caliper_producer_status 
 [[maybe_unused]] const char* static_code(const std::string& code) {
     static const char* const kKnown[] = {
         kTooLarge, kCompileFailed, kNoEntry, kBindingUndeclared, kWritesInput, kOutputMismatch, kOverLimits,
-        kCompilerUnavailable, kUnknownInput, kImportRefused, kOverMemory, kLayerRefused, kOverTime, kTimeout,
+        kCompilerUnavailable, kUnknownInput, kImportRefused, kOverMemory, kLayerRefused,
         kDeviceLost, kUnavailable, kParamsMismatch, caliper_codes::kProgramDirectiveNotAllowed,
         caliper_codes::kProgramNeedsReview, kBadManifest, kBadBinding, kBadResource, kBadLayout, kBadPass,
         kUnknownResource, kEntryStage, kBindingNotAllowed, caliper_codes::kProgramReservedName,
@@ -280,15 +275,18 @@ struct Prog {
     std::vector<std::string> typed;    // derive: the typed inputs (u8, u16 or several types), in order, whose
                                        // element count follows the shapes of all tensor inputs in `shapes`
     Buffer placeholder;                // derive: the 16 zero bytes that an unbound input binds
-    double time_limit_ms = 4.0;
+    double time_limit_ms = 0.0;        // the stated limits.time_ms, 0 without one: a wish for the
+                                       // program's rate, which the library keeps (never a stop)
     uint64_t memory_bytes = 0;
     uint32_t state = CALIPER_PRODUCER_COMPILED;
     uint64_t runs = 0;
     int64_t last_step = -1;
     double last_pass_ms = -1.0;
-    uint32_t over_time = 0;
     uint32_t valid = 0;                // min(count, max_count) after the last pass
     const char* stop_code = nullptr;
+    bool output_failed = false;       // the last command buffer may have written partial output
+    uint64_t failed_passes = 0;        // passes whose command buffer the driver ended with an error
+    std::string last_failure;          // the text of the last one; empty when none
 };
 
 }  // namespace
@@ -477,7 +475,7 @@ void stop(Prog& p, const char* code) {
     p.stop_code = code;
 }
 
-// A timeout or a lost device: every program stops, and the imports are released.
+// A lost device: every program stops, and the imports are released.
 void stop_all(caliper_producer* rt, const char* code) {
     rt->dead = code;
     for (Prog& p : rt->programs)
@@ -491,9 +489,8 @@ void stop_all(caliper_producer* rt, const char* code) {
 }
 
 caliper_producer_status refuse_dead(caliper_producer* rt, caliper_producer_error* error) {
-    const bool timeout = std::strcmp(rt->dead, kTimeout) == 0;
-    return fail(error, timeout ? CALIPER_PRODUCER_TIMEOUT : CALIPER_PRODUCER_DEVICE_LOST, rt->dead,
-                "The runtime stopped every program after a timeout or a lost device; create it again.");
+    return fail(error, CALIPER_PRODUCER_DEVICE_LOST, rt->dead,
+                "The runtime stopped every program after a lost device; create it again.");
 }
 
 bool is_array_name(const char* n) {
@@ -559,8 +556,9 @@ caliper_producer_status check_desc(const caliper_producer_program_desc* d, calip
     for (size_t i = 0; i < d->param_count; ++i)
         if (!d->params[i].name || !*d->params[i].name || !std::isfinite(d->params[i].value))
             return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "Each param has a name and a finite value.");
-    if (!(d->time_limit_ms > 0) || d->time_limit_ms > kTimeMsMax)
-        return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "limits.time_ms is above 0 and at most 50.");
+    if (!(d->time_limit_ms >= 0) || d->time_limit_ms > kTimeMsMax)
+        return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits,
+                    "limits.time_ms is above 0 and at most 50, or 0 when the program states none.");
     if (d->memory_limit_bytes == 0 || d->memory_limit_bytes > kMemoryMax)
         return fail(error, CALIPER_PRODUCER_REFUSED, kOverLimits, "limits.memory_mb is between 1 and 512.");
     for (uint32_t w : d->workgroups)
@@ -600,7 +598,7 @@ sp::Program to_blueprint(const caliper_producer_program_desc* d, const std::vect
         p.output.panel = "script";   // the sandbox's declaration check wants a panel; a pixels output has none
     }
     for (size_t i = 0; i < d->param_count; ++i) p.params[d->params[i].name] = d->params[i].value;
-    p.limits.time_ms = d->time_limit_ms;
+    if (d->time_limit_ms > 0) p.limits.time_ms = d->time_limit_ms;   // 0: the program states none
     p.limits.memory_mb = uint32_t(std::max<uint64_t>(1, d->memory_limit_bytes >> 20));
     if (d->workgroups[0] || d->workgroups[1] || d->workgroups[2])
         p.workgroups = std::array<uint32_t, 3>{d->workgroups[0], d->workgroups[1], d->workgroups[2]};
@@ -791,8 +789,8 @@ caliper_producer_status check_derive_desc(const caliper_producer_derive_desc* d,
         return refuse(kBadPass, "A derive half has 1 to 8 passes.");
     if (d->param_count > kParamsMax || (d->param_count && (!d->params || !d->param_types)))
         return refuse(kBadManifest, "A piece has at most 16 params, each with its type.");
-    if (!(d->time_limit_ms > 0) || d->time_limit_ms > kTimeMsMax)
-        return refuse(kOverLimits, "derive.time_ms must be above 0 and at most 50.");
+    if (!(d->time_limit_ms >= 0) || d->time_limit_ms > kTimeMsMax)
+        return refuse(kOverLimits, "derive.time_ms must be above 0 and at most 50, or 0 when the piece states none.");
     if (d->memory_limit_bytes == 0 || d->memory_limit_bytes > kMemoryMax)
         return refuse(kOverLimits, "derive.memory_mb must be from 1 to 512.");
     for (size_t i = 0; i < d->input_count; ++i) {
@@ -1012,7 +1010,7 @@ sp::Piece piece_of(const caliper_producer_derive_desc* d) {
         for (size_t k = 0; k < d->passes[i].write_count; ++k) ps.writes.push_back(d->passes[i].writes[k]);
         dv.passes.push_back(std::move(ps));
     }
-    dv.time_ms = d->time_limit_ms;
+    if (d->time_limit_ms > 0) dv.time_ms = d->time_limit_ms;   // 0: the piece states none
     pc.derive = std::move(dv);
     return pc;
 }
@@ -1535,20 +1533,15 @@ caliper_producer_status caliper_producer_rebind(caliper_producer* rt, uint32_t p
 }
 
 caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_t* programs, size_t count,
-                                             const caliper_producer_frame* frame, double timeout_ms,
-                                             caliper_producer_pass* pass, caliper_producer_error* error) {
-    if (pass) *pass = caliper_producer_pass{0, -1.0, 0, 0};
+                                             const caliper_producer_frame* frame, caliper_producer_pass* pass,
+                                             caliper_producer_error* error) {
+    if (pass) *pass = caliper_producer_pass{0, -1.0, 0, 0, 0};
     if (!rt || (count && !programs) || !frame)
         return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnavailable, "A pointer is NULL.");
     if (rt->dead) return refuse_dead(rt, error);
     if (!rt->be || count == 0) return CALIPER_PRODUCER_OK;
     Backend& be = *rt->be;
-    double limits = 0;
-    for (size_t i = 0; i < count; ++i)
-        if (Prog* p = prog_of(rt, programs[i])) limits += p->time_limit_ms;
-    if (!(timeout_ms > 0)) timeout_ms = std::max(kTimeoutFloorMs, kTimeoutFactor * limits);
     const double start = now_ms();
-    const double deadline = start + timeout_ms;
     double gpu_sum = -1.0;
     (void)be.take_stats();   // the GPU times below are this pass's only
     for (size_t i = 0; i < count; ++i) {
@@ -1608,24 +1601,45 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                 if (pass) pass->stopped++;
                 continue;
             }
-            // Caliper's work complete: the wait at once, bounded by the deadline of the pass.
+            // Caliper's work complete: the wait until the GPU ends the pass, with no clock of
+            // Caliper's own. A pass on the GPU cannot be stopped; a pass that the driver ends is a
+            // failed pass or a lost device below. A long pass thus holds the training step, as
+            // PyTorch's own work on a hung GPU does.
             int spins = 0;
             while (!be.completed(s)) {
-                if (now_ms() > deadline) {
-                    stop_all(rt, kTimeout);
-                    if (pass) pass->wall_ms = now_ms() - start;
-                    return fail(error, CALIPER_PRODUCER_TIMEOUT, kTimeout,
-                                "The pass of " + p->id + " did not finish in " + std::to_string(int(timeout_ms)) +
-                                    " ms, thus Caliper stopped waiting for it and stopped every program. A pass "
-                                    "on the GPU cannot be stopped: the GPU stays busy until the driver ends it, "
-                                    "and training goes on meanwhile.");
-                }
                 if (++spins < 2000) std::this_thread::yield();
                 else std::this_thread::sleep_for(std::chrono::microseconds(20));
+            }
+            // A command-buffer error counts as a failed pass. The caller can keep the last
+            // published version and retry at the next pass.
+            std::string why;
+            bool device_lost = false;
+            if (be.submit_failure(s, &why, &device_lost)) {
+                (void)be.take_stats();
+                p->last_pass_ms = -1.0;
+                p->output_failed = true;
+                ++p->failed_passes;
+                if (device_lost) {
+                    // The process lost the device: every later command buffer fails too. Every
+                    // program stops; a new runtime can run them again.
+                    p->last_failure = "The GPU device was lost during a pass of " + p->id + ": " + why +
+                                      ". Every program of this runtime stopped; a new runtime can run them again.";
+                    stop_all(rt, kDeviceLost);
+                    if (pass) {
+                        pass->wall_ms = now_ms() - start;
+                        ++pass->failed;
+                    }
+                    return fail(error, CALIPER_PRODUCER_DEVICE_LOST, kDeviceLost, p->last_failure);
+                }
+                p->last_failure = "The GPU ended a pass of " + p->id + " with an error: " + why +
+                                  ". The program runs again at its next pass.";
+                if (pass) pass->failed++;
+                continue;
             }
             const Stats st = be.take_stats();
             p->last_pass_ms = st.gpu_submits > 0 ? st.gpu_ms : -1.0;
             if (p->last_pass_ms >= 0) gpu_sum = (gpu_sum < 0 ? 0 : gpu_sum) + p->last_pass_ms;
+            p->output_failed = false;
             p->runs++;
             p->last_step = frame->step;
             p->state = CALIPER_PRODUCER_RUNNING;
@@ -1655,15 +1669,9 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                 p->valid = p->width * p->height;
             }
             if (pass) pass->ran++;
-            // The time watchdog: over time_ms on 3 passes in a row stops the program.
-            if (p->last_pass_ms > p->time_limit_ms) {
-                if (++p->over_time >= kOverTimePasses) {
-                    stop(*p, kOverTime);
-                    if (pass) pass->stopped++;
-                }
-            } else if (p->last_pass_ms >= 0) {
-                p->over_time = 0;
-            }
+            // A pass over the program's time_ms does not stop it: the library runs the program at a
+            // lower rate (python/caliper/_programs_step.py), as a browser gives a page whose frame
+            // work runs long fewer frames.
         }
     }
     if (pass) {
@@ -1679,6 +1687,8 @@ caliper_producer_status caliper_producer_read_output(caliper_producer* rt, uint3
     *out = caliper_producer_output{};
     Prog* p = prog_of(rt, program);
     if (!p) return fail(error, CALIPER_PRODUCER_ARGUMENT, kOutputMismatch, "The program handle is unknown.");
+    if (rt->dead) return refuse_dead(rt, error);
+    if (p->output_failed) return fail(error, CALIPER_PRODUCER_REFUSED, caliper_codes::kProgramPassFailed, p->last_failure);
     for (const OutputArray& a : p->arrays) {
         if (a.name != name) continue;
         out->buffer = metal_buffer(*rt->be, a.buffer);
@@ -1725,9 +1735,10 @@ caliper_producer_status caliper_producer_read_status(caliper_producer* rt, uint3
     out->runs = p->runs;
     out->last_step = p->last_step;
     out->last_pass_ms = p->last_pass_ms;
-    out->over_time_passes = p->over_time;
     out->memory_bytes = p->memory_bytes;
     out->stop_code = p->stop_code;
+    out->failed_passes = p->failed_passes;
+    out->last_failure = p->last_failure.empty() ? nullptr : p->last_failure.c_str();
     return CALIPER_PRODUCER_OK;
 }
 
@@ -1747,8 +1758,7 @@ void caliper_producer_destroy(caliper_producer* rt) {
                 if (p.live) free_prog(rt, p);
             for (Import& im : rt->imports)
                 if (im.live) rt->be->release(im.buffer);
-            // The last submit may still run, as after a timeout. The backend does not wait for
-            // it: its objects, with the imports' buffers, wait in the layer's reaper.
+            // Retire the backend without a wait. The reaper retains any pending GPU resources.
             destroy_metal_backend_without_wait(std::move(rt->be));
         }
         rt->queue = nil;
@@ -2113,6 +2123,8 @@ caliper_producer_status caliper_producer_read_resource(caliper_producer* rt, uin
     Prog* p = prog_of(rt, program);
     if (!p || !p->derive)
         return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnknownResource, "The handle is no derive program.");
+    if (rt->dead) return refuse_dead(rt, error);
+    if (p->output_failed) return fail(error, CALIPER_PRODUCER_REFUSED, caliper_codes::kProgramPassFailed, p->last_failure);
     for (const ResourceSlot& r : p->resources) {
         if (r.id != resource) continue;
         if (!r.publish) break;   // a private resource never leaves the script

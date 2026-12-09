@@ -62,6 +62,7 @@
 struct BlueprintInstrumentFacts;   // ui/landing_screen.h
 namespace caliper_builder {
 class Session;
+struct ProgramStatus;
 }
 struct CaliperCore;       // embed/embed_core.h: the core whose live views hold an attached script's scenes
 
@@ -104,6 +105,8 @@ public:
 
     // False when the builder is not in this build.
     static bool built();
+    // Present the accepted selection before the frame thread opens its files.
+    void draw_opening(bool project, bool instrument);
 
     // True once for each instrument.open, or agent's blueprint.new or blueprint.open, that
     // succeeded since the last call.
@@ -218,6 +221,9 @@ public:
     // core), asked at each frame. Without it every scene panel shows that
     // its source is offline.
     void set_live_core(std::function<CaliperCore*()> core);
+    // The statuses of the attached script's programs, asked at each frame: a panel whose program
+    // runs at a lower rate by its own limits.time_ms shows the Slow badge.
+    void set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses);
     // The app's test seam for a pick in a scene panel: a click at (u, v),
     // each from 0 to 1 across the panel's content, at the next frame. Its
     // result is a pick event with the panel's id (design/instruments.md).
@@ -249,6 +255,9 @@ public:
     // the browser shows the saved dashboard, once a link was given out while
     // the open blueprint has unsaved changes; "" otherwise. For the input driver.
     std::string browser_note() const;
+    // One more fact in the status bar, such as the app's note that a demo script was changed; "" for none.
+    // `title` is the title of the same note as a page notice in the panels' place.
+    void set_status_note(const std::string& note, const std::string& title);
     // For the hidden app's input driver (builder/blueprint_ui_driver.h): a shown
     // panel's rectangle in window points, and the inline surface's state
     // ("idle" before any ⌘K).

@@ -23,16 +23,20 @@
 #include "Luau/TypeArena.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -705,6 +709,36 @@ int l_sources_series_nearest(lua_State* state) {
     if (best == count) { lua_pushnil(state); lua_pushnil(state); }
     else { lua_pushnumber(state, series.x[best]); lua_pushnumber(state, series.y[best]); }
     return 2;
+}
+
+int l_sources_tensor_step(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string_view slot = luaL_checkstring(state, 1);
+    for (const auto& source : self->active_input->bound_sources) {
+        if (source.slot == slot && source.step && source.state == caliper::SourceState::ready) {
+            lua_pushnumber(state, static_cast<double>(*source.step));
+            return 1;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+int l_sources_evaluation_id(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string_view slot = luaL_checkstring(state, 1);
+    for (const auto& source : self->active_input->bound_sources) {
+        if (source.slot == slot && source.state == caliper::SourceState::ready && !source.evaluation_id.empty()) {
+            lua_pushlstring(state, source.evaluation_id.data(), source.evaluation_id.size());
+            if (source.parent_evaluation.empty()) lua_pushnil(state);
+            else lua_pushlstring(state, source.parent_evaluation.data(), source.parent_evaluation.size());
+            return 2;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
 }
 
 int l_sources_tensor(lua_State* state) {
@@ -1884,6 +1918,22 @@ int l_cursor_follow(lua_State* state) {
     return 0;
 }
 
+std::string next_evaluation_id() {
+    static const std::uint64_t prefix = [] {
+        std::random_device random;
+        const auto high = static_cast<std::uint64_t>(random());
+        return (high << 32) | static_cast<std::uint64_t>(random());
+    }();
+    static std::atomic<std::uint64_t> next{0};
+    std::uint64_t serial = next.load(std::memory_order_relaxed);
+    do {
+        if (serial == std::numeric_limits<std::uint64_t>::max()) return {};
+    } while (!next.compare_exchange_weak(serial, serial + 1, std::memory_order_relaxed));
+    char id[33];
+    std::snprintf(id, sizeof(id), "%016" PRIx64 "%016" PRIx64, prefix, serial);
+    return id;
+}
+
 int l_cmd_run(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1917,9 +1967,33 @@ int l_cmd_run(lua_State* state) {
 
     self->consume_command(state);
 
-    if (!self->active_input->viewer_only)
-        self->pending_commands.push_back(UiCommandCall{name, std::move(args), std::move(buffers)});
-    return 0;
+    if (self->active_input->viewer_only) return 0;
+
+    std::string evaluation_id;
+    std::string parent_evaluation;
+    if (name == "run.eval" && !args.contains("request_id")) {
+        evaluation_id = next_evaluation_id();
+        if (evaluation_id.empty()) luaL_error(state, "This app has no evaluation IDs left.");
+    }
+    if (!lua_isnoneornil(state, 3)) {
+        if (evaluation_id.empty()) luaL_error(state, "A parent evaluation needs run.eval.");
+        std::size_t len = 0;
+        const char* bytes = luaL_checklstring(state, 3, &len);
+        const std::string_view parent(bytes, len);
+        const bool hex = len == 32 && std::all_of(parent.begin(), parent.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
+        if (!hex) luaL_error(state, "A parent evaluation needs an evaluation ID.");
+        const auto reply = args.find("reply");
+        if (reply == args.end() || *reply != "scores")
+            luaL_error(state, "A parent evaluation needs a scores reply.");
+        parent_evaluation.assign(parent);
+    }
+    self->pending_commands.push_back(UiCommandCall{name, std::move(args), std::move(buffers), evaluation_id,
+                                                   std::move(parent_evaluation), self->active_input->run});
+    if (evaluation_id.empty()) return 0;
+    lua_pushlstring(state, evaluation_id.data(), evaluation_id.size());
+    return 1;
 }
 
 int setup_vm_protected(lua_State* state) {
@@ -1962,6 +2036,8 @@ int setup_vm_protected(lua_State* state) {
         {"series_bounds", &l_sources_series_bounds},
         {"series_nearest", &l_sources_series_nearest},
         {"tensor", &l_sources_tensor},
+        {"tensor_step", &l_sources_tensor_step},
+        {"evaluation_id", &l_sources_evaluation_id},
         {"table", &l_sources_table},
         {"resource", &l_sources_resource},
         {nullptr, nullptr},
@@ -2039,6 +2115,18 @@ int call_draw_protected(lua_State* state) {
     lua_setfield(state, -2, "step");
     lua_pushboolean(state, in.viewer_only ? 1 : 0);
     lua_setfield(state, -2, "viewer_only");
+    lua_pushboolean(state, in.can_evaluate && !in.viewer_only);
+    lua_setfield(state, -2, "can_evaluate");
+    if (in.run_state.has_value()) {
+        lua_pushlstring(state, in.run_state->data(), in.run_state->size());
+    } else {
+        lua_pushnil(state);
+    }
+    lua_setfield(state, -2, "run_state");
+    if (!in.run.empty()) {
+        lua_pushlstring(state, in.run.data(), in.run.size());
+        lua_setfield(state, -2, "run");
+    }
     if (!in.props.is_null()) {
         push_json_value(state, in.props, 0, /*freeze=*/true);
     } else {
@@ -4587,6 +4675,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->pending_hover_pick.reset();
     impl_->pending_hover_writes.clear();
     impl_->pending_commands.clear();
+    impl_->pending_scan.reset();
     impl_->missing_sources.clear();
     impl_->empty_sources.clear();
     impl_->nan_sources.clear();
@@ -4865,6 +4954,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
+    out.scan = std::move(impl_->pending_scan);
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;

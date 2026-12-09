@@ -5,6 +5,7 @@
 #include "../blueprint/internal.h"
 
 #include <cstdio>
+#include <string_view>
 #include <fstream>
 #include <sstream>
 
@@ -158,27 +159,52 @@ bool plain_file_name(const std::string& name) {
 }
 
 
-Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids) {
+static Error read_bundled_files(const fs::path& workspace, nlohmann::json& files) {
     const auto path = workspace / caliper_workspace::kBundledFiles;
     std::error_code ec;
     auto status = fs::symlink_status(path, ec);
-    if (status.type() == fs::file_type::not_found) return {};
+    if (status.type() == fs::file_type::not_found) {
+        files = nlohmann::json::object();
+        return {};
+    }
     const Error invalid(caliper_codes::kSessionIo, "The bundled file list cannot be read.", path.filename().string());
     if (ec || !fs::is_regular_file(status)) return invalid;
     std::string text;
     if (Error e = read_workspace_file(workspace, path, caliper_workspace::kBundledFilesBytes, text, caliper_codes::kSessionTooLarge)) return e;
-    const auto files = nlohmann::json::parse(text, nullptr, false);
+    files = nlohmann::json::parse(text, nullptr, false);
     if (!files.is_object()) return invalid;
     for (const auto& item : files.items()) {
         const auto& name = item.key();
         const auto& digest = item.value();
         if (!digest.is_string() || !caliper_workspace::valid_bundled_file(name, digest.get_ref<const std::string&>()))
             return invalid;
+    }
+    return {};
+}
+
+Error bundled_instruments(const fs::path& workspace, std::set<std::string>& ids, std::set<std::string>* removed) {
+    nlohmann::json files;
+    if (Error error = read_bundled_files(workspace, files)) return error;
+    for (const auto& item : files.items()) {
+        const auto& name = item.key();
+        const std::string_view prefix = caliper_workspace::kRemovedPrefix;
+        if (name.compare(0, prefix.size(), prefix) == 0) {
+            if (removed) removed->insert(name.substr(prefix.size()));
+            continue;
+        }
         const auto rel = fs::u8path(name);
         auto part = rel.begin();
         if (*part == "instruments" && ++part != rel.end()) ids.insert(part->u8string());
     }
     return {};
+}
+
+bool bundled_blueprint_refreshed(const fs::path& workspace, const std::string& path,
+                                 const std::string& saved_text, const std::string& disk_digest) {
+    nlohmann::json files;
+    if (read_bundled_files(workspace, files)) return false;
+    const auto proof = caliper_workspace::kRefreshedPrefix + command_sha256_hex(saved_text) + "/" + path;
+    return files.value(path, std::string{}) == disk_digest && files.value(proof, std::string{}) == disk_digest;
 }
 
 Error check_instrument_folder(const fs::path& workspace, const std::string& id) {

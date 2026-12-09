@@ -41,6 +41,10 @@
 
 #ifndef _WIN32
 #include <arpa/inet.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -606,6 +610,54 @@ TEST_CASE("builder app: non-closable panel and Lock Layout hide close controls a
     CHECK(removed == std::vector<std::string>{"rows"});
 }
 
+#ifdef __APPLE__
+// The command lines of every process whose arguments this user can read
+// (KERN_PROCARGS2), read without starting a process.
+static std::string all_command_lines() {
+    std::vector<pid_t> pids(4096);
+    const int bytes = proc_listallpids(pids.data(), (int)(pids.size() * sizeof(pid_t)));
+    const int n = bytes > 0 ? std::min<int>(bytes, (int)pids.size()) : 0;
+    int argmax = 0;
+    size_t len = sizeof argmax;
+    int max_mib[2] = {CTL_KERN, KERN_ARGMAX};
+    if (sysctl(max_mib, 2, &argmax, &len, nullptr, 0) != 0 || argmax <= 0) argmax = 1 << 20;
+    std::string all, buf((size_t)argmax, '\0');
+    for (int i = 0; i < n; ++i) {
+        int mib[3] = {CTL_KERN, KERN_PROCARGS2, pids[i]};
+        size_t size = buf.size();
+        if (pids[i] > 0 && sysctl(mib, 3, buf.data(), &size, nullptr, 0) == 0) all.append(buf.data(), size).push_back('\n');
+    }
+    return all;
+}
+
+static std::string g_opened;   // what the test's opener was handed
+
+// The link of Open in browser carries a launch code, which a command line
+// would show to every local user (ps): it goes to the browser in this process,
+// and no process holds it on its command line. The system's opener would open
+// the person's browser, thus the test hands the link to its own.
+TEST_CASE("builder app: Open in browser's link reaches the browser with no process holding it on a command line") {
+    const std::string code = "opener_test_code_" + std::to_string((long)getpid()) + "_abcdefghijklmnop";
+    const std::string url = "http://127.0.0.1:7341/v0/blueprint?token=" + code + "&instrument=training-run";
+    REQUIRE(all_command_lines().find(code) == std::string::npos);
+    caliper_host::set_url_opener([](const std::string& link, std::string*) {
+        g_opened = link;
+        return true;
+    });
+    std::vector<pid_t> children(256);
+    const int before = proc_listchildpids(getpid(), children.data(), (int)(children.size() * sizeof(pid_t)));
+    std::string why;
+    const bool opened = caliper_host::open_in_default_browser(url, &why);
+    const int after = proc_listchildpids(getpid(), children.data(), (int)(children.size() * sizeof(pid_t)));
+    const std::string lines = all_command_lines();
+    caliper_host::set_url_opener(nullptr);
+    CHECK(opened);
+    CHECK(g_opened == url);
+    CHECK(after == before);
+    CHECK(lines.find(code) == std::string::npos);
+}
+#endif
+
 // Open in browser hands the browser only a link of the viewer on this
 // machine's loopback API, in the characters such a link holds.
 TEST_CASE("builder app: only a link of the browser viewer on loopback goes to the browser") {
@@ -833,11 +885,13 @@ TEST_CASE("builder app: saved row actions preserve the original and save edited 
 
 // ⌘O Open in browser on a saved dashboard, in an app started without --api:
 // the app starts Caliper API on loopback as the side chat does, and gives the
-// link of the viewer to the test hook in place of the browser. The link
-// carries the viewer token, never the person's session token or the API
-// file's: it opens the blueprint page and reads the dashboard, and nothing else.
+// link of the browser session to the test hook in place of the browser. The
+// link carries a single-use launch code, never the person's session token,
+// the API file's or the viewer's: it opens the blueprint page, which exchanges
+// it once for the browser session, whose token reads the dashboard and
+// nothing outside the person's own page.
 // Without the hook, a hidden app refuses, says so, and starts nothing.
-TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it starts, to the test hook" *
+TEST_CASE("builder app: Open in browser gives a browser session's link, with the API it starts, to the test hook" *
           doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     if (!exe || !*exe) {
@@ -884,42 +938,56 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
         if (std::getline(in, line) && line.find("instrument=") != std::string::npos) url = line;
         else std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    // The link: the viewer's page on loopback, for this dashboard.
+    // The link: the blueprint page on loopback, for this dashboard.
     const std::string base = "http://127.0.0.1:";
     int port = 0;
-    std::string token;
+    std::string token, session;
     if (!url.empty()) {
         CHECK(url.rfind(base, 0) == 0);
         port = std::atoi(url.c_str() + base.size());
         CHECK(url.find("/v0/blueprint?") != std::string::npos);
         CHECK(query_value(url, "instrument") == "run42-dashboard");
-        token = query_value(url, "token");
+        token = query_value(url, "token");   // the launch code
         // caliper_net::random_token() makes each token: 32 characters of
         // base64url from 24 random bytes (src/host/net/hub.h).
         CHECK(token.size() == 32);
-        // It opens the page, and reads the dashboard's blueprint from the viewer origin.
+        // It opens the page, which exchanges it once for the browser session.
         const std::string target = url.substr(url.find("/v0/blueprint"));
         const Answer page = http(port, "GET", target);
         CHECK(page.status == 200);
         CHECK(page.body.find("<html") != std::string::npos);
+        const Answer exchanged = http(port, "POST", "/v0/session", "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n");
+        REQUIRE(exchanged.status == 200);
+        session = json::parse(exchanged.body, nullptr, false).value("token", std::string());
+        CHECK(session.size() == 32);
+        // The session reads the dashboard's blueprint as the person's own page does.
         const std::string body = R"({"instrument":"run42-dashboard"})";
         const Answer blueprint = http(port, "POST", "/v0/commands/blueprint.get",
-                                 "Authorization: Bearer " + token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                 "Authorization: Bearer " + session + "\r\nContent-Type: application/json\r\nContent-Length: " +
                                      std::to_string(body.size()) + "\r\n",
                                  body);
         CHECK(blueprint.status == 200);
         CHECK(blueprint.body.find("\"ok\":true") != std::string::npos);
         CHECK(blueprint.body.find("curves") != std::string::npos);
-        // Nothing else: the API's other endpoints refuse it.
-        CHECK(http(port, "GET", "/v0/info?token=" + token).status == 403);
-        CHECK(http(port, "GET", "/v0/instruments?token=" + token).status == 403);
-        // It is not the API file's token, which outside agents use; the
-        // file's blueprint_url is this same viewer link.
+        // Nothing else: the API's other endpoints refuse the session and the used code.
+        CHECK(http(port, "GET", "/v0/info", "Authorization: Bearer " + session + "\r\n").status == 403);
+        CHECK(http(port, "GET", "/v0/instruments", "Authorization: Bearer " + session + "\r\n").status == 403);
+        CHECK(http(port, "GET", "/v0/info?token=" + token).status == 401);
+        // Neither is the API file's token, which outside agents use, nor the
+        // viewer token of the file's read-only blueprint_url.
         const json api_file = json::parse(read_text(root + "/data/api.json"), nullptr, false);
         REQUIRE(api_file.is_object());
         CHECK(api_file.value("port", 0) == port);
         CHECK(api_file.value("token", std::string()) != token);
-        CHECK(api_file.value("blueprint_url", std::string()).find("token=" + token) != std::string::npos);
+        CHECK(api_file.value("token", std::string()) != session);
+        CHECK(api_file.value("blueprint_url", std::string()).find(token) == std::string::npos);
+        CHECK(api_file.value("blueprint_url", std::string()).find(session) == std::string::npos);
+        // A second exchange of the code is refused, and it ends the session it opened.
+        CHECK(http(port, "POST", "/v0/session", "Authorization: Bearer " + token + "\r\nContent-Length: 0\r\n").status == 401);
+        CHECK(http(port, "POST", "/v0/commands/blueprint.get",
+                   "Authorization: Bearer " + session + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                       std::to_string(body.size()) + "\r\n",
+                   body).status == 401);
     }
     std::ofstream(done).close();
     app.join();
@@ -939,8 +1007,9 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
     CHECK(person.size() == 32);   // caliper_net::random_token(), as above
     CHECK(person != token);
     CHECK(url.find(person) == std::string::npos);
-    // The token is never written to standard error or into Activity's lines.
+    // The tokens are never written to standard error or into Activity's lines.
     CHECK(run.err.find(token) == std::string::npos);
+    if (!session.empty()) CHECK(run.err.find(session) == std::string::npos);
     CHECK(std::filesystem::is_regular_file(shots + "/browser.png"));
 
     // Without the hook a hidden app opens nothing, says so, and starts no API.
@@ -952,6 +1021,109 @@ TEST_CASE("builder app: Open in browser gives the viewer's link, with the API it
     CHECK(refused.err.find("[browser] not opened: the app runs hidden") != std::string::npos);
     CHECK(refused.out.find("[api] Caliper API on") == std::string::npos);
     CHECK_FALSE(std::filesystem::exists(link_file));
+}
+
+// The app holds one browser session at most. A second ⌘O Open in browser
+// ends the session of the first link, the page's return to the app (the
+// driver's `browser back`, which the app's plate will send) ends the second,
+// and quit takes the API with it. Each ended token is refused at once.
+TEST_CASE("builder app: the browser session ends at a new link, at the page's return to the app and at quit" *
+          doctest::test_suite("app")) {
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    if (!exe || !*exe) {
+        std::printf("caliper_builder_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
+        return;
+    }
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
+    REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
+    const std::string root = fresh_dir("builder-app-browser-session");
+    const std::string link_file = root + "/link.txt";
+    for (const auto& d : {root + "/data", root + "/apps"}) std::filesystem::create_directories(d);
+    saved_dashboard(root);
+    caliper_builder::acp::SpawnOptions o;
+    o.argv = {exe, "--hidden", "--workspace", root + "/ws"};
+    o.env = {{caliper_env::kDataDir, root + "/data"},
+             {caliper_env::kUserInstrumentsDir, root + "/apps"},
+             {caliper_env::kWindowSize, "1440x900"},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kCommandScript, root + "/build.jsonl"},
+             {caliper_env::kTestOpenUrl, link_file},
+             {caliper_env::kTestBlueprintUi,
+              "wait 60; page blueprint; wait 20; click page:browser; wait-file " + root + "/first; click page:browser; "
+              "wait-file " + root + "/second; browser back; wait-file " + root + "/back; quit"},
+             {caliper_env::kExitAfter, "150"}};
+    o.env_remove = {caliper_env::kApi};
+    caliper_builder::acp::RunLimits lim;
+    lim.timeout_ms = 200000;
+    lim.max_output_bytes = 16u << 20;
+    caliper_builder::acp::RunResult run;
+    std::atomic<bool> ended{false};
+    std::thread app([&] {
+        run = caliper_builder::acp::run_process(o, lim);
+        ended = true;
+    });
+    // The nth link the app handed to the hook, once it is there; "" when the app ended first.
+    auto link = [&](size_t n) {
+        while (!ended) {
+            std::ifstream in(link_file);
+            std::vector<std::string> lines;
+            for (std::string line; std::getline(in, line);)
+                if (line.find("instrument=") != std::string::npos) lines.push_back(line);
+            if (lines.size() >= n) return lines[n - 1];
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return std::string();
+    };
+    int port = 0;
+    auto open_session = [&](const std::string& url) {
+        port = std::atoi(url.c_str() + std::string("http://127.0.0.1:").size());
+        const Answer a = http(port, "POST", "/v0/session",
+                              "Authorization: Bearer " + query_value(url, "token") + "\r\nContent-Length: 0\r\n");
+        return a.status == 200 ? json::parse(a.body, nullptr, false).value("token", std::string()) : std::string();
+    };
+    auto page = [&](const std::string& t) { return http(port, "GET", "/v0/blueprint", "Authorization: Bearer " + t + "\r\n").status; };
+    std::string first, second;
+    const std::string first_link = link(1);
+    if (!first_link.empty()) {
+        first = open_session(first_link);
+        CHECK(first.size() == 32);
+        CHECK(page(first) == 200);
+    }
+    std::ofstream(root + "/first").close();
+    const std::string second_link = link(2);
+    if (!second_link.empty()) {
+        // The new link ended the first session; its code still opens the second.
+        CHECK(page(first) == 401);
+        second = open_session(second_link);
+        CHECK(second.size() == 32);
+        CHECK(page(second) == 200);
+        CHECK(open_session(first_link).empty());
+    }
+    std::ofstream(root + "/second").close();
+    if (!second.empty()) {
+        // Hang guard: bounds the wait for the driver's step, not a speed bar.
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (page(second) == 200 && std::chrono::steady_clock::now() < end && !ended)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(page(second) == 401);
+        CHECK(http(port, "DELETE", "/v0/session", "Authorization: Bearer " + second + "\r\n").status == 401);
+    }
+    std::ofstream(root + "/back").close();
+    app.join();
+    INFO("stderr tail: " << run.err.substr(run.err.size() > 4000 ? run.err.size() - 4000 : 0));
+    REQUIRE(run.error.ok());
+    if (run.err.find("[renderer] metal") == std::string::npos) {
+        std::printf("caliper_builder_app skipped: no Metal device\n");
+        return;
+    }
+    REQUIRE_FALSE(second.empty());
+    CHECK(run.status.success());
+    CHECK(run.err.find("[ui] done") != std::string::npos);
+    CHECK(run.err.find("[browser] the browser session ended: the page came back to the app") != std::string::npos);
+    // After quit nothing answers on the port, the session's token included.
+    CHECK(page(second) == 0);
+    CHECK(run.err.find(first) == std::string::npos);
+    CHECK(run.err.find(second) == std::string::npos);
 }
 
 // ⌘O Open in browser whose link cannot be handed over (here the test hook's

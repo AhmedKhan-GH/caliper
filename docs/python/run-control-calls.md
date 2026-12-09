@@ -85,9 +85,11 @@ Both travel on the stream as messages of the Caliper Net wire protocol version 3
 
 ## Watch With an Optimizer
 
-`caliper.watch(model, optimizer)` is the one line that puts a training script under run control. Its signature is `caliper.watch(model, optimizer=None, *, activations=True, gradients=False, every=1, include=None, rate=None, groups=True, scene=True)`, and every argument after `optimizer` is a keyword. Without an optimizer, the call behaves as before. With one, it starts `caliper.serve()` when no server runs, and it keeps the shared memory session closed. Thus a view does not appear twice when Caliper App attaches with `--url`.
+`caliper.watch(model, optimizer)` is the one line that puts a training script under run control. Its signature is `caliper.watch(model, optimizer=None, *, activations=True, gradients=False, every=1, include=None, rate=None, groups=True, scene=True, pace=0.0)`, and every argument after `optimizer` is a keyword. Without an optimizer, the call behaves as before. With one, it starts `caliper.serve()` when no server runs, and it keeps the shared memory session closed. Thus a view does not appear twice when Caliper App attaches with `--url`.
 
 The call makes `optimizer.step()` the checkpoint of the run with a step pre-hook. At each checkpoint the hook publishes the loss, calls `caliper.step()` and writes the parameter `lr` into the parameter groups. Pending parameters apply, queued actions run and a pause waits there, before the weights change. A script that passes an optimizer must not also call `caliper.step()`.
+
+`pace` slows a run for viewing. With `pace=seconds`, each checkpoint holds for that time before the weights change, in place of a `time.sleep` in the training loop. During the hold, the run serves model evaluations, actions and new parameter values as they arrive, as it does in a pause. Thus a viewer gets its reply within the hold, not at the next step. A pause ends the hold, and so does the removal of the watch. `pace` needs an optimizer, and its default `0` holds nothing.
 
 The call registers the parameter `lr` on a log scale, from the start rate divided by 1,000 to the start rate multiplied by 10. It registers no parameter when parameter group 0 has no positive rate, and it warns instead. A new value of `lr` is the rate of group 0 and moves every other group by the same factor. It applies to the same optimizer step.
 
@@ -123,6 +125,6 @@ The app's model runner starts a script as a managed run and sets `CALIPER_RUN_DI
 4. It registers the actions `caliper.checkpoint` and `caliper.stop`.
 5. It writes the link file that `CALIPER_RUN_LINK_FILE` names, with the stream link and no newline. The file comes last, thus the app that attaches finds the parameters and the actions.
 
-The action `caliper.checkpoint` writes `checkpoint-<step>.pt` in the run folder at the next checkpoint and returns its path. The file holds the model state, the optimizer state, the step and the parameter values. A finished run also writes `kept/checkpoint-<step>.pt` after its last update. A fork from this final file resumes at the next step. The action `caliper.stop` makes the script end with `SystemExit(0)` at its next checkpoint, after it sends what is pending and before the weights change. It also ends a pause.
+The action `caliper.checkpoint` writes `checkpoint-<step>.pt` in the run folder at the next checkpoint and returns its path. The file holds the model state, the optimizer state, the step and the parameter values. A finished run also writes `kept/checkpoint-<step>.pt` after its last update. The Training Debugger adds run forks from this final file, and `run.fork` refuses until then. The action `caliper.stop` makes the script end with `SystemExit(0)` at its next checkpoint, after it sends what is pending and before the weights change. It also ends a pause.
 
 Without an optimizer, each forward pass of the model is the checkpoint, thus an inference loop with `caliper.watch(model)` takes the actions too. Such a script must not also call `caliper.step()`. Outside a managed run, `caliper.watch` does none of this.

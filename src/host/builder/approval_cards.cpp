@@ -29,10 +29,14 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#if !defined(__EMSCRIPTEN__)
 #include <filesystem>
 #include <fstream>
+#endif
 #include <set>
 #include <string>
+#include "stderr_line.h"
+#include <sstream>
 #endif
 
 namespace caliper_host {
@@ -44,6 +48,12 @@ namespace blueprint = caliper_builder::blueprint;
 using nlohmann::json;
 
 namespace {
+// A log line goes to the test's stream when there is one, and otherwise to standard error as one whole line.
+void approval_line(std::ostream* err, const std::string& text) {
+    if (err) *err << text << std::endl;
+    else write_stderr_line(text);
+}
+
 
 std::string str_arg(const json& args, const char* key) {
     const auto it = args.find(key);
@@ -91,7 +101,9 @@ std::string approval_who(const cb::CommandInvocation& inv) {
             return inv.preview.empty() ? std::string("Side chat") : std::string(caliper_names::kProductAgentTitle);
         case cb::CommandOrigin::api: return std::string(caliper_names::kProductHttpApiTitle);
         case cb::CommandOrigin::builder: return "Builder";
-        case cb::CommandOrigin::ui: return "App";
+        case cb::CommandOrigin::ui:
+            // The browser page of the browser session (Caliper API's session token).
+            return inv.client == "browser" ? std::string(caliper_names::kProductWebTitle) : std::string("App");
         case cb::CommandOrigin::viewer: return "Viewer";
     }
     return "Agent";
@@ -294,21 +306,32 @@ void ApprovalCards::clear() {
     cards_.clear();
     decisions_made_.clear();
     session_ = nullptr;
+    owned_.reset();
+    source_ = nullptr;
     read_now_ = true;
 }
 
 void ApprovalCards::line(const ApprovalCard& c, const std::string& detail) {
     if (hooks_.log) hooks_.log(c.origin + " approval", c.what, detail);
-    std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-    o << "[approval] " << c.id << " " << c.name << " (" << c.origin << ") " << detail << std::endl;
+    std::ostringstream o;
+    o << "[approval] " << c.id << " " << c.name << " (" << c.origin << ") " << detail;
+    approval_line(hooks_.err, o.str());
 }
 
 void ApprovalCards::sync(cb::Session* s, bool busy, double now) {
-    now_ = now;
     if (s != session_) {
+        session_ = s;
+        owned_ = s ? std::make_unique<SessionApprovals>(*s) : nullptr;
+    }
+    sync_source(owned_.get(), busy, now);
+}
+
+void ApprovalCards::sync_source(ApprovalSource* s, bool busy, double now) {
+    now_ = now;
+    if (s != source_) {
         cards_.clear();
         decisions_made_.clear();
-        session_ = s;
+        source_ = s;
         read_now_ = true;
     }
     if (!s) return;
@@ -316,7 +339,7 @@ void ApprovalCards::sync(cb::Session* s, bool busy, double now) {
     apply_decisions();
     for (ApprovalCard& c : cards_)
         if (c.state == ApprovalState::waiting || c.state == ApprovalState::deciding)
-            c.time_left = s->queue().approval_time_left(c.id);
+            c.time_left = s->time_left(c.id);
     cards_.erase(std::remove_if(cards_.begin(), cards_.end(),
                                 [&](const ApprovalCard& c) {
                                     return c.state != ApprovalState::waiting && c.state != ApprovalState::deciding &&
@@ -325,8 +348,8 @@ void ApprovalCards::sync(cb::Session* s, bool busy, double now) {
                  cards_.end());
 }
 
-void ApprovalCards::read_pending(cb::Session& s, double now) {
-    const std::vector<cb::PendingApproval> pending = s.registry().pending_approvals();
+void ApprovalCards::read_pending(ApprovalSource& s, double now) {
+    const std::vector<cb::PendingApproval> pending = s.pending();
     last_read_ = now;
     read_now_ = false;
     std::set<std::string> ids;
@@ -334,7 +357,7 @@ void ApprovalCards::read_pending(cb::Session& s, double now) {
     for (const cb::PendingApproval& p : pending) {
         ids.insert(p.approval);
         if (find(p.approval)) continue;
-        cards_.push_back(make_card(s, p));
+        cards_.push_back(s.card(p));
         line(cards_.back(), "waiting");
         changed = true;
     }
@@ -351,7 +374,8 @@ void ApprovalCards::read_pending(cb::Session& s, double now) {
         });
 }
 
-ApprovalCard ApprovalCards::make_card(cb::Session& s, const cb::PendingApproval& p) const {
+ApprovalCard SessionApprovals::card(const cb::PendingApproval& p) {
+    cb::Session& s = session_;
     const cb::CommandInvocation& inv = p.invocation;
     ApprovalCard c;
     c.id = p.approval;
@@ -416,7 +440,26 @@ ApprovalCard ApprovalCards::make_card(cb::Session& s, const cb::PendingApproval&
     return c;
 }
 
-void ApprovalCards::settle(cb::Session& s, ApprovalCard& c, double now) {
+std::vector<cb::PendingApproval> SessionApprovals::pending() { return session_.registry().pending_approvals(); }
+
+std::optional<std::chrono::milliseconds> SessionApprovals::time_left(const std::string& id) {
+    return session_.queue().approval_time_left(id);
+}
+
+std::optional<cb::CommandResult> SessionApprovals::outcome(const std::string& id) {
+    return session_.queue().approval_outcome(id);
+}
+
+std::future<cb::CommandResult> SessionApprovals::decide(const std::string& id, bool approve) {
+    cb::CommandQueue& q = session_.queue();
+    return approve ? q.approve(id) : q.deny(id);
+}
+
+cb::Error SessionApprovals::allow_always(const cb::CommandInvocation& parked, bool saved) {
+    return session_.allow_always(parked, saved ? cb::RuleScope::saved : cb::RuleScope::session);
+}
+
+void ApprovalCards::settle(ApprovalSource& s, ApprovalCard& c, double now) {
     std::optional<cb::CommandResult> r;
     if (const auto it = decisions_made_.find(c.id); it != decisions_made_.end()) {
         if (it->second.valid() && it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -425,7 +468,7 @@ void ApprovalCards::settle(cb::Session& s, ApprovalCard& c, double now) {
         }
         decisions_made_.erase(it);
     }
-    if (!r) r = s.queue().approval_outcome(c.id);
+    if (!r) r = s.outcome(c.id);
     std::string detail;
     if (r && r->error.code == caliper_codes::kCommandNeedsApproval && !r->approval.empty() && r->approval != c.id) {
         // What the card showed changed while it waited, so the approval is
@@ -466,11 +509,10 @@ void ApprovalCards::settle(cb::Session& s, ApprovalCard& c, double now) {
 }
 
 bool ApprovalCards::decide(const std::string& id, bool approve) {
-    if (!session_) return false;
+    if (!source_) return false;
     for (ApprovalCard& c : cards_) {
         if (c.id != id || c.state != ApprovalState::waiting) continue;
-        cb::CommandQueue& q = session_->queue();
-        decisions_made_[id] = approve ? q.approve(id) : q.deny(id);
+        decisions_made_[id] = source_->decide(id, approve);
         c.state = ApprovalState::deciding;
         read_now_ = true;
         return true;
@@ -479,20 +521,22 @@ bool ApprovalCards::decide(const std::string& id, bool approve) {
 }
 
 bool ApprovalCards::decide_rule(const std::string& id, bool saved) {
-    if (!session_) return false;
+    if (!source_) return false;
     for (ApprovalCard& c : cards_) {
         if (c.id != id || c.state != ApprovalState::waiting || !c.rules) continue;
-        const cb::Error e = session_->allow_always(c.invocation, saved ? cb::RuleScope::saved : cb::RuleScope::session);
+        const cb::Error e = source_->allow_always(c.invocation, saved);
         if (e) {
-            std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-            o << "[approval] " << c.name << ": no rule added: " << e.code << std::endl;
+            std::ostringstream o;
+            o << "[approval] " << c.name << ": no rule added: " << e.code;
+            approval_line(hooks_.err, o.str());
             return false;
         }
         if (hooks_.log)
             hooks_.log(saved ? "rule saved" : "rule for this session", c.name, c.origin == "mcp" ? "mcp" : "side chat");
-        std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
+        std::ostringstream o;
         o << "[approval] " << c.id << " " << c.name << " (" << c.origin << ") "
-          << (saved ? "rule saved" : "rule for this session") << std::endl;
+          << (saved ? "rule saved" : "rule for this session");
+        approval_line(hooks_.err, o.str());
         return decide(id, true);
     }
     return false;
@@ -506,6 +550,7 @@ bool ApprovalCards::deny(const std::string& id) { return decide(id, false); }
 
 void ApprovalCards::apply_decisions() {
     if (decisions_path_.empty()) return;
+#if !defined(__EMSCRIPTEN__)   // the test-only decisions file; a browser has no files
     if (decisions_checked_ < 0.0 || now_ - decisions_checked_ >= kReadInterval) {
         decisions_checked_ = now_;
         std::error_code ec;
@@ -529,6 +574,7 @@ void ApprovalCards::apply_decisions() {
             }
         }
     }
+#endif
     // Each decision goes to the oldest waiting card that matches; one that
     // finds none waits for a card.
     for (auto it = decisions_waiting_.begin(); it != decisions_waiting_.end();) {
@@ -536,8 +582,9 @@ void ApprovalCards::apply_decisions() {
         const int got = std::sscanf(it->c_str(), "%15s %71s %15s", verb, name, origin);
         const std::string v = verb;
         if (got < 2 || (v != "approve" && v != "deny" && v != "session" && v != "always")) {
-            std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-            o << "[approval] decision line ignored: " << *it << std::endl;
+            std::ostringstream o;
+            o << "[approval] decision line ignored: " << *it;
+            approval_line(hooks_.err, o.str());
             it = decisions_waiting_.erase(it);
             continue;
         }
@@ -556,8 +603,9 @@ void ApprovalCards::apply_decisions() {
         it = decisions_waiting_.erase(it);
         if (v == "session" || v == "always") {
             if (!rules) {
-                std::ostream& o = hooks_.err ? *hooks_.err : std::cerr;
-                o << "[approval] decision line ignored, the card offers no rule: " << v << " " << name << std::endl;
+                std::ostringstream o;
+                o << "[approval] decision line ignored, the card offers no rule: " << v << " " << name;
+                approval_line(hooks_.err, o.str());
                 continue;
             }
             decide_rule(id, v == "always");

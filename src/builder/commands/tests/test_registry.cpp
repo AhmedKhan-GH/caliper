@@ -34,6 +34,7 @@ CommandDescriptor descriptor(const std::string& name, bool mutates, bool destruc
                                                     "value": {"type": "integer"}}, "additionalProperties": false})") {
     CommandDescriptor d;
     d.name = name;
+    d.brief = "Runs a test command.";
     d.summary = "A test command.";
     d.args = json::parse(args);
     d.result = json::parse(R"({"type": "object"})");

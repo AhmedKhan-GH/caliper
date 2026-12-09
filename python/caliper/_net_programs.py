@@ -93,7 +93,7 @@ def _facade():
 
 def _refused(program_id: str, kind: str, code: str, message: str, sha256: str = "") -> dict:
     return {"id": program_id, "kind": kind, "state": "refused", "every": None,
-            "every_min": None, "last_pass_ms": None, "last_cost_ms": None, "step_ms": None,
+            "every_min": None, "last_pass_ms": None, "median_pass_ms": None, "last_cost_ms": None, "step_ms": None,
             "overhead_share": None, "passes_per_s": None,
             "last_step": None, "runs": 0, "memory_bytes": 0, "memory_limit_bytes": 0,
             "error": {"code": code, "message": message[:_wire.TEXT_MAX], "line": 0,
@@ -109,6 +109,11 @@ def _step() -> int | None:
     except Exception:
         return None
     return n if 0 <= n <= _wire._SAFE_INT else None
+
+
+def _item_states(items: list) -> list:
+    return [(x["id"], x["state"], (x.get("warning") or {}).get("code"),
+             x.get("failed_passes"), x.get("last_failure")) for x in items]
 
 
 class ProgramsPort:
@@ -262,7 +267,7 @@ class ProgramsPort:
         self.controls.post(link, _wire.encode_frame(_wire.MsgType.PROGRAM_STATE, meta),
                            _wire.CAP_PROGRAMS)
         self.counters["states_out"] += 1
-        self._last_sent = [(x["id"], x["state"], (x.get("warning") or {}).get("code")) for x in items]
+        self._last_sent = _item_states(items)
 
     def _tick(self) -> None:
         """At most ``PROGRAM_STATE_RATE_HZ`` times a second: an unrequested PROGRAM_STATE on a
@@ -280,8 +285,8 @@ class ProgramsPort:
             return
         self._alone_since = None
         meta, items = self._state(None)
-        states = [(x["id"], x["state"], (x.get("warning") or {}).get("code")) for x in items]
-        if states != self._last_sent or any(s == "running" for _, s, _ in states):
+        states = _item_states(items)
+        if states != self._last_sent or any(x["state"] == "running" for x in items):
             self.controls.post(None, _wire.encode_frame(_wire.MsgType.PROGRAM_STATE, meta),
                                _wire.CAP_PROGRAMS)
             self.counters["states_out"] += 1

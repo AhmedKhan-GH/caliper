@@ -40,6 +40,8 @@ export interface ModuleUiStats {
   sceneViewsDrawn?: number;
   commandsQueued?: number;
   errorCard: boolean;
+  canEvaluate?: boolean;
+  runState?: string | null;
   stateValues: Record<string, unknown>;
   cursorState?: CursorInfo;
   pickValue?: UiPiecePick | null;
@@ -67,6 +69,8 @@ interface UiHandle {
     resources: Record<string, unknown>;
     selections: Record<string, unknown>;
     step: number | null;
+    can_evaluate?: boolean;
+    run_state?: string;
     cursor?: CursorInfo;
   }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
@@ -162,19 +166,25 @@ export class UiPieceViews {
   private blueprint: Blueprint | null = null;
   private localCursor: { step: number; live: boolean; playing: boolean; speed: number } | null = null;
   private externalCursor: { step: number; live: boolean } | null = null;
+  private runState = '';
   /** Page-local picks emitted by UI pieces (null marks a cleared selection). */
   readonly localPicks: Record<string, UiPiecePick | null> = {};
 
   constructor(
     private readonly area: HTMLElement,
     private readonly base: URL,
-    private readonly token: string,
+    /** The token for the views' files, which goes in their addresses. */
+    private readonly assetToken: () => string,
     readonly localState: Record<string, unknown>,
     private readonly onLocalStateChange: () => void,
     private readonly onChange: () => void,
     private readonly programPicks: Record<string, unknown> = {},
     private readonly onLocalCursorChange?: (cursor: CursorInfo) => void,
   ) {}
+
+  setRunState(state: string): void {
+    this.runState = state;
+  }
 
   setCursor(step: number, live: boolean): void {
     if (!Number.isFinite(step)) return;
@@ -185,6 +195,12 @@ export class UiPieceViews {
     for (const m of this.mounts.values()) {
       if (!m.handle || !m.payload || !m.payload.ui_piece || m.payload.ui_piece.state === 'review') continue;
       if (m.payload.programs?.length) this.feed(m);
+    }
+  }
+
+  clampHeldCursor(first: number): void {
+    if (this.localCursor && !this.localCursor.live && this.localCursor.step < first) {
+      this.localCursor.step = first;
     }
   }
 
@@ -220,7 +236,7 @@ export class UiPieceViews {
 
   private load(): Promise<Loader> {
     if (!this.loader) {
-      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.token)}`, this.base).href;
+      const url = new URL(`/${HTTP_API_PREFIX}/blueprint/caliper-views-loader.js?token=${encodeURIComponent(this.assetToken())}`, this.base).href;
       this.loader = import(/* @vite-ignore */ url) as Promise<Loader>;
       this.loader.catch(() => { this.loader = null; });
     }
@@ -295,7 +311,7 @@ export class UiPieceViews {
       }
       const loader = await this.load();
       const assetBase = new URL(`/${HTTP_API_PREFIX}/blueprint/`, this.base).href;
-      const assetQuery = `?token=${encodeURIComponent(this.token)}`;
+      const assetQuery = `?token=${encodeURIComponent(this.assetToken())}`;
       m.stage = 'wasm';
       m.stageLabel = 'Loading WebAssembly module';
       m.stageDone = 2;
@@ -393,7 +409,7 @@ export class UiPieceViews {
       } else if (live) {
         step = typeof base?.step === 'number' && Number.isFinite(base.step) ? base.step : this.localCursor.step;
       } else {
-        step = this.localCursor.step;
+        step = hasHistory ? Math.max(first, this.localCursor.step) : this.localCursor.step;
       }
     }
     return { step, first, latest, live, playing, speed, has_history: hasHistory, steps };
@@ -427,6 +443,7 @@ export class UiPieceViews {
       ? (effectiveCursor.live && effectiveCursor.has_history ? effectiveCursor.latest : effectiveCursor.step)
       : (payload.step ?? null);
 
+    const runStateWord = typeof payload.run_state === 'string' ? payload.run_state : undefined;
     const dataObj: Parameters<UiHandle['feedUiData']>[0] = {
       bound_sources: payload.bound_sources ?? [],
       series: payload.series ?? {},
@@ -436,6 +453,9 @@ export class UiPieceViews {
       resources: piece.resources ?? {},
       selections: mergedSelections,
       step: effectiveStep,
+      ...(this.runState ? { can_evaluate: !['exited', 'failed', 'disconnected'].includes(this.runState) &&
+        (payload.programs ?? []).some(program => program.run_attached === true) } : {}),
+      ...(runStateWord ? { run_state: runStateWord } : {}),
       ...(effectiveCursor ? { cursor: effectiveCursor } : {}),
     };
     const dataJson = JSON.stringify(dataObj);

@@ -18,6 +18,7 @@
 #include "mcp_child.h"
 
 #include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/session/runner_commands.h>
 #include <caliper_builder/session/session.h>
 
 #include <nlohmann/json.hpp>
@@ -31,6 +32,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <set>
 #include <string>
@@ -52,12 +54,14 @@ namespace {
 const std::string kToken = "api_commands_token-0123456789abcdef";      // the person's: origin api
 const std::string kMcpToken = "api_commands_mcp-token-0123456789abcd";  // the API file's: origin mcp
 std::string g_agent_token;   // issued by the running SessionApp: origin agent
+std::string g_session_token;   // a browser session's (api_server.h, THE BROWSER SESSION): origin ui
 
 // The token whose origin a request runs from: the origin is the token's, and
 // X-Caliper-Origin, which these helpers still send, is ignored.
 const std::string& token_for(const std::string& origin) {
     if (origin == "mcp") return kMcpToken;
     if (origin == "agent") return g_agent_token;
+    if (origin == "ui") return g_session_token;
     return kToken;
 }
 
@@ -331,7 +335,7 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
         CHECK(names_of(t.value()) == expected);
         CHECK(names_of(t.value()).count("history.undo") == 0);
         CHECK(names_of(t.value()).count("history.redo") == 0);
-        CHECK(names_of(t.value()).size() == all.size() - 2);
+        CHECK(names_of(t.value()).size() == all.size() - 3);   // not history.undo, history.redo, approval.decide
     }
 
     // A read.
@@ -470,6 +474,202 @@ TEST_CASE("api commands: the viewer token opens the blueprint page and runs its 
     CHECK(command(port, "panel.data", {{"instrument", "dash"}, {"panel", "note"}}, "viewer")["ok"] == true);
     REQUIRE(app.session->open_blueprint().has_value());
     CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
+}
+
+namespace {
+
+// A model runner that records the starts that reach it (runner_commands.h).
+struct StartRecorder final : caliper_builder::ModelRunner {
+    std::mutex mu;
+    std::vector<caliper_builder::RunEntry> runs;
+    std::vector<caliper_builder::RunStartRequest> starts;
+    std::vector<caliper_builder::RunForkRequest> forks;
+    std::vector<caliper_builder::RunEntry> list() override {
+        std::lock_guard<std::mutex> g(mu);
+        return runs;
+    }
+    caliper_builder::Error start(const caliper_builder::RunStartRequest& r, caliper_builder::RunEntry* out) override {
+        std::lock_guard<std::mutex> g(mu);
+        starts.push_back(r);
+        out->id = "train-" + std::to_string(starts.size());
+        out->script = r.script;
+        return {};
+    }
+    caliper_builder::Error fork(const caliper_builder::RunForkRequest& r, caliper_builder::RunEntry* out) override {
+        std::lock_guard<std::mutex> g(mu);
+        forks.push_back(r);
+        out->id = r.id.empty() ? "train-2" : r.id;
+        out->script = "scripts/train.py";
+        out->parent = r.parent;
+        out->params = r.params;
+        return {};
+    }
+    caliper_builder::Error stop(const std::string&, double, caliper_builder::RunEntry*) override {
+        return caliper_builder::Error(caliper_builder::kRunNotFound, "There is no run to stop.");
+    }
+    caliper_builder::Error logs(const std::string&, int, std::vector<std::string>*) override {
+        return caliper_builder::Error(caliper_builder::kRunNotFound, "There is no run.");
+    }
+    caliper_builder::RunControl* control_of(const std::string&, caliper_builder::Error* error) override {
+        *error = caliper_builder::Error(caliper_builder::kRunNotFound, "There is no run.");
+        return nullptr;
+    }
+    size_t started() {
+        std::lock_guard<std::mutex> g(mu);
+        return starts.size();
+    }
+    size_t forked() {
+        std::lock_guard<std::mutex> g(mu);
+        return forks.size();
+    }
+};
+
+// The page's exchange of a new launch code, as Open in Browser's link gives
+// it; the browser session token, which token_for("ui") then gives.
+std::string open_browser_session(SessionApp& app) {
+    const std::string code = app.server->issue_launch_code();
+    const Response r = read_response(
+        send_request(app.port(), "POST", "/v0/session", "Authorization: Bearer " + code + "\r\nContent-Length: 0\r\n"));
+    REQUIRE(r.status == 200);
+    g_session_token = r.value()["token"].get<std::string>();
+    return g_session_token;
+}
+
+// The outcome of a card once the person decided it (GET /v0/approvals/{id}).
+json decided_outcome(uint16_t port, const std::string& approval) {
+    json look;
+    CHECK(wait_for([&] {
+        const Response r = read_response(send_request(port, "GET", "/v0/approvals/" + approval, bearer("ui")));
+        if (r.status != 200) return false;
+        look = r.value();
+        return look["state"] == "decided";
+    }));
+    return look["result"];
+}
+
+}  // namespace
+
+TEST_CASE("api commands: the browser session runs the person's instrument page, Runs panel and tabs from origin ui") {
+    SessionApp app;
+    const uint16_t port = app.port();
+    REQUIRE(command(port, "blueprint.new", {{"title", "Dash"}})["ok"] == true);
+    REQUIRE(command(port, "panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}})["ok"] == true);
+    REQUIRE(command(port, "instrument.save", json::object())["ok"] == true);
+    open_browser_session(app);
+    // One command of each family reaches the command layer as the person's own:
+    // none is refused for its origin.
+    for (const auto& [name, args] : std::vector<std::pair<std::string, json>>{
+             {"instrument.list", json::object()},
+             {"instrument.open", {{"id", "dash"}}},
+             {"blueprint.get", json::object()},
+             {"panel.data", {{"panel", "note"}}},
+             {"cursor.get", json::object()},
+             {"state.get", json::object()},
+             {"selection.get", json::object()},
+             {"run.state", json::object()},
+             {"run.list", json::object()},
+             {"approval.decide", {{"approval", "ap-404"}, {"decision", "deny"}}}}) {
+        CAPTURE(name);
+        const json env = command(port, name, args, "ui");
+        INFO(env.dump().substr(0, 600));
+        if (env["ok"] == false) {
+            CHECK(env["error"]["code"] != "command.not_allowed");
+            CHECK(env["error"]["code"] != "command.invalid_invocation");
+        }
+    }
+    CHECK(command(port, "instrument.list", json::object(), "ui")["ok"] == true);
+    // Outside the list: refused before the command layer.
+    for (const char* name : {"blueprint.set_text", "instrument.save", "loader.run", "data.import", "history.undo",
+                             "intervene.set", "provenance.approve"}) {
+        CAPTURE(name);
+        CHECK(read_response(send_command(port, name, json::object(), "ui")).status == 403);
+    }
+    CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
+}
+
+TEST_CASE("api commands: approval.decide from the browser session approves and denies a parked run start") {
+    SessionApp app;
+    StartRecorder runner;
+    fs::create_directories(app.root / "workspace" / "scripts");
+    std::ofstream(app.root / "workspace" / "scripts" / "train.py") << "print('train')\n";
+    app.session->set_model_runner(&runner);
+    const uint16_t port = app.port();
+    open_browser_session(app);
+    const json start{{"script", "scripts/train.py"}};
+
+    // The start waits for its card, from the browser as from the app's panel.
+    const json parked = command(port, "run.start", start, "ui");
+    REQUIRE(error_code(parked) == "command.needs_approval");
+    const std::string first = parked["error"]["approval"].get<std::string>();
+    CHECK(app.pending_approval("run.start", "ui") == first);
+    CHECK(runner.started() == 0);
+    const json approve = command(port, "approval.decide", {{"approval", first}, {"decision", "approve"}}, "ui");
+    REQUIRE(approve["ok"] == true);
+    CHECK(approve["result"]["decision"] == "approve");
+    CHECK(decided_outcome(port, first)["ok"] == true);
+    CHECK(runner.started() == 1);
+
+    const json again = command(port, "run.start", start, "ui");
+    REQUIRE(error_code(again) == "command.needs_approval");
+    const std::string second = again["error"]["approval"].get<std::string>();
+    REQUIRE(command(port, "approval.decide", {{"approval", second}, {"decision", "deny"}}, "ui")["ok"] == true);
+    CHECK(decided_outcome(port, second)["error"]["code"] == "command.denied");
+    CHECK(runner.started() == 1);
+    app.session->set_model_runner(nullptr);
+}
+
+TEST_CASE("api commands: approval.decide is refused to the api, mcp, agent and viewer tokens, and agents are not shown it") {
+    caliper_api::Options o;
+    o.viewer_token = "api_viewer_token-0123456789abcdef";
+    SessionApp app(o);
+    StartRecorder runner;
+    fs::create_directories(app.root / "workspace" / "scripts");
+    std::ofstream(app.root / "workspace" / "scripts" / "train.py") << "print('train')\n";
+    app.session->set_model_runner(&runner);
+    const uint16_t port = app.port();
+    open_browser_session(app);
+    const json parked = command(port, "run.start", {{"script", "scripts/train.py"}}, "ui");
+    REQUIRE(error_code(parked) == "command.needs_approval");
+    const json decide{{"approval", parked["error"]["approval"]}, {"decision", "approve"}};
+    for (const char* origin : {"api", "mcp", "agent"}) {
+        CAPTURE(origin);
+        CHECK(error_code(command(port, "approval.decide", decide, origin)) == "command.not_allowed");
+    }
+    const std::string body = decide.dump();
+    const Response viewer = read_response(send_request(
+        port, "POST", "/v0/commands/approval.decide",
+        "Authorization: Bearer " + o.viewer_token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\n",
+        body));
+    CHECK(viewer.status == 403);
+    // The card still waits for the person, and nothing started.
+    CHECK(app.pending_approval("run.start", "ui") == parked["error"]["approval"].get<std::string>());
+    CHECK(runner.started() == 0);
+    // The browser session decides only its own session's starts: neither an
+    // agent's card nor the card of an earlier session.
+    const int held = send_command(port, "run.start", {{"script", "scripts/train.py"}}, "mcp");
+    const std::string agents = app.pending_approval("run.start", "mcp");
+    REQUIRE_FALSE(agents.empty());
+    CHECK(error_code(command(port, "approval.decide", {{"approval", agents}, {"decision", "approve"}}, "ui")) ==
+          "command.not_allowed");
+    open_browser_session(app);   // a new link and a new session end the first
+    CHECK(error_code(command(port, "approval.decide", decide, "ui")) == "command.not_allowed");
+    app.session->queue().deny(agents);
+    CHECK(read_response(held).status == 200);
+    CHECK(runner.started() == 0);
+    // The table an agent's token is shown leaves it out; the person's has it.
+    auto names = [&](const std::string& origin) {
+        std::set<std::string> out;
+        const json table = read_response(send_request(port, "GET", "/v0/commands", bearer(origin))).value();
+        for (const auto& c : table["commands"]) out.insert(c["name"].get<std::string>());
+        return out;
+    };
+    REQUIRE(names("api").size() == caliper_builder::command_table().size());
+    CHECK(names("mcp").count("approval.decide") == 0);
+    CHECK(names("agent").count("approval.decide") == 0);
+    CHECK(names("api").count("approval.decide") == 1);
+    app.session->registry().cancel_pending();
+    app.session->set_model_runner(nullptr);
 }
 
 TEST_CASE("api commands: the blueprint page's WebAssembly views come from one folder, by their three names, with either token") {
@@ -682,7 +882,7 @@ TEST_CASE("api commands: caliper-mcp drives a session through the app's API serv
     std::size_t agents_may = 0;  // caliper-mcp offers no tool for the person's undo and redo
     const json table = caliper_builder::command_table_to_json();
     for (const auto& c : table["commands"]) agents_may += c["agents"] == true;
-    CHECK(tools["result"]["tools"].size() == agents_may);
+    CHECK(tools["result"]["tools"].size() == agents_may + 1);
     const json result = child.call("new", "blueprint_new", {{"title", "From MCP"}});
     INFO(result.dump());
     CHECK(result["isError"] == false);
@@ -870,4 +1070,96 @@ TEST_CASE("api commands: a saved Allow all of mcp applies at launch, and no requ
     CHECK(app.session->agent_mode(caliper_builder::AgentPrincipal::mcp) == caliper_builder::AgentMode::allow_all);
     CHECK(read_response(send_request(port, "GET", "/v0/info", "Authorization: Bearer " + std::string(kToken) + "\r\n"))
               .status == 200);
+}
+
+TEST_CASE("api commands: run.fork refuses over HTTP and caliper-mcp without raising a card or starting a run") {
+    constexpr const char* kExpectedCode = "run.fork_unavailable";
+    constexpr const char* kExpectedMessage =
+        "Forking a run arrives with the Training Debugger. This version cannot fork a run.";
+
+    StartRecorder runner;
+    SessionApp app;
+    caliper_builder::RunEntry parent;
+    parent.id = "train-1";
+    parent.state = "running";
+    parent.script = "scripts/train.py";
+    runner.runs.push_back(parent);
+    app.session->set_model_runner(&runner);
+    const uint16_t port = app.port();
+    open_browser_session(app);
+
+    const json fork_args{{"run", "train-1"}, {"params", json::array({{{"name", "lr"}, {"value", 0.001}}})}};
+
+    // Deny any unexpected parked run.fork card so a regression fails immediately instead of waiting on approval.
+    std::atomic<bool> watch_stop{false};
+    std::atomic<bool> saw_card{false};
+    std::thread card_guard([&] {
+        while (!watch_stop.load()) {
+            for (const auto& p : app.session->registry().pending_approvals()) {
+                if (p.invocation.name == "run.fork") {
+                    saw_card.store(true);
+                    app.session->queue().deny(p.approval);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+
+    struct CardGuardJoin {
+        std::atomic<bool>& stop;
+        std::thread& thread;
+        ~CardGuardJoin() {
+            stop.store(true);
+            if (thread.joinable()) thread.join();
+        }
+    } join_guard{watch_stop, card_guard};
+
+    // HTTP callers: api, ui (browser session), and mcp tokens.
+    for (const char* origin : {"api", "ui", "mcp"}) {
+        CAPTURE(origin);
+        const json env = command(port, "run.fork", fork_args, origin);
+        INFO(env.dump());
+        CHECK(env["ok"] == false);
+        CHECK(error_code(env) == kExpectedCode);
+        CHECK(env["error"]["message"] == kExpectedMessage);
+        CHECK(app.session->registry().pending_approvals().empty());
+        CHECK(runner.started() == 0);
+        CHECK(runner.forked() == 0);
+    }
+
+    // MCP caller: real caliper-mcp process calling run_fork over stdio JSON-RPC.
+    const fs::path api_file = app.root / "api-fork.json";
+    {
+        json f{{"version", 1},
+               {"pid", (long long)::getpid()},
+               {"port", port},
+               {"token", kMcpToken},
+               {"url", app.server->base_url()},
+               {"stream_url", app.server->stream_url()}};
+        std::ofstream(api_file) << f.dump() << "\n";
+        fs::permissions(api_file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    }
+    caliper_builder::mcp::test::McpChild child({"--api-file", api_file.string()});
+    const json tools = child.request("tools", "tools/list", json::object());
+    REQUIRE(tools.contains("result"));
+    bool listed = false;
+    for (const auto& t : tools["result"]["tools"])
+        if (t["name"] == "run_fork") listed = true;
+    CHECK(listed);
+
+    const json mcp_result = child.call("fork", "run_fork", fork_args);
+    INFO(mcp_result.dump());
+    CHECK(mcp_result["isError"] == true);
+    const json mcp_err = json::parse(mcp_result["content"][0]["text"].get<std::string>())["error"];
+    CHECK(mcp_err["code"] == kExpectedCode);
+    CHECK(mcp_err["message"] == kExpectedMessage);
+    CHECK(child.finish().success());
+
+    watch_stop.store(true);
+    card_guard.join();
+    CHECK_FALSE(saw_card.load());
+    CHECK(app.session->registry().pending_approvals().empty());
+    CHECK(runner.started() == 0);
+    CHECK(runner.forked() == 0);
+    app.session->set_model_runner(nullptr);
 }

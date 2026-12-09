@@ -160,6 +160,7 @@ cb::CommandInvocation inv(const std::string& name, json args = json::object(),
 cb::CommandDescriptor toy(const std::string& name, bool frame_thread) {
     cb::CommandDescriptor d;
     d.name = name;
+    d.brief = "Runs a test command.";
     d.summary = "A test command.";
     d.args = json::parse(R"({"type": "object", "properties": {"n": {"type": "integer"}}})");
     d.result = json::parse(R"({"type": "object"})");
@@ -1473,8 +1474,9 @@ TEST_CASE("app session: Caliper API's gateway opens the default workspace on the
           json{{"approval", "ap-9"}, {"state", "unknown"}, {"result", nullptr}});
 
     // A refused request answers at once; after the session closes, commands
-    // answer command.shutdown.
-    r.origin = "ui";
+    // answer command.shutdown. The server never sends the origin builder (the
+    // browser session's token sends ui, so ui is no longer refused).
+    r.origin = "builder";
     std::unique_ptr<caliper_api::PendingCommand> bad = gateway->submit(r);
     REQUIRE(bad->ready());
     CHECK(json::parse(bad->envelope())["error"]["code"] == "command.invalid_invocation");

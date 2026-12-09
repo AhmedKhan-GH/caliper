@@ -196,6 +196,7 @@ def _register_groups(h, picked, activations, gradients, rate, prefix):
         if sources:
             e = _dataview.REGISTRY.register(prefix + name, "heatmap", sources, rate=rate,
                                             options={"cmap": CMAPS[cmap]})
+            e.library = name == "weights"   # read through its own getter: live state (rule G2)
             h._entries.append(e)
             h.groups.append(e.name)
         out.append(e)
@@ -203,13 +204,19 @@ def _register_groups(h, picked, activations, gradients, rate, prefix):
 
 
 def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = False,
-          every: int = 1, include=None, rate=None, groups=True, scene: bool = True) -> WatchHandle:
+          every: int = 1, include=None, rate=None, groups=True, scene: bool = True,
+          pace: float = 0.0) -> WatchHandle:
     import torch
     if not isinstance(model, torch.nn.Module):
         raise TypeError("caliper.watch expects a torch.nn.Module")
     every = int(every)
     if every < 1:
         raise ValueError("every must be >= 1")
+    pace = float(pace)
+    if not (math.isfinite(pace) and pace >= 0.0):
+        raise ValueError("pace must be a finite number of seconds >= 0")
+    if pace > 0.0 and optimizer is None:
+        raise ValueError("pace holds the checkpoint of an optimizer step, so it needs an optimizer")
     pkg = importlib.import_module(__package__)       # call caliper.show late (patchable)
     pick = _selector(include)
     h = WatchHandle()
@@ -224,7 +231,7 @@ def watch(model, optimizer=None, *, activations: bool = True, gradients: bool = 
         run = None
         if optimizer is not None:                     # the checkpoint, lr, loss and the scene
             from ._watch_run import RunHooks
-            run = RunHooks(pkg, h, optimizer, scene, rate, managed)
+            run = RunHooks(pkg, h, optimizer, scene, rate, managed, pace=pace)
             h._run = run
         rec = run if run is not None and run.scene is not None else None
         labels, mods = [], []

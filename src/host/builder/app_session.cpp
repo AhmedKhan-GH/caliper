@@ -1,5 +1,6 @@
 // The builder session in the app (app_session.h).
 #include "builder/app_session.h"
+#include "stderr_line.h"
 #include "../../caliper_codes.gen.h"
 #include "env_gen.h"
 
@@ -732,8 +733,11 @@ struct AppSession::Impl {
 
     void say(const std::string& line) {
         std::lock_guard<std::mutex> lock(err_m);
-        std::ostream& o = hooks.err ? *hooks.err : std::cerr;
-        o << "[session] " << line << std::endl;
+        if (!hooks.err) {
+            write_stderr_line("[session] " + line);
+            return;
+        }
+        *hooks.err << "[session] " << line << std::endl;
     }
 
     void log(const std::string& event, const std::string& object, const std::string& detail) {
@@ -764,6 +768,7 @@ struct AppSession::Impl {
                 previous.reset();
             }
             cb::SessionOptions so;
+            so.scope_instrument_evaluations = true;
             so.on_instruments_changed = [this] {
                 instruments_saved.fetch_add(1, std::memory_order_acq_rel);
                 piece_files_revision.fetch_add(1, std::memory_order_acq_rel);
@@ -1299,9 +1304,13 @@ class AppGateway final : public caliper_api::CommandGateway {
 public:
     explicit AppGateway(std::shared_ptr<GatewayCore> core)
         : core_(std::move(core)),
-          table_(caliper_builder::command_table_to_json().dump(-1, ' ', false, json::error_handler_t::replace)) {}
+          table_(caliper_builder::command_table_to_json().dump(-1, ' ', false, json::error_handler_t::replace)),
+          agent_table_(agent_table()) {}
 
     std::string table_json() const override { return table_; }
+    // An agent's token is not shown the person's own commands (agents: false):
+    // history.undo, history.redo and approval.decide.
+    std::string agent_table_json() const override { return agent_table_; }
 
     // On the frame thread.
     std::unique_ptr<caliper_api::PendingCommand> submit(caliper_api::CommandRequest request) override {
@@ -1336,6 +1345,16 @@ public:
 private:
     std::shared_ptr<GatewayCore> core_;
     const std::string table_;
+    const std::string agent_table_;
+
+    static std::string agent_table() {
+        json table = caliper_builder::command_table_to_json();
+        json kept = json::array();
+        for (auto& c : table["commands"])
+            if (c.value("agents", true)) kept.push_back(std::move(c));
+        table["commands"] = std::move(kept);
+        return table.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
 };
 
 }  // namespace
@@ -1578,7 +1597,7 @@ struct AppSession::Impl {
         caliper_gfx::metal_shrink_caches();
 #endif
         if (level == MemoryPressureLevel::kCritical) {
-            std::cerr << "[session] critical system memory pressure: shrank caches" << std::endl;
+            caliper_host::StderrLine() << "[session] critical system memory pressure: shrank caches";
         }
     }
 };

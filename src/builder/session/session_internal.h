@@ -133,10 +133,18 @@ struct Document {
 
     bool saved_file_changed = false;
     bool dirty() const { return saved_file_changed || !path || blueprint::to_toml(blueprint) != saved_text; }
+    void display_working() {
+        displayed_blueprint = blueprint;
+        displayed_instrument_id = instrument_id;
+        displayed_path = path;
+        displayed_saved_text = saved_text;
+    }
 };
 
 nlohmann::json document_fields(const Document& d);
 std::shared_ptr<Document> read_document(const nlohmann::json& value);
+// Whether an undo record opens, replaces or edits the document with this id.
+bool undo_names_document(const UndoRecord& record, std::uint64_t id);
 
 struct LoadedBlueprint {
     Error error;
@@ -212,7 +220,7 @@ struct Session::Impl {
     void write_state();
     bool restore_state();
     void restore_preview(const nlohmann::json& item);
-    void check_saved_file(Document& document) const;
+    bool check_saved_file(Document& document, bool refresh_bundled = false) const;
     void state_problem(const char* code, const std::string& message) const;
     std::map<std::string, double> last_elapsed;  // by loader id; touched only by handlers
     // Invocations from agent, mcp and api that the policy asked about because
@@ -284,7 +292,8 @@ struct Session::Impl {
     std::string rel(const std::filesystem::path& p) const;
     std::filesystem::path ws() const;
     std::string blueprint_label() const;
-    LoadedBlueprint load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res) const;
+    LoadedBlueprint load_blueprint_file(const std::string& rel_path, const blueprint::SourceResolver& res,
+                                        std::string* raw_digest = nullptr) const;
     LoadedBlueprint load_instrument(const std::string& id, const blueprint::SourceResolver& res) const;
     void refuse_unresolved_pins(const blueprint::Blueprint& s);
     void bind_document_undo();
@@ -308,6 +317,11 @@ struct Session::Impl {
     CommandOutput interactive_cmd(const CommandContext& ctx);
     ChainContext chain_context() const;
     void reset_instruments();
+    // Rule G3: the raw rings keep the largest depth that a saved instrument of
+    // the workspace requests. At open and after each change of the saved instruments.
+    void retain_saved_depths();
+    blueprint::Blueprint evaluation_blueprint(blueprint::Blueprint bp, const std::optional<std::string>& instrument,
+                                              std::uint64_t document_id) const;
     CommandOutput interpretation_cmd(const CommandContext& ctx);
     CommandOutput intervene_cmd(const CommandContext& ctx);
     void approval_event(const PendingApproval& p, std::string_view state);
@@ -362,6 +376,7 @@ struct Session::Impl {
     ApprovalContent parked_review(const CommandInvocation& inv);
     std::optional<Reviewed> take_reviewed(const CommandInvocation& inv);
     CommandOutput review_status(const CommandContext& ctx);
+    CommandOutput approval_decide(const CommandContext& ctx);
     std::chrono::steady_clock::time_point preview_now() const;
     // Take references to the document and preview and publish any expiry or rebase.
     Error read_preview(std::string_view id, std::shared_ptr<const Preview>& view,

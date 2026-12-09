@@ -485,6 +485,15 @@ int l_ui_disabled(lua_State* state) {
     return 0;
 }
 
+int l_ui_cursor_pos(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const auto [x, y] = self->active_backend->cursor_pos();
+    lua_pushnumber(state, x);
+    lua_pushnumber(state, y);
+    return 2;
+}
+
 int l_ui_set_cursor_pos(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1168,6 +1177,23 @@ int l_ui_selectable(lua_State* state) {
     return 1;
 }
 
+int l_ui_scan_progress(lua_State* state) {
+    auto* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    caliper::LoadStage scan{caliper::LoadStageId::scan, "Scanning"};
+    if (lua_gettop(state) != 0) {
+        const double done = luaL_checknumber(state, 1);
+        const double total = luaL_checknumber(state, 2);
+        if (!std::isfinite(total) || total <= 0 || total >= double(INT64_MAX) ||
+            !(done >= 0 && done <= total) || done != std::floor(done) || total != std::floor(total))
+            luaL_error(state, "scan counts must be whole numbers from zero through a positive total");
+        if (done == total) return 0;
+        scan.units = caliper::LoadUnits{static_cast<int64_t>(done), static_cast<int64_t>(total)};
+    }
+    self->pending_scan = std::move(scan);
+    return 0;
+}
+
 int l_ui_progress_bar(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1341,6 +1367,7 @@ void register_ui_module(lua_State* L) {
         {"indent", &l_ui_indent},
         {"disabled", &l_ui_disabled},
         {"set_cursor_pos", &l_ui_set_cursor_pos},
+        {"cursor_pos", &l_ui_cursor_pos},
         {"set_next_width", &l_ui_set_next_width},
         {"text_width", &l_ui_text_width},
         {"frame_height", &l_ui_frame_height},
@@ -1378,6 +1405,7 @@ void register_ui_module(lua_State* L) {
         {"segmented", &l_ui_segmented},
         {"selectable", &l_ui_selectable},
         {"progress_bar", &l_ui_progress_bar},
+        {"scan_progress", &l_ui_scan_progress},
         {"tooltip", &l_ui_tooltip},
         {"image", &l_ui_image},
         {nullptr, nullptr},

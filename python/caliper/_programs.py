@@ -17,8 +17,10 @@ programs every
 steps of ``CEILING_S`` seconds. In training runs, when even that ceiling costs more than the share,
 programs other than built-in library pieces carry a recoverable ``program.over_budget`` warning
 while they keep running; built-in library pieces get no hard stop or budget warning, and
-interpretability runs skip the training-overhead cadence and time only program work. A real hang
-still stops every program with ``program.timeout``. It gives each geometry output to the
+interpretability runs skip the training-overhead cadence and time only program work. A pass is
+waited for until the GPU ends it; a pass that the driver ends is a failed pass
+(``program.pass_failed``), and a lost device (``program.device_lost``) moves every program to a new
+runtime. It gives each geometry output to the
 publish path of ``caliper.scene`` and each pixels output to ``caliper.show`` as the live view
 ``program.<id>``. A tensor output, the f32 array ``out`` that the program writes, goes to
 ``caliper.show`` as the same live view, in the declared shape, and :func:`set_params` gives new
@@ -68,6 +70,7 @@ otherwise it compiles the program again.
 from __future__ import annotations
 
 from collections import deque
+import math
 import sys
 import threading
 import time
@@ -76,9 +79,11 @@ import warnings
 from . import _controls, _load_log
 from ._codes_gen import (
     PROGRAM_BAD_TARGET,
+    PROGRAM_DEVICE_LOST,
     PROGRAM_IMPORT_REFUSED,
     PROGRAM_OUTPUT_MISMATCH,
     PROGRAM_OVER_LIMITS,
+    PROGRAM_PASS_FAILED,
     PROGRAM_UNAVAILABLE,
     PROGRAM_UNKNOWN_INPUT,
 )
@@ -91,7 +96,10 @@ from ._programs_cadence import (
     _mark,
     _marks,
     _median,
+    _note_pass_time,
+    _program_every,
     _update_over_budget,
+    _update_program_rate,
     _views_status,
 )
 from ._programs_outputs import (
@@ -178,6 +186,8 @@ VIEWS_SHARE = 0.02      # the share while views are attached: the sender's and t
 N_MIN = 3               # a cycle keeps two steps without a pass, which the measurement needs
 BASE_SAMPLES = 9        # stretches without a pass in the median of the base step time b
 COST_SAMPLES = 8        # cycles in the trimmed mean of the overhead D
+PACED_SAMPLES = 3       # passes before a paced run's N may rise: the smallest odd median that one
+                        # slow pass cannot move
 CHANGE = 0.25           # N moves down only when it is more than this share above the wanted value
 GROW, SHRINK = 2.0, 1.5 # the largest factors of one change of N, up and down
 CEILING_S = 10.0        # N is at most the steps of this many seconds of training
@@ -190,7 +200,8 @@ RATE_PASSES = 8         # the last passes of a program over which its status giv
 FLOOR_S = 0.5           # the views take a pass at least this often while their own work is cheap
 VIEW_SAMPLES = 8        # passes in the median of the views' own time in a pass
 EVERY_MAX = 10000
-TIME_MS_DEFAULT, TIME_MS_MAX = 4.0, 50.0
+TIME_MS_MIN, TIME_MS_MAX = 0.01, 50.0   # a stated limits.time_ms: the wish for the GPU time of a pass
+PRODUCER_ABI = 6        # the ABI of caliper._producer that this library needs (caliper_producer.h)
 MEMORY_MB_DEFAULT, MEMORY_MB_MAX = 64, 512
 INPUTS_MAX = 8
 PARAMS_MAX = 16
@@ -219,7 +230,6 @@ _IMPORTS: dict = {}     # input name -> its newest _Import
 _LIVE: dict = {}        # handle -> each _Import not released yet (an older one may still be bound)
 _ACTS: dict = {}        # module name -> its last output, for the inputs <module>.act
 _ACT_HOOKS: dict = {}   # module name -> the forward hook's handle
-_ABANDONED: list = []   # runtimes given up after a timeout, kept until the GPU ends their last pass
 _STATE = {"rt": None, "mod": None, "model": None, "optimizer": None, "marks": None, "step": None,
           "dense": True, "drained": 0, "short": 0, "long": 0, "switches": 0, "pass": None,
           "pass_budget": True, "floor": 0, "view_s": deque(maxlen=VIEW_SAMPLES), "interp": False}
@@ -371,6 +381,12 @@ def _runtime():
             except ImportError as e:
                 raise _Refused(PROGRAM_UNAVAILABLE,
                                f"The producer runtime caliper._producer cannot load here: {e}") from e
+            have = getattr(_producer, "ABI_VERSION", None)
+            if have != PRODUCER_ABI:
+                raise _Refused(PROGRAM_UNAVAILABLE,
+                               f"The producer runtime caliper._producer has ABI {have}, and this caliper library "
+                               f"needs ABI {PRODUCER_ABI}: its native modules come from another build. Install "
+                               "caliper again, or build its native modules from this source.")
             _STATE["mod"] = _producer
         try:
             _STATE["rt"] = _STATE["mod"].Runtime()
@@ -442,8 +458,8 @@ def _check(p: _Program) -> None:
         raise _Refused(PROGRAM_OVER_LIMITS, f"A program has at most {INPUTS_MAX} inputs.")
     if not (1 <= p.every_min <= EVERY_MAX):
         raise _Refused(PROGRAM_OVER_LIMITS, f"limits.every is between 1 and {EVERY_MAX}.")
-    if not (0 < p.time_ms <= TIME_MS_MAX):
-        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.time_ms is above 0 and at most {TIME_MS_MAX:g}.")
+    if p.time_ms is not None and not (TIME_MS_MIN <= p.time_ms <= TIME_MS_MAX):
+        raise _Refused(PROGRAM_OVER_LIMITS, f"limits.time_ms is from {TIME_MS_MIN:g} to {TIME_MS_MAX:g}.")
     if not (1 <= p.memory_mb <= MEMORY_MB_MAX):
         raise _Refused(PROGRAM_OVER_LIMITS, f"limits.memory_mb is between 1 and {MEMORY_MB_MAX}.")
     if p.kind == "geometry":
@@ -502,19 +518,21 @@ def _compile(p: _Program) -> None:
                        entry=p.decl.get("entry"), part=str(out.get("part", "points")),
                        max_count=int(out.get("max_count") or 0), arrays=list(out.get("arrays") or []),
                        width=int(out.get("width") or 0), height=int(out.get("height") or 0),
-                       workgroups=tuple(int(x) for x in wg), time_ms=p.time_ms,
+                       workgroups=tuple(int(x) for x in wg), time_ms=p.time_ms or 0.0,
                        memory_bytes=p.memory_mb << 20, **extra)
     except RuntimeError as e:
         raise _refusal(e) from e
     if old is not None:
         rt.remove(old)
     p.handle = h
+    p.output_valid = False
     p.bound = bound
     st = rt.status(h)
     p.memory_bytes = int(st.get("memory_bytes") or 0)
     if p.state != "running":
         p.state = "compiled"
-    p.error = None
+    if p.error is None or p.error.get("code") != PROGRAM_PASS_FAILED:
+        p.error = None
 
 
 def _set_active() -> None:
@@ -585,8 +603,6 @@ def install(program_id: str, declaration: dict, wgsl: str, *, scene: str | None 
     with _LOCK:
         _check_output_capacity(program_id)
         _remove(program_id)
-        if _ABANDONED:
-            _reap()
         if not ACTIVE:
             _CAD.reset()                             # the measurement starts again from this install
             _STATE.update(dense=True, drained=0, short=0, long=0, switches=0,
@@ -716,14 +732,7 @@ def stats() -> dict:
 
 
 def _stop_all(code: str, message: str) -> list:
-    """A timeout or a lost device: every program stops, and the training thread goes on at once.
-
-    Caliper cannot stop a pass that runs on the GPU. It stops waiting for it, and the GPU stays
-    busy until the driver ends the work. Thus the runtime is given up without a wait
-    (``Runtime.abandon()``): its GPU objects wait in the layer's reaper, and the facade keeps the
-    runtime, with the capsules of its imports, in ``_ABANDONED`` until the GPU ended the last pass
-    (:func:`_reap`) or the process exits. Nothing touches its imports again.
-    """
+    """Every program stops with ``code``, and the runtime and its imports go."""
     changed = []
     for p in _PROGS.values():
         if p.state in ("waiting", "compiled", "running"):
@@ -738,24 +747,66 @@ def _stop_all(code: str, message: str) -> list:
     rt = _STATE["rt"]
     _STATE["rt"] = None
     if rt is not None:
-        abandon = getattr(rt, "abandon", None)
-        if abandon is None:
-            rt.close()
-        else:
-            abandon()
-            _ABANDONED.append(rt)
+        rt.close()
     return changed
 
 
-def _reap() -> None:
-    """Let the runtimes given up after a timeout go once the GPU ended their last passes."""
-    mod = _STATE["mod"]
+def _recover_lost(message: str) -> list:
+    """A lost device: the runtime and its imports go, and the live programs compile again on a new
+    runtime at their next pass, with the same ids and pins, and the error ``program.device_lost``
+    until then. When no new runtime can be made, every program stops with that code."""
+    live = [p for p in _PROGS.values() if p.state in ("waiting", "compiled", "running")]
+    rt = _STATE["rt"]
+    _STATE["rt"] = None
+    for p in _PROGS.values():
+        p.handle = None
+        p.bound = {}
+    _IMPORTS.clear()
+    _LIVE.clear()
+    if rt is not None:
+        rt.close()
+    for p in live:
+        p.output_valid = False
+        p.params_dirty = True
+        p.gpu_failure({"code": PROGRAM_DEVICE_LOST, "message": message, "line": None, "column": None})
     try:
-        done = mod is None or mod.reaping() == 0
-    except Exception:                                # an older module: keep them until exit
-        done = False
-    if done:
-        _ABANDONED.clear()
+        _runtime()
+    except _Refused:
+        return _stop_all(PROGRAM_DEVICE_LOST, message)
+    for p in live:
+        p.state = "waiting"
+        p.warning = None
+    return live
+
+
+_PACES: dict = {}       # each paced watch (its hooks) -> its pace in seconds, the newest last
+
+
+def note_update(names) -> None:
+    """``caliper.update`` of the offered views ``names``: the cadence keeps their schedule under a
+    library pace. Their snapshots go with the pass that the next checkpoint closes."""
+    with _LOCK:
+        step = _STATE["step"]
+        _CAD.note_update(names, (step if step is not None else 0) + 1)
+
+
+def set_pace(owner, seconds: float) -> None:
+    """The library pace of a paced watch ``owner`` (``caliper.watch(pace=)``) in seconds, or 0 when
+    it ends. The cadence takes the pace of the newest paced watch as the base step time, and may
+    pass at each step (``_Cadence``); closing one of two paced watches leaves the other's pace. A
+    change of the pace starts the measurement again. A pace that is not a finite number of at
+    least 0 raises ``ValueError``."""
+    seconds = float(seconds)
+    if not (math.isfinite(seconds) and seconds >= 0.0):
+        raise ValueError(f"a pace is a finite number of seconds of at least 0, not {seconds!r}")
+    with _LOCK:
+        _PACES.pop(owner, None)
+        if seconds > 0.0:
+            _PACES[owner] = seconds
+        pace = next(reversed(_PACES.values()), 0.0)
+        if _CAD.pace != pace:
+            _CAD.pace = pace
+            _CAD.reset_mode()
 
 
 def views(ring) -> None:

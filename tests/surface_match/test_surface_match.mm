@@ -760,7 +760,8 @@ TEST_CASE("surface_match: the derive half pools a tensor as the surface operator
                 REQUIRE(caliper_producer_set_params(rt, prog.id, set, 2, &e) == CALIPER_PRODUCER_OK);
                 caliper_producer_frame frame{100, 0.0, 3};
                 caliper_producer_pass pass{};
-                REQUIRE_MESSAGE(caliper_producer_run(rt, &prog.id, 1, &frame, 0, &pass, &e) == CALIPER_PRODUCER_OK,
+                // The test checks values, not speed: the run waits for the pass until the GPU ends it.
+                REQUIRE_MESSAGE(caliper_producer_run(rt, &prog.id, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK,
                                 (e.message ? e.message : ""));
                 CHECK(pass.ran == 1);
                 ++runs;

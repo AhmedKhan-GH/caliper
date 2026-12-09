@@ -128,9 +128,13 @@ public:
     void dummy(float w, float h) override;
     void indent_begin(float w) override;
     void indent_end(float w) override;
+    // In the control chrome, a disabled block draws with the chrome's own disabled tokens (label faint, border
+    // rule_faint, no fill), as sternbild::key_button does, and not with the style alpha. Other pieces keep the alpha.
+    void set_control_chrome(bool on) { control_chrome_ = on; }
     void disabled_begin(bool disabled) override;
     void disabled_end() override;
     void set_cursor_pos(float x, float y) override;
+    std::pair<float, float> cursor_pos() override;
     void set_next_width(float w) override;
     float text_width(std::string_view text, bool mono) const override;
     float frame_height() const override;
@@ -854,6 +858,9 @@ public:
     void draw_field_value_column(ImVec2 origin, float value_w, float row_h, std::string_view value_text);
 
     const UiLookColors& look_;
+    bool control_chrome_ = false;
+    // One entry for each open disabled block: whether it pushed the chrome's tokens, and so must pop them.
+    std::vector<bool> disabled_tokens_;
     ImVec2 panel_min_;
     ImVec2 panel_max_;
     std::vector<UiWidgetRect>& widgets_;

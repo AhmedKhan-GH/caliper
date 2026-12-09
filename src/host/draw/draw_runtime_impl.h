@@ -172,6 +172,11 @@ struct DrawRuntime::Impl {
     // inline pieces only).
     std::uint32_t heavy_frames = 0;
     double heavy_ms = 0;
+    // A draw half without a stated frame_ms: the GPU times of its last frames and the measured
+    // intervals between the frames that its panel asked for, kPacedSamples of each.
+    std::deque<double> recent_gpu_ms;
+    std::deque<double> interval_ms;
+    bool slower_than_panel = false;                  // the active warning came from these two
 };
 
 }  // namespace caliper_draw

@@ -604,6 +604,16 @@ copies = [
     { file = "src/host/api/api_server.h", pattern = 'int frame_timeout_ms = (?P<value>\d+);' },
 ]
 
+[limit.api_launch_code_life_ms]
+summary = "Maximum wait in milliseconds of the launch code of an Open in Browser link before its single exchange at /v0/session."
+source = "Engineering choice of 60 s for a cold browser start, inside the 10-minute maximum that RFC 6749 section 4.1.2 recommends for a single-use authorization code."
+status = "active"
+class = "wait"
+value = 60000
+copies = [
+    { file = "src/host/api/api_server.h", pattern = 'int launch_code_life_ms = (?P<value>\d+);' },
+]
+
 [limit.command_server_head_timeout_ms]
 summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request head."
 source = "Rejects stalled local HTTP request headers with HTTP 408 in CommandServerOptions."
@@ -812,6 +822,7 @@ class = "wait"
 value = 4
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
+    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
 ]
 
 [limit.piece_ui_frame_ms_max]
@@ -843,37 +854,6 @@ class = "wait"
 value = 500
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kTypeCheckMsMax = (?P<value>\d+)\.0;' },
-]
-
-[limit.producer_pass_timeout_floor_ms]
-summary = "Minimum wait in milliseconds before the native GPU producer stops a stuck compute pass."
-source = "Producer hang guard floor of 100 ms in src/host/producer/producer.mm."
-status = "active"
-class = "wait"
-value = 100
-copies = [
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr double kTimeoutFloorMs = (?P<value>\d+)\.0;' },
-]
-
-[limit.producer_pass_timeout_factor]
-summary = "Multiplier on total due program budgets for the native GPU producer pass timeout."
-source = "Ten-times budget multiple for stuck compute passes in src/host/producer/producer.mm."
-status = "active"
-class = "wait"
-value = 10
-copies = [
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr double kTimeoutFactor = (?P<value>\d+)\.0;' },
-]
-
-[limit.producer_over_time_passes]
-summary = "Consecutive compute passes over limits.time_ms that stop a GPU program."
-source = "Three-pass over-time rule shared by program_limits and producer.mm."
-status = "active"
-class = "wait"
-value = 3
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kOverTimePasses = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr uint32_t kOverTimePasses = (?P<value>\d+);' },
 ]
 
 [limit.vulkan_timeline_wait_ns]
@@ -1079,6 +1059,7 @@ value = 63
 copies = [
     { file = "include/caliper/live_net.h", pattern = '#define CALIPER_NET_NAME_MAX\s+(?P<value>\d+)u' },
     { file = "python/caliper/_wire_frame.py", pattern = '^NAME_MAX = (?P<value>\d+)$' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^VIEW_NAME_MAX = (?P<value>\d+)$' },
     { file = "src/builder/include/caliper_builder/blueprint/control.h", pattern = 'kTargetNameBytes = (?P<value>\d+);' },
     { file = "src/host/scene/scene.h", pattern = 'kMaxLabelBytes = (?P<value>\d+);' },
 ]
@@ -1965,6 +1946,30 @@ copies = [
     { file = "src/host/producer/producer.mm", pattern = 'kPixelsSide = (?P<value>\d+);' },
 ]
 
+[limit.program_time_ms_min]
+summary = "Least stated per-pass GPU time in milliseconds of a GPU program or a derive half."
+source = "The bound that the app's sandbox and the command table's schema of limits.time_ms and derive.time_ms accept in src/builder/programs/sandbox.cpp."
+status = "active"
+class = "input_safety"
+value = 0.01
+copies = [
+    { file = "src/builder/programs/sandbox.cpp", pattern = '\*l\.time_ms >= (?P<value>[0-9.]+) &&' },
+    { file = "python/caliper/_programs.py", pattern = '^TIME_MS_MIN, TIME_MS_MAX = (?P<value>[0-9.]+),' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"time_ms": \{"type": "number", "minimum": (?P<value>[0-9.]+),' },
+]
+
+[limit.program_paced_samples]
+summary = "Passes or frames in the median that sets a program's own rate and the paced cadence's rise: the smallest odd median that one slow pass cannot move."
+source = "The rule stated beside PACED_SAMPLES in python/caliper/_programs.py: a median of 3 lets no single slow pass, such as a cold first pass, change the result."
+status = "active"
+class = "tuning"
+value = 3
+copies = [
+    { file = "python/caliper/_programs.py", pattern = '^PACED_SAMPLES = (?P<value>\d+)\b' },
+    { file = "cpp/src/program_rate.h", pattern = 'inline constexpr std::size_t kPacedSamples = (?P<value>\d+);' },
+    { file = "src/host/draw/draw_runtime.cpp", pattern = 'constexpr std::size_t kPacedSamples = (?P<value>\d+);' },
+]
+
 [limit.program_time_ms_max]
 summary = "Maximum configurable per-pass GPU time budget in milliseconds for a derive program."
 source = "Caliper Net wire protocol 3.2 program bound in include/caliper/live_net.h and program.h."
@@ -2289,6 +2294,32 @@ copies = [
     { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_B64_CHUNKS_MAX = (?P<value>\d+)$' },
 ]
 
+[limit.eval_reply_tag_max]
+summary = "Largest tag of a run.eval scores request, which each row of the view eval.reply carries in column 0."
+source = "Float32 holds every integer from 0 to 2^24 exactly, and eval.reply is a float32 view, so 2^24 - 1 = 16,777,215 is the largest tag the view carries exactly."
+status = "active"
+class = "input_safety"
+value = 16777215
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalReplyTagMax = (?P<value>\d+);' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalReplyTagMax = (?P<value>\d+);' },
+    { file = "src/builder/commands/command_table.cpp", pattern = '"tag": \{"type": "integer", "minimum": 0, "maximum": (?P<value>\d+),' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_REPLY_TAG_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_reply_rows_max]
+summary = "Largest number of rows of a run.eval scores reply, the row count of the view eval.reply."
+source = "Matches the wire's largest heatmap extent, CALIPER_NET_LIMIT_MAX_EXTENT (4,096, limit wire_limit_max_extent): the display budget of eval.reply keeps every row only up to it, and a longer reply would be pooled."
+status = "active"
+class = "input_safety"
+value = 4096
+copies = [
+    { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalReplyRowsMax = (?P<value>\d+);' },
+    { file = "examples/mnist/pieces/mnist_probe_scores/2/ui.luau", pattern = '^local REPLY_ROWS_MAX = (?P<value>\d+)' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalReplyRowsMax = (?P<value>\d+);' },
+    { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_REPLY_ROWS_MAX = (?P<value>\d+)$' },
+]
+
 [limit.eval_modules_max]
 summary = "Maximum leaf module activation sources published per run.eval pass."
 source = "Estimate of 60 module sources in python/caliper/_watch_eval.py so total published eval.* sources stay within the 64-source wire view cap."
@@ -2307,6 +2338,28 @@ class = "input_safety"
 value = 256
 copies = [
     { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_WAITERS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.live_interpretations_max]
+summary = "Maximum interpretation requests, run.eval included, whose replies RunControls retains; thus the most run.eval keys in flight, and the most keys that wait in the run."
+source = "The retained interpretation reply table of RunControls in src/host/live/live_controls.cpp, which live_eval_aliases_max matches; the run bounds its waiting run.eval keys by the same value so that the app and the run agree."
+status = "active"
+class = "input_safety"
+value = 64
+copies = [
+    { file = "src/host/live/live_controls.cpp", pattern = 'kMaxInterpretations = (?P<value>\d+);' },
+    { file = "python/caliper/_watch_eval.py", pattern = '^EVAL_KEYS_MAX = (?P<value>\d+)$' },
+]
+
+[limit.eval_key_max]
+summary = "Maximum byte length of the key of a run.eval scores request, whose reply is the view eval.reply.<key>."
+source = "Derived from 63-byte wire_name_max minus the 11-byte eval.reply. view prefix."
+status = "active"
+class = "input_safety"
+value = 52
+copies = [
+    { file = "src/builder/commands/command_table.cpp", pattern = '"key": \{"type": "string", "maxLength": (?P<value>\d+),' },
+    { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalKeyMax = (?P<value>\d+);' },
 ]
 
 [limit.live_eval_aliases_max]
@@ -4065,6 +4118,37 @@ copies = [
     { file = "src/builder/include/caliper_builder/mcp/resources.h", pattern = 'int max_depth = (?P<value>\d+);' },
 ]
 
+[limit.command_brief_chars]
+summary = "Maximum character length of a one-sentence command brief in CommandDescriptor."
+source = "Decision: one-sentence cap chosen by the tool-budget design so all tool briefs fit inside mcp_tool_declarations_bytes beside top-level schemas."
+status = "active"
+class = "tuning"
+value = 90
+copies = [
+    { file = "src/builder/include/caliper_builder/commands/command.h", pattern = 'inline constexpr std::size_t kMaxCommandBriefChars = (?P<value>\d+);' },
+]
+
+[limit.mcp_tool_declarations_bytes]
+summary = "Maximum byte size of all Caliper MCP tool descriptions and input schemas in tools/list."
+source = "Decision: half of the 55,432-byte measured Antigravity CLI eager tool cut, rounded down to leave room for user rules and other servers."
+status = "active"
+class = "tuning"
+value = 27000
+copies = [
+    { file = "src/builder/include/caliper_builder/mcp/tools.h", pattern = 'static constexpr std::size_t max_declarations_bytes = (?P<value>\d+);' },
+]
+
+[limit.mcp_server_instructions_chars]
+summary = "Maximum character length of Caliper MCP server instructions and up-front tool descriptions."
+source = "Published Claude Code 4,096-character cut for MCP server instructions and up-front tool descriptions."
+status = "active"
+class = "tuning"
+value = 4096
+copies = [
+    { file = "src/builder/include/caliper_builder/mcp/server.h", pattern = 'static constexpr std::size_t max_instructions_chars = (?P<value>\d+);' },
+    { file = "src/builder/include/caliper_builder/mcp/tools.h", pattern = 'static constexpr std::size_t max_description_chars = (?P<value>\d+);' },
+]
+
 [limit.acp_max_message_bytes]
 summary = "Maximum byte length of one newline-delimited ACP JSON-RPC message."
 source = "8 MiB line cap shared by acp/acp_client.h and acp/jsonrpc.h."
@@ -4630,19 +4714,6 @@ class = "tuning"
 value = 0.04
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kRuntimeShare = (?P<value>\d+\.\d+);' },
-]
-
-[limit.program_default_time_ms]
-summary = "Default per-pass or per-frame GPU time limit in milliseconds for a GPU program."
-source = "4 ms default keeps one program pass under a quarter of a 60 Hz frame."
-status = "active"
-class = "tuning"
-value = 4
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kTimeMsDefault = (?P<value>\d+)\.0;' },
-    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFrameMsDefault = (?P<value>\d+)\.0;' },
-    { file = "src/builder/include/caliper_builder/session/program_host.h", pattern = 'double frame_limit_ms = (?P<value>\d+);' },
-    { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr double kProgramDefaultTimeMs = (?P<value>\d+)\.0;$' },
 ]
 
 [limit.program_default_memory_mb]
@@ -5312,26 +5383,6 @@ class = "tuning"
 value = 0.25
 copies = [
     { file = "src/host/ui_piece/ui_limits.h", pattern = 'kLintTextOverlapRatioMin = (?P<value>\d+\.\d+);' },
-]
-
-[limit.blueprint_lint_panels_max]
-summary = "Maximum panels in a blueprint before blueprint UI lint flags a panel wall."
-source = "Cowan, The Magical Number 4 in Short-Term Memory, Behavioral and Brain Sciences 24(1):87-114, 2001, and docs/agents/instrument-design.md#one-question-and-one-decisive-visual."
-status = "active"
-class = "tuning"
-value = 4
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintPanelsMax = (?P<value>\d+);' },
-]
-
-[limit.blueprint_lint_stock_panels_max]
-summary = "Maximum non-UI stock chart or table panels in a blueprint without a scene or UI geometric view before blueprint UI lint warns."
-source = "Estimate of 2 non-UI stock chart or table panels in a blueprint without scene or UI geometry in src/builder/include/caliper_builder/blueprint/limits.h; docs/agents/instrument-design.md#dashboard-patterns-to-avoid."
-status = "active"
-class = "tuning"
-value = 2
-copies = [
-    { file = "src/builder/include/caliper_builder/blueprint/limits.h", pattern = 'kLintStockPanelsMax = (?P<value>\d+);' },
 ]
 
 # ===========================================================================

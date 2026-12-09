@@ -174,6 +174,7 @@ struct UiVm::Impl {
     std::optional<UiPickData> pending_hover_pick;
     std::vector<UiHoverWrite> pending_hover_writes;
     std::vector<UiCommandCall> pending_commands;
+    std::optional<caliper::LoadStage> pending_scan;
     std::vector<std::string> missing_sources;
     std::vector<std::string> empty_sources;
     std::vector<std::string> nan_sources;

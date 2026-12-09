@@ -468,6 +468,11 @@ bool WebUiPieceController::feed_data(const char* data_json) {
     if (j.is_discarded() || !j.is_object()) return false;
 
     ++source_revision_;
+    if (const auto it = j.find("can_evaluate"); it != j.end() && it->is_boolean())
+        can_evaluate_ = it->get<bool>();
+    run_state_.reset();
+    if (const auto it = j.find("run_state"); it != j.end() && it->is_string())
+        run_state_ = it->get<std::string>();
     if (const auto it = j.find("bound_sources"); it != j.end() && it->is_array()) {
         bound_sources_.clear();
         for (const auto& value : *it) {
@@ -481,6 +486,9 @@ bool WebUiPieceController::feed_data(const char* data_json) {
             if (value.contains("step") && value["step"].is_number_integer())
                 source.step = value["step"].get<std::int64_t>();
             source.on_demand = bool_field(value, "on_demand", false);
+            source.no_history = bool_field(value, "no_history", false);
+            source.evaluation_id = string_field(value, "evaluation_id");
+            source.parent_evaluation = string_field(value, "parent_evaluation");
             bound_sources_.push_back(std::move(source));
         }
     }
@@ -688,6 +696,8 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.frame = host_.frames_drawn();
     input.step = step_;
     input.viewer_only = true;
+    input.can_evaluate = can_evaluate_;
+    input.run_state = run_state_;
     input.states = states_.is_object() ? states_ : nlohmann::json::object();
     input.params = params_;
     input.series = series_;
@@ -698,7 +708,9 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     if (!cursor_.live) {
         input.step = cursor_.step;
         for (auto& source : input.bound_sources) {
-            if (!source.step || *source.step <= cursor_.step) continue;
+            // An on-demand evaluation answers the present model, thus its reply is in range at any
+            // cursor (source_gate.h), as in the app. A newest-only source is also in range.
+            if (source.on_demand || source.no_history || !source.step || *source.step <= cursor_.step) continue;
             input.series.erase(source.slot);
             input.tensors.erase(source.slot);
             input.raw_sources.erase(source.slot);
@@ -994,10 +1006,13 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"frameMs", out ? out->frame_ms : 0.0},
         {"slowFrame", out ? out->slow_frame : false},
         {"errorCard", error_card},
+        {"canEvaluate", can_evaluate_},
+        {"runState", run_state_ ? nlohmann::json(*run_state_) : nlohmann::json(nullptr)},
         {"sourcesReady", out ? out->source_gate.ready : 0},
         {"sourcesBound", out ? out->source_gate.total : 0},
         {"partialFrame", out && out->partial_frame},
         {"keptLastGoodFrame", out && out->kept_last_good_frame},
+        {"heldMark", out && out->held_mark},
         {"shownStep", out && out->shown_step ? nlohmann::json(*out->shown_step) : nlohmann::json(nullptr)},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
         {"cursorState", cursor_info_json(cursor_)},

@@ -49,7 +49,7 @@ CMAKE_SET_RE = re.compile(
     r'^\s*set\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([^\s()"]+))(?:\s+CACHE\b.*)?\s*\)\s*$',
     re.IGNORECASE,
 )
-FETCH_START_RE = re.compile(r"\bFetchContent_Declare\s*\(", re.IGNORECASE)
+FETCH_START_RE = re.compile(r"(?<!function\()\b(?:FetchContent_Declare|caliper_declare_archive)\s*\(", re.IGNORECASE)
 TOKEN_RE = re.compile(r'"([^"]*)"|([^\s()]+)')
 
 PEP508_URL_RE = re.compile(r"^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*@\s*(\S.*)$")
@@ -738,6 +738,8 @@ def parse_cmake_dependencies(root: pathlib.Path) -> tuple[dict, list[str]]:
         if not tokens:
             continue
         name = tokens[0]
+        if name.startswith("$"):
+            continue  # the declaration inside caliper_declare_archive, which takes its name as an argument
         kv: dict[str, str] = {}
         idx = 1
         while idx < len(tokens):
@@ -776,18 +778,19 @@ def parse_cmake_dependencies(root: pathlib.Path) -> tuple[dict, list[str]]:
             if not git_tag:
                 problems.append("%s: FetchContent_Declare(%s) missing GIT_TAG" % (CMAKE_DEPS_REL, name))
                 continue
-            if name == "sternbild_tokens":
-                tag = variables.get("STERNBILD_TOKENS_TAG", "")
-                commit = variables.get("STERNBILD_TOKENS_COMMIT", "")
-                if not tag or not SHA40_RE.fullmatch(commit):
-                    problems.append(
-                        "%s: sternbild_tokens requires STERNBILD_TOKENS_TAG and 40-char STERNBILD_TOKENS_COMMIT"
-                        % CMAKE_DEPS_REL
-                    )
-                    continue
-                pin_md = "%s (commit %s)" % (md_code(tag), md_code(commit))
-            else:
-                pin_md = md_code(git_tag)
+            pin_md = md_code(git_tag)
+        elif url and name == "sternbild_tokens":
+            # The archive of the pinned commit; the page names the repository, the release tag and the commit.
+            source_url = variables.get("STERNBILD_TOKENS_REPOSITORY", url)
+            tag = variables.get("STERNBILD_TOKENS_TAG", "")
+            commit = variables.get("STERNBILD_TOKENS_COMMIT", "")
+            if not tag or not SHA40_RE.fullmatch(commit):
+                problems.append(
+                    "%s: sternbild_tokens requires STERNBILD_TOKENS_TAG and 40-char STERNBILD_TOKENS_COMMIT"
+                    % CMAKE_DEPS_REL
+                )
+                continue
+            pin_md = "%s (commit %s)" % (md_code(tag), md_code(commit))
         elif url:
             source_url = url
             extracted = _extract_url_pin(url)

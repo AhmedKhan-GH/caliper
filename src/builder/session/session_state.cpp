@@ -100,6 +100,30 @@ blueprint::Blueprint preview_blueprint(const json& v) {
     return std::move(parsed.blueprint);
 }
 
+bool history_edits_document(const std::vector<HistoryStep>& steps, std::uint64_t id) {
+    for (const auto& step : steps)
+        for (const auto& record : step.records)
+            if (record.undo.kind == UndoRecord::kBlueprintChange && undo_names_document(record.undo, id)) return true;
+    return false;
+}
+
+// Whether a blueprint has no edits of its own and its saved file is gone because a demo update deleted the
+// instrument. The update names the instrument in the bundled file list. False for any other blueprint, so that
+// a person's own deletion keeps the document to save again.
+bool deleted_by_update(const std::filesystem::path& workspace, const Document& d) {
+    namespace fs = std::filesystem;
+    if (!d.path || !d.instrument_id || d.staged || blueprint::to_toml(d.blueprint) != d.saved_text) return false;
+    const std::string& id = *d.instrument_id;
+    const auto path = fs::u8path(*d.path);
+    auto part = path.begin();
+    if (part == path.end() || *part != "instruments" || ++part == path.end() || part->u8string() != id) return false;
+    std::error_code ec;
+    if (fs::symlink_status(workspace / path, ec).type() != fs::file_type::not_found) return false;
+    std::set<std::string> bundled, removed;
+    if (session_detail::bundled_instruments(workspace, bundled, &removed)) return false;
+    return removed.count(id) != 0;
+}
+
 }  // namespace
 
 SessionStateWriter::SessionStateWriter(std::function<void()> write, std::function<void(const std::string&)> report)
@@ -175,10 +199,21 @@ void Session::Impl::write_state() {
          {"undo", stack_json(stacks.undo_stack())}, {"redo", stack_json(stacks.redo_stack())}}, options.before_checkpoint_publish);
 }
 
-void Session::Impl::check_saved_file(Document& d) const {
-    if (!d.path) return;
-    const auto disk = load_blueprint_file(*d.path, {});
-    d.saved_file_changed = disk.error || blueprint::to_toml(disk.blueprint) != d.saved_text;
+bool Session::Impl::check_saved_file(Document& d, bool refresh_bundled) const {
+    if (!d.path) return false;
+    const bool can_refresh = refresh_bundled && d.instrument_id && !d.staged && !d.dirty();
+    std::string disk_digest;
+    auto disk = load_blueprint_file(*d.path, {}, can_refresh ? &disk_digest : nullptr);
+    auto disk_text = disk.error ? std::string{} : blueprint::to_toml(disk.blueprint);
+    d.saved_file_changed = disk.error || disk_text != d.saved_text;
+    if (!can_refresh || !d.saved_file_changed || disk.error || disk.instrument_id != d.instrument_id ||
+        disk.path != *d.path || !session_detail::bundled_blueprint_refreshed(ws(), *d.path, d.saved_text, disk_digest))
+        return false;
+    d.blueprint = std::move(disk.blueprint);
+    d.saved_text = std::move(disk_text);
+    d.saved_file_changed = false;
+    d.display_working();
+    return true;
 }
 
 void Session::Impl::restore_preview(const json& item) {
@@ -229,7 +264,18 @@ bool Session::Impl::restore_state() {
         const auto doc_counter = positive(state.at("next_document"));
         const auto preview_counter = positive(state.at("next_preview"));
         require(!restored || restored->id < doc_counter, "Invalid next document ID.");
-        if (restored) check_saved_file(*restored);
+        const auto& items = state.at("previews");
+        require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
+        // A blueprint with no edits of its own whose instrument a demo update deleted has nothing left to show.
+        // The session opens without it, its previews and the history records that name it.
+        std::optional<std::uint64_t> dropped;
+        std::string dropped_note;
+        if (restored && deleted_by_update(ws(), *restored)) {
+            dropped_note = "The open blueprint of " + *restored->instrument_id +
+                           " was not restored, because a demo update deleted the instrument.";
+            dropped = restored->id;
+            restored.reset();
+        }
         const auto& limits = options.registry.history;
         const auto& u = state.at("undo");
         const auto& r = state.at("redo");
@@ -256,10 +302,30 @@ bool Session::Impl::restore_state() {
         };
         auto undo = stack(u);
         auto redo = stack(r);
-        const auto& items = state.at("previews");
-        require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
+        if (restored) {
+            // An edit in either stack expects the old blueprint. Keep it usable even if the current text is clean.
+            const bool refresh_bundled = items.empty() && !history_edits_document(undo, restored->id) &&
+                                         !history_edits_document(redo, restored->id);
+            if (check_saved_file(*restored, refresh_bundled)) repaired = true;
+        }
+        if (dropped) {
+            auto prune = [&](std::vector<HistoryStep>& steps) {
+                std::vector<HistoryStep> kept;
+                for (auto& step : steps) {
+                    auto& records = step.records.edit();
+                    records.erase(std::remove_if(records.begin(), records.end(), [&](const HistoryRecord& record) {
+                        return undo_names_document(record.undo, *dropped);
+                    }), records.end());
+                    if (!records.empty()) kept.push_back(std::move(step));
+                }
+                steps = std::move(kept);
+            };
+            prune(undo);
+            prune(redo);
+        }
         doc = std::move(restored);
         for (const auto& item : items) {
+            if (dropped) break;
             try {
                 restore_preview(item);
             } catch (const std::exception& e) {
@@ -275,6 +341,10 @@ bool Session::Impl::restore_state() {
         if (doc) {
             reset_instruments();
             refuse_unresolved_pins(doc->blueprint);
+        }
+        if (!dropped_note.empty()) {
+            if (options.on_instrument_warning) options.on_instrument_warning(dropped_note);
+            else std::fprintf(stderr, "%s\n", dropped_note.c_str());
         }
         return repaired;
     } catch (const std::exception& e) {

@@ -66,7 +66,6 @@ export const CODES = {
   "blueprint.lint_broken_link": "blueprint.lint_broken_link",
   "blueprint.lint_empty_render": "blueprint.lint_empty_render",
   "blueprint.lint_no_continuous_link": "blueprint.lint_no_continuous_link",
-  "blueprint.lint_panel_wall": "blueprint.lint_panel_wall",
   "blueprint.missing_key": "blueprint.missing_key",
   "blueprint.missing_slot": "blueprint.missing_slot",
   "blueprint.no_history": "blueprint.no_history",
@@ -305,6 +304,7 @@ export const CODES = {
   "mcp.bad_option": "mcp.bad_option",
   "mcp.bad_resource_dir": "mcp.bad_resource_dir",
   "mcp.bad_response": "mcp.bad_response",
+  "mcp.bad_schema_path": "mcp.bad_schema_path",
   "mcp.cancelled": "mcp.cancelled",
   "mcp.forbidden": "mcp.forbidden",
   "mcp.http_error": "mcp.http_error",
@@ -316,6 +316,7 @@ export const CODES = {
   "mcp.response_too_large": "mcp.response_too_large",
   "mcp.timeout": "mcp.timeout",
   "mcp.unauthorized": "mcp.unauthorized",
+  "mcp.unknown_tool": "mcp.unknown_tool",
   "panel.data_failed": "panel.data_failed",
   "panel.exists": "panel.exists",
   "panel.id_immutable": "panel.id_immutable",
@@ -408,16 +409,16 @@ export const CODES = {
   "program.not_found": "program.not_found",
   "program.output_mismatch": "program.output_mismatch",
   "program.over_budget": "program.over_budget",
+  "program.slow_pass": "program.slow_pass",
   "program.over_limits": "program.over_limits",
   "program.over_memory": "program.over_memory",
-  "program.over_time": "program.over_time",
   "program.over_web_limits": "program.over_web_limits",
   "program.params_mismatch": "program.params_mismatch",
+  "program.pass_failed": "program.pass_failed",
   "program.reserved_name": "program.reserved_name",
   "program.resource_too_large": "program.resource_too_large",
   "program.resources_unavailable": "program.resources_unavailable",
   "program.target_cycle": "program.target_cycle",
-  "program.timeout": "program.timeout",
   "program.too_large": "program.too_large",
   "program.ui_error": "program.ui_error",
   "program.ui_over_limits": "program.ui_over_limits",
@@ -461,6 +462,7 @@ export const CODES = {
   "run.bad_value": "run.bad_value",
   "run.control_not_allowed": "run.control_not_allowed",
   "run.exists": "run.exists",
+  "run.fork_unavailable": "run.fork_unavailable",
   "run.no_step": "run.no_step",
   "run.not_attached": "run.not_attached",
   "run.not_found": "run.not_found",
@@ -634,7 +636,6 @@ export const BLUEPRINT_LINT_PARTIAL_FRAME = "blueprint.lint_partial_frame";
 export const BLUEPRINT_LINT_BROKEN_LINK = "blueprint.lint_broken_link";
 export const BLUEPRINT_LINT_EMPTY_RENDER = "blueprint.lint_empty_render";
 export const BLUEPRINT_LINT_NO_CONTINUOUS_LINK = "blueprint.lint_no_continuous_link";
-export const BLUEPRINT_LINT_PANEL_WALL = "blueprint.lint_panel_wall";
 export const BLUEPRINT_MISSING_KEY = "blueprint.missing_key";
 export const BLUEPRINT_MISSING_SLOT = "blueprint.missing_slot";
 export const BLUEPRINT_NO_HISTORY = "blueprint.no_history";
@@ -873,6 +874,7 @@ export const MCP_BAD_DESCRIPTOR = "mcp.bad_descriptor";
 export const MCP_BAD_OPTION = "mcp.bad_option";
 export const MCP_BAD_RESOURCE_DIR = "mcp.bad_resource_dir";
 export const MCP_BAD_RESPONSE = "mcp.bad_response";
+export const MCP_BAD_SCHEMA_PATH = "mcp.bad_schema_path";
 export const MCP_CANCELLED = "mcp.cancelled";
 export const MCP_FORBIDDEN = "mcp.forbidden";
 export const MCP_HTTP_ERROR = "mcp.http_error";
@@ -884,6 +886,7 @@ export const MCP_RESOURCE_UNREADABLE = "mcp.resource_unreadable";
 export const MCP_RESPONSE_TOO_LARGE = "mcp.response_too_large";
 export const MCP_TIMEOUT = "mcp.timeout";
 export const MCP_UNAUTHORIZED = "mcp.unauthorized";
+export const MCP_UNKNOWN_TOOL = "mcp.unknown_tool";
 export const PANEL_DATA_FAILED = "panel.data_failed";
 export const PANEL_EXISTS = "panel.exists";
 export const PANEL_ID_IMMUTABLE = "panel.id_immutable";
@@ -976,16 +979,16 @@ export const PROGRAM_NOT_CHECKED = "program.not_checked";
 export const PROGRAM_NOT_FOUND = "program.not_found";
 export const PROGRAM_OUTPUT_MISMATCH = "program.output_mismatch";
 export const PROGRAM_OVER_BUDGET = "program.over_budget";
+export const PROGRAM_SLOW_PASS = "program.slow_pass";
 export const PROGRAM_OVER_LIMITS = "program.over_limits";
 export const PROGRAM_OVER_MEMORY = "program.over_memory";
-export const PROGRAM_OVER_TIME = "program.over_time";
 export const PROGRAM_OVER_WEB_LIMITS = "program.over_web_limits";
 export const PROGRAM_PARAMS_MISMATCH = "program.params_mismatch";
+export const PROGRAM_PASS_FAILED = "program.pass_failed";
 export const PROGRAM_RESERVED_NAME = "program.reserved_name";
 export const PROGRAM_RESOURCE_TOO_LARGE = "program.resource_too_large";
 export const PROGRAM_RESOURCES_UNAVAILABLE = "program.resources_unavailable";
 export const PROGRAM_TARGET_CYCLE = "program.target_cycle";
-export const PROGRAM_TIMEOUT = "program.timeout";
 export const PROGRAM_TOO_LARGE = "program.too_large";
 export const PROGRAM_UI_ERROR = "program.ui_error";
 export const PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits";
@@ -1029,6 +1032,7 @@ export const RUN_BAD_ID = "run.bad_id";
 export const RUN_BAD_VALUE = "run.bad_value";
 export const RUN_CONTROL_NOT_ALLOWED = "run.control_not_allowed";
 export const RUN_EXISTS = "run.exists";
+export const RUN_FORK_UNAVAILABLE = "run.fork_unavailable";
 export const RUN_NO_STEP = "run.no_step";
 export const RUN_NOT_ATTACHED = "run.not_attached";
 export const RUN_NOT_FOUND = "run.not_found";

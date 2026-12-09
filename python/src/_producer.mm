@@ -400,10 +400,9 @@ public:
         if (s != CALIPER_PRODUCER_OK) raise(s, e);
     }
 
-    // One pass of `programs`, one submit each, waited for before it returns. A timeout raises
-    // ProducerError with program.timeout after every program stopped.
-    nb::dict run(const std::vector<uint32_t>& programs, int64_t step, double time_s, uint32_t every,
-                 double timeout_ms) {
+    // One pass of `programs`, one submit each, waited for until the GPU ends it. A lost device
+    // raises ProducerError with program.device_lost after every program stopped.
+    nb::dict run(const std::vector<uint32_t>& programs, int64_t step, double time_s, uint32_t every) {
         alive();
         caliper_producer_frame frame{step, time_s, every};
         caliper_producer_pass pass{};
@@ -411,7 +410,7 @@ public:
         caliper_producer_status s;
         {
             nb::gil_scoped_release unlocked;   // the wait lets other Python threads run
-            s = caliper_producer_run(rt_, programs.data(), programs.size(), &frame, timeout_ms, &pass, &e);
+            s = caliper_producer_run(rt_, programs.data(), programs.size(), &frame, &pass, &e);
         }
         if (s != CALIPER_PRODUCER_OK) raise(s, e);
         ++passes_;
@@ -420,6 +419,7 @@ public:
         out["gpu_ms"] = pass.gpu_ms < 0 ? nb::none() : nb::cast(pass.gpu_ms);
         out["ran"] = pass.ran;
         out["stopped"] = pass.stopped;
+        out["failed"] = pass.failed;
         return out;
     }
 
@@ -468,9 +468,10 @@ public:
         out["runs"] = st.runs;
         out["last_step"] = st.last_step < 0 ? nb::none() : nb::cast(st.last_step);
         out["last_pass_ms"] = st.last_pass_ms < 0 ? nb::none() : nb::cast(st.last_pass_ms);
-        out["over_time_passes"] = st.over_time_passes;
         out["memory_bytes"] = st.memory_bytes;
         out["stop_code"] = st.stop_code ? nb::cast(std::string(st.stop_code)) : nb::none();
+        out["failed_passes"] = st.failed_passes;
+        out["last_failure"] = st.last_failure ? nb::cast(std::string(st.last_failure)) : nb::none();
         return out;
     }
 
@@ -499,16 +500,6 @@ public:
         if (rt_) caliper_producer_destroy(rt_);
         rt_ = nullptr;
         capsules_.clear();
-        shapes_.clear();
-    }
-
-    // After a timeout: frees the runtime without a wait, while its last pass may still run on
-    // the GPU, and keeps the imported tensors' capsules, so that their storage stays theirs
-    // until this object goes. The facade keeps the object until reaping() is 0. Later calls
-    // raise.
-    void abandon() {
-        if (rt_) caliper_producer_destroy(rt_);
-        rt_ = nullptr;
         shapes_.clear();
     }
 
@@ -579,7 +570,7 @@ NB_MODULE(_producer, m) {
         .def("set_params", &Runtime::set_params, nb::arg("program"), nb::arg("params"),
              "Set values of the uniform params of a program by name; the next pass reads them.")
         .def("run", &Runtime::run, nb::arg("programs"), nb::arg("step"), nb::arg("time_s"), nb::arg("every"),
-             nb::arg("timeout_ms") = 0.0, "Run one pass of the programs and wait for it.")
+             "Run one pass of the programs and wait for it until the GPU ends it.")
         .def("rebind", &Runtime::rebind, nb::arg("program"), nb::arg("old"), nb::arg("tensor"),
              "Bind the import tensor in place of old in the program, without a compile.")
         .def("output", &Runtime::output, nb::arg("program"), nb::arg("name"), nb::arg("device") = "mps",
@@ -588,7 +579,5 @@ NB_MODULE(_producer, m) {
         .def("remove", &Runtime::remove, nb::arg("program"), "Remove a program and free its outputs.")
         .def("stats", &Runtime::stats, "The counters of imports, outputs and passes.")
         .def("close", &Runtime::close, "Stop every program, release every import and free the runtime.")
-        .def("abandon", &Runtime::abandon,
-             "Free the runtime without a wait for the GPU, and keep the imports' capsules until this object goes.")
         .def_prop_ro("closed", &Runtime::closed, "Whether close() ran.");
 }

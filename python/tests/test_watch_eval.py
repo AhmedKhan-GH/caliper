@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import math
 import os
 import pathlib
@@ -1336,3 +1337,937 @@ def test_classification_snapshot_pairs_inputs_scores_and_model_step():
     assert WE._classification_snapshot(x, None, 123) is None
     assert WE._classification_snapshot(x, probabilities[:1], 123) is None
     assert torch.equal(WE._classification_snapshot(x, probabilities, None)[:, 0], torch.full((3,), -1.0))
+
+
+# ---------------------------------------------------------------------------
+# 5. Scores reply (reply, tag, expand) and the pace hold of caliper.watch
+# ---------------------------------------------------------------------------
+EVAL_REPLY_CASES = json.loads(
+    (pathlib.Path(__file__).resolve().parents[2] / "tests/fixtures/wire_v3/eval_reply.json").read_text())
+
+
+@pytest.mark.parametrize("case", EVAL_REPLY_CASES, ids=lambda c: c["name"])
+def test_protocol_scores_reply_keys_match_shared_cases(case):
+    req = case["request"]
+    assert protocol.request(req) is case["accepted"]
+    if case["accepted"]:
+        assert w.decode(w.encode(w.Control(1, "interpret", interpretation=req))).interpretation == req
+    else:
+        with pytest.raises(w.MessageError):
+            w.encode(w.Control(1, "interpret", interpretation=req))
+
+
+class _RecordingClassifier(nn.Module):
+    """Records each batch it sees and how many forward hooks its head carries during the pass."""
+
+    def __init__(self, inputs: int, classes: int):
+        super().__init__()
+        self.head = nn.Linear(inputs, classes)
+        self.batches = []
+        self.head_hooks = []
+
+    def forward(self, x):
+        self.batches.append(x.detach().clone())
+        self.head_hooks.append(len(self.head._forward_hooks))
+        return self.head(x.flatten(1))
+
+
+def _scores_request(x, **options):
+    req = _eval_request(x)
+    req["params"].update(options)
+    return req
+
+
+def _serve(svc, request, step):
+    replies = []
+    svc.submit(request, lambda *args: replies.append(args))
+    assert svc.step(step) == 1
+    assert len(replies) == 1 and replies[0][0] == "ok", replies
+    return replies[0][1]
+
+
+def test_scores_reply_occlusion_rows_tag_step_and_no_other_publication(eval_env):
+    torch.manual_seed(3)
+    model = _RecordingClassifier(2 * 5 * 6, 4)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        hooks = len(model.head._forward_hooks)              # the watch's own hooks
+        x = torch.randn(1, 2, 5, 6)
+        full = _serve(svc, _eval_request(x), 8)
+        assert _serve(svc, _scores_request(x, reply="full"), 8) == full
+        assert model.head_hooks[-1] == hooks + 1            # the full form hooks each picked module
+        versions = {name: v for name, v in _publish._VERSIONS.items() if name != WE.REPLY_VIEW}
+
+        # A newer request replaces the waiting one: both callers get the reply of tag 22.
+        fill = -0.25
+        expand = {"occlude": {"size": 2, "stride": 2, "fill": fill}}
+        replies = []
+        svc.submit(_scores_request(x, reply="scores", tag=21, expand=expand), lambda *a: replies.append(a))
+        svc.submit(_scores_request(x, reply="scores", tag=22, expand=expand), lambda *a: replies.append(a))
+        assert svc.step(9) == 1
+        assert [r[0] for r in replies] == ["ok", "ok"] and replies[0][1] == replies[1][1]
+        result = replies[0][1]
+        assert model.head_hooks[-1] == hooks                # the scores form hooks nothing
+
+        expected = [x.clone()]
+        for oy in range(0, 5 - 2 + 1, 2):
+            for ox in range(0, 6 - 2 + 1, 2):
+                row = x.clone()
+                row[:, :, oy:oy + 2, ox:ox + 2] = fill
+                expected.append(row)
+        expected = torch.cat(expected)
+        assert torch.equal(model.batches[-1], expected)
+
+        assert result == {"step": 9, "input_shape": [7, 2, 5, 6], "output_shape": [7, 4],
+                          "prediction": result["prediction"], "sources": ["eval.reply"], "tag": 22}
+        reply = _publish._TENSORS["eval.reply"]
+        assert reply.shape == (7, 6) and reply.dtype == torch.float32
+        assert torch.all(reply[:, 0] == 22) and torch.all(reply[:, 1] == 9)
+        with torch.no_grad():
+            np.testing.assert_allclose(reply[:, 2:].numpy(), torch.log_softmax(model.head(expected.flatten(1)), 1).numpy(),
+                                       rtol=0, atol=1e-6)
+        assert result["prediction"] == int(reply[0, 2:].argmax())
+        assert {name: v for name, v in _publish._VERSIONS.items() if name != WE.REPLY_VIEW} == versions
+
+        # Before the first checkpoint there is no model step: column 1 holds -1.
+        with eval_env.lock:
+            eval_env.state = C.RUN_NONE
+        none = _serve(svc, _scores_request(x, reply="scores"), 0)
+        assert none["step"] is None and none["tag"] == 0
+        assert torch.all(_publish._TENSORS["eval.reply"][:, :2] == torch.tensor([0.0, -1.0]))
+    finally:
+        handle.remove()
+
+
+def test_scores_reply_of_probability_output_takes_the_floored_log(eval_env):
+    model = nn.Sequential(nn.Flatten(), nn.Linear(4, 3), nn.Softmax(dim=1))
+    with torch.no_grad():
+        model[1].weight.zero_()
+        model[1].bias.copy_(torch.tensor([0.0, 0.0, -200.0]))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        _serve(eval_env.eval_service, _scores_request(torch.ones(1, 4), reply="scores", tag=5), 1)
+        scores = _publish._TENSORS["eval.reply"][0, 2:]
+        assert scores[0].item() == pytest.approx(math.log(0.5), abs=1e-6)
+        assert scores[2].item() == pytest.approx(math.log(1.17549435e-38), rel=1e-6)
+    finally:
+        handle.remove()
+
+
+def test_scores_reply_affine_grid_order_and_signs(eval_env):
+    model = _RecordingClassifier(28 * 28, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        x = torch.zeros(1, 1, 28, 28)
+        x[0, 0, 13, 20] = 1.0                               # right of the center at 13.5, 13.5
+        expand = {"affine": {"dx": [0, 3], "dy": [0, 2], "angles": [0, 90], "fill": 0.0}}
+        result = _serve(eval_env.eval_service, _scores_request(x, reply="scores", tag=4, expand=expand), 1)
+        assert result["input_shape"] == [9, 1, 28, 28]
+        batch = model.batches[-1]
+        assert torch.equal(batch[0], x[0])
+        peaks = [divmod(int(row.argmax()), 28) for row in batch[1:]]
+        # dx outer, dy middle, angles inner. +90 degrees turns the pixel counterclockwise as displayed,
+        # to above the center, +dx moves it right and +dy moves it down.
+        assert peaks == [(13, 20), (7, 13), (15, 20), (9, 13),
+                         (13, 23), (7, 16), (15, 23), (9, 16)]
+        assert all(float(row.max()) == pytest.approx(1.0, abs=1e-5) for row in batch[1:])
+    finally:
+        handle.remove()
+
+
+def test_scores_reply_reaches_a_late_subscriber_while_paused(eval_env):
+    torch.manual_seed(5)
+    model = MnistNet()
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    server = caliper._server
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            loss = F.nll_loss(model(torch.randn(4, 1, 28, 28)), torch.randint(0, 10, (4,)))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    request = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=530,
+                              expand={"occlude": {"size": 6, "stride": 1, "fill": fill}})
+    grid = {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
+            "angles": [-30 + 2 * i for i in range(31)], "fill": fill}
+    affine = _scores_request(torch.rand(1, 1, 28, 28), reply="scores", tag=776, expand={"affine": grid})
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as v:
+            thread.start()
+            await v.state(lambda m: m.run["state"] == "running")
+            assert (await v.control("pause")).status == "ok"
+            paused = (await v.state(lambda m: m.run["state"] == "paused")).run["step"]
+            await v.send(w.Control(41, "interpret", interpretation=request))
+            reply = await v.expect(w.ControlReply, lambda m: m.request_id == 41 and m.status != "queued")
+            assert reply.status == "ok", reply.error
+            assert reply.result["tag"] == 530 and reply.result["step"] == paused
+            assert reply.result["sources"] == ["eval.reply"] and reply.result["input_shape"] == [530, 1, 28, 28]
+            views = await v.expect(w.Views, lambda m: "eval.reply" in {e["name"] for e in m.views})
+            assert not any(e["name"].startswith("eval.") and e["name"] != "eval.reply" for e in views.views)
+            await v.send(w.Subscribe(1, "eval.reply", 301, max_rate=1000.0))
+            assert (await v.expect(w.ViewReply, lambda m: m.sub == 1)).error is None
+            first = await v.expect(w.Snapshot, lambda m: m.sub == 1)
+            snap = first.data.array()
+            assert snap.shape == (530, 12)
+            assert np.all(snap[:, 0] == 530) and np.all(snap[:, 1] == paused)
+            # A longer reply on the same subscription keeps every row.
+            await v.send(w.Control(42, "interpret", interpretation=affine))
+            reply = await v.expect(w.ControlReply, lambda m: m.request_id == 42 and m.status != "queued")
+            assert reply.status == "ok", reply.error
+            snap = (await v.expect(w.Snapshot, lambda m: m.sub == 1 and m.seq > first.seq)).data.array()
+            assert snap.shape == (776, 12)
+            assert np.all(snap[:, 0] == 776) and np.all(snap[:, 1] == paused)
+            assert eval_env.n == paused
+            assert (await v.control("resume")).status == "ok"
+
+    try:
+        run(go())
+    finally:
+        stop.set()
+        eval_env._release()
+        if thread.is_alive():
+            thread.join(10)
+        handle.remove()
+
+
+def test_a_watch_that_fails_to_serve_leaves_no_pace(eval_env, monkeypatch):
+    # caliper.watch(pace=) gives the cadence its pace only once the watch stands: a stream server that
+    # does not start leaves the cadence without a pace.
+    model = _RecordingClassifier(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+
+    def no_server(*args, **kwargs):
+        raise RuntimeError("no port")
+
+    monkeypatch.setattr(caliper, "serve", no_server)
+    with pytest.raises(RuntimeError, match="no port"):
+        caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=0.5)
+    assert _programs._CAD.pace == 0.0
+
+
+def test_pace_hold_serves_a_request_before_the_weights_change(eval_env):
+    model = _RecordingClassifier(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    with pytest.raises(ValueError):
+        caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=-1.0)
+    with pytest.raises(ValueError):
+        caliper.watch(model, activations=False, groups=False, pace=1.0)
+    # The hold outlasts every wait of this test; removing the watch ends it.
+    handle = caliper.watch(model, optimizer, activations=False, groups=False, scene=False, pace=3600.0)
+    assert _programs._CAD.pace == 3600.0               # the cadence's base step time
+    stepped = threading.Event()
+    weight = model.head.weight.detach().clone()
+
+    def one_step():
+        model(torch.ones(1, 4)).sum().backward()
+        optimizer.step()
+        stepped.set()
+
+    thread = threading.Thread(target=one_step, daemon=True)
+    try:
+        thread.start()
+        until_ok = time.monotonic() + 30
+        while eval_env.n < 1 and time.monotonic() < until_ok:
+            time.sleep(0.01)
+        assert eval_env.n == 1
+        replies = []
+        done = threading.Event()
+        eval_env.eval_service.submit(_scores_request(torch.ones(1, 4), reply="scores", tag=3),
+                                     lambda *a: (replies.append(a), done.set()))
+        with eval_env.lock:
+            eval_env._update_busy()
+            eval_env.cond.notify_all()
+        assert done.wait(30)
+        assert replies[0][0] == "ok" and replies[0][1]["step"] == 1 and replies[0][1]["tag"] == 3
+        assert not stepped.is_set() and torch.equal(model.head.weight.detach(), weight)
+        # A new rate set during the hold does not reach the optimizer once the watch is removed.
+        handle._run.lr.set(0.5)
+    finally:
+        handle.remove()
+        thread.join(30)
+    assert stepped.is_set()
+    assert _programs._CAD.pace == 0.0
+    assert optimizer.param_groups[0]["lr"] == 0.1
+
+
+def _bilinear(image: np.ndarray, rows: np.ndarray, cols: np.ndarray, fill: float) -> np.ndarray:
+    """Sample ``image`` (C, H, W) at fractional pixel positions; a neighbor outside the image is ``fill``."""
+    _, height, width = image.shape
+    r0, c0 = np.floor(rows), np.floor(cols)
+    out = np.zeros((image.shape[0],) + rows.shape)
+    for dr, wr in ((0, 1 - (rows - r0)), (1, rows - r0)):
+        for dc, wc in ((0, 1 - (cols - c0)), (1, cols - c0)):
+            rr, cc = (r0 + dr).astype(int), (c0 + dc).astype(int)
+            inside = (rr >= 0) & (rr < height) & (cc >= 0) & (cc < width)
+            values = np.where(inside, image[:, np.clip(rr, 0, height - 1), np.clip(cc, 0, width - 1)], fill)
+            out += wr * wc * values
+    return out
+
+
+def _reference_affine(image: np.ndarray, tx: float, ty: float, degrees: float, fill: float, pad: bool):
+    """The two-step procedure of the reference code, computed apart from torch: pad by half the size, rotate
+    about the center (tf.contrib.image.rotate), translate with the matrix [1, 0, -dx, 0, 1, -dy]
+    (tf.contrib.image.transform), each step bilinear, then crop the center."""
+    _, height, width = image.shape
+    ph, pw = (height // 2, width // 2) if pad else (0, 0)
+    canvas = np.pad(image, ((0, 0), (ph, ph), (pw, pw)), constant_values=fill)
+    i, j = np.meshgrid(np.arange(canvas.shape[1], dtype=float), np.arange(canvas.shape[2], dtype=float),
+                       indexing="ij")
+    cy, cx = (canvas.shape[1] - 1) / 2, (canvas.shape[2] - 1) / 2
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    turned = _bilinear(canvas, s * (j - cx) + c * (i - cy) + cy, c * (j - cx) - s * (i - cy) + cx, fill)
+    moved = _bilinear(turned, i - ty, j - tx, fill)
+    return moved[:, ph:ph + height, pw:pw + width]
+
+
+def test_scores_reply_affine_rows_match_two_bilinear_resamples(eval_env):
+    # Engstrom and others' reference code pads, rotates about the center, translates and crops, each
+    # resample bilinear; row 0 is the natural input.
+    torch.manual_seed(11)
+    height, width, fill = 9, 12, -0.3
+    model = _RecordingClassifier(2 * height * width, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        x = torch.rand(1, 2, height, width)
+        x[0, :, 0, width - 1] = 4.0                         # a bright corner, which a rotation moves out
+        grid = {"dx": [1.5, -2.0], "dy": [0.5, 3.0], "angles": [0.0, 30.0], "fill": fill}
+        _serve(eval_env.eval_service, _scores_request(x, reply="scores", expand={"affine": grid}), 1)
+        batch = model.batches[-1].double().numpy()
+    finally:
+        handle.remove()
+    image = x[0].double().numpy()
+    points = [(tx, ty, a) for tx in grid["dx"] for ty in grid["dy"] for a in grid["angles"]]
+    expected = [image] + [_reference_affine(image, tx, ty, a, fill, True) for tx, ty, a in points]
+    np.testing.assert_allclose(batch, np.stack(expected), rtol=0, atol=1e-5)
+    row = 1 + points.index((-2.0, 3.0, 30.0))
+    # Without the padding, the corner that the rotation moved out of the frame does not come back.
+    assert np.abs(batch[row] - _reference_affine(image, -2.0, 3.0, 30.0, fill, False)).max() > 0.1
+    # One composed resample differs from two at a 1.5 pixel shift.
+    _, _, h, w = x.shape
+    i, j = np.meshgrid(np.arange(h, dtype=float), np.arange(w, dtype=float), indexing="ij")
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    u, v = j - 1.5 - (w - 1) / 2, i - 0.5 - (h - 1) / 2
+    composed = _bilinear(image, s * u + c * v + (h - 1) / 2, c * u - s * v + (w - 1) / 2, fill)
+    assert np.abs(batch[1 + points.index((1.5, 0.5, 30.0))] - composed).max() > 1e-2
+
+
+def test_scores_reply_refuses_more_rows_than_its_view_keeps(eval_env):
+    model = nn.Sequential(nn.Flatten(), nn.Linear(1, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        grid = {"dx": list(range(64)), "dy": list(range(64)), "angles": [0], "fill": 0}   # 1 + 4,096 rows
+        with pytest.raises(WE.Refused) as refused:
+            svc.submit(_scores_request(torch.ones(1, 1, 1, 1), reply="scores", expand={"affine": grid}),
+                       lambda *a: None)
+        assert refused.value.code == "interpret.bad_request"
+        assert "eval.reply" not in _publish._TENSORS
+        full = _serve(svc, _eval_request(torch.ones(4097, 1)), 2)       # the full form has no row limit
+        assert full["input_shape"] == [4097, 1]
+    finally:
+        handle.remove()
+
+
+# ---------------------------------------------------------------------------
+# 6. Requests by key: each key is one requester with its own waiting request and reply view
+# ---------------------------------------------------------------------------
+def _keyed(x, key, tag, **options):
+    return _scores_request(x, reply="scores", tag=tag, key=key, **options)
+
+
+def test_two_waiting_keys_are_served_at_one_checkpoint_with_one_step(eval_env):
+    torch.manual_seed(13)
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        scan, land = torch.rand(2, 4), torch.rand(3, 4)
+        replies = {}
+        svc.submit(_keyed(scan, "scan", 1), lambda *a: replies.setdefault("scan", []).append(a))
+        svc.submit(_keyed(land, "landscape", 2), lambda *a: replies.setdefault("landscape", []).append(a))
+        assert svc.step(12) == 2
+        # Both keys are served at this checkpoint, in the order in which they began to wait.
+        assert [tuple(b.shape) for b in model.batches] == [(2, 4), (3, 4)]
+        (scan_reply,), (land_reply,) = replies["scan"], replies["landscape"]
+        assert scan_reply[0] == land_reply[0] == "ok"
+        assert scan_reply[1]["step"] == land_reply[1]["step"] == 12
+        assert scan_reply[1]["sources"] == ["eval.reply.scan"] and scan_reply[1]["tag"] == 1
+        assert land_reply[1]["sources"] == ["eval.reply.landscape"] and land_reply[1]["tag"] == 2
+        a, b = _publish._TENSORS["eval.reply.scan"], _publish._TENSORS["eval.reply.landscape"]
+        assert a.shape == (2, 5) and b.shape == (3, 5)
+        assert torch.all(a[:, :2] == torch.tensor([1.0, 12.0])) and torch.all(b[:, :2] == torch.tensor([2.0, 12.0]))
+        with torch.no_grad():
+            np.testing.assert_allclose(a[:, 2:].numpy(), torch.log_softmax(model.head(scan), 1).numpy(), rtol=0, atol=1e-6)
+            np.testing.assert_allclose(b[:, 2:].numpy(), torch.log_softmax(model.head(land), 1).numpy(), rtol=0, atol=1e-6)
+        assert "eval.reply" not in _publish._TENSORS
+        assert svc.pending is False and svc.step(13) == 0
+    finally:
+        handle.remove()
+
+
+def test_newer_request_replaces_the_waiting_request_of_its_own_key_only(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        first, other, newer = torch.full((1, 4), 1.0), torch.full((2, 4), 2.0), torch.full((3, 4), 3.0)
+        replies = []
+        svc.submit(_keyed(first, "a", 1), lambda *r: replies.append(("a1",) + r))
+        svc.submit(_keyed(other, "b", 2), lambda *r: replies.append(("b1",) + r))
+        svc.submit(_keyed(newer, "a", 3), lambda *r: replies.append(("a2",) + r))
+        assert svc.step(5) == 2
+        # Key a keeps its place, the first to wait, and evaluates its newest input; key b is untouched.
+        assert [b[0, 0].item() for b in model.batches] == [3.0, 2.0]
+        tags = {name: (status, result["tag"], result["sources"]) for name, status, result, _ in replies}
+        assert tags == {"a1": ("ok", 3, ["eval.reply.a"]), "a2": ("ok", 3, ["eval.reply.a"]),
+                        "b1": ("ok", 2, ["eval.reply.b"])}
+        assert torch.all(_publish._TENSORS["eval.reply.a"][:, 0] == 3)
+        assert torch.all(_publish._TENSORS["eval.reply.b"][:, 0] == 2)
+    finally:
+        handle.remove()
+
+
+def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        ink = torch.tensor([[0.0, -1.0, 0.5, 2.0]])
+        old_id, new_id, morph_id = ("0" * 31 + digit for digit in ("1", "2", "3"))
+        replies = {}
+        for label, key, identity in (("old", "stroke", old_id), ("morph", "morph", morph_id),
+                                     ("new", "stroke", new_id)):
+            request = _scores_request(ink, reply="full", key=key, eval_id=identity)
+            svc.submit(request, lambda *value, label=label: replies.setdefault(label, []).append(value))
+
+        assert len(replies["old"]) == 1
+        assert replies["old"][0][0] == "error"
+        assert replies["old"][0][1] is None
+        assert svc.step(20) == 2
+        # Equal input and step leave the two ownership lanes and IDs distinct.
+        assert all(torch.equal(batch, ink) for batch in model.batches)
+        for label, key, identity in (("new", "stroke", new_id), ("morph", "morph", morph_id)):
+            (status, result, error), = replies[label]
+            view = f"eval.owned.{key}"
+            single = f"eval.own1.{key}"
+            assert (status, error, result["eval_id"], result["sources"]) == ("ok", None, identity, [view, single])
+            frame = _publish._TENSORS[view].flatten()
+            assert torch.equal(frame, _publish._TENSORS[single].flatten())
+            length = int(frame[0])
+            header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+            assert header["id"] == identity and header["step"] == 20
+            offset = 1 + length
+            views = {}
+            for name, shape in header["views"]:
+                end = offset + math.prod(shape)
+                views[name] = frame[offset:end].reshape(shape)
+                offset = end
+            assert torch.equal(views["input"], ink)
+            assert torch.equal(views["classification"][0, 1:5], ink[0])
+            assert torch.equal(views["head.act"], views["output"])
+        assert not any(name.startswith("eval.single.") or name == "eval.classification"
+                       for name in _publish._TENSORS)
+
+        evidence_id = "0" * 31 + "4"
+        evidence = _serve(svc, _scores_request(ink, reply="scores", key="evidence", tag=15,
+                                              eval_id=evidence_id, parent_eval_id=new_id), 20)
+        assert evidence["sources"] == ["eval.owned.evidence"]
+        frame = _publish._TENSORS["eval.owned.evidence"].flatten()
+        length = int(frame[0])
+        header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+        assert (header["id"], header["parent"], header["single"]) == (evidence_id, new_id, False)
+        assert header["views"] == [["reply", [1, 5]]]
+        assert frame[1 + length:3 + length].tolist() == [15.0, 20.0]
+
+        single = _publish._TENSORS["eval.own1.stroke"].clone()
+        batch_id = "0" * 31 + "5"
+        batch = _serve(svc, _scores_request(ink.repeat(2, 1), reply="full", key="stroke", eval_id=batch_id), 20)
+        assert batch["sources"] == ["eval.owned.stroke"]
+        assert torch.equal(single, _publish._TENSORS["eval.own1.stroke"])
+        assert not torch.equal(single, _publish._TENSORS["eval.owned.stroke"])
+    finally:
+        handle.remove()
+
+
+def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
+    from caliper import _programs
+
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        ink = torch.zeros((1, 4))
+        first = _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32)
+        _serve(svc, first, 20)
+        retained = _publish._TENSORS["eval.owned.stroke"]
+        monkeypatch.setattr(_programs, "PUBLISHED_BYTES_MAX", retained.numel() * retained.element_size())
+
+        # The two aliases of one reply share its allocation.
+        _serve(svc, _scores_request(ink, reply="full", key="stroke", eval_id="b" * 32), 20)
+        replies = []
+        svc.submit(_scores_request(ink, reply="full", key="morph", eval_id="c" * 32),
+                   lambda *reply: replies.append(reply))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert status == "error" and result is None
+        assert error["code"] == "interpret.result_limit"
+        assert "eval.owned.morph" not in _publish._TENSORS
+        assert "eval.own1.morph" not in _publish._TENSORS
+    finally:
+        handle.remove()
+
+
+def test_owned_reply_storage_follows_watch_replacement(eval_env, monkeypatch):
+    from caliper import _programs
+    from caliper.interp import publish
+
+    model = _RecordingClassifier(4, 3)
+    handles = [caliper.watch(model, activations=False, groups=False)]
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        ink = torch.zeros((1, 4))
+        old = _serve(eval_env.eval_service, _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32), 20)
+        full, single = old["sources"]
+        retained = _publish._TENSORS[full]
+        limit = retained.numel() * retained.element_size()
+        monkeypatch.setattr(_programs, "PUBLISHED_BYTES_MAX", limit)
+
+        # A newer user publication may reuse the name of an old evaluation.
+        custom = torch.tensor([1.0, 2.0])
+        publish(full, custom)
+        publish("user.samples", custom)
+        handles.append(caliper.watch(model, activations=False, groups=False))
+        assert single not in _publish._TENSORS
+        assert torch.equal(_publish._TENSORS[full], custom)
+        assert torch.equal(_publish._TENSORS["user.samples"], custom)
+        replacement = _serve(eval_env.eval_service,
+                             _scores_request(ink, reply="full", key="morph", eval_id="b" * 32), 20)
+        assert all(name in _publish._TENSORS for name in replacement["sources"])
+
+        other_model = _RecordingClassifier(4, 3)
+        handles.append(caliper.watch(other_model, activations=False, groups=False))
+        assert all(name not in _publish._TENSORS for name in replacement["sources"])
+        new = _serve(eval_env.eval_service,
+                     _scores_request(ink, reply="full", key="morph", eval_id="c" * 32), 20)
+        assert new["eval_id"] != replacement["eval_id"]
+        assert all(name in _publish._TENSORS for name in new["sources"])
+    finally:
+        for handle in reversed(handles):
+            handle.remove()
+
+
+def test_unkeyed_and_keyed_requests_do_not_replace_each_other(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        svc = eval_env.eval_service
+        draw, scan = torch.full((1, 4), 1.0), torch.full((2, 4), 2.0)
+        replies = []
+        # Draw's full form waits beside a keyed scores request: both are served at this checkpoint, at one
+        # step, each with its own reply.
+        svc.submit(_eval_request(draw), lambda *r: replies.append(("draw",) + r))
+        svc.submit(_keyed(scan, "scan", 4), lambda *r: replies.append(("scan",) + r))
+        assert svc.step(6) == 2
+        results = {name: result for name, status, result, _ in replies if status == "ok"}
+        assert set(results) == {"draw", "scan"}
+        assert results["draw"]["step"] == results["scan"]["step"] == 6
+        assert "eval.input" in results["draw"]["sources"] and "eval.reply.scan" not in results["draw"]["sources"]
+        assert results["scan"]["sources"] == ["eval.reply.scan"] and results["scan"]["input_shape"] == [2, 4]
+        assert torch.equal(_publish._TENSORS["eval.input"], draw)
+        assert "eval.reply" not in _publish._TENSORS
+
+        # Without a key, a scores request is the same requester as the full form, as before keys.
+        replies.clear()
+        svc.submit(_eval_request(draw), lambda *r: replies.append(("draw",) + r))
+        svc.submit(_scores_request(scan, reply="scores", tag=5), lambda *r: replies.append(("scores",) + r))
+        assert svc.step(7) == 1
+        assert [(name, result["sources"], result["tag"]) for name, _, result, _ in replies] == [
+            ("draw", ["eval.reply"], 5), ("scores", ["eval.reply"], 5)]
+    finally:
+        handle.remove()
+
+
+def test_waiting_keys_share_the_waiter_bound(eval_env):
+    model = nn.Sequential(nn.Linear(4, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        x = torch.ones(1, 4)
+        replies = []
+        # The waiters of all keys together keep the bound: a new key and a waiting key are both refused.
+        for i in range(WE.EVAL_WAITERS_MAX):
+            svc.submit(_keyed(x, f"k{i % 2}", i), lambda *r: replies.append(r))
+        for request in (_keyed(x, "late", 0), _keyed(x, "k0", 0), _eval_request(x)):
+            with pytest.raises(WE.Refused) as refused:
+                svc.submit(request, lambda *r: replies.append(r))
+            assert refused.value.code == "interpret.busy"
+        assert svc.step(3) == 2
+        assert len(replies) == WE.EVAL_WAITERS_MAX and all(r[0] == "ok" for r in replies)
+        newest = {"eval.reply.k0": WE.EVAL_WAITERS_MAX - 2, "eval.reply.k1": WE.EVAL_WAITERS_MAX - 1}
+        assert all(r[1]["tag"] == newest[r[1]["sources"][0]] for r in replies)
+    finally:
+        handle.remove()
+
+
+def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env):
+    torch.manual_seed(5)
+    model = MnistNet()
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=1.0)
+    handle = caliper.watch(model, optimizer, activations=False, groups=False)
+    server = caliper._server
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            loss = F.nll_loss(model(torch.randn(4, 1, 28, 28)), torch.randint(0, 10, (4,)))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    fill = (0.0 - MNIST_MEAN[0]) / MNIST_STD[0]
+    scan = _keyed(torch.rand(1, 1, 28, 28), "scan", 530, expand={"occlude": {"size": 6, "stride": 1, "fill": fill}})
+    grid = {"dx": [-3, -1.5, 0, 1.5, 3], "dy": [-3, -1.5, 0, 1.5, 3],
+            "angles": [-30 + 2 * i for i in range(31)], "fill": fill}
+    land = _keyed(torch.rand(1, 1, 28, 28), "landscape", 776, expand={"affine": grid})
+    names = {"eval.reply.scan": (530, 41), "eval.reply.landscape": (776, 42)}
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as v:
+            thread.start()
+            await v.state(lambda m: m.run["state"] == "running")
+            assert (await v.control("pause")).status == "ok"
+            paused = (await v.state(lambda m: m.run["state"] == "paused")).run["step"]
+            await v.send(w.Control(41, "interpret", interpretation=scan))
+            await v.send(w.Control(42, "interpret", interpretation=land))
+            replies = {}
+            while len(replies) < 2:
+                reply = await v.expect(w.ControlReply, lambda m: m.request_id in (41, 42) and m.status != "queued")
+                replies[reply.request_id] = reply
+            for name, (tag, rid) in names.items():
+                assert replies[rid].status == "ok", replies[rid].error
+                assert replies[rid].result["tag"] == tag and replies[rid].result["step"] == paused
+                assert replies[rid].result["sources"] == [name]
+            views = await v.expect(w.Views, lambda m: set(names) <= {e["name"] for e in m.views})
+            assert "eval.reply" not in {e["name"] for e in views.views}
+            # Both replies came before these subscriptions: each view keeps its own last reply.
+            for sub, name in enumerate(names, start=1):
+                await v.send(w.Subscribe(sub, name, 301, max_rate=1000.0))
+                assert (await v.expect(w.ViewReply, lambda m, s=sub: m.sub == s)).error is None
+            for sub, (name, (tag, _)) in enumerate(names.items(), start=1):
+                snap = (await v.expect(w.Snapshot, lambda m, s=sub: m.sub == s)).data.array()
+                assert snap.shape == (tag, 12)
+                assert np.all(snap[:, 0] == tag) and np.all(snap[:, 1] == paused)
+            assert (await v.control("resume")).status == "ok"
+
+    try:
+        run(go())
+    finally:
+        stop.set()
+        eval_env._release()
+        if thread.is_alive():
+            thread.join(10)
+        handle.remove()
+
+
+def test_keys_of_one_checkpoint_publish_after_every_forward_pass_in_one_batch(eval_env):
+    publications = []
+
+    class Watcher(_RecordingClassifier):
+        def forward(self, x):
+            # What a reader can see while this checkpoint still evaluates.
+            publications.append(sorted(n for n in _publish._TENSORS if n.startswith("eval.reply")))
+            return super().forward(x)
+
+    model = Watcher(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    batches = []
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            outer = ring.immediate_publish
+
+            def counted(*args, **kwargs):
+                if getattr(ring._immediate, "depth", 0) == 0:
+                    batches.append(sorted(n for n in ring.views if n.startswith("eval.reply")))
+                return outer(*args, **kwargs)
+
+            ring.immediate_publish = counted
+            try:
+                svc = eval_env.eval_service
+                replies = []
+                svc.submit(_keyed(torch.rand(1, 4), "a", 1), lambda *r: replies.append(r))
+                svc.submit(_keyed(torch.rand(2, 4), "b", 2), lambda *r: replies.append(r))
+                assert svc.step(3) == 2
+                assert [r[0] for r in replies] == ["ok", "ok"]
+                assert {"eval.reply.a", "eval.reply.b"} <= set(_publish._TENSORS) & set(ring.views)
+            finally:
+                ring.immediate_publish = outer
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+    # Neither key's reply is published while the other key's forward pass runs.
+    assert publications == [[], []]
+    # Both reply views go out in one immediate batch, after both passes.
+    assert batches == [[]]
+
+
+def test_a_new_key_past_the_view_limit_is_refused_and_harms_no_view_or_key(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.rand(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            svc = eval_env.eval_service
+            replies = []
+            svc.submit(_keyed(x, "first", 1), lambda *r: replies.append(r))
+            assert svc.step(1) == 1 and replies[-1][0] == "ok"
+            assert "eval.reply.first" in ring.views
+            # Other views fill the session until one view is left of the limit (wire_max_views).
+            for i in range(w.MAX_VIEWS - len(ring.views) - 1):
+                caliper.show(torch.zeros(2), f"filler.{i}", rate=0)
+            assert len(ring.views) == w.MAX_VIEWS - 1
+            replies.clear()
+            # A new key that waits takes the last view; the next new key is refused at once and plainly.
+            svc.submit(_keyed(x, "last", 2), lambda *r: replies.append(("last",) + r))
+            with pytest.raises(WE.Refused) as refused:
+                svc.submit(_keyed(x, "over", 3), lambda *r: replies.append(("over",) + r))
+            assert refused.value.code == "interpret.refused"
+            assert str(w.MAX_VIEWS) in str(refused.value) and "wire_max_views" in str(refused.value)
+            assert "eval.reply.over" in str(refused.value)
+            # A key with its view, the waiting key and a request without a key are not harmed.
+            svc.submit(_keyed(x, "first", 4), lambda *r: replies.append(("first",) + r))
+            svc.submit(_scores_request(x, reply="scores", tag=6), lambda *r: replies.append(("unkeyed",) + r))
+            assert svc.step(2) == 3
+            assert sorted((name, status) for name, status, *_ in replies) == [
+                ("first", "ok"), ("last", "ok"), ("unkeyed", "ok")]
+            assert {"eval.reply.first", "eval.reply.last"} <= set(ring.views)
+            assert "eval.reply.over" not in ring.views
+            # Once the limit is reached, a new key is refused at once while no key waits.
+            with pytest.raises(WE.Refused) as again:
+                svc.submit(_keyed(x, "over", 5), lambda *r: None)
+            assert again.value.code == "interpret.refused"
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+
+
+def test_a_failed_publication_is_the_error_reply_of_its_key_only(eval_env, monkeypatch):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        publish_many = _publish._publish_many
+
+        def refuse_bad(values):
+            if "eval.reply.bad" in values:
+                raise ValueError("publication 'eval.reply.bad' conflicts with a model tensor")
+            return publish_many(values)
+
+        monkeypatch.setattr(_publish, "_publish_many", refuse_bad)
+        replies = {}
+        svc.submit(_keyed(torch.rand(1, 4), "bad", 1), lambda *r: replies.setdefault("bad", r))
+        svc.submit(_keyed(torch.rand(1, 4), "good", 2), lambda *r: replies.setdefault("good", r))
+        # The publication follows every forward pass of the checkpoint; its failure is a reply, not a fault
+        # of the run thread, as when each evaluation published inside its own request.
+        assert svc.step(4) == 2
+        assert replies["bad"][0] == "error" and "conflicts" in replies["bad"][2]["message"]
+        assert replies["good"][0] == "ok" and replies["good"][1]["tag"] == 2
+        assert "eval.reply.good" in _publish._TENSORS and "eval.reply.bad" not in _publish._TENSORS
+    finally:
+        handle.remove()
+
+
+def test_a_waiting_key_whose_view_lost_its_room_is_refused_at_the_checkpoint(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.rand(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            svc = eval_env.eval_service
+            for i in range(w.MAX_VIEWS - len(ring.views) - 1):
+                caliper.show(torch.zeros(2), f"filler.{i}", rate=0)
+            replies = []
+            svc.submit(_keyed(x, "late", 1), lambda *r: replies.append(r))
+            # Another view takes the last room while the key waits: the key is refused, and no pass runs.
+            caliper.show(torch.zeros(2), "filler.last", rate=0)
+            assert len(ring.views) == w.MAX_VIEWS
+            passes = len(model.batches)
+            assert svc.step(1) == 1
+            assert replies[0][0] == "error" and replies[0][2]["code"] == "interpret.refused"
+            assert "wire_max_views" in replies[0][2]["message"]
+            assert len(model.batches) == passes and "eval.reply.late" not in ring.views
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize("point", ["model_name", "subscriptions", "enter_batch", "leave_batch"])
+def test_a_failure_of_the_publish_step_is_the_error_reply_of_every_key(eval_env, monkeypatch, point):
+    from contextlib import contextmanager
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    replies = []
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            outer = ring.immediate_publish
+            if point == "model_name":
+                monkeypatch.setattr(_publish, "_model_name",
+                                    lambda *a: (_ for _ in ()).throw(RuntimeError("the model changed")))
+            elif point == "subscriptions":
+                monkeypatch.setattr(ring, "snapshot_subscriptions",
+                                    lambda names: (_ for _ in ()).throw(RuntimeError("the ring closed")))
+            else:
+                @contextmanager
+                def failing(*args, **kwargs):
+                    if point == "enter_batch":
+                        raise RuntimeError("the batch did not open")
+                    with outer(*args, **kwargs):
+                        yield
+                    raise RuntimeError("the batch did not close")
+                monkeypatch.setattr(ring, "immediate_publish", failing)
+            svc = eval_env.eval_service
+            svc.submit(_keyed(torch.rand(1, 4), "a", 1), lambda *r: replies.append(("a",) + r))
+            svc.submit(_keyed(torch.rand(1, 4), "b", 2), lambda *r: replies.append(("b",) + r))
+            # The failure reaches no caller as an exception of the run thread: every key gets an error reply.
+            assert svc.step(3) == 2
+            assert svc.pending is False
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+    assert sorted(name for name, *_ in replies) == ["a", "b"]
+    assert all(status == "error" and err["code"] == "interpret.bad_request" for _, status, _, err in replies)
+
+
+def test_waiting_keys_keep_the_bound_of_the_host(eval_env):
+    model = nn.Sequential(nn.Linear(4, 3))
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        x = torch.ones(1, 4)
+        replies = []
+        # RunControls keeps at most this many keys in flight; the library lets no more keys wait.
+        for i in range(WE.EVAL_KEYS_MAX):
+            svc.submit(_keyed(x, f"k{i}", i), lambda *r: replies.append(r))
+        for request in (_keyed(x, "late", 0), _eval_request(x)):     # a new key, and the key without a name
+            with pytest.raises(WE.Refused) as refused:
+                svc.submit(request, lambda *r: replies.append(r))
+            assert refused.value.code == "interpret.busy"
+            assert str(WE.EVAL_KEYS_MAX) in str(refused.value)
+        svc.submit(_keyed(x, "k0", 99), lambda *r: replies.append(r))  # a waiting key still takes its newest
+        assert svc.step(3) == WE.EVAL_KEYS_MAX
+        assert len(replies) == WE.EVAL_KEYS_MAX + 1 and all(r[0] == "ok" for r in replies)
+    finally:
+        handle.remove()
+
+
+def test_a_key_whose_view_name_is_taken_is_refused(eval_env):
+    class Named(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.reply = nn.Linear(4, 3)                 # its activation view is eval.reply.act
+
+        def forward(self, x):
+            return self.reply(x)
+
+    handle = caliper.watch(Named(), activations=False, groups=False)
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.ones(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            ring = caliper._routes[0].ring
+            svc = eval_env.eval_service
+            caliper.show(torch.zeros(2), "eval.reply.other", rate=0)
+            assert "eval.reply.other" in ring.views
+            for key, owner in (("act", "eval.reply.act"), ("other", "eval.reply.other")):
+                with pytest.raises(WE.Refused) as refused:
+                    svc.submit(_keyed(x, key, 1), lambda *r: None)
+                assert refused.value.code == "interpret.refused"
+                assert owner in str(refused.value) and "already" in str(refused.value)
+            # The reply view of a key is its own: the next request of that key is not a collision.
+            replies = []
+            svc.submit(_keyed(x, "mine", 2), lambda *r: replies.append(r))
+            assert svc.step(1) == 1 and replies[-1][0] == "ok"
+            svc.submit(_keyed(x, "mine", 3), lambda *r: replies.append(r))
+            assert svc.step(2) == 1 and replies[-1][0] == "ok" and replies[-1][1]["tag"] == 3
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+
+
+def test_a_new_watch_keeps_the_reply_views_of_the_keys_that_answered_before(eval_env):
+    server = caliper._server or caliper.serve(port=0)
+    x = torch.ones(1, 4)
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS):
+            for watch_number in (1, 2):                  # a notebook runs caliper.watch again
+                handle = caliper.watch(nn.Sequential(nn.Linear(4, 3)), activations=False, groups=False)
+                try:
+                    svc = eval_env.eval_service
+                    replies = []
+                    svc.submit(_keyed(x, "a", watch_number), lambda *r: replies.append(r))
+                    assert svc.step(watch_number) == 1
+                    assert replies[0][0] == "ok", (watch_number, replies[0])
+                    assert replies[0][1]["sources"] == ["eval.reply.a"] and replies[0][1]["tag"] == watch_number
+                finally:
+                    handle.remove()
+            assert "eval.reply.a" in caliper._routes[0].ring.views
+
+    run(go())
+
+
+def test_a_keyed_request_on_a_route_without_wire_views_is_served(eval_env):
+    # A session or window route keeps its own snapshot ring, which the wire's view limit does not bound.
+    route = caliper._attach_transport(FakeTransport(), rate=0)
+    handle = caliper.watch(nn.Sequential(nn.Linear(4, 3)), activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        replies = []
+        svc.submit(_keyed(torch.ones(1, 4), "scan", 7), lambda *r: replies.append(r))
+        assert svc.step(1) == 1
+        assert replies[0][0] == "ok" and replies[0][1]["sources"] == ["eval.reply.scan"]
+    finally:
+        handle.remove()
+        route.close()

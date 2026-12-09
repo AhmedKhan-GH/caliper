@@ -4,6 +4,7 @@
 // instrument files and the approval policy, the SessionHost binding, and the
 // failure paths of each.
 #include <caliper_builder/session/session.h>
+#include <caliper_builder/session/history.h>
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/sha256.h>
@@ -96,6 +97,10 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
     CHECK(f.s->registry().descriptors().size() == command_table().size() + 1);
     CHECK(f.s->registry().is_bound("provenance.approve"));
     CHECK(find_command_descriptor("provenance.approve") == nullptr);
+    const auto prov = f.s->registry().descriptor("provenance.approve");
+    REQUIRE(prov.has_value());
+    CHECK_FALSE(prov->agents);
+    CHECK(prov->brief.find("piece or program") != std::string::npos);
     for (const auto& d : command_table()) {
         CAPTURE(d.name);
         const bool app = std::find(session_host_commands().begin(), session_host_commands().end(), d.name) !=
@@ -108,6 +113,52 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
     CHECK(err(*f.s, "source.add", {{"id", "a"}, {"sql", "SELECT 1"}}) == "blueprint.no_open_blueprint");
     CHECK(err(*f.s, "instrument.save") == "blueprint.no_open_blueprint");
     CHECK(!f.s->open_blueprint());
+}
+
+TEST_CASE("a raw ring keeps the depth that a saved instrument asks for while another instrument is open") {
+    // Rule G3. Kept Frames asks for 200 steps of live:probe.logits. The person shows another
+    // instrument while the run passes the default depth of a raw ring (kDefaultLiveDepth, 64), then
+    // opens Kept Frames: it holds every step from the first, also after a switch away and back.
+    const std::string ws = fresh_dir("session-saved-depths");
+    auto value = [](int step) {
+        TensorResult r = TensorData::allocate(DType::f32, {2});
+        REQUIRE(r.error.ok());
+        auto* p = reinterpret_cast<float*>(r.tensor.mutable_data());
+        p[0] = p[1] = float(step);
+        return r.tensor;
+    };
+    auto run = [&](Session& s, int first, int last) {
+        for (int step = first; step <= last; ++step) s.history().append_view("live:probe.logits", step, value(step));
+    };
+    {
+        // The depth follows a save of the instrument.
+        auto s = open_session(ws);
+        ok(*s, "blueprint.new", {{"title", "Other"}});
+        ok(*s, "source.add", {{"id", "accuracy"}, {"catalog", "live:accuracy"}});
+        ok(*s, "instrument.save", {{"id", "other"}});
+        ok(*s, "blueprint.new", {{"title", "Kept Frames"}});
+        ok(*s, "source.add", {{"id", "logits"}, {"catalog", "live:probe.logits"}, {"history", 200}});
+        ok(*s, "instrument.save", {{"id", "kept_frames"}});
+        ok(*s, "instrument.open", {{"id", "other"}});
+        run(*s, 1, 150);
+        ok(*s, "instrument.open", {{"id", "kept_frames"}});
+        CHECK(s->history().window("logits", 0, 150).size() == 150);
+    }
+    // A session that opens the workspace takes the depth from the saved instruments before a run attaches.
+    auto s = open_session(ws);
+    ok(*s, "instrument.open", {{"id", "other"}});
+    run(*s, 1, 150);
+    ok(*s, "instrument.open", {{"id", "kept_frames"}});
+    auto kept = s->history().window("logits", 0, 150);
+    REQUIRE(kept.size() == 150);
+    CHECK(kept.front().first == 1);
+    ok(*s, "instrument.open", {{"id", "other"}});
+    run(*s, 151, 180);
+    ok(*s, "instrument.open", {{"id", "kept_frames"}});
+    kept = s->history().window("logits", 0, 180);
+    REQUIRE(kept.size() == 180);
+    CHECK(kept.front().first == 1);
+    CHECK(kept.back().first == 180);
 }
 
 TEST_CASE("data.import refuses an outside path from an agent and grants it from the person") {
@@ -1234,6 +1285,7 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     const auto applied = f.s->registry().history_snapshot();
     CommandDescriptor replay;
     replay.name = "test.record";
+    replay.brief = "Installs a record from its JSON text.";
     replay.summary = "Install a record from its JSON text.";
     replay.args = replay.result = {{"type", "object"}};
     replay.mutates = true;
@@ -1393,4 +1445,70 @@ TEST_CASE("session recovery reports damaged checkpoints and keeps valid work") {
         ok(*opened.session, "history.redo");
         CHECK(opened.session->open_blueprint()->blueprint.find_source("rows") != nullptr);
     }
+}
+
+TEST_CASE("a restart after a demo update deleted the unedited open blueprint opens none, notes it, and undo reaches earlier steps") {
+    Fixture f("restore-deleted");
+    ok(*f.s, "blueprint.new", {{"title", "Other"}});
+    ok(*f.s, "instrument.save", {{"id", "other"}});
+    ok(*f.s, "instrument.copy", {{"from", "other"}, {"id", "other_copy"}});
+    ok(*f.s, "blueprint.new", {{"title", "Cut"}});
+    ok(*f.s, "instrument.save", {{"id", "cut"}});
+    f.s.reset();
+    const auto folder = fs::path(f.ws) / "instruments/cut";
+    fs::remove_all(folder);
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".caliper-removed/cut", command_sha256_hex("cut")}}.dump());
+    std::vector<std::string> notes;
+    SessionOptions options;
+    options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+    f.reopen(std::move(options));
+    CHECK_FALSE(f.s->open_blueprint());
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("cut") != std::string::npos);
+    CHECK(notes[0].find("deleted the instrument") != std::string::npos);
+    ok(*f.s, "history.undo");
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/other_copy"));
+    CHECK_FALSE(fs::exists(folder));
+}
+
+TEST_CASE("a restart after an unedited blueprint's folder was deleted outside Caliper keeps the blueprint to save again") {
+    Fixture f("restore-file-deleted");
+    ok(*f.s, "blueprint.new", {{"title", "Deleted"}});
+    ok(*f.s, "instrument.save", {{"id", "deleted"}});
+    const auto text = f.s->open_blueprint()->text;
+    f.s.reset();
+    fs::remove_all(fs::path(f.ws) / "instruments/deleted");
+    f.reopen();
+    REQUIRE(f.s->open_blueprint());
+    CHECK(f.s->open_blueprint()->text == text);
+    CHECK(f.s->open_blueprint()->dirty);
+}
+
+TEST_CASE("a restart after another instrument was deleted by a demo update keeps a blueprint whose folder the person deleted") {
+    Fixture f("restore-other-removed");
+    ok(*f.s, "blueprint.new", {{"title", "Mine"}});
+    ok(*f.s, "instrument.save", {{"id", "mine"}});
+    const auto text = f.s->open_blueprint()->text;
+    f.s.reset();
+    fs::remove_all(fs::path(f.ws) / "instruments/mine");
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".caliper-removed/other", command_sha256_hex("other")}}.dump());
+    f.reopen();
+    REQUIRE(f.s->open_blueprint());
+    CHECK(f.s->open_blueprint()->text == text);
+    CHECK(f.s->open_blueprint()->dirty);
+}
+
+TEST_CASE("a restart after a demo update deleted the instrument of an edited open blueprint keeps the edits as unsaved changes") {
+    Fixture f("restore-deleted-edited");
+    ok(*f.s, "blueprint.new", {{"title", "Cut"}});
+    ok(*f.s, "instrument.save", {{"id", "cut"}});
+    ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+    const auto edited = f.s->open_blueprint()->text;
+    f.s.reset();
+    fs::remove_all(fs::path(f.ws) / "instruments/cut");
+    write_text(f.ws + "/.caliper-bundled-files.json", json{{".caliper-removed/cut", command_sha256_hex("cut")}}.dump());
+    f.reopen();
+    REQUIRE(f.s->open_blueprint());
+    CHECK(f.s->open_blueprint()->text == edited);
+    CHECK(f.s->open_blueprint()->dirty);
 }

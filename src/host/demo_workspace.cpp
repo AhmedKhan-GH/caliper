@@ -439,6 +439,13 @@ std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltI
     return dirs;
 }
 
+std::string demo_start_instrument(const BuiltInDemo& demo) {
+    if (demo.part_ids.empty()) return demo.default_instrument;
+    for (const auto& id : demo.part_ids)
+        if (id == demo.default_instrument) return id;
+    return demo.part_ids.front();
+}
+
 bool is_valid_demo_id(const std::string& id) {
     if (id.empty() || id.size() > 64) return false;
     for (char c : id) {
@@ -541,7 +548,8 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
                                 const std::string& demos_root,
                                 std::string* workspace_out,
                                 std::string* err,
-                                const std::function<void(const std::string&)>& on_skip) {
+                                const std::function<void(const std::string&)>& on_skip,
+                                const std::function<void(const std::string&, const std::string&)>& on_note) {
     if (!is_valid_demo_id(demo.id)) {
         if (err) *err = "invalid demo id: " + demo.id;
         return false;
@@ -646,7 +654,7 @@ bool materialize_demo_workspace(const BuiltInDemo& demo,
     if (!collect_tree_files(src_dir, "instruments", files, folders, copied, err)) return false;
     if (!collect_tree_files(src_dir, "pieces", files, folders, copied, err)) return false;
 
-    if (!publish_demo_files(src_dir, demos_root_path, workspace, files, folders, err, on_skip)) return false;
+    if (!publish_demo_files(src_dir, demos_root_path, workspace, files, folders, err, on_skip, on_note)) return false;
     if (workspace_out) *workspace_out = (demos_root_path / workspace).lexically_normal().string();
     return true;
 }

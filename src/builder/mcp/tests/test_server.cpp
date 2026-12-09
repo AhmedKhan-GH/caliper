@@ -5,7 +5,9 @@
 #include <caliper_builder/mcp/server.h>
 
 #include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/commands/schema.h>
 #include <caliper_builder/mcp/resources.h>
+#include <caliper_builder/mcp/tools.h>
 
 #include <doctest/doctest.h>
 
@@ -190,6 +192,7 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     CHECK(init["result"]["capabilities"].contains("resources"));
     CHECK(init["result"]["instructions"].is_string());
     const std::string instr = init["result"]["instructions"].get<std::string>();
+    CHECK(command_code_points(instr) <= ServerLimits::max_instructions_chars);
     CHECK(instr.find("caliper://docs/agents/instrument-design.md") != std::string::npos);
     CHECK(instr.find("piece.ui_lint_baked_data") != std::string::npos);
     CHECK(instr.find("max_pending = 8") != std::string::npos);
@@ -197,6 +200,13 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     CHECK(instr.find("see, compare, or explore something in a model or run, build a native instrument") != std::string::npos);
     CHECK(instr.find("Answer quick factual questions directly") != std::string::npos);
     CHECK(instr.find("Keep any temporary analysis you write to answer a question as an instrument") != std::string::npos);
+    CHECK(instr.find("tool_schema") != std::string::npos);
+    for (const auto& d : command_table()) {
+        if (!d.agents) continue;
+        const std::string group = d.name.substr(0, d.name.find('.'));
+        CAPTURE(group);
+        CHECK(instr.find(group) != std::string::npos);
+    }
     CHECK_FALSE(init["result"].contains("resultType"));
     h.send({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
 
@@ -212,7 +222,7 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     REQUIRE(list.contains("result"));
     CHECK_FALSE(list["result"].contains("resultType"));
     CHECK_FALSE(list["result"].contains("ttlMs"));
-    CHECK(list["result"]["tools"].size() == command_table().size() - 2);  // not undo, redo
+    CHECK(list["result"]["tools"].size() == command_table().size() - 3 + 1);  // 101 commands plus tool_schema
 
     const json missing = h.request(7, "resources/read", {{"uri", "caliper://docs/none.md"}});
     const json seven = 7;
@@ -259,7 +269,11 @@ TEST_CASE("modern requests carry their revision and get the revision's result fi
     CHECK(list["result"]["resultType"] == "complete");
     CHECK(list["result"]["ttlMs"] == 0);
     CHECK(list["result"]["cacheScope"] == "public");
-    CHECK(list["result"]["tools"].size() == command_table().size() - 2);  // not undo, redo
+    CHECK(list["result"]["tools"].size() == command_table().size() - 3 + 1);  // 101 commands plus tool_schema
+    CHECK(tool_declarations_bytes(list["result"]["tools"]) <= ToolTableLimits::max_declarations_bytes);
+    for (const auto& t : list["result"]["tools"]) {
+        CHECK(command_code_points(t["description"].get<std::string>()) <= ToolTableLimits::max_description_chars);
+    }
     const json cursor = h.request(11, "tools/list", modern({{"cursor", "abc"}}));
     const json eleven = 11;
     check_error(cursor, -32602, &eleven);
@@ -333,6 +347,274 @@ TEST_CASE("tools/call checks the tool and its arguments before it looks for the 
     CHECK(tool_error(h.request(9, "tools/call",
                                modern({{"name", "source_add"}, {"arguments", {{"id", ""}, {"catalog", "live:entropy.l0"}}}})))["code"] ==
           "command.invalid_args");
+}
+
+TEST_CASE("tool_schema serves one-level, path, and full-depth schemas locally and refuses bad names or paths") {
+    Harness h;
+    const CommandDescriptor* pp = find_command_descriptor("panel.patch");
+    REQUIRE(pp != nullptr);
+    const CommandDescriptor* pc = find_command_descriptor("program.create");
+    REQUIRE(pc != nullptr);
+
+    // Default depth (1) at root: summary, flags, example, and one-level schema with fields on nested objects.
+    const json r_root = h.request("ts-root", "tools/call", modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}}}}));
+    REQUIRE(r_root.contains("result"));
+    CHECK(r_root["result"]["isError"] == false);
+    const json& sc_root = r_root["result"]["structuredContent"];
+    CHECK(sc_root["name"] == "panel_patch");
+    CHECK(sc_root["command"] == "panel.patch");
+    CHECK(sc_root["summary"] == pp->summary);
+    CHECK(sc_root["effect"] == "edit");
+    CHECK(sc_root["mutates"] == true);
+    CHECK(sc_root["destructive"] == false);
+    CHECK(sc_root["path"] == "");
+    CHECK(sc_root["depth"] == 1);
+    CHECK(sc_root["example"] == pp->examples.at(0));
+    const json& root_props = sc_root["schema"]["properties"];
+    REQUIRE(root_props.is_object());
+    CHECK(root_props.contains("id"));
+    CHECK(root_props["id"].contains("description"));
+    REQUIRE(root_props.contains("patch"));
+    CHECK_FALSE(root_props["patch"].contains("properties"));
+    CHECK(root_props["patch"]["fields"] ==
+          json::array({"annotation", "bind", "closable", "entity", "options", "primitive", "title"}));
+
+    // Path into nested object ("patch") at default depth (1).
+    const json r_patch = h.request(
+        "ts-patch", "tools/call", modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"path", "patch"}}}}));
+    REQUIRE(r_patch["result"]["isError"] == false);
+    const json& sc_patch = r_patch["result"]["structuredContent"];
+    CHECK(sc_patch["path"] == "patch");
+    CHECK(sc_patch["depth"] == 1);
+    REQUIRE(sc_patch["schema"]["properties"].is_object());
+    CHECK(sc_patch["schema"]["properties"]["title"].contains("description"));
+    CHECK_FALSE(sc_patch["schema"]["properties"]["options"].contains("properties"));
+    CHECK(sc_patch["schema"]["properties"]["options"]["fields"].is_array());
+    CHECK_FALSE(sc_patch["schema"]["properties"]["options"]["fields"].empty());
+
+    // Deeper path ("patch.bind") and array path ("transform" and "transform.start" on source_add).
+    const json r_bind = h.request(
+        "ts-bind", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"path", "patch.bind"}}}}));
+    REQUIRE(r_bind["result"]["isError"] == false);
+    CHECK(r_bind["result"]["structuredContent"]["schema"]["properties"].contains("color"));
+
+    const json r_arr = h.request(
+        "ts-arr", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "source_add"}, {"path", "transform"}}}}));
+    REQUIRE(r_arr["result"]["isError"] == false);
+    CHECK(r_arr["result"]["structuredContent"]["schema"]["items"]["properties"].contains("op"));
+
+    const json r_arr_sub = h.request(
+        "ts-arr-sub", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "source_add"}, {"path", "transform.start"}}}}));
+    REQUIRE(r_arr_sub["result"]["isError"] == false);
+    CHECK(r_arr_sub["result"]["structuredContent"]["schema"]["properties"].contains("control"));
+
+    // Top-level property literally named "args" on run_start resolves to properties.args, not the root.
+    const json r_run_args = h.request(
+        "ts-run-args", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "run_start"}, {"path", "args"}}}}));
+    REQUIRE(r_run_args["result"]["isError"] == false);
+    CHECK(r_run_args["result"]["structuredContent"]["schema"]["type"] == "array");
+
+    // Full depth (32) returns the exact full argument schema from the command table.
+    const json r_full = h.request(
+        "ts-full", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"depth", 32}}}}));
+    REQUIRE(r_full["result"]["isError"] == false);
+    CHECK(r_full["result"]["structuredContent"]["schema"] == pp->args);
+
+    const json r_prog = h.request(
+        "ts-prog", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "program_create"}, {"depth", 32}}}}));
+    REQUIRE(r_prog["result"]["isError"] == false);
+    CHECK(r_prog["result"]["structuredContent"]["schema"] == pc->args);
+
+    // Self-inspection works too.
+    const json r_self = h.request("ts-self", "tools/call", modern({{"name", "tool_schema"}, {"arguments", {{"name", "tool_schema"}}}}));
+    REQUIRE(r_self["result"]["isError"] == false);
+    CHECK(r_self["result"]["structuredContent"]["schema"]["properties"].contains("depth"));
+
+    // Unknown or non-agent tools return mcp.unknown_tool.
+    for (const char* bad_name : {"no_such_tool", "history_undo", "history.undo", "approval_decide"}) {
+        const json bad = h.request(std::string("ts-unk-") + bad_name, "tools/call",
+                                   modern({{"name", "tool_schema"}, {"arguments", {{"name", bad_name}}}}));
+        const json err = tool_error(bad);
+        CHECK(err["code"] == "mcp.unknown_tool");
+        CHECK(err["where"] == "args.name");
+    }
+
+    // Bad schema paths return mcp.bad_schema_path.
+    for (const char* bad_path : {"patch.nope", ".patch", "patch.", "patch..bind", "../etc", "id.nope"}) {
+        const json bad = h.request(
+            std::string("ts-path-") + bad_path, "tools/call",
+            modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"path", bad_path}}}}));
+        const json err = tool_error(bad);
+        CHECK(err["code"] == "mcp.bad_schema_path");
+        CHECK(err["where"] == "args.path");
+    }
+
+    // Invalid arguments to tool_schema itself return command.invalid_args.
+    CHECK(tool_error(h.request("ts-bad-1", "tools/call", modern({{"name", "tool_schema"}, {"arguments", json::object()}})))["code"] ==
+          "command.invalid_args");
+    CHECK(tool_error(h.request("ts-bad-2", "tools/call",
+                               modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"depth", 0}}}})))["code"] ==
+          "command.invalid_args");
+    CHECK(tool_error(h.request("ts-bad-3", "tools/call",
+                               modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"extra", 1}}}})))["code"] ==
+          "command.invalid_args");
+}
+
+TEST_CASE("command.invalid_args errors include allowed keys, property descriptions, and exact tool_schema calls") {
+    Harness h;
+
+    // 1. Unknown property: exact message format from the Validation Contract, keeping code and where unchanged.
+    const json unk_nested = h.request(
+        "err-unk-nested", "tools/call",
+        modern({{"name", "panel_patch"}, {"arguments", {{"id", "h"}, {"patch", {{"titel", "X"}}}}}}));
+    const json e1 = tool_error(unk_nested);
+    CHECK(e1["code"] == "command.invalid_args");
+    CHECK(e1["where"] == "args.patch.titel");
+    CHECK(e1["message"] ==
+          "args.patch has no property named \"titel\". Allowed: annotation, bind, closable, entity, options, "
+          "primitive, title. Full schema: tool_schema {\"name\": \"panel_patch\", \"path\": \"patch\"}.");
+
+    const json unk_root = h.request(
+        "err-unk-root", "tools/call",
+        modern({{"name", "panel_patch"}, {"arguments", {{"id", "h"}, {"patch", json::object()}, {"bogus", 1}}}}));
+    const json e1_root = tool_error(unk_root);
+    CHECK(e1_root["code"] == "command.invalid_args");
+    CHECK(e1_root["where"] == "args.bogus");
+    CHECK(e1_root["message"] ==
+          "args has no property named \"bogus\". Allowed: dry_run, id, patch. "
+          "Full schema: tool_schema {\"name\": \"panel_patch\"}.");
+
+    // 2. Missing required property: first sentence of property description plus exact tool_schema call.
+    const json missing_req = h.request(
+        "err-missing", "tools/call",
+        modern({{"name", "panel_patch"}, {"arguments", {{"patch", {{"title", "X"}}}}}}));
+    const json e2 = tool_error(missing_req);
+    CHECK(e2["code"] == "command.invalid_args");
+    CHECK(e2["where"] == "args.id");
+    CHECK(e2["message"] ==
+          "args.id is required. The panel's id in the open blueprint. "
+          "Full schema: tool_schema {\"name\": \"panel_patch\", \"path\": \"id\"}.");
+
+    const json missing_arr_req = h.request(
+        "err-missing-arr", "tools/call",
+        modern({{"name", "source_add"}, {"arguments", {{"id", "s"}, {"catalog", "live:x"}, {"transform", json::array({json::object()})}}}}));
+    const json e2_arr = tool_error(missing_arr_req);
+    CHECK(e2_arr["code"] == "command.invalid_args");
+    CHECK(e2_arr["where"] == "args.transform[0].op");
+    CHECK(e2_arr["message"].get<std::string>().find("args.transform[0].op is required.") == 0);
+    CHECK(e2_arr["message"].get<std::string>().find("slice selects along one axis") != std::string::npos);
+    CHECK(e2_arr["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"source_add\", \"path\": \"transform.op\"}.") != std::string::npos);
+
+    // 3. Wrong type, enum, pattern, length, and range: first sentence of property description plus exact tool_schema call.
+    const json wrong_type = h.request(
+        "err-type", "tools/call",
+        modern({{"name", "panel_patch"}, {"arguments", {{"id", "h"}, {"patch", {{"title", 42}}}}}}));
+    const json e3_type = tool_error(wrong_type);
+    CHECK(e3_type["code"] == "command.invalid_args");
+    CHECK(e3_type["where"] == "args.patch.title");
+    CHECK(e3_type["message"] ==
+          "args.patch.title must be a string or null. The panel's title. "
+          "Full schema: tool_schema {\"name\": \"panel_patch\", \"path\": \"patch.title\"}.");
+
+    const json wrong_enum = h.request(
+        "err-enum", "tools/call",
+        modern({{"name", "panel_create"}, {"arguments", {{"id", "p"}, {"primitive", "radar"}}}}));
+    const json e3_enum = tool_error(wrong_enum);
+    CHECK(e3_enum["code"] == "command.invalid_args");
+    CHECK(e3_enum["where"] == "args.primitive");
+    CHECK(e3_enum["message"].get<std::string>().find("What the panel draws.") != std::string::npos);
+    CHECK(e3_enum["message"].get<std::string>().find("Required slots:") == std::string::npos);
+    CHECK(e3_enum["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"panel_create\", \"path\": \"primitive\"}.") != std::string::npos);
+
+    const json wrong_pattern = h.request(
+        "err-pattern", "tools/call",
+        modern({{"name", "source_add"}, {"arguments", {{"id", "BAD!"}, {"catalog", "live:x"}}}}));
+    const json e3_pat = tool_error(wrong_pattern);
+    CHECK(e3_pat["code"] == "command.invalid_args");
+    CHECK(e3_pat["where"] == "args.id");
+    CHECK(e3_pat["message"].get<std::string>().find("The source's id in this blueprint, which panels bind.") !=
+          std::string::npos);
+    CHECK(e3_pat["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"source_add\", \"path\": \"id\"}.") != std::string::npos);
+
+    const json wrong_range = h.request(
+        "err-range", "tools/call",
+        modern({{"name", "events_wait"}, {"arguments", {{"timeout_s", 999}}}}));
+    const json e3_range = tool_error(wrong_range);
+    CHECK(e3_range["code"] == "command.invalid_args");
+    CHECK(e3_range["where"] == "args.timeout_s");
+    CHECK(e3_range["message"].get<std::string>().find("How long to wait for a first event") != std::string::npos);
+    CHECK(e3_range["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"events_wait\", \"path\": \"timeout_s\"}.") != std::string::npos);
+
+    // 4. Array item unknown key and tool_schema's own invalid_args also carry exact executable tool_schema calls.
+    const json unk_arr = h.request(
+        "err-unk-arr", "tools/call",
+        modern({{"name", "source_add"},
+                {"arguments", {{"id", "s"}, {"catalog", "live:x"}, {"transform", json::array({{{"op", "slice"}, {"bogus", 1}}})}}}}));
+    const json e4_arr = tool_error(unk_arr);
+    CHECK(e4_arr["code"] == "command.invalid_args");
+    CHECK(e4_arr["where"] == "args.transform[0].bogus");
+    CHECK(e4_arr["message"].get<std::string>().find("Allowed: ") != std::string::npos);
+    CHECK(e4_arr["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"source_add\", \"path\": \"transform\"}.") != std::string::npos);
+
+    const json ts_invalid = h.request(
+        "err-ts-self", "tools/call",
+        modern({{"name", "tool_schema"}, {"arguments", {{"name", "panel_patch"}, {"depth", 0}}}}));
+    const json e4_self = tool_error(ts_invalid);
+    CHECK(e4_self["code"] == "command.invalid_args");
+    CHECK(e4_self["where"] == "args.depth");
+    CHECK(e4_self["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"tool_schema\", \"path\": \"depth\"}.") != std::string::npos);
+}
+
+TEST_CASE("run_eval brief, tool_schema at values and fill paths, and invalid_args report model input space") {
+    constexpr std::string_view kInputSpaceSentence =
+        "Values are in model input space: what the training script gives the model after its own normalization.";
+    Harness h;
+
+    const json list = h.request("re-list", "tools/list", modern());
+    REQUIRE(list.contains("result"));
+    const json* run_eval_tool = nullptr;
+    for (const auto& t : list["result"]["tools"]) {
+        if (t["name"] == "run_eval") run_eval_tool = &t;
+    }
+    REQUIRE(run_eval_tool != nullptr);
+    const std::string brief = (*run_eval_tool)["description"].get<std::string>();
+    CHECK(command_code_points(brief) <= kMaxCommandBriefChars);
+    CHECK(brief.find("model input space") != std::string::npos);
+
+    for (const std::string schema_path : {"values", "values.source", "source", "expand.occlude.fill", "expand.affine.fill"}) {
+        CAPTURE(schema_path);
+        const json r = h.request(
+            "re-schema-" + schema_path, "tools/call",
+            modern({{"name", "tool_schema"}, {"arguments", {{"name", "run_eval"}, {"path", schema_path}}}}));
+        REQUIRE(r["result"]["isError"] == false);
+        const json& sc = r["result"]["structuredContent"];
+        CHECK(sc["path"] == schema_path);
+        const std::string desc = sc["schema"]["description"].get<std::string>();
+        CHECK(desc.rfind(kInputSpaceSentence, 0) == 0);
+        CHECK(desc.find("MNIST") == std::string::npos);
+        CHECK(desc.find("mnist") == std::string::npos);
+    }
+
+    const json bad_vals = h.request(
+        "re-bad-vals", "tools/call", modern({{"name", "run_eval"}, {"arguments", {{"values", json::array()}}}}));
+    const json err = tool_error(bad_vals);
+    CHECK(err["code"] == "command.invalid_args");
+    CHECK(err["where"] == "args.values");
+    CHECK(err["message"].get<std::string>().find(kInputSpaceSentence) != std::string::npos);
+    CHECK(err["message"].get<std::string>().find(
+              "Full schema: tool_schema {\"name\": \"run_eval\", \"path\": \"values\"}.") != std::string::npos);
 }
 
 TEST_CASE("subscriptions are acknowledged with what the server honours and closed at shutdown") {

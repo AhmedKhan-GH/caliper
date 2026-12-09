@@ -253,6 +253,9 @@ add_executable(caliper_ui_tests
     ui_piece/test_ui_gestures.cpp
     ui_piece/test_ui_furniture.cpp
     ui_piece/test_ui_linked_picks.cpp
+    ui_piece/test_probe_scan.cpp
+    ui_piece/test_spatial_robustness.cpp
+    ui_piece/test_robustness_chart.cpp
     test_sternbild_fonts.cpp)
 target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
@@ -1060,12 +1063,12 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_mnist_ui_piece_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 360
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    add_test(NAME caliper_grand_tour_acceptance COMMAND "${_acceptance_python}"
-        "${CMAKE_SOURCE_DIR}/tests/acceptance/grand_tour_instrument.py"
-        "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-captures"
+    add_test(NAME caliper_class_separation_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/class_separation_instrument.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/class-separation-captures"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
-        --work "${CMAKE_CURRENT_BINARY_DIR}/grand-tour-work" --ctest)
-    set_tests_properties(caliper_grand_tour_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
+        --work "${CMAKE_CURRENT_BINARY_DIR}/class-separation-work" --ctest)
+    set_tests_properties(caliper_class_separation_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
     add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"
@@ -1093,6 +1096,27 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --work "${CMAKE_CURRENT_BINARY_DIR}/m17-demo-work" --instruments "${CMAKE_BINARY_DIR}/instruments")
     set_tests_properties(caliper_m17_demo_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    # The packaged-app acceptance builds no wheel: it runs only when the cache names a staged Caliper.app
+    # with its wheel, or a prebuilt wheel to stage beside the build's Caliper.app.
+    set(CALIPER_PACKAGED_STAGED "" CACHE PATH "A staged Caliper.app that holds its caliper wheel, for the packaged-app acceptance")
+    set(CALIPER_PACKAGED_WHEEL "" CACHE FILEPATH "A prebuilt caliper wheel for the packaged-app acceptance")
+    if(CALIPER_PACKAGED_STAGED)
+        set(_eval_reply_package --staged "${CALIPER_PACKAGED_STAGED}")
+    elseif(CALIPER_PACKAGED_WHEEL)
+        set(_eval_reply_package --wheel "${CALIPER_PACKAGED_WHEEL}")
+    else()
+        set(_eval_reply_package "")
+    endif()
+    if(_eval_reply_package)
+        add_test(NAME caliper_eval_reply_acceptance COMMAND "${_acceptance_python}"
+            "${CMAKE_SOURCE_DIR}/tests/acceptance/eval_reply.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/eval-reply-captures"
+            --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" ${_eval_reply_package}
+            --work "${CMAKE_CURRENT_BINARY_DIR}/eval-reply-work" --ctest)
+        set_tests_properties(caliper_eval_reply_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+    endif()
 endif()
 
 if(TARGET mnist_train)

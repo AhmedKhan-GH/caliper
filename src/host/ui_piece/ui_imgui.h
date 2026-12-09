@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+namespace caliper_host { struct LoadSurface; }
+
 namespace caliper_ui {
 
 struct UiLookColors {
@@ -39,9 +41,19 @@ struct UiLookColors {
 
 UiLookColors sternbild_ui_look();
 
+void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
+                       const caliper_host::LoadSurface& surface, const UiLookColors& look);
+void draw_activity_mark(ImDrawList* dl, ImVec2 start, ImVec2 end, ImU32 color, float scale);
+
 void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::SourceGate& gate, const UiLookColors& look,
-                           bool include_run_state = true);
+                           const caliper::LoadStage* work = nullptr, bool held = false);
+
+// Marks a retained complete frame that belongs to another step than the one requested:
+// a plate in the panel's bottom right corner names the frame's step and the current stage.
+// Panels with a title strip show the same mark there instead (blueprint_runtime.cpp).
+void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step,
+                       const caliper::LoadStage& stage, const UiLookColors& look, ImDrawList* dl = nullptr);
 
 void draw_ui_error_card(
     ImVec2 rect_min,
@@ -142,6 +154,9 @@ struct UiPanelDrawOutput {
     bool anim_settled = true;
     bool slow_frame = false;
     bool kept_last_good_frame = false;
+    // The retained frame shows another step than the requested one, and its plate says so.
+    bool held_mark = false;
+    caliper::LoadStage held_stage{caliper::LoadStageId::sources, {}};
     bool retried_after_gc = false;
     bool recovered_after_gc = false;
     std::map<std::string, UiGuardEntry> guard_usage;
@@ -271,6 +286,10 @@ public:
         ImVec2 content_max,
         const UiFrameInput& input,
         const UiLookColors& look);
+
+    // Forgets every kept and candidate frame: the input of the panel was replaced, for example by
+    // another run. The next frame starts from the loading surface.
+    void reset_frames();
 
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;

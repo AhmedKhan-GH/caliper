@@ -35,6 +35,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,7 @@ public:
 
     // caliper_builder::ModelRunner (runner_commands.h).
     std::vector<caliper_builder::RunEntry> list() override;
+    std::optional<std::vector<caliper_builder::RunEntry>> try_list() override;
     caliper_builder::Error start(const caliper_builder::RunStartRequest& request, caliper_builder::RunEntry* out) override;
     caliper_builder::Error fork(const caliper_builder::RunForkRequest& request, caliper_builder::RunEntry* out) override;
     caliper_builder::Error stop(const std::string& run, double kill_after_s, caliper_builder::RunEntry* out) override;
@@ -109,11 +112,13 @@ public:
     std::vector<std::int64_t> running_pids();
 
 private:
+    std::vector<caliper_builder::RunEntry> list_locked(std::unique_lock<std::mutex>& lock);
     void loop();
     std::shared_ptr<RunnerState> state_;
 };
 
-// The name of the child's interpreter for `options`, or "" with *error.
-std::string runner_python(const ModelRunner::Options& options, std::string* error);
+// The name of the child's interpreter for `options`, or "" with *error. With `shipped`, the workspace's
+// .venv is skipped: the choice is the option, CALIPER_RUN_PYTHON, then the managed Python.
+std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped = false);
 
 }  // namespace caliper_runner

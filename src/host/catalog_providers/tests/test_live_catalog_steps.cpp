@@ -7,10 +7,15 @@
 #include "live/live_source.h"
 
 #include <caliper/live_views.h>
+#include <caliper_builder/loaders/store.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/resolve.h>
 #include <caliper_builder/blueprint/format.h>
+#include <caliper_builder/source_gate.h>
 
+#include <filesystem>
+#include <random>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +45,15 @@ LiveCatalog::ViewFrame frame(const std::string& name, std::uint64_t updates, con
     f.data = reinterpret_cast<const std::uint8_t*>(values.data());
     f.payload_bytes = values.size() * 4;
     f.step = step;
+    return f;
+}
+
+LiveCatalog::ViewFrame stamped_series(const std::string& name, std::uint64_t updates,
+                                      const std::vector<float>& values, std::vector<std::int64_t> steps) {
+    auto f = frame(name, updates, values, steps.back());
+    f.kind = CALIPER_LIVE_KIND_SERIES;
+    f.series_total = values.size();
+    f.series_steps = std::move(steps);
     return f;
 }
 
@@ -289,6 +303,35 @@ TEST_CASE("unbound view history shares the total byte budget") {
     CHECK_FALSE(history.window("bound", 0, 20).empty());
 }
 
+TEST_CASE("live catalog: another run serves no view of the old run") {
+    StepHistory history(512);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    history.select_run("run-a");
+    catalog.apply(true, "run-a-session", {frame("act", 1, {7}, 5)});
+    const ServedData old_run = catalog.read("live:act", {});
+    REQUIRE_MESSAGE(!old_run.error, old_run.error.message);
+    CHECK(old_run.tensor.element(0) == 7);
+    // A new run attaches (AppProviders::connect selects it) and has published nothing yet.
+    history.select_run("run-b");
+    catalog.apply(true, "run-b-session", {});
+    const ServedData new_run = catalog.read("live:act", {});
+    CHECK((new_run.error || !new_run.tensor.valid() || new_run.tensor.element(0) != 7));
+    // A switch back to the first run (AppProviders::restore) serves that run's own view again.
+    history.select_run("run-a");
+    catalog.restore();
+    const ServedData restored = catalog.read("live:act", {});
+    REQUIRE_MESSAGE(!restored.error, restored.error.message);
+    CHECK(restored.tensor.element(0) == 7);
+    CHECK(restored.step == 5);
+    // And a switch to the second run again serves no view of the first.
+    history.select_run("run-b");
+    catalog.restore();
+    const ServedData second = catalog.read("live:act", {});
+    CHECK((second.error || !second.tensor.valid() || second.tensor.element(0) != 7));
+}
+
 TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens it") {
     StepHistory history(512);
     LiveCatalog::Options options;
@@ -356,4 +399,308 @@ TEST_CASE("live catalog: capture survives Fine-Tune and Word Attribution reopens
     history.select_run("capture");
     CHECK(history.latest_views().empty());
     CHECK_FALSE(history.resource_at("words/maps", 1));
+}
+
+namespace {
+
+// An instrument that binds the scores reply twice: without history, as the
+// hallmark pieces do, and with a stated history of 64 steps.
+const char* kEvalInstrument = R"(caliper_blueprint = 4
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+
+[[source]]
+id = "eval_reply"
+catalog = "live:eval.reply"
+
+[[source]]
+id = "eval_recorded"
+catalog = "live:eval.reply"
+history = 64
+
+[[panel]]
+id = "scores"
+primitive = "ui"
+bind = { accuracy = "accuracy", eval_reply = "eval_reply", eval_recorded = "eval_recorded" }
+)";
+
+// One run on the live link: its accuracy at each step and, after the piece
+// asks, its newest scores reply (the tag, the model step and two scores).
+struct EvalRun {
+    LiveCatalog& catalog;
+    std::string session;
+    LivePublicationState state;
+    std::uint64_t accuracy_updates = 0, reply_updates = 0;
+    std::vector<float> accuracy{0};
+    std::vector<float> reply;
+    std::int64_t step = 0, reply_step = 0;
+
+    void publish() {
+        std::vector<LiveCatalog::ViewFrame> views{frame("accuracy", accuracy_updates, accuracy, step)};
+        if (!reply.empty()) views.push_back(frame("eval.reply", reply_updates, reply, reply_step));
+        catalog.apply(true, session, views, state);
+    }
+    void train(std::int64_t to) {
+        step = to;
+        accuracy = {float(to)};
+        ++accuracy_updates;
+        publish();
+    }
+    void answer(float tag) {
+        reply = {tag, float(step), -0.1f, -2.3f};
+        reply_step = step;
+        ++reply_updates;
+        publish();
+    }
+};
+
+struct EvalPanel {
+    const blueprint::Blueprint& blueprint;
+    LoaderStore& store;
+    DataSources& sources;
+    const StepHistory& history;
+    PanelData read() const {
+        const CursorState c = history.cursor();
+        const ChainContext chain{nullptr, &history, c.step, c.live};
+        return resolve_panel(blueprint, "scores", store, {}, &sources, &chain);
+    }
+    // The tag of the reply that `slot` shows, or nothing when it shows none.
+    std::optional<float> tag(const std::string& slot) const {
+        const PanelData d = read();
+        REQUIRE(d.error.ok());
+        CHECK(caliper::source_gate(d.sources, history.cursor().step).complete());
+        for (const SlotData& s : d.slots)
+            if (s.slot == slot) return float(s.tensor.element(0));
+        return std::nullopt;
+    }
+};
+
+CursorState held_at(std::int64_t step) {
+    CursorState c;
+    c.live = false;
+    c.step = step;
+    return c;
+}
+
+}  // namespace
+
+// An evaluation answers the present model (docs/development/ui-pieces.md,
+// Scores Reply). Thus a source of it that states no history reads the newest
+// reply of the open run at any cursor, during training, on pause and after
+// the run finished, and a source that states history reads the reply kept at
+// the cursor (docs/builder/time-cursor.md).
+TEST_CASE("an evaluation source without history reads the newest reply of its run at a held cursor") {
+    // A store in a new temporary folder of the test's own, which it removes at the end.
+    std::filesystem::path root;
+    for (unsigned n = std::random_device{}();; ++n) {
+        root = std::filesystem::temp_directory_path() / ("caliper-eval-held-" + std::to_string(n));
+        if (std::filesystem::create_directory(root)) break;
+    }
+    StoreOpen opened = LoaderStore::open(root.string());
+    REQUIRE(opened.error.ok());
+    const auto parsed = blueprint::parse_toml(kEvalInstrument);
+    REQUIRE(parsed.ok());
+    const blueprint::Blueprint& bp = parsed.blueprint;
+
+    StepHistory history;
+    bool held_run = false;
+    LiveCatalog::Options options;
+    options.history = &history;
+    options.run_held = [&] { return held_run; };
+    auto catalog = std::make_shared<LiveCatalog>(options);
+    DataSources sources;
+    sources.set(CatalogKind::live, catalog);
+    history.select_run("run-a");
+    history.configure(bp, "robustness");
+    const EvalPanel panel{bp, *opened.store, sources, history};
+    EvalRun run{*catalog, "run-a"};
+
+    // Training: one reply at step 20, then the person holds the cursor there.
+    run.train(10);
+    run.train(20);
+    run.answer(1);
+    run.train(30);
+    REQUIRE(history.set_cursor(held_at(20)).step == 20);
+    // The run goes on, and the piece asks again while the cursor is held.
+    run.train(40);
+    run.train(48);
+    run.answer(2);
+    CHECK(panel.tag("eval_reply") == 2.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    CHECK(panel.tag("accuracy") == 20.0f);
+
+    // The cursor moves while a request is in flight; the reply comes after.
+    REQUIRE(history.set_cursor(held_at(30)).step == 30);
+    run.train(50);
+    run.answer(3);
+    CHECK(panel.tag("eval_reply") == 3.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    CHECK(panel.tag("accuracy") == 30.0f);
+
+    // On pause the run answers at once, at the step it holds.
+    held_run = true;
+    run.answer(4);
+    CHECK(panel.tag("eval_reply") == 4.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+
+    // After the run finished, its views keep their last copies.
+    held_run = false;
+    run.train(60);
+    held_run = true;
+    run.answer(5);
+    run.state.ended = true;
+    catalog->apply(true, run.session, {}, run.state);
+    CHECK_FALSE(history.cursor().live);
+    CHECK(history.cursor().step == 30);
+    CHECK(panel.tag("eval_reply") == 5.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    // The view keeps only its newest reply; the source that states history keeps them by step.
+    CHECK(history.window("live:eval.reply", 0, 1000).size() == 1);
+    CHECK(history.window("eval_recorded", 0, 1000).size() == 4);
+
+    // Another instrument opens and this one opens again: the source without
+    // history still reads the newest reply, and the stated history comes back.
+    const auto other = blueprint::parse_toml("caliper_blueprint = 4\n[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\n");
+    REQUIRE(other.ok());
+    history.configure(other.blueprint, "grand_tour");
+    history.configure(bp, "robustness");
+    REQUIRE(history.set_cursor(held_at(30)).step == 30);
+    CHECK(panel.tag("eval_reply") == 5.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+
+    // Another run: no reply of run-a is served, at a held cursor either.
+    history.select_run("run-b");
+    EvalRun next{*catalog, "run-b"};
+    next.train(5);
+    next.train(6);
+    REQUIRE(history.set_cursor(held_at(5)).step == 5);
+    CHECK_FALSE(panel.tag("eval_reply").has_value());
+    CHECK_FALSE(panel.tag("eval_recorded").has_value());
+    next.answer(7);
+    CHECK(panel.tag("eval_reply") == 7.0f);
+    // An instrument switch sets the depth of each raw ring again (rule G3), and
+    // the view of the evaluation still keeps only its newest reply.
+    history.configure(other.blueprint, "grand_tour");
+    history.configure(bp, "robustness");
+    next.train(8);
+    next.answer(8);
+    next.train(9);
+    next.answer(9);
+    CHECK(history.window("live:eval.reply", 0, 1000).size() == 1);
+
+    // Back to run-a, which the app restores from its kept views: its own
+    // newest reply, not the one of run-b.
+    history.select_run("run-a");
+    catalog->restore();
+    CHECK(history.cursor().step == 30);
+    CHECK(panel.tag("eval_reply") == 5.0f);
+    CHECK(panel.tag("eval_recorded") == 1.0f);
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("a series with per-value step stamps keeps each value at its own step across coalesced arrivals") {
+    Fixture f("history = 2048\n");
+    f.run_step = 100;   // one reported step across both updates
+
+    const std::vector<float> v1{1, 2, 3, 4, 5};
+    auto s1 = frame("act", 1, v1, 4);
+    s1.kind = CALIPER_LIVE_KIND_SERIES;
+    s1.series_total = 5;
+    s1.series_steps = {0, 1, 2, 3, 4};
+    f.catalog->apply(true, "s1", {s1});
+
+    const std::vector<float> v2{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    auto s2 = frame("act", 2, v2, 9);
+    s2.kind = CALIPER_LIVE_KIND_SERIES;
+    s2.series_total = 10;
+    s2.series_steps = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    f.catalog->apply(true, "s1", {s2});
+
+    const auto kept = f.history.window("act", 0, 100);
+    REQUIRE(kept.size() == 10);
+    for (int i = 0; i < 10; ++i) {
+        CHECK(kept[i].first == i);
+        CHECK(kept[i].second.element(0) == doctest::Approx(float(i + 1)));
+    }
+    CHECK(f.catalog->step("live:act") == 9);
+
+    // When the run finishes at step 10 (after optimizer.step()), the stamped series stays at 0..9.
+    f.run_step = 10;
+    f.finished = true;
+    f.catalog->apply(true, "s1", {s2});
+    CHECK(f.history.window("act", 0, 100).size() == 10);
+    CHECK(f.history.window("act", 10, 10).empty());
+
+    // Two values stamped at the same step keep the last value.
+    const std::vector<float> v3{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 110, 120};
+    auto s3 = frame("act", 3, v3, 9);
+    s3.kind = CALIPER_LIVE_KIND_SERIES;
+    s3.series_total = 12;
+    s3.series_steps = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9};
+    f.catalog->apply(true, "s1", {s3});
+    REQUIRE(f.history.at("act", 9));
+    CHECK(f.history.at("act", 9)->second.element(0) == doctest::Approx(120.0f));
+}
+
+TEST_CASE("overlapping stamped series correct earlier values without rewinding other history") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> initial{10, 12, 22, 15}, quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 6});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 2, 2, 5}), quiet});
+
+    const std::vector<float> corrected{10, 12, 33, 15};
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, corrected, {0, 2, 3, 5}), quiet});
+    const auto same_total = f.history.window("act", 0, 6);
+    REQUIRE(same_total.size() == 4);
+    CHECK(same_total[1].first == 2);
+    CHECK(same_total[1].second.element(0) == 12);
+    CHECK(same_total[2].first == 3);
+    CHECK(same_total[2].second.element(0) == 33);
+
+    const std::vector<float> appended{10, 12, 44, 15, 16};
+    f.catalog->apply(true, "s1", {stamped_series("act", 3, appended, {0, 2, 4, 5, 6}), quiet});
+    CHECK(f.history.window("act", 3, 3).empty());
+    for (const auto& id : {"act", "live:act"}) {
+        const auto history = f.history.window(id, 4, 6);
+        REQUIRE(history.size() == 3);
+        CHECK(history[0].second.element(0) == 44);
+        CHECK(history[1].second.element(0) == 15);
+        CHECK(history[2].second.element(0) == 16);
+    }
+    CHECK(f.history.window("quiet", 6, 6).size() == 1);
+}
+
+TEST_CASE("an unchanged stamped series does not refill history after a run rewind") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> initial{10, 15}, quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 8});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 5}), quiet});
+    CHECK(f.history.window("quiet", 8, 8).size() == 1);
+
+    const std::vector<float> reset_values{10, 15, 31};
+    const auto reset = stamped_series("act", 2, reset_values, {0, 5, 1});
+    f.catalog->apply(true, "s1", {reset, quiet});
+    f.catalog->apply(true, "s1", {reset, quiet});
+    CHECK(f.history.window("quiet", 8, 8).empty());
+    CHECK(f.history.window("live:quiet", 8, 8).empty());
+    CHECK(f.history.window("act", 5, 5).empty());
+    const auto current = f.history.window("act", 1, 1);
+    REQUIRE(current.size() == 1);
+    CHECK(current.front().second.element(0) == 31);
+}
+
+TEST_CASE("an append after a correction to the final series stamp does not rewind the run") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> initial{10, 11, 12}, quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 6});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 1, 4}), quiet});
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, initial, {0, 1, 2}), quiet});
+
+    const std::vector<float> appended{10, 11, 12, 13};
+    f.catalog->apply(true, "s1", {stamped_series("act", 3, appended, {0, 1, 2, 3}), quiet});
+    REQUIRE(f.history.window("act", 0, 3).size() == 4);
+    CHECK(f.history.window("act", 4, 4).empty());
+    CHECK(f.history.window("quiet", 6, 6).size() == 1);
 }

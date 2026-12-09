@@ -194,6 +194,7 @@ struct Run {
     std::string script_path;   // absolute
     std::string kind = "script";
     std::string model, dictionary, prompt;
+    bool shipped = false;      // the app's shipped script: no workspace interpreter, no workspace import path
     std::string dir, link_file, output;
     std::unique_ptr<ChildProcess> proc;
     Clock::time_point started = Clock::now();
@@ -772,7 +773,7 @@ private:
 
 // ---- the runner ------------------------------------------------------------
 
-std::string runner_python(const ModelRunner::Options& options, std::string* error) {
+std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {
     std::string configured = options.python;
     if (configured.empty())
         if (const char* e = std::getenv(caliper_env::kRunPython); e && *e) configured = e;
@@ -783,7 +784,7 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
 #endif
         std::error_code ec;
-        if (fs::exists(venv, ec)) return venv.u8string();
+        if (!shipped && fs::exists(venv, ec)) return venv.u8string();
         const std::string managed = caliper::managed_python_executable();
         if (!managed.empty()) return managed;
     }
@@ -823,10 +824,10 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
     } else {
         // Keep a watched model alive after a successful script return. Standalone
         // scripts and older producer packages retain their own exit behavior.
-        spec.args = {"-c", R"py(import os, runpy, sys
-sys.argv = sys.argv[1:]
-sys.path[0] = os.path.dirname(sys.argv[0])
-try:
+        // A shipped script runs with -P, so that neither the script folder nor the working folder is on the
+        // import path, and a file of the workspace cannot take the place of an installed module.
+        const char* path_line = r.shipped ? "" : "sys.path[0] = os.path.dirname(sys.argv[0])\n";
+        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(try:
     runpy.run_path(sys.argv[0], run_name="__main__")
 except SystemExit as exit:
     if exit.code not in (None, 0):
@@ -835,6 +836,7 @@ finish = getattr(sys.modules.get("caliper"), "finish", None)
 if finish is not None:
     finish()
 )py", r.script_path};
+        if (r.shipped) spec.args.insert(spec.args.begin(), "-P");
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
     for (auto& kv : current_environment())
@@ -951,11 +953,21 @@ std::string ModelRunner::frame(bool attached, const std::string& attached_link, 
 }
 
 std::vector<cb::RunEntry> ModelRunner::list() {
+    std::unique_lock<std::mutex> lock(state_->m);
+    return list_locked(lock);
+}
+
+std::optional<std::vector<cb::RunEntry>> ModelRunner::try_list() {
+    std::unique_lock<std::mutex> lock(state_->m, std::try_to_lock);
+    if (!lock.owns_lock()) return std::nullopt;
+    return list_locked(lock);
+}
+
+std::vector<cb::RunEntry> ModelRunner::list_locked(std::unique_lock<std::mutex>& lock) {
     std::vector<cb::RunEntry> out;
     cb::RunControl* app = nullptr;
     bool user = false;
     {
-        std::lock_guard<std::mutex> lock(state_->m);
         bool managed_attached = false;
         for (const std::string& id : state_->order) {
             out.push_back(state_->entry_of(*state_->runs.at(id)));
@@ -964,6 +976,7 @@ std::vector<cb::RunEntry> ModelRunner::list() {
         app = state_->app_control;
         user = state_->attached && !managed_attached;
     }
+    lock.unlock();
     if (user && app) {
         const cb::RunState st = app->state();
         if (st.attached) {
@@ -983,7 +996,7 @@ std::vector<cb::RunEntry> ModelRunner::list() {
 cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
     std::string py_error;
-    const std::string python = runner_python(s.options, &py_error);
+    const std::string python = runner_python(s.options, &py_error, request.shipped);
     if (python.empty()) return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
     std::vector<cb::Event> events;
     {
@@ -1015,6 +1028,7 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
         run->entry.params = request.params.is_object() ? request.params : json::object();
         run->script_path = request.script_path;
         run->kind = request.kind;
+        run->shipped = request.shipped && request.kind == "script";
         run->model = request.model;
         run->dictionary = request.dictionary;
         run->prompt = request.prompt;
@@ -1046,10 +1060,12 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
 cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
     // A fork from a kept checkpoint starts at once, thus it needs the interpreter now.
-    std::string python;
+    // A parent that the app shipped has forks that keep the workspace out, as it did.
+    std::string python, shipped_python;
     if (request.step) {
         std::string py_error;
         python = runner_python(s.options, &py_error);
+        shipped_python = runner_python(s.options, &py_error, true);
         if (python.empty())
             return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
     }
@@ -1154,6 +1170,7 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
         run->entry.parent = request.parent;
         run->script_path = parent->script_path;
         run->kind = parent->kind;
+        run->shipped = parent->shipped;
         run->model = parent->model;
         run->dictionary = parent->dictionary;
         run->prompt = parent->prompt;
@@ -1164,6 +1181,13 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
         if (request.step) {
             run->offset = std::min<std::uint64_t>(kept_step, s.options.max_series_values);
             std::string err;
+            if (run->shipped) {
+                if (shipped_python.empty()) {
+                    fs::remove_all(dir, ec);
+                    return fail(cb::kRunStartFailed, "No Python interpreter was found for the shipped script.");
+                }
+                python = shipped_python;
+            }
             run->proc = start_child(
                 run_spec(s.options, python, *run, {{caliper_env::kRunResume, resume.u8string()}, {caliper_env::kRunParent, request.parent}}),
                 &err);
@@ -1389,7 +1413,7 @@ void ModelRunner::loop() {
                     }
                     // The checkpoint is there: the fork starts from it.
                     std::string py_error;
-                    const std::string python = runner_python(s.options, &py_error);
+                    const std::string python = runner_python(s.options, &py_error, f.shipped);
                     const ChildSpec spec =
                         run_spec(s.options, python, f, {{caliper_env::kRunResume, rep.message}, {caliper_env::kRunParent, id}});
                     // checkpoint-<step>.<ext> (the process contract) gives the step of the checkpoint.

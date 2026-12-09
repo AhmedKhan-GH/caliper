@@ -9,12 +9,11 @@
 #include <string>
 #include <thread>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <shellapi.h>
-#else
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreServices/CoreServices.h>
+#endif
+#ifndef _WIN32
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -124,34 +123,50 @@ bool spawn_detached(const std::vector<std::string>& args, std::string* why) {
 }
 #endif
 
+namespace {
+
+// The link of Open in browser carries a single-use launch code (api/api_server.h,
+// THE BROWSER SESSION), so it never goes on a command line, where every local
+// user can read it (ps). macOS opens it in this process through Launch Services,
+// which hands it to the browser in an Apple event. Elsewhere the system's way
+// to open a link is a command line (xdg-open, a browser's own arguments), thus
+// the beta refuses there.
+bool open_in_process(const std::string& url, std::string* why) {
+#ifdef __APPLE__
+    CFURLRef ref = CFURLCreateWithBytes(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(url.data()),
+                                        static_cast<CFIndex>(url.size()), kCFStringEncodingUTF8, nullptr);
+    if (!ref) {
+        if (why) *why = "the link is not a URL";
+        return false;
+    }
+    const OSStatus status = LSOpenCFURLRef(ref, nullptr);
+    CFRelease(ref);
+    if (status != noErr) {
+        if (why) *why = "the browser did not open the link (Launch Services error " + std::to_string((int)status) + ")";
+        return false;
+    }
+    return true;
+#else
+    (void)url;
+    if (why)
+        *why = "Open in browser runs on macOS only: here the link would reach the browser on a command line, which "
+               "other programs can read";
+    return false;
+#endif
+}
+
+UrlOpener g_opener = nullptr;   // set_url_opener(): a test's
+
+}  // namespace
+
+void set_url_opener(UrlOpener opener) { g_opener = opener; }
+
 bool open_in_default_browser(const std::string& url, std::string* why) {
     if (!viewer_link_openable(url)) {
         if (why) *why = std::string("not a link of ") + std::string(caliper_names::kProductWebTitle);
         return false;
     }
-#ifdef _WIN32
-    const int n = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
-    std::wstring wide((size_t)(n > 0 ? n : 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wide.data(), n);
-    const HINSTANCE r = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if ((INT_PTR)r <= 32) {
-        if (why) *why = "the browser did not start";
-        return false;
-    }
-    return true;
-#else
-#ifdef __APPLE__
-    const char* program = "/usr/bin/open";
-#else
-    const char* program = "xdg-open";
-#endif
-    std::string err;
-    if (!spawn_detached({program, url}, &err)) {
-        if (why) *why = "the browser did not start: " + err;
-        return false;
-    }
-    return true;
-#endif
+    return g_opener ? g_opener(url, why) : open_in_process(url, why);
 }
 
 }  // namespace caliper_host
