@@ -711,7 +711,8 @@ jobs:
             echo "::error::Interpretation pieces parity, app side: exit $iapp, neither drawn nor skipped for lack of Metal"
             exit 1
           fi
-          test -s cmake-build-release/tests/interp_pieces/out/frames.bin && test -s cmake-build-release/tests/interp_pieces/out/plan.json
+          test -s cmake-build-release/tests/interp_pieces/out/frames.bin
+          test -s cmake-build-release/tests/interp_pieces/out/plan.json
           if [ ! -x "$HOME/emsdk/emsdk" ]; then
             git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
           fi

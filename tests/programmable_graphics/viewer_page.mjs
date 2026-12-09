@@ -33,9 +33,7 @@ try {
       const accepted = new WeakMap();
       const samples = new WeakMap();
       const mountsOf = () => window.caliperBlueprint?.programs?.mounts;
-      const versionOf = (r) => `${r.step}:${r.version}`;
-      // Observe feeds before the page starts. Keep the full set for each mount, including
-      // earlier versions that a same-step replacement would remove from its version map.
+      // Live draws select the newest step of each resource. A feed at the same step replaces it.
       Object.defineProperty(window, 'caliperBlueprint', {
         configurable: true,
         set(blueprint) {
@@ -47,13 +45,14 @@ try {
             const handle = mount.handle;
             const check = panels[mount.panel];
             if (handle && check && !accepted.has(handle)) {
-              const versions = new Set();
-              accepted.set(handle, versions);
+              accepted.set(handle, null);
               const feedResource = handle.feedResource;
               handle.feedResource = function (resource, bytes) {
+                if (resource.program !== check.program || resource.resource !== check.resource)
+                  return feedResource.call(this, resource, bytes);
+                const snapshot = { ...resource, base64: btoa(String.fromCharCode(...bytes)) };
                 const ok = feedResource.call(this, resource, bytes);
-                if (ok && resource.program === check.program && resource.resource === check.resource)
-                  versions.add(versionOf(resource));
+                if (ok && snapshot.step >= (accepted.get(handle)?.step ?? -1)) accepted.set(handle, snapshot);
                 return ok;
               };
             }
@@ -63,13 +62,11 @@ try {
       });
       const programOf = (stats, program) => JSON.parse(stats.programs ?? '[]').find((p) => p.id === program);
       const inputOf = (mount, check) => {
-        const versions = accepted.get(mount.handle);
-        // The paused run supplies one version of this required draw input to the fresh mount.
-        // Both programs need it to draw. A later labels step cannot identify this input.
-        if (versions?.size !== 1) return null;
+        const input = accepted.get(mount.handle);
+        if (!input?.version || input.step < check.step) return null;
         const source = mount.programs.find((p) => p.id === check.program && p.run_attached);
-        return source?.resources.find((r) => r.resource === check.resource && r.step >= check.step &&
-          r.version && versions.has(versionOf(r)));
+        return source?.resources.some((r) => r.resource === check.resource && r.step === input.step &&
+          r.version === input.version) ? input : null;
       };
       window.__viewerSamples = () => {
         const frames = {};
@@ -77,7 +74,7 @@ try {
         for (const [panel, check] of Object.entries(panels)) {
           const mount = mounts?.get(panel);
           const sample = samples.get(mount?.handle);
-          if (sample && inputOf(mount, check)) frames[panel] = sample;
+          if (sample && inputOf(mount, check) === sample.resource) frames[panel] = sample;
         }
         return frames;
       };
@@ -100,7 +97,7 @@ try {
           const stats = handle.stats;
           const drawn = programOf(stats, check.program);
           if (!(stats.frames > moduleFrames) || drawn?.state !== 'running' || drawn.panel !== panel ||
-              !(drawn.frames > previousFrames) || !drawn.draws) continue;
+              !(drawn.frames > previousFrames) || !(drawn.step >= resource.step) || !drawn.draws) continue;
 
           const canvas = handle.canvas;
           probe.width = canvas.width;
@@ -112,7 +109,8 @@ try {
           for (let i = 0; i < data.length; i += 4)
             if (Math.max(Math.abs(data[i] - data[0]), Math.abs(data[i + 1] - data[1]), Math.abs(data[i + 2] - data[2])) > 1)
               pixels++;
-          if (pixels > (samples.get(handle)?.pixels ?? 0)) {
+          const previous = samples.get(handle);
+          if (previous?.resource !== resource || pixels > previous.pixels) {
             samples.set(handle, {
               pixels, adapter: stats.adapter, program: drawn.id, frames: drawn.frames, previousFrames, resource,
             });
@@ -123,16 +121,16 @@ try {
   }
   await page.goto(url);
   if (mode === 'programs') {
-    await page.waitForFunction(({ panels, minPixels }) => {
+    const ready = await page.waitForFunction(({ panels, minPixels }) => {
       const s = window.caliperBlueprint?.debugState();
       const ids = Object.keys(panels);
       const frames = window.__viewerSamples();
-      return ids.every((id) => frames[id]?.pixels >= minPixels) || ids.some((id) => {
+      if (ids.every((id) => frames[id]?.pixels >= minPixels) || ids.some((id) => {
         const mount = s?.programs[id];
         return mount?.failed || mount?.programs.some((p) => p.module === 'stopped' || p.module === 'refused');
-      });
+      })) return frames;
     }, checks, { timeout: 120000, polling: 200 }); // hang guard
-    out.frames = await page.evaluate(() => window.__viewerSamples());
+    out.frames = await ready.jsonValue();
     const s = await page.evaluate(() => window.caliperBlueprint.debugState());
     out.programs = Object.fromEntries(Object.entries(s.programs).map(([id, m]) => [id, {
       mounted: m.mounted, failed: m.failed, programs: m.programs.map((p) => ({ id: p.id, state: p.state, module: p.module, code: p.code, frames: p.frames })),

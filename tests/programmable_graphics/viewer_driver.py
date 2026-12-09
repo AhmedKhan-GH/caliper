@@ -22,7 +22,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -249,7 +248,35 @@ def select_producer(a, env, ws, mnist_dir):
     return "cpp-metal"
 
 
-def build(r, c):
+def process_table():
+    try:
+        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,pgid=,stat="], text=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Fail(f"could not inspect managed run processes: {e}") from e
+    for row in rows.splitlines():
+        pid, parent, group, state = row.split()
+        yield int(pid), int(parent), int(group), state
+
+
+def remember_run_groups(app, groups):
+    # The runner puts each managed child in its own POSIX process group.
+    if app.poll() is None:
+        groups.update(pid for pid, parent, group, _ in process_table() if parent == app.pid and pid == group)
+
+
+def surviving_runs(groups):
+    if not groups:
+        return []
+    # Let the parent watcher and the producer's pipe see the exit. Use the runner's 2 s kill grace.
+    end = time.monotonic() + 2
+    while True:
+        left = sorted(pid for pid, _, group, state in process_table() if group in groups and not state.startswith("Z"))
+        if not left or time.monotonic() >= end:
+            return left
+        time.sleep(0.05)
+
+
+def build(r, c, app, run_groups):
     r.step("start the MNIST run and pause it")
     r.call("blueprint_new", {"title": "Viewer Check"})
     started = r.call("run_start", {
@@ -257,6 +284,7 @@ def build(r, c):
         "args": ["--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
     })
     c.run = started["run"]["id"]
+    remember_run_groups(app, run_groups)
 
     def run_is(state):
         run = c.runs().get(c.run)
@@ -315,7 +343,7 @@ def build(r, c):
     def paused_refresh():
         if not refreshed_resources():
             return None
-        # Give each fresh browser mount one stable input version for each resource.
+        # Pause training while the fresh browser mounts draw the updated resources.
         r.call("run_pause", {"op": "pause", "run": c.run})
         c.until("the refreshed run is paused and attached", lambda: run_is("paused"), 60)
         latest = refreshed_resources()
@@ -358,7 +386,8 @@ def run(a):
     })
     approvals = work / "approvals.txt"
     approvals.write_text("")
-    procs, result = [], {"producer": producer_kind}
+    app, procs, run_groups = None, [], set()
+    result = {"producer": producer_kind}
     transcript = open(work / "transcript.jsonl", "w")
     try:
         alog = open(work / "app.log", "w")
@@ -378,7 +407,7 @@ def run(a):
         c = gp.Check(mcp, ws, work, work / "captures", HERE)
         c.app, c.mcp_path = a.app, a.mcp
         r = d.Run(c, approvals, transcript)
-        saved_id, early, refreshed = build(r, c)
+        saved_id, early, refreshed = build(r, c, app, run_groups)
         url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for project in a.projects.split(","):
             r.step(f"the page draws both programs, {project}")
@@ -393,6 +422,9 @@ def run(a):
     finally:
         try:
             transcript.close()
+            if app is not None and not run_groups:
+                remember_run_groups(app, run_groups)
+        finally:
             for p in reversed(procs):
                 try:
                     if p.stdin:
@@ -400,17 +432,11 @@ def run(a):
                 except OSError:
                     pass
                 gp.stop(p)
-        finally:
-            # The private workspace identifies the launcher and producer even before attachment.
-            left = [pid for pid in sorted(gp.pids_of(ws / d.SCRIPT)) if gp.alive(pid)]
-            for pid in left:
-                print(f"a child process is left after the app ended: {pid}", file=sys.stderr)
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            if left and sys.exc_info()[0] is None:
-                raise Fail(f"child processes are left: {left}")
+        left = surviving_runs(run_groups)
+        for pid in left:
+            print(f"a child process is left after the app ended: {pid}", file=sys.stderr)
+        if left and sys.exc_info()[0] is None:
+            raise Fail(f"child processes are left: {left}")
 
 
 def main():
