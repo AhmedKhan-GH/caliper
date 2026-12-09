@@ -22,11 +22,10 @@ endif()
 # The browser's dashboard viewer end to end (tests/programmable_graphics/viewer_driver.py): the real blueprint page of the
 # hidden app, opened by its viewer link in headless Chromium with WebGPU and with SwiftShader, draws a workspace piece
 # and an inline piece of a live MNIST run, counted in the page in the same task as the module's frame, and says so when
-# the app does not have the dashboard open. It exits 77 where the app, Metal, torch, Node with the web package or the
-# WebAssembly views are missing, and prints the reason.
+# the app does not have the dashboard open. It exits 77 if a prerequisite is missing, or 1 in strict mode.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set(_viewer_extra_args "")
-    # Use the shared C++ MNIST CNN with Metal tensors when PyTorch MPS is unavailable.
+    # Use the shared C++ MNIST CNN with Metal tensors when PyTorch MPS is unavailable or CI selects it.
     if(APPLE AND BUILD_TESTS AND CALIPER_WITH_TORCH AND TARGET Caliper::Caliper)
         add_executable(caliper_dashboard_viewer_producer viewer_producer.mm)
         set_source_files_properties(viewer_producer.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -36,9 +35,6 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         target_include_directories(caliper_dashboard_viewer_producer PRIVATE "${CMAKE_SOURCE_DIR}/examples/mnist")
         target_link_libraries(caliper_dashboard_viewer_producer PRIVATE
             Caliper::Caliper ${TORCH_LIBRARIES} "-framework Metal" "-framework Foundation")
-        if(TARGET caliper_producer_shared)
-            add_dependencies(caliper_dashboard_viewer_producer caliper_producer_shared)
-        endif()
         set(_viewer_producer_rpaths "$<TARGET_FILE_DIR:caliper_cpp>")
         if(DEFINED LIBTORCH_DIR AND NOT "${LIBTORCH_DIR}" STREQUAL "")
             list(APPEND _viewer_producer_rpaths "${LIBTORCH_DIR}/lib")

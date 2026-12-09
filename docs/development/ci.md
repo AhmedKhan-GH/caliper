@@ -69,9 +69,9 @@ The macOS merge lane adds Python, builder, and interpretability checks:
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
 
-The dashboard viewer check requires Metal on the hosted macOS runner. The `Browser Fixtures and Module` step verifies Metal on the Apple Paravirtual device. That step also builds the web bundle and WebAssembly views and installs headless Chromium.
+The dashboard viewer check requires Metal on the hosted macOS runner. The `Browser Fixtures and Module` step requires a successful native Metal run of `caliper_interp_piece_gpu` and nonempty `frames.bin` and `plan.json` output files. The step also builds the web bundle and WebAssembly views and installs headless Chromium.
 
-The hosted check uses the C++ MNIST CNN on the CPU and publishes real MNIST tensors to Metal. On a local Mac with PyTorch MPS, the check uses the Python MNIST example. Both paths require the two dashboard panels to draw refreshed data in WebAssembly on Metal and SwiftShader.
+The hosted check sets `CALIPER_VIEWER_FORCE_CPP_PRODUCER=1`. The C++ helper trains the MNIST CNN on the CPU and publishes MNIST probe tensors from Metal buffers. On a local Mac with PyTorch MPS, the check uses the Python MNIST example by default. In each case, both panels must draw refreshed inputs from the same run in WebAssembly on Metal and SwiftShader.
 
 The `Dashboard Viewer Acceptance` step sets `CALIPER_REQUIRE_GPU=1`. A missing prerequisite, skip, or missing `caliper_dashboard_viewer_acceptance passed` line fails the step.
 

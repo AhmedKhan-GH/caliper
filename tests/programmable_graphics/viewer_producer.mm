@@ -8,8 +8,10 @@
 
 #include <caliper/torch.hpp>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -19,6 +21,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
@@ -26,6 +30,7 @@ namespace {
 
 struct Args {
     bool check_metal = false;
+    bool watch_stdin = false;
     int64_t probe_every = 1;
     int64_t probe_size = 512;
     int64_t seed = 1;
@@ -51,6 +56,8 @@ bool parse_args(int argc, char** argv, Args* args, int* exit_code) {
             const std::string a = argv[i];
             if (a == "--check-metal") {
                 args->check_metal = true;
+            } else if (a == "--watch-stdin") {
+                args->watch_stdin = true;
             } else if (a == "--probe-every") {
                 auto v = need_value(i, "--probe-every");
                 if (!v) return false;
@@ -150,6 +157,15 @@ int main(int argc, char** argv) {
     int parse_exit = 0;
     if (!parse_args(argc, argv, &args, &parse_exit)) {
         return parse_exit;
+    }
+
+    if (args.watch_stdin) {
+        // The managed launcher holds the write end open without sending data.
+        std::thread([] {
+            char byte;
+            while (::read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {}
+            std::_Exit(EXIT_FAILURE);
+        }).detach();
     }
 
     @autoreleasepool {

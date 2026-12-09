@@ -4,7 +4,8 @@ The hidden app and caliper-mcp start as in driver.py. A managed run trains real 
 or with the C++ producer that publishes Metal tensors. The saved dashboard has two scene panels:
 digit_ring@1 from the workspace and confusion_grid@1 from the blueprint. Both derive outputs must
 change as training advances. The viewer opens in headless Chromium with Metal and with SwiftShader.
-Each WebAssembly mount must draw its panel with refreshed values from the app and report its adapter.
+Once both outputs change, the run pauses. Each fresh WebAssembly mount must draw its panel with the
+updated input from the app and report its adapter.
 
 Then the app opens another blueprint, and the page of the saved dashboard must say that the app does not have it open: the
 banner, and the state of each panel.
@@ -21,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -44,9 +46,14 @@ PANEL_RESOURCES = {
 }
 
 
-def page(url, project, mode):
-    p = subprocess.run(["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"), "--url", url,
-                        "--project", project, "--mode", mode], capture_output=True, text=True, timeout=300)
+def page(url, project, mode, refreshed=None):
+    args = ["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"), "--url", url,
+            "--project", project, "--mode", mode]
+    if refreshed is not None:
+        panels = {panel: {"program": program, "resource": name, "step": refreshed[panel]["step"]}
+                  for panel, (program, name, *_) in PANEL_RESOURCES.items()}
+        args += ["--checks", json.dumps({"panels": panels, "minPixels": MIN_PIXELS})]
+    p = subprocess.run(args, capture_output=True, text=True, timeout=300)
     if p.returncode != 0:
         raise Fail(f"viewer_page.mjs ({project}/{mode}) exited {p.returncode}: {(p.stderr or p.stdout).strip()}")
     lines = [ln for ln in p.stdout.splitlines() if ln.startswith("{")]
@@ -87,7 +94,7 @@ def draw_values(panel, elements):
 
 def check_programs_page(project, got, r, early, refreshed):
     if got.get("error"):
-        raise Fail(f"{project}: {got['error']}; console {got.get('console')}")
+        raise Fail(f"{project}: {got['error']}; state {got.get('state')}; console {got.get('console')}")
     programs_by_panel = got.get("programs") or {}
     panel_programs = {
         pid: [(p.get("id"), p.get("module")) for p in m.get("programs", [])]
@@ -116,7 +123,8 @@ def check_programs_page(project, got, r, early, refreshed):
 
         resource = frame["resource"]
         step, stride = resource["step"], resource["stride"]
-        if (frame["program"] != program or not frame["frames"] or resource["resource"] != name or resource["count"] != count
+        if (frame["program"] != program or frame["frames"] <= frame["previousFrames"]
+                or resource["resource"] != name or not resource.get("version") or resource["count"] != count
                 or step < refreshed[panel]["step"] or stride < layout.size):
             raise Fail(f"{project}: {panel} drew unexpected {name} at step {step} (stride {stride})")
         try:
@@ -135,7 +143,8 @@ def check_programs_page(project, got, r, early, refreshed):
             raise Fail(f"{project}: {panel} drew unchanged {name} values at step {step}")
         evidence[panel] = {
             "program": program, "resource": name, "baseline_step": early[panel]["step"], "drawn_step": step,
-            "changed_values": changed, "frames": frame["frames"], "pixels": n, "adapter": frame["adapter"],
+            "drawn_version": resource["version"], "changed_values": changed,
+            "frames": frame["frames"], "pixels": n, "adapter": frame["adapter"],
         }
     return evidence
 
@@ -229,9 +238,13 @@ def select_producer(a, env, ws, mnist_dir):
     ws.mkdir(parents=True, exist_ok=True)
     exe = str(Path(a.cpp_producer).resolve())
     (ws / d.SCRIPT).write_text(
-        "import os, sys\n"
+        "import os, subprocess, sys\n"
+        "import caliper  # Starts the managed parent watcher.\n"
         f"exe = {exe!r}\n"
-        "os.execv(exe, [exe, '--script-path', os.path.abspath(__file__), *sys.argv[1:]])\n"
+        "with subprocess.Popen([exe, '--watch-stdin', '--script-path', os.path.abspath(__file__),\n"
+        "                       *sys.argv[1:]], stdin=subprocess.PIPE) as producer:\n"
+        "    code = producer.wait()  # Keep the pipe open while the launcher lives.\n"
+        "sys.exit(code if code >= 0 else 128 - code)\n"
     )
     return "cpp-metal"
 
@@ -239,17 +252,20 @@ def select_producer(a, env, ws, mnist_dir):
 def build(r, c):
     r.step("start the MNIST run and pause it")
     r.call("blueprint_new", {"title": "Viewer Check"})
-    r.call("run_start", {
+    started = r.call("run_start", {
         "script": d.SCRIPT,
         "args": ["--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
     })
-    c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
-    c.until("the run is running and attached",
-            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)), 120)
-    c.pids.update(gp.pids_of(c.ws / d.SCRIPT))
+    c.run = started["run"]["id"]
+
+    def run_is(state):
+        run = c.runs().get(c.run)
+        return run and run.get("attached") and run["state"] == state
+
+    c.until("the run is running and attached", lambda: run_is("running"), 120)
     c.until("the first step of the run", lambda: r.run_step(c.run) >= 1, 90)
     r.call("run_pause", {"op": "pause", "run": c.run})
-    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused", 60)
+    c.until("the run paused", lambda: run_is("paused"), 60)
 
     r.step("a workspace piece and an inline piece in two scene panels, saved")
     ring = d.piece_args(d.PIECES_DIR / "digit_ring")
@@ -296,7 +312,18 @@ def build(r, c):
             return latest
         return None
 
-    refreshed = c.until("changed digit metrics and confusion matrix at later training steps", refreshed_resources, 90)
+    def paused_refresh():
+        if not refreshed_resources():
+            return None
+        # Give each fresh browser mount one stable input version for each resource.
+        r.call("run_pause", {"op": "pause", "run": c.run})
+        c.until("the refreshed run is paused and attached", lambda: run_is("paused"), 60)
+        latest = refreshed_resources()
+        if latest is None:
+            r.call("run_pause", {"op": "resume", "run": c.run})
+        return latest
+
+    refreshed = c.until("changed digit metrics and confusion matrix on the paused run", paused_refresh, 90)
     return saved.get("id", "viewer_check"), early, refreshed
 
 
@@ -331,7 +358,7 @@ def run(a):
     })
     approvals = work / "approvals.txt"
     approvals.write_text("")
-    procs, c, result = [], None, {"producer": producer_kind}
+    procs, result = [], {"producer": producer_kind}
     transcript = open(work / "transcript.jsonl", "w")
     try:
         alog = open(work / "app.log", "w")
@@ -355,7 +382,7 @@ def run(a):
         url = json.loads(api_file.read_text())["blueprint_url"] + f"&instrument={saved_id}"
         for project in a.projects.split(","):
             r.step(f"the page draws both programs, {project}")
-            got = page(url, project, "programs")
+            got = page(url, project, "programs", refreshed)
             result[project] = check_programs_page(project, got, r, early, refreshed)
         r.step("a saved dashboard that the app does not have open says so")
         r.call("blueprint_new", {"title": "Elsewhere"})
@@ -364,16 +391,24 @@ def run(a):
         check_not_open_page(got)
         return result
     finally:
-        transcript.close()
-        for p in reversed(procs):
-            try:
-                if p.stdin:
-                    p.stdin.close()
-            except OSError:
-                pass
-            gp.stop(p)
-        if c is not None:
-            left = [pid for pid in sorted(c.pids) if gp.alive(pid)]
+        try:
+            transcript.close()
+            for p in reversed(procs):
+                try:
+                    if p.stdin:
+                        p.stdin.close()
+                except OSError:
+                    pass
+                gp.stop(p)
+        finally:
+            # The private workspace identifies the launcher and producer even before attachment.
+            left = [pid for pid in sorted(gp.pids_of(ws / d.SCRIPT)) if gp.alive(pid)]
+            for pid in left:
+                print(f"a child process is left after the app ended: {pid}", file=sys.stderr)
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             if left and sys.exc_info()[0] is None:
                 raise Fail(f"child processes are left: {left}")
 
