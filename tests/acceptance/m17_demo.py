@@ -662,8 +662,8 @@ def drive(a) -> dict:
             POLL_STATE_S,
         )
 
-        def panels_ready_now() -> bool:
-            for pid, slots in panel_slots.items():
+        def panels_ready_now(required=panel_slots) -> bool:
+            for pid, slots in required.items():
                 pd = mcp.call("panel_data", {"panel": pid}, allow_error=True)
                 data = pd.get("data") or {}
                 uip = data.get("ui_piece")
@@ -692,8 +692,12 @@ def drive(a) -> dict:
                 if live_catalog.get(source, {}).get("shape") != shape:
                     raise Fail(f"expected live probe source {source} with shape {shape}, got {live_catalog.get(source)}")
         else:
-            # Wait for a checkpoint before pause, as in finished_stock.py.
-            budget.until("first MNIST checkpoint", lambda: mcp.run_step(run_id) >= 1)
+            # Pausing also stops publication of training views. Wait for the selected
+            # panel to receive them before it requests fixed-checkpoint evaluations.
+            training_slots = ({"pool_inspector": ("conv1_filters",)} if original_id == "stroke_evidence"
+                              else {"landscape": ("labels", "images_0")})
+            budget.until("first MNIST checkpoint and its training views",
+                         lambda: mcp.run_step(run_id) >= 1 and panels_ready_now(training_slots))
             approve(approvals, "approve run.pause mcp")
             mcp.call("run_pause", {"op": "pause", "run": run_id})
             budget.until("MNIST run paused for evaluation", lambda: mcp.runs()[run_id]["state"] == "paused")
