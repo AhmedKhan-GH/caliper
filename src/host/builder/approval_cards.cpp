@@ -270,6 +270,71 @@ std::vector<WidgetDiffLine> approval_diff_from_unified(const std::string& diff, 
     return out;
 }
 
+std::vector<std::string> wrap_card_text(const std::string& text, float max_width,
+                                        const std::function<float(const std::string&)>& measure_width) {
+    if (text.empty()) return {};
+    if (!(max_width > 0.0f) || !measure_width) return {text};
+    std::vector<std::string> out;
+    auto utf8_next = [](const std::string& s, size_t i) -> size_t {
+        if (i >= s.size()) return s.size();
+        size_t j = i + 1;
+        while (j < s.size() && ((unsigned char)s[j] & 0xC0) == 0x80) ++j;
+        return j;
+    };
+    auto push_long_token = [&](const std::string& tok, std::string& cur) {
+        size_t pos = 0;
+        while (pos < tok.size()) {
+            size_t end = utf8_next(tok, pos);
+            while (end < tok.size()) {
+                const size_t next = utf8_next(tok, end);
+                if (measure_width(tok.substr(pos, next - pos)) > max_width) break;
+                end = next;
+            }
+            std::string chunk = tok.substr(pos, end - pos);
+            pos = end;
+            if (pos < tok.size()) {
+                out.push_back(std::move(chunk));
+            } else {
+                cur = std::move(chunk);
+            }
+        }
+    };
+    size_t p_start = 0;
+    while (p_start <= text.size()) {
+        const size_t nl = text.find('\n', p_start);
+        const std::string para =
+            text.substr(p_start, nl == std::string::npos ? std::string::npos : nl - p_start);
+        std::string cur;
+        size_t i = 0;
+        while (i < para.size()) {
+            while (i < para.size() && para[i] == ' ') ++i;
+            if (i >= para.size()) break;
+            size_t j = i;
+            while (j < para.size() && para[j] != ' ') ++j;
+            const std::string word = para.substr(i, j - i);
+            i = j;
+            if (cur.empty()) {
+                if (measure_width(word) <= max_width) cur = word;
+                else push_long_token(word, cur);
+            } else {
+                const std::string cand = cur + " " + word;
+                if (measure_width(cand) <= max_width) {
+                    cur = cand;
+                } else {
+                    out.push_back(std::move(cur));
+                    cur.clear();
+                    if (measure_width(word) <= max_width) cur = word;
+                    else push_long_token(word, cur);
+                }
+            }
+        }
+        if (!cur.empty() || para.empty()) out.push_back(std::move(cur));
+        if (nl == std::string::npos) break;
+        p_start = nl + 1;
+    }
+    return out;
+}
+
 // ---- the logic ----------------------------------------------------------------------------
 
 ApprovalCards::ApprovalCards() = default;
@@ -671,30 +736,48 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
     const float cards_area = std::max(0.0f, area - (L.hidden > 0 ? more_w + m.gap : 0.0f));
     const float card_w =
         std::floor(std::max(0.0f, std::min(m.max_card, (cards_area - m.gap * (float)(shown - 1)) / (float)shown)));
+    const float card_iw = std::max(0.0f, card_w - 2.0f * m.pad);
 
     // Down: the body is as tall as the tallest shown card needs.
     bool any_multi = false;
     int lines = 1;
-    bool warn = false;
+    int warn_lines = 0;
     bool rules = false;   // a shown card has the row of rule answers
     for (int i = 0; i < shown; ++i) rules = rules || in.cards[(size_t)i].rules;
+    const auto measure_warn = [&](const std::string& t) { return measure(t, WidgetFont::label); };
     for (int i = 0; i < shown; ++i) {
         const ApprovalCardShape& c = in.cards[(size_t)i];
         if (c.decided || !c.review) continue;
         lines = std::max(lines, std::min(c.diff_lines, m.max_diff_lines));
         any_multi = any_multi || c.diff_lines > 1;
-        warn = warn || c.warnings;
+        if (!c.warning_texts.empty()) {
+            const std::string tag = c.warning_texts.size() == 1
+                                        ? "WARNING"
+                                        : std::to_string(c.warning_texts.size()) + " WARNINGS";
+            const float tag_w = std::ceil(measure(tag, WidgetFont::tag)) + std::round(1.5f * m.pad);
+            if (c.warning_texts.size() == 1 && tag_w + measure_warn(c.warning_texts.front()) <= card_iw) {
+                warn_lines = std::max(warn_lines, 1);
+            } else {
+                int needed = 1;
+                for (const std::string& w : c.warning_texts) {
+                    needed += std::max(1, (int)wrap_card_text(w, card_iw, measure_warn).size());
+                }
+                warn_lines = std::max(warn_lines, needed);
+            }
+        } else if (c.warnings) {
+            warn_lines = std::max(warn_lines, 1);
+        }
     }
-    auto card_h = [&](int body, bool w) {
-        return m.gap + m.line + m.line * (float)body + (w ? m.line : 0.0f) + m.gap + m.button + m.gap +
+    auto card_h = [&](int body, int wl) {
+        return m.gap + m.line + m.line * (float)body + m.line * (float)wl + m.gap + m.button + m.gap +
                (rules ? m.button + m.gap : 0.0f);
     };
     float cap = in.window_h > 0.0f ? std::floor(in.window_h * m.max_share) : 1e9f;
     if (in.max_height > 0.0f) cap = std::min(cap, in.max_height);
     const int min_lines = any_multi ? 2 : 1;   // a first line and "+N"
-    while (lines > min_lines && 2.0f * m.pad + card_h(lines, warn) > cap) --lines;
-    if (warn && 2.0f * m.pad + card_h(lines, warn) > cap) warn = false;
-    float ch = card_h(lines, warn);
+    while (lines > min_lines && 2.0f * m.pad + card_h(lines, warn_lines) > cap) --lines;
+    while (warn_lines > 0 && 2.0f * m.pad + card_h(lines, warn_lines) > cap) --warn_lines;
+    float ch = card_h(lines, warn_lines);
     L.height = 2.0f * m.pad + ch;
     if (in.fill_height > L.height) {
         // A strip kept taller for a moment: the cards fill it, their buttons
@@ -743,7 +826,9 @@ ApprovalStripLayout layout_approval_strip(const ApprovalLayoutInput& in, const A
             cl.body = {ix, y, iw, m.line};
         }
         y += m.line * (float)lines;
-        if (warn && c.warnings && !c.decided) cl.warnings = {ix, y, iw, m.line};
+        if (warn_lines > 0 && (c.warnings || !c.warning_texts.empty()) && !c.decided) {
+            cl.warnings = {ix, y, iw, m.line * (float)warn_lines};
+        }
         // The buttons on the card's last row: Approve, Deny, and Diff at the
         // right end; when they do not fit, they share the row.
         if (!c.decided) {
@@ -818,6 +903,7 @@ ApprovalLayoutInput approval_layout_input(const ApprovalCards& cards, float widt
         s.review = c.review;
         s.diff_lines = (int)c.diff.size();
         s.warnings = !c.warnings.empty();
+        s.warning_texts = c.warnings;
         s.decided = c.state != ApprovalState::waiting && c.state != ApprovalState::deciding;
         s.rules = c.rules && !s.decided;
         s.what_command = c.rule.empty() ? c.name : c.rule;
@@ -1009,12 +1095,72 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
     if (!cl.warnings.empty() && waiting && !c.warnings.empty()) {
         const ImRect w = rr(cl.warnings, o);
         const std::string tag = c.warnings.size() == 1 ? "WARNING" : std::to_string(c.warnings.size()) + " WARNINGS";
-        sternbild::text_tracked(dl, L.ui, L.small_size, ImVec2(w.Min.x, mid(w, small_h)), L.faint, tag.c_str(),
-                                tracking(L));
-        const float dx = w.Min.x + sternbild::text_tracked_width(L.ui, L.small_size, tag.c_str(), tracking(L)) +
-                         std::round(12.0f * s);
-        card_draw_text(dl, L.ui, L.small_size, ImVec2(dx, mid(w, small_h)), L.secondary,
-                       card_fit_text(L.ui, L.small_size, c.warnings.front(), w.Max.x - dx));
+        const float tag_w = sternbild::text_tracked_width(L.ui, L.small_size, tag.c_str(), tracking(L));
+        const float inline_gap = std::round(12.0f * s);
+        const auto measure_small = [&](const std::string& t) {
+            return card_text_extent(L.ui, L.small_size, t).x;
+        };
+        const float single_w = c.warnings.size() == 1 ? measure_small(c.warnings.front()) : 0.0f;
+        const float row_h = std::round(20.0f * s);
+        if (c.warnings.size() == 1 && tag_w + inline_gap + single_w <= w.GetWidth()) {
+            sternbild::text_tracked(dl, L.ui, L.small_size, ImVec2(w.Min.x, mid(w, small_h)), L.faint, tag.c_str(),
+                                    tracking(L));
+            card_draw_text(dl, L.ui, L.small_size, ImVec2(w.Min.x + tag_w + inline_gap, mid(w, small_h)), L.secondary,
+                           c.warnings.front());
+        } else if (w.GetHeight() >= row_h + 1.0f) {
+            sternbild::text_tracked(dl, L.ui, L.small_size,
+                                    ImVec2(w.Min.x, std::round(w.Min.y + (row_h - small_h) * 0.5f)), L.faint,
+                                    tag.c_str(), tracking(L));
+            const float list_top = w.Min.y + row_h;
+            const float list_h = std::max(1.0f, w.Max.y - list_top);
+            ImGui::PushID(c.id.c_str());
+            ImGui::SetCursorScreenPos(ImVec2(w.Min.x, list_top));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+            if (ImGui::BeginChild("##approval.card.warnings", ImVec2(std::max(1.0f, w.GetWidth()), list_h),
+                                  ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
+                const float wrap_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                ImDrawList* cdl = ImGui::GetWindowDrawList();
+                for (const std::string& warning : c.warnings) {
+                    const std::vector<std::string> wrapped = wrap_card_text(warning, wrap_w, measure_small);
+                    for (const std::string& line : wrapped) {
+                        const ImVec2 q = ImGui::GetCursorScreenPos();
+                        const float lw = measure_small(line);
+                        card_draw_text(cdl, L.ui, L.small_size, ImVec2(q.x, q.y + (row_h - small_h) * 0.5f),
+                                       L.secondary, line);
+                        ImGui::Dummy(ImVec2(std::max(1.0f, std::ceil(lw)), row_h));
+                    }
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopID();
+        } else {
+            sternbild::text_tracked(dl, L.ui, L.small_size, ImVec2(w.Min.x, mid(w, small_h)), L.faint, tag.c_str(),
+                                    tracking(L));
+            const float dx = w.Min.x + tag_w + inline_gap;
+            const float avail_w = std::max(1.0f, w.Max.x - dx);
+            ImGui::PushID(c.id.c_str());
+            ImGui::SetCursorScreenPos(ImVec2(dx, w.Min.y));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+            if (ImGui::BeginChild("##approval.card.warnings", ImVec2(avail_w, std::max(1.0f, w.GetHeight())),
+                                  ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
+                ImDrawList* cdl = ImGui::GetWindowDrawList();
+                for (const std::string& warning : c.warnings) {
+                    const ImVec2 q = ImGui::GetCursorScreenPos();
+                    const float lw = measure_small(warning);
+                    card_draw_text(cdl, L.ui, L.small_size, ImVec2(q.x, q.y + (w.GetHeight() - small_h) * 0.5f),
+                                   L.secondary, warning);
+                    ImGui::Dummy(ImVec2(std::max(1.0f, std::ceil(lw)), w.GetHeight()));
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopID();
+        }
     }
 
     // The buttons.
@@ -1052,7 +1198,19 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
     for (char ch : c->full_diff) n += ch == '\n';
     const ImVec2 display = ImGui::GetMainViewport()->Size;
     const float w = std::min(display.x - 2.0f * std::round(8.0f * s), std::max(card.GetWidth(), std::round(560.0f * s)));
-    const float h = std::min(std::floor((float)n * lh + 3.0f * std::round(20.0f * s)), std::floor(display.y * 0.6f));
+    const auto measure_small = [&](const std::string& t) {
+        return card_text_extent(L.ui, L.small_size, t).x;
+    };
+    const float est_w = std::max(1.0f, w - 2.0f * ImGui::GetStyle().WindowPadding.x);
+    int warn_rows = 0;
+    if (!c->warnings.empty()) {
+        warn_rows += 1;  // warning section heading
+        for (const std::string& warning : c->warnings) {
+            warn_rows += std::max(1, (int)wrap_card_text(warning, est_w, measure_small).size());
+        }
+    }
+    const float h = std::min(std::floor((float)(n + warn_rows) * lh + 3.0f * std::round(20.0f * s)),
+                             std::floor(display.y * 0.6f));
     ImGui::SetNextWindowPos(ImVec2(std::min(card.Min.x, display.x - w - std::round(8.0f * s)), strip_top - 4.0f),
                             ImGuiCond_Always, ImVec2(0.0f, 1.0f));
     ImGui::SetNextWindowSize(ImVec2(w, h));
@@ -1070,10 +1228,35 @@ void ApprovalTray::Impl::draw_diff_popup(const BlueprintLook& L, const ImRect& c
         if (ImGui::BeginChild("##approval.diff.text", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
             draw_unified_diff(L, c->full_diff, lh);
-            for (const std::string& warning : c->warnings) {
-                const ImVec2 q = ImGui::GetCursorScreenPos();
-                card_draw_text(ImGui::GetWindowDrawList(), L.ui, L.small_size, q, L.secondary, warning);
-                ImGui::Dummy(ImVec2(1.0f, lh));
+            if (!c->warnings.empty()) {
+                ImDrawList* cdl = ImGui::GetWindowDrawList();
+                const float small_h = card_text_extent(L.ui, L.small_size, "Ag").y;
+                const float wrap_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+                const std::string tag = c->warnings.size() == 1
+                                            ? "WARNING"
+                                            : std::to_string(c->warnings.size()) + " WARNINGS";
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+                ImGui::Dummy(ImVec2(1.0f, std::round(6.0f * s)));
+                {
+                    const ImVec2 q = ImGui::GetCursorScreenPos();
+                    const float tw = sternbild::text_tracked_width(L.ui, L.small_size, tag.c_str(), tracking(L));
+                    sternbild::text_tracked(cdl, L.ui, L.small_size,
+                                            ImVec2(q.x, std::round(q.y + (lh - small_h) * 0.5f)), L.faint, tag.c_str(),
+                                            tracking(L));
+                    ImGui::Dummy(ImVec2(std::max(1.0f, std::ceil(tw)), lh));
+                }
+                for (size_t wi = 0; wi < c->warnings.size(); ++wi) {
+                    if (wi > 0) ImGui::Dummy(ImVec2(1.0f, std::round(4.0f * s)));
+                    const std::vector<std::string> wrapped = wrap_card_text(c->warnings[wi], wrap_w, measure_small);
+                    for (const std::string& line : wrapped) {
+                        const ImVec2 q = ImGui::GetCursorScreenPos();
+                        const float lw = measure_small(line);
+                        card_draw_text(cdl, L.ui, L.small_size, ImVec2(q.x, q.y + (lh - small_h) * 0.5f), L.secondary,
+                                       line);
+                        ImGui::Dummy(ImVec2(std::max(1.0f, std::ceil(lw)), lh));
+                    }
+                }
+                ImGui::PopStyleVar();
             }
         }
         ImGui::EndChild();
