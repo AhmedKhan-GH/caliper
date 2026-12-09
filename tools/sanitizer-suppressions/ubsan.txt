@@ -1,7 +1,7 @@
 # UndefinedBehaviorSanitizer suppressions for the Caliper sanitizer gate (tools/sanitize.sh).
-# Luau 0.748 getheaptrigger: a size_t underflow when the heap shrinks (upstream fix behind
-# DFFlag::LuauGcHeapShrinkFix, off by default); the result is clamped, only GC timing changes.
-float-cast-overflow:lgc.cpp
-signed-integer-overflow:lgc.cpp
-# stb_image_write: a known upstream left shift of a negative bit buffer; reached only by a loader test.
-shift-base:stb_image_write.h
+#
+# Genuine undefined behavior is never suppressed. UBSan runs unsuppressed, and
+# scripts/sanitizer_expectations.py --reports-dir reviews every report file. It records the two
+# known upstream third-party findings (_deps/luau-src/VM/src/lgc.cpp in luaC_step and
+# third_party/stb/stb_image_write.h in stbiw__jpg_writeBits) in the job summary and fails the job
+# on any unexpected sanitizer report.

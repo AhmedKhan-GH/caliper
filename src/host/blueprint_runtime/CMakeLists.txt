@@ -8,7 +8,8 @@
 #   caliper-blueprint-shot        a development tool, not installed: a blueprint drawn
 #                            into an offscreen canvas and written as a PNG
 #   caliper_blueprint_runtime_tests   ctest caliper_blueprint_runtime (headless) and
-#                            caliper_blueprint_runtime_gpu (offscreen canvas)
+#                            caliper_blueprint_runtime_gpu, caliper_blueprint_runtime_gpu_gallery,
+#                            and caliper_blueprint_runtime_gpu_exemplars (offscreen canvas)
 if(NOT TARGET caliper_builder_session)
     message(STATUS "caliper_blueprint_runtime: the builder session is not built; the blueprint runtime is skipped")
     return()

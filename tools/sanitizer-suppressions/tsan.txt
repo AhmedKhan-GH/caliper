@@ -1,6 +1,27 @@
 # ThreadSanitizer suppressions for the Caliper sanitizer gate (tools/sanitize.sh).
-# Metal calls -addCompletedHandler: blocks through MTLDispatchListApply after the command buffer
-# completes. The hand-off from -commit happens inside Metal, which TSan does not instrument, thus
-# every access in such a block looks like a race with the block copy on the submitting thread.
-# Triage of 2026-12-04 (main c8773e4b6): 418 of 458 reports, none in Caliper state that races.
-race:MTLDispatchListApply
+#
+# Metal dispatches -addCompletedHandler: blocks through MTLDispatchListApply on a GCD worker
+# thread after -[MTLCommandBuffer commit] finishes on the GPU. Because Metal.framework is not
+# instrumented by TSan, TSan observes no happens-before edge between copying the Objective-C
+# completion block on the submitting thread and invoking that block on the completion thread.
+#
+# Stack evidence captured from unsuppressed TSan runs of caliper_gfx_tests and caliper_producer_tests:
+#   Submitting thread (write to 56-byte heap block before -[MTLCommandBuffer commit]):
+#     #0 __copy_helper_block_... shared_ptr.h:447
+#     #1 _call_copy_helpers_excp (libsystem_blocks.dylib)
+#     #2 MetalBackend::on_submit metal_backend.mm:902 (or MetalBackend::on_read_texture metal_backend.mm:938)
+#   GCD completion worker thread (read after GPU completion):
+#     #0 operator-> shared_ptr.h:581
+#     #1 invocation function for block in caliper_gfx::(anonymous namespace)::MetalBackend::track(unsigned long long, id<MTLCommandBuffer>) metal_backend.mm:833
+#     #2 MTLDispatchListApply (Metal)
+#
+# Narrowed from race:MTLDispatchListApply to Caliper's four -addCompletedHandler: block invocation
+# wrappers so only this uninstrumented Metal.framework hand-off is suppressed:
+#   - MetalBackend::track at src/host/gfx/metal_backend.mm:831
+#   - MetalBackend::~MetalBackend at src/host/gfx/metal_backend.mm:288
+#   - MetalRenderer::copy_for_capture at src/host/renderer/metal_renderer.mm:520
+#   - MetalRenderer::stats_gpu_time at src/host/renderer/metal_renderer.mm:782
+race:invocation function for block in caliper_gfx::*MetalBackend::track*
+race:invocation function for block in caliper_gfx::*MetalBackend::~MetalBackend*
+race:invocation function for block in caliper_host::*MetalRenderer::copy_for_capture*
+race:invocation function for block in caliper_host::*MetalRenderer::stats_gpu_time*

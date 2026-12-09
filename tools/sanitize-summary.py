@@ -1,41 +1,141 @@
 #!/usr/bin/env python3
 """Summarize sanitizer reports: one line per distinct report, with its kind and the first frame in
-Caliper code (src/, tests/, python/, examples/, cpp/), or the first frame when none is ours. A
-symbolizer such as atos prints a frame's file without its folder. Such a frame counts as Caliper code
-when a file of that name is in one of those folders of the repository.
+Caliper code (src/, tests/, cpp/, examples/, python/), or the third-party frame when none is ours.
+Paths are normalized before matching against repository files, excluding cmake-build-*, _deps/, and
+third_party/. A symbolizer such as atos prints a frame's file without its folder. Such a frame
+resolves to Caliper code when that basename exists under those repository roots.
 
 usage: sanitize-summary.py <worktree>/cmake-build-asan|tsan/sanitizer-reports
 """
-import collections, os, re, sys
+import collections
+import os
+import re
+import sys
+from pathlib import Path
 
-root = sys.argv[1]
-ours = re.compile(r"/(src|tests|cpp|examples|python)/[^ :]+:\d+")
-frame = re.compile(r"^\s+#\d+ .*? (/[^ ]+:\d+)")
-base_frame = re.compile(r"^\s+#\d+ .*? ([\w.+-]+\.(?:c|cc|cpp|cxx|m|mm|h|hpp)):(\d+)\b")
-repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-our_names = {f for d in ("src", "tests", "cpp", "examples", "python")
-             for _, _, files in os.walk(os.path.join(repo, d)) for f in files}
-kinds = collections.Counter()
-where = {}
-for name in sorted(os.listdir(root)):
-    text = open(os.path.join(root, name), errors="replace").read()
-    for block in re.split(r"(?=WARNING: ThreadSanitizer|ERROR: AddressSanitizer|runtime error:)", text):
-        head = block.strip().splitlines()[0] if block.strip() else ""
-        if not head.startswith(("WARNING: ThreadSanitizer", "ERROR: AddressSanitizer")) and "runtime error:" not in head:
+REPO_ROOTS = ("src", "tests", "cpp", "examples", "python")
+REPORT_SPLIT = re.compile(
+    r"(?=WARNING: ThreadSanitizer|(?:==\d+==)?ERROR: AddressSanitizer|^[^\n]+:\d+:\d+: runtime error:)",
+    re.MULTILINE,
+)
+FRAME_LINE = re.compile(r"^\s*#\d+\b(.*)$")
+PATH_LOC = re.compile(r"(?P<path>/[^\s:]+|\.\.[^\s:]+|(?:src|tests|cpp|examples|python)/[^\s:]+):(?P<line>\d+)")
+BASE_LOC = re.compile(r"\b(?P<base>[\w.+-]+\.(?:c|cc|cpp|cxx|m|mm|h|hpp)):(?P<line>\d+)\b")
+UBSAN_HEADER = re.compile(r"^(?P<path>[^\n]+):(?P<line>\d+):(?P<col>\d+): runtime error:")
+
+
+def build_repo_index(repo: Path) -> tuple[set[str], dict[str, str]]:
+    """Return (repo_files, basename_map) for Caliper's source roots under repo."""
+    repo_files: set[str] = set()
+    by_base: dict[str, list[str]] = collections.defaultdict(list)
+    for root_name in REPO_ROOTS:
+        root_dir = repo / root_name
+        if not root_dir.is_dir():
             continue
-        kind = re.sub(r"\(pid=\d+\)|0x[0-9a-f]+|on address \S+", "", head).strip()[:90]
-        first_ours = next((m.group(0) for m in ours.finditer(block)), None)
-        base = [m for m in (base_frame.match(l) for l in block.splitlines()) if m]
-        if first_ours is None:
-            first_ours = next((f"{m.group(1)}:{m.group(2)}" for m in base if m.group(1) in our_names), None)
-        if first_ours is None:
-            fr = next((m.group(1) for m in (frame.match(l) for l in block.splitlines()) if m), None)
-            fr = fr or next((f"{m.group(1)}:{m.group(2)}" for m in base), "?")
-            loc = "third-party " + os.path.basename(fr)
-        else:
-            loc = first_ours.split("/caliper/")[-1] if "/caliper/" in first_ours else first_ours
-            loc = re.sub(r"^.*?/((src|tests|cpp|examples|python)/)", r"\1", loc)
-        key = (kind, loc)
-        kinds[key] += 1
-for (kind, loc), n in kinds.most_common():
-    print(f"{n:4d}  {kind}  @ {loc}")
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if d not in ("third_party", "_deps") and not d.startswith("cmake-build-")
+            ]
+            for filename in filenames:
+                rel = Path(dirpath, filename).relative_to(repo).as_posix()
+                repo_files.add(rel)
+                by_base[filename].append(rel)
+    basename_map = {base: paths[0] if len(paths) == 1 else base for base, paths in by_base.items()}
+    return repo_files, basename_map
+
+
+def resolve_repo_path(raw_path: str, repo_files: set[str]) -> str | None:
+    """Normalize raw_path and return its matching repo-relative path if inside Caliper roots."""
+    norm = os.path.normpath(raw_path.strip()).replace("\\", "/")
+    padded = f"/{norm.lstrip('/')}/"
+    if "/cmake-build-" in padded or "/_deps/" in padded or "/third_party/" in padded:
+        return None
+    parts = [p for p in norm.split("/") if p and p != "."]
+    for i, part in enumerate(parts):
+        if part in REPO_ROOTS:
+            candidate = "/".join(parts[i:])
+            if candidate in repo_files:
+                return candidate
+    return None
+
+
+def attribute_block(block: str, repo_files: set[str], basename_map: dict[str, str]) -> str:
+    """Return the first Caliper frame location in block, or 'third-party <file:line>'."""
+    first_fallback: str | None = None
+    lines = block.splitlines()
+    for line in lines:
+        fm = FRAME_LINE.match(line)
+        if not fm:
+            continue
+        rest = fm.group(1)
+        path_match = PATH_LOC.search(rest)
+        if path_match:
+            raw_p, ln = path_match.group("path"), path_match.group("line")
+            resolved = resolve_repo_path(raw_p, repo_files)
+            if resolved is not None:
+                return f"{resolved}:{ln}"
+            if first_fallback is None:
+                first_fallback = f"{os.path.basename(os.path.normpath(raw_p))}:{ln}"
+            continue
+        base_match = BASE_LOC.search(rest)
+        if base_match:
+            base, ln = base_match.group("base"), base_match.group("line")
+            if base in basename_map:
+                return f"{basename_map[base]}:{ln}"
+            if first_fallback is None:
+                first_fallback = f"{base}:{ln}"
+
+    head = lines[0].strip() if lines else ""
+    hm = UBSAN_HEADER.match(head)
+    if hm:
+        raw_p, ln = hm.group("path"), hm.group("line")
+        resolved = resolve_repo_path(raw_p, repo_files)
+        if resolved is not None:
+            return f"{resolved}:{ln}"
+        if first_fallback is None:
+            first_fallback = f"{os.path.basename(os.path.normpath(raw_p))}:{ln}"
+
+    return "third-party " + (first_fallback or "?")
+
+
+def summarize_dir(root: Path, repo: Path | None = None) -> list[tuple[int, str, str]]:
+    """Summarize all sanitizer reports under root as [(count, kind, location)]."""
+    repo_path = repo if repo is not None else Path(__file__).resolve().parent.parent
+    repo_files, basename_map = build_repo_index(repo_path)
+    kinds: collections.Counter[tuple[str, str]] = collections.Counter()
+    for entry in sorted(root.iterdir()):
+        if not entry.is_file():
+            continue
+        text = entry.read_text(encoding="utf-8", errors="replace")
+        for chunk in REPORT_SPLIT.split(text):
+            block = chunk.strip()
+            if not block:
+                continue
+            head = block.splitlines()[0].strip()
+            is_report = (
+                head.startswith("WARNING: ThreadSanitizer")
+                or bool(re.match(r"^(?:==\d+==)?ERROR: AddressSanitizer", head))
+                or bool(UBSAN_HEADER.match(head))
+            )
+            if not is_report:
+                continue
+            kind = re.sub(r"\(pid=\d+\)|0x[0-9a-f]+|on address \S+", "", head).strip()[:90]
+            loc = attribute_block(block, repo_files, basename_map)
+            kinds[(kind, loc)] += 1
+    return [(count, kind, loc) for (kind, loc), count in kinds.most_common()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1:
+        print(__doc__, file=sys.stderr)
+        return 2
+    for count, kind, loc in summarize_dir(Path(args[0])):
+        print(f"{count:4d}  {kind}  @ {loc}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

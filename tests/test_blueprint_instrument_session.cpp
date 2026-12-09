@@ -206,15 +206,15 @@ TEST_CASE("a demo update preserves the local piece version and the hash pin of a
     auto local = caliper_builder::Session::open(ws);
     REQUIRE(local.session);
     auto& s = *local.session;
-    run(s, "instrument.copy", {{"from", "class_separation"}, {"id", "tour_copy"}});
+    run(s, "instrument.copy", {{"from", "digit_occlusion"}, {"id", "tour_copy"}});
     run(s, "instrument.open", {{"id", "tour_copy"}});
     const auto original = s.open_blueprint();
     REQUIRE(original);
-    const auto* axes = original->blueprint.find_program("class_axes_ui");
-    REQUIRE(axes);
-    REQUIRE(axes->piece);
-    const auto base_version = axes->piece->version;
-    json pin{{"name", "mnist_class_axes"}, {"version", base_version}, {"from", "workspace"}};
+    const auto* scores = original->blueprint.find_program("probe_scores_ui");
+    REQUIRE(scores);
+    REQUIRE(scores->piece);
+    const auto base_version = scores->piece->version;
+    json pin{{"name", "mnist_probe_scores"}, {"version", base_version}, {"from", "workspace"}};
     auto piece = run(s, "piece.show", pin).at("piece");
     piece.erase("hash");
     piece.erase("version");
@@ -227,8 +227,9 @@ TEST_CASE("a demo update preserves the local piece version and the hash pin of a
     auto incoming = caliper_builder::Session::open(bundle.string());
     REQUIRE(incoming.session);
     piece["description"] = "Bundled version";
-    REQUIRE(run(*incoming.session, "piece.update", {{"piece", piece}}).at("hash").get<std::string>() != local_hash);
-    const std::string piece_dir = "pieces/mnist_class_axes/" + std::to_string(new_version);
+    const auto incoming_update = run(*incoming.session, "piece.update", {{"piece", piece}});
+    REQUIRE(incoming_update.at("hash").get<std::string>() != local_hash);
+    const std::string piece_dir = "pieces/mnist_probe_scores/" + std::to_string(new_version);
     std::ofstream(bundle / piece_dir / "NOTICE.txt") << "Bundled addition\n";
     std::vector<std::string> skipped;
     REQUIRE_MESSAGE(materialize_demo_workspace(demo, demos, &ws, &error,
@@ -238,13 +239,14 @@ TEST_CASE("a demo update preserves the local piece version and the hash pin of a
     run(s, "instrument.open", {{"id", "tour_copy"}});
     const auto open = s.open_blueprint();
     REQUIRE(open);
-    const auto* program = open->blueprint.find_program("class_axes_ui");
+    const auto* program = open->blueprint.find_program("probe_scores_ui");
     REQUIRE(program);
     REQUIRE(program->piece);
     CHECK(program->piece->hash == local_hash);
     CHECK(program->piece->version == new_version);
     pin["version"] = new_version;
-    CHECK(run(s, "piece.show", pin).at("piece").at("hash").get<std::string>() == local_hash);
+    const auto shown = run(s, "piece.show", pin);
+    CHECK(shown.at("piece").at("hash").get<std::string>() == local_hash);
 }
 
 TEST_CASE("instrument.save writes what the loader lists, validates and reads back") {

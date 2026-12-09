@@ -49,7 +49,7 @@ rm -rf $R && mkdir -p $R
 export ASAN_OPTIONS="halt_on_error=1:detect_leaks=0:log_path=$R/asan:detect_container_overflow=1"
 # The UBSan runtime reads UBSAN_OPTIONS after ASAN_OPTIONS or TSAN_OPTIONS, thus its log_path names every report
 # file of the process (ASan reports were in ubsan.<pid> files). The files are asan.<pid> or tsan.<pid> by the build.
-export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0:log_path=$R/${KIND}:suppressions=$W/tools/sanitizer-suppressions/ubsan.txt"
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0:log_path=$R/${KIND}"
 export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:log_path=$R/tsan:suppressions=$W/tools/sanitizer-suppressions/tsan.txt"
 # The native suites set their own window and test variables; CALIPER_TEST_NO_WINDOW would leak
 # into the data guard test, which expects no CALIPER_TEST_* variable from outside.
@@ -60,10 +60,12 @@ SKIP_TESTS='^(builder_agent_py|caliper_cpp_install)$'
 LOG=$B/sanitize-ctest-$STEP.log
 JUNIT=$W/$B/sanitize-junit-$STEP.xml
 rm -f $JUNIT
+NCPU=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
+JOBS=$(( NCPU < 4 ? NCPU : 4 ))
 case $STEP in
-  test-gpu) ctest --test-dir $B --parallel 4 --timeout 1500 --output-on-failure --output-junit $JUNIT -L "$GPU_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
-  test-cpu) ctest --test-dir $B --parallel 4 --timeout 1500 --output-on-failure --output-junit $JUNIT -LE "$SKIP_LABELS|$GPU_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
-  *) ctest --test-dir $B --parallel 4 --timeout 1500 --output-on-failure --output-junit $JUNIT -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+  test-gpu) ctest --test-dir $B --parallel $JOBS --timeout 1500 --output-on-failure --output-junit $JUNIT -L "$GPU_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+  test-cpu) ctest --test-dir $B --parallel $JOBS --timeout 1500 --output-on-failure --output-junit $JUNIT -LE "$SKIP_LABELS|$GPU_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+  *) ctest --test-dir $B --parallel $JOBS --timeout 1500 --output-on-failure --output-junit $JUNIT -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
 esac
 rc=$?
 cp $LOG $B/sanitize-ctest.log

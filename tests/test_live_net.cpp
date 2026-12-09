@@ -1498,8 +1498,9 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
-    auto retention = std::make_shared<caliper_live::Retention>();
     std::vector<std::pair<int64_t, float>> snapshots, resources;
+    auto retention = std::make_shared<caliper_live::Retention>();
+    CoreGuard guard(core);
     retention->snapshot = [&](const std::string& name, const caliper_live::Snapshot& snapshot) {
         if (name == "heat") snapshots.emplace_back(snapshot.step, *static_cast<float*>(snapshot.host_base));
     };
@@ -1521,7 +1522,6 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     p.minor = CALIPER_NET_MINOR_3_2;
     p.welcome_caps = {CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_TIMELINES};
     p.start();
-    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> cleanup(core, &caliper_core_shutdown);
     REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
     REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
     // Deliver several evaluations without a poll, a take, or a rendered frame.
@@ -1561,7 +1561,7 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     CHECK(caliper_live_stream(core)->take_resources().empty());
     caliper_core_live_detach(core);
     retention->close();
-
+    guard.close();
 }
 
 TEST_CASE("live/net: a snapshot's cadence (protocol 3.2 draft) reaches the source's view cadences") {
