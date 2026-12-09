@@ -881,7 +881,7 @@ TEST_CASE("app save: the Save dialog of a first save keeps frames moving while t
     fs::create_directories(t.str("data"));
     fs::create_directories(t.str("user-instruments"));
     const std::string script = "page landing;wait 60;key enter;page blueprint;key f3;"
-                               "hold empty:new-instrument until canvas;key cmd+s;dialog Save Instrument;"
+                               "hold empty:new-instrument until canvas;worker idle;key cmd+s;dialog Save Instrument;"
                                "key cmd+a;type Locked;touch " + t.str("ready") + ";wait-file " + t.str("held") +
                                ";key enter;touch " + t.str("frame") + ";wait-file " + t.str("release") +
                                ";tab marks locked none;quit";
