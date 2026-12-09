@@ -83,7 +83,6 @@ inline constexpr const char* kProgramBrowserRefused = caliper_codes::kProgramBro
 // UI pieces (ui.luau): static check and runtime limits.
 inline constexpr const char* kPieceUiParseError = caliper_codes::kPieceUiParseError;           // Luau syntax or compile error, source over 256 KiB, or forbidden directive
 inline constexpr const char* kPieceUiTypeError = caliper_codes::kPieceUiTypeError;             // Luau strict static type-check error
-inline constexpr const char* kPieceUiCheckTimeout = caliper_codes::kPieceUiCheckTimeout;       // Luau static type check exceeded its time limit
 inline constexpr const char* kPieceUiLintEmptyPanel = caliper_codes::kPieceUiLintEmptyPanel;   // UI script renders no widgets, plots, canvas primitives, or scene geometry
 inline constexpr const char* kPieceUiLintUnreadableText = caliper_codes::kPieceUiLintUnreadableText;  // explicit text font size below the 9.0 px minimum
 inline constexpr const char* kPieceUiLintStockChartStack = caliper_codes::kPieceUiLintStockChartStack;  // more than 2 simultaneous stock ImPlot charts without custom geometry

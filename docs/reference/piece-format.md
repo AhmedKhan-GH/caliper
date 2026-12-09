@@ -262,7 +262,6 @@ The settle check uses the component budget for a library panel or control.
 | `program.browser_refused` | `kProgramBrowserRefused` | Host runtime | WebGPU refused a module or a pipeline |
 | `piece.ui_parse_error` | `kPieceUiParseError` | UI static check | Luau syntax or compile error, source over 256 KiB, or forbidden directive |
 | `piece.ui_type_error` | `kPieceUiTypeError` | UI static check | Luau strict static type-check error |
-| `piece.ui_check_timeout` | `kPieceUiCheckTimeout` | UI static check | Luau static type check exceeded its time limit |
 | `piece.ui_lint_empty_panel` | `kPieceUiLintEmptyPanel` | UI static check | UI script renders no widgets, plots, canvas primitives, or scene geometry |
 | `piece.ui_lint_unreadable_text` | `kPieceUiLintUnreadableText` | UI static check | explicit text font size below the 9.0 px minimum |
 | `piece.ui_lint_stock_chart_stack` | `kPieceUiLintStockChartStack` | UI static check | more than 2 simultaneous stock ImPlot charts without custom geometry |

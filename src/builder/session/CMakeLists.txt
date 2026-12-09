@@ -137,8 +137,7 @@ caliper_builder_add_tests(session
     LIBS caliper_builder_session caliper_builder_session_host caliper_builder_acp caliper_builder_duckdb caliper_builder_mcp)
 if(TARGET caliper_builder_session_tests)
     target_compile_definitions(caliper-builder-host PRIVATE CALIPER_TEST_CHECKPOINT)
-    # Serialize this 334-case umbrella suite so parallel CTest workers do not starve Luau's 500 ms piece.ui_check_timeout guard.
-    set_tests_properties(builder_session PROPERTIES COST 25 RUN_SERIAL TRUE)
+    set_tests_properties(builder_session PROPERTIES COST 25)
     # The HTTP acceptance test runs the stand-in host as a child process.
     add_dependencies(caliper_builder_session_tests caliper-builder-host)
     # CALIPER_BUILDER_TEST_PYTHON (the loaders module's cache variable) names an

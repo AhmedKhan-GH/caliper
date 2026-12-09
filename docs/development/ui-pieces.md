@@ -990,7 +990,6 @@ The original runs use Mac `arm64` Release and WebAssembly `wasm32`. Their load r
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | `257,280 B` | `248,336 B` | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
 | Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | `> 128 MiB` (`16.25 ms` GC) | `> 128 MiB` (`11.53 ms` GC) | Custom `lua_Alloc` (`LUA_ERRMEM`), clamped to fit 4 panels inside the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
 | Safepoint step guard (`kStepsMax`) | `16,000,000` steps | `30,175,002` (`97.83 ms`) | `18,400,002` (`98.68 ms`) | `lua_callbacks::interrupt` when `gc < 0`, latched against `pcall` (`piece_ui_steps_max`) |
-| Static type-check timeout (`kTypeCheckMsMax`) | `500.0 ms` | `966,656 B` (`478.27 ms`) | `1,015,808 B` (`493.95 ms`) | `Luau::FrontendOptions::moduleTimeLimitSec = 0.5` (`piece_ui_typecheck_ms_max`) |
 | Widget guard (`kWidgetsMax`) | `262,144` widgets | `512,000` (`99.72 ms`) | `294,912` (`98.37 ms`) | Counter checked on every `ui.*` call (`piece_ui_widgets_max`) |
 | Canvas primitive guard (`kCanvasPrimitivesMax`) | `200,000` primitives | `290,816` (`96.79 ms`) | `221,184` (`99.74 ms`) | Counter checked on `canvas.*`, `plot.draw_*`, and `scene.draw_*` (`piece_ui_canvas_primitives_max`) |
 | Vector primitive guard (`kVectorPrimitivesMax`) | `200,000` primitives | `319,488` (`98.65 ms`) | `243,712` (`96.75 ms`) | Counter checked in `VectorSurface` (`piece_ui_vector_primitives_max`) |
@@ -1047,7 +1046,6 @@ Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`
 Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
   piece.ui_parse_error      Luau syntax/compile error, source over 256 KiB, or rejected directive / type function
   piece.ui_type_error       Strict Luau type-check diagnostic with 1-based line and column
-  piece.ui_check_timeout    Static type check exceeded moduleTimeLimitSec (0.5 s)
   piece.ui_lint_slow_frame  Panel or control frame exceeded its quality budget (16.0 ms or [ui].frame_ms) in blueprint.check
   program.ui_error          Runtime Luau error or missing draw export caught by UiCheckpoint
   program.ui_over_memory    VM allocation exceeded the 64 MiB heap guard (LUA_ERRMEM)

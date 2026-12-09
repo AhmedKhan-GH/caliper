@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPECTATIONS = """# comment
 tsan | app_hidden | tests/test_api.cpp:1915 | api: hidden app restart | 409 == 200 | restart returns 409
 asan,tsan | big_suite | tests/test_net_ws.cpp:1049 | net/ws: read budget | REQUIRE( reset ) | time bound
-tsan | bp_session | tests/test_blueprint_instrument_session.cpp:45 | a demo update preserves the local piece version and the hash pin of a saved copy | piece.update: piece.ui_check_timeout | timeout on slow runner
+tsan | bp_session | tests/test_blueprint_instrument_session.cpp:45 | a demo update preserves the local piece version and the hash pin of a saved copy | piece.update: piece.ui_type_error | type check failed in fixture
 """
 
 JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
@@ -244,7 +244,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
 
 /work/tests/test_blueprint_instrument_session.cpp:45: FATAL ERROR: REQUIRE( r.ok ) is NOT correct!
   values: REQUIRE( false )
-  logged: piece.update: piece.ui_check_timeout at args.piece.ui.luau: UI piece static type check exceeded time limit.
+  logged: piece.update: piece.ui_type_error at args.piece.ui.luau: UI piece static type check failed.
 
 ===============================================================================
 [doctest] test cases:  4 |  3 passed | 1 failed | 0 skipped
@@ -258,7 +258,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
         self.assertEqual([t for t, _ in accepted], ["bp_session"])
         self.assertEqual(rejected, [])
 
-        wrong_diag = good_junit.replace("piece.ui_check_timeout", "piece.invalid_schema")
+        wrong_diag = good_junit.replace("piece.ui_type_error", "piece.invalid_schema")
         accepted, rejected = self.run_judge("tsan", wrong_diag)
         self.assertEqual(accepted, [])
         self.assertIn("bp_session", dict(rejected))
@@ -697,7 +697,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
 
 /work/tests/test_blueprint_instrument_session.cpp:45: FATAL ERROR: REQUIRE( r.ok ) is NOT correct!
   values: REQUIRE( false )
-  logged: piece.update: piece.ui_check_timeout
+  logged: piece.update: piece.ui_type_error
 
 ===============================================================================
 [doctest] test cases:  4 |  3 passed | 1 failed | 0 skipped
