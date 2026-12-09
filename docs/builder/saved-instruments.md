@@ -10,8 +10,8 @@ A saved instrument is a blueprint-based instrument that you keep in a workspace 
 
 A bundled demo instrument, such as Class Separation in the MNIST demo, is an original. A save cannot write over an original, thus you change a copy of it.
 
-1. Open the demo from Projects on the landing screen, then choose **Home** to view its instruments.
-2. Select the instrument row, then choose **Actions** and **Open as Copy** in the Inspector.
+1. Open the demo from **Demos** on the landing screen.
+2. Right-click the instrument tab in the workspace, then choose **Open as Copy**.
 3. Accept the suggested name, such as Class Separation Copy, or type a new name and ID.
 4. Confirm the dialog.
 
@@ -25,15 +25,15 @@ An agent can change the same blueprint through Caliper MCP or the side chat. All
 
 ## Save, Rename and Remove
 
-Choose **Save** in Build mode to write the copy to the `instruments/` folder of the workspace. On the landing screen, select the row, then choose **Actions** and **Rename** to give the copy a new ID. Choose **Actions** and **Remove** to delete the copy after confirmation. **Undo** restores a removed copy or its previous ID.
+Choose **Save** in Build mode to write the copy to the `instruments/` folder of the workspace. Right-click the copy tab in the workspace, then choose **Rename** to give the copy a new ID. Choose **Remove** in the same menu to delete the copy after confirmation. **Undo** restores a removed copy or its previous ID.
 
 ## Restart Recovery
 
-The workspace keeps the open blueprint and its undo history on disk. A quit without a save keeps every step, and after a crash the app uses the last complete checkpoint. When Caliper App starts on the landing screen with no explicit workspace, it reopens the last demo workspace if its checkpoint is readable. If not, the app opens the default workspace.
+The workspace keeps the open blueprint and its undo history on disk. A quit without a save keeps every step, and after a crash the app uses the last complete checkpoint. When Caliper App starts without an explicit workspace, URL, or autolaunch, it reopens the last project or demo workspace. The app shows the instrument that was open, and a demo does not start a run automatically. If no readable last workspace exists, the app shows the landing screen over the default workspace.
 
-1. Select the row that shows the **unsaved** mark.
-2. Choose **Open**. The page opens the working copy with your edits.
-3. Press **Undo** and **Redo** in Build mode to move through the restored steps.
+1. Check the dot on the instrument tab, which marks recovered edits in the open working copy.
+2. Press ⌘B to open Build mode.
+3. Press **Undo** and **Redo** to move through the restored steps.
 
 [Session Recovery](workspace.md#session-recovery) describes what the app restores and what it does after a crash.
 
@@ -45,6 +45,6 @@ On macOS, a native library instrument, such as the C++ MNIST instrument, runs in
 
 `tests/acceptance/m17_demo.py` tests these features in the hidden app on the built-in MNIST demo. It drives the app through the UI driver, the command script, Caliper API, and Caliper MCP. It does not test manual dialogs, the quit prompt, the hang Stop action, or the Restart button. First, the script launches the built-in MNIST demo and lets the app install the workspace. It checks that Class Separation is a read-only original that `instrument.save` cannot overwrite.
 
-Next, the script copies Class Separation, applies one hand edit, and starts a live MNIST run. When both panels are ready with live probe data, it applies one agent turn of three edits. Then it stops the app with `SIGTERM`, starts the app with no explicit workspace, and checks the demo workspace, the unsaved copy, and the undo steps. It moves undo and redo to both ends and checks panel and control titles at each boundary. Then it saves, renames, and removes the copy, and it checks both disk files and occupied IDs.
+Next, the script copies Class Separation, applies one hand edit, and starts a live MNIST run. When both panels are ready with live probe data, it applies one agent turn of three edits. Then it stops the app with `SIGTERM` and restarts it without an explicit workspace. It checks the demo workspace, the unsaved copy, and the undo steps. It moves undo and redo to both ends and checks panel and control titles at each boundary. Then it saves, renames, and removes the copy, and it checks both disk files and occupied IDs.
 
 Last, it launches the C++ MNIST instrument, waits for its first frame, and ends its host process with `SIGKILL`. It verifies the quarantine reason and checks that the app still answers a command, and CTest runs it as `caliper_m17_demo_acceptance`.

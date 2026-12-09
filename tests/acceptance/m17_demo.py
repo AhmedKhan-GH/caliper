@@ -502,6 +502,7 @@ def drive(a) -> dict:
         ui_steps += [
             "setup dismiss",
             f"patience {max(1, int(budget.remaining()))}",
+            "click section:demos",
             "click demo:mnist",
             "click demo-launch:mnist",
             "page blueprint",
