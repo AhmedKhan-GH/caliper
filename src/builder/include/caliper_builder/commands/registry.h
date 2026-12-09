@@ -160,8 +160,10 @@ public:
     // void: with `reissue` (a caller still waits for the outcome), the policy
     // is asked again and, if it asks, the invocation is parked anew with the
     // review of the new content and the call answers command.needs_approval
-    // with the new approval id; without, it answers history.conflict, which
-    // is journaled like a denial.
+    // with the new approval id; if the policy denies it answers
+    // command.denied; otherwise (and without `reissue`) it answers
+    // history.conflict, which is journaled like a denial, and never runs the
+    // changed content.
     CommandResult approve(const std::string& approval_id, bool reissue = false);
     CommandResult deny(const std::string& approval_id);
     // Withdraws an invocation whose wait for approval ran out: it is journaled

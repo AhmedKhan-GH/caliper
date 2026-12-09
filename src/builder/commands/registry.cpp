@@ -574,6 +574,9 @@ CommandResult CommandRegistry::park(const CommandInvocation& inv, const Entry& e
         : inv.name == "instrument.save"
             ? " overwrites a saved instrument, and the person reviews the content it writes in Caliper first. It runs "
               "once they approve it."
+        : inv.name == "run.start"
+            ? " starts Python code on this computer, and the person reviews the script and interpreter in Caliper "
+              "first. It runs once they approve it."
             : " changes the open blueprint, and the person reviews such changes in Caliper before they apply. It runs "
               "once they approve it.";
     CommandResult r = CommandResult::failure(inv.id, Error(caliper_codes::kCommandNeedsApproval, inv.name + why, ""));
@@ -623,16 +626,21 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
     }
     if (!holds) {
         // What the person approved changed while the card waited.
-        if (!reissue)
+        const auto conflict = [&] {
             return finish_refused(parked.invocation, cmd->second, caliper_codes::kHistoryConflict,
                                   parked.invocation.name +
                                       " was approved for content that changed while the person decided, so it did "
                                       "not run; send it again to have the new content approved.");
+        };
+        if (!reissue) return conflict();
         const ApprovalDecision again = ask_policy(cmd->second.descriptor, parked.invocation);
         if (again == ApprovalDecision::deny)
             return finish_refused(parked.invocation, cmd->second, caliper_codes::kCommandDenied,
                                   parked.invocation.name + " was denied by the approval policy.");
         if (again == ApprovalDecision::ask) return park(parked.invocation, cmd->second, parked.steps);
+        // Never fall through to run() when the approved content changed, even if the policy now
+        // returns allow (for example, after switching an agent to Allow all).
+        return conflict();
     }
     return run(parked.invocation, cmd->second, parked.steps, {},
                parked.content.digest ? &*parked.content.digest : nullptr);

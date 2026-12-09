@@ -826,6 +826,29 @@ TEST_CASE("the approval review is kept with each parked invocation and shown in 
     CHECK(s.values["a"] == 2);
 }
 
+TEST_CASE("reissue approval with invalidated content never runs even if the policy switched to allow") {
+    CommandRegistry r;
+    Store s;
+    add_toy(r, s, true);
+    ApprovalDecision mode = ApprovalDecision::ask;
+    bool valid = true;
+    r.set_approval_policy([&](const CommandDescriptor&, const CommandInvocation&) { return mode; });
+    r.set_approval_review([&](const CommandDescriptor&, const CommandInvocation&) {
+        return cb::ApprovalContent(json{{"snapshot", "old"}}, [&] { return valid; });
+    });
+
+    const CommandResult parked = r.invoke(inv("toy.set", {{"key", "a"}, {"value", 7}}, CommandOrigin::mcp));
+    REQUIRE(parked.error.code == "command.needs_approval");
+    valid = false;
+    mode = ApprovalDecision::allow;
+
+    const CommandResult res = r.approve(parked.approval, true);
+    CHECK_FALSE(res.ok);
+    CHECK(res.error.code == "history.conflict");
+    CHECK(s.values.count("a") == 0);
+    CHECK(r.pending_approvals().empty());
+}
+
 TEST_CASE("history.undo and history.redo are the person's: agent and mcp are refused before any policy or history work") {
     const fs::path dir = fs::path(CALIPER_BUILDER_TEST_TMP) / "registry-history-agents";
     std::error_code ec;
