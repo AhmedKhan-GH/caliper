@@ -202,7 +202,9 @@ For a source build, put `uv` on `PATH`. From the repository root, run this comma
 ./cmake-build-release/caliper demo install stable-diffusion --accept-license
 ```
 
-On Home, select **Demos**, then select **Stable Diffusion**. If **Update** appears, select it before launch. Select **Launch** to open **Model 3D** in the demo workspace. Start inference separately in the demo environment. For the default macOS installation, run these commands.
+On Home, select **Demos**, then select **Stable Diffusion**. If **Update** appears, select it when you use the private Python environment. If a source build needs the update, run `./cmake-build-release/caliper demo update stable-diffusion --accept-license` from the repository root.
+
+Select **Launch** to open **Model 3D** in the demo workspace. Start inference separately in the demo environment. For the default macOS installation, run these commands.
 
 ```sh
 . "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh"
