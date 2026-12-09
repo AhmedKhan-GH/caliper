@@ -3,10 +3,33 @@
 #include "builder/app_session.h"
 #include "caliper_codes.gen.h"
 #include "instrument_loader.h"
+#include "net/json.h"
 
 namespace caliper_host {
 
-LaunchOutcome launch_library(const InstrumentEntry& entry, bool on_page, const std::function<bool()>& open_page) {
+std::string launch_pending_json(const std::string& id, const std::string& version, const std::string& status,
+                                const std::string& note) {
+    caliper_net::Json j = caliper_net::Json::object();
+    j.set("id", id);
+    j.set("version", version);
+    j.set("status", status);
+    j.set("already_open", false);
+    j.set("note", note);
+    return j.dump();
+}
+
+std::string launched_json(const std::string& id, const std::string& version, bool already_open) {
+    caliper_net::Json j = caliper_net::Json::object();
+    j.set("id", id);
+    j.set("version", version);
+    j.set("status", "ACTIVE");
+    j.set("already_open", already_open);
+    return j.dump();
+}
+
+LaunchOutcome launch_library(const InstrumentLoader& loader, int index, bool on_page,
+                             const std::function<bool()>& open_page) {
+    const InstrumentEntry& entry = loader.at(index);
     const auto& id = entry.manifest.id;
     const auto& version = entry.manifest.version;
     const bool already_open = on_page && entry.status == InstrumentStatus::Active;
@@ -15,6 +38,9 @@ LaunchOutcome launch_library(const InstrumentEntry& entry, bool on_page, const s
             return {409, id + " cannot be launched (" + instrument_status_word(entry.status) + "): " + entry.status_text,
                     entry.refusal_code.empty() ? caliper_codes::kAppLaunchRefused : entry.refusal_code};
         }
+        if ((entry.process_fault && entry.process && !entry.process->reaped()) ||
+            loader.has_closing_catalog_entry(entry))
+            return {409, "The previous instrument process is still closing.", caliper_codes::kAppLaunchRefused};
         if (!open_page())
             return {409, id + " failed to launch: " + entry.status_text, caliper_codes::kAppLaunchFailed};
     }

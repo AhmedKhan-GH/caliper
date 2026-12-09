@@ -30,7 +30,7 @@ After an instrument passes negotiation, the **loader** finds the binary, calls `
 - **Failed**: The instrument is broken, but Caliper App works normally. Causes are a bad manifest, a missing or unloadable binary, a descriptor that contradicts its manifest, or a lifecycle hook that returned an honest "no". The instrument can launch again after the cause is fixed.
 - **Quarantined**: The instrument faulted, its process exited, or a job that it submitted faulted. A native fault is a signal (SIGSEGV, SIGBUS, SIGFPE or SIGILL, including a stack overflow) or a C++ exception that escapes an entry point. The loader never calls the faulted instance again.
 
-On macOS, the instrument host reports the fault and exits. The Inspector offers `⌘R Restart` after the app reaps the process. Restart starts a new host and loads the current library from disk. This rule applies after every fault, so a rebuilt dylib needs no app restart.
+On macOS, the instrument host reports the fault and exits. The Inspector offers `⌘R Restart` after the app reaps the process and both service workers finish. Restart starts a new host and loads the current library from disk. This rule applies after every fault, so a rebuilt dylib needs no app restart.
 
 What happens next in an in-process host depends on the kind of fault:
 
@@ -92,7 +92,7 @@ On macOS, Restart starts a new instrument host after any of these faults. In an 
 
 ### Process Messages
 
-These messages describe the instrument host on macOS. The app remains responsive after each one. Select Restart to load the library in a fresh process after the app reaps the old host.
+These messages describe the instrument host on macOS. The app remains responsive after each one. Select Restart after the app reaps the old host and both service workers finish.
 
 | Message template | When it fires | What to do |
 |------------------|---------------|------------|
@@ -100,10 +100,10 @@ These messages describe the instrument host on macOS. The app remains responsive
 | `Instrument process exited during cleanup ({status}).` | The instrument host exited with a nonzero status during Home or quit cleanup. | Inspect the cleanup path. Select Restart if the instrument remains in the catalog. |
 | `The instrument process disconnected.` | The frame socket closed or failed while the app sent a request. | Select Restart. Report the fault if the instrument did not initiate the disconnect. |
 | `The instrument process was stopped.` | The person used Stop or `app.stop_instrument`. | Select Restart to open the instrument again. |
-| `The previous instrument process is still closing.` | A launch names an instrument whose old host has not exited. | Wait for cleanup, or use Stop in the Inspector before you launch again. |
+| `The previous instrument process is still closing.` | The previous host for this instrument still needs cleanup. The Event Log records a refused launch from the Instruments list. The HTTP API can return this message with status `409`. | If the old host still runs, you can use Stop in the Inspector. Launch again after cleanup. |
 
 !!! note
-    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, a reaped instrument process offers `⌘R Restart`. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Event Log shows `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
+    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, the Inspector offers `⌘R Restart` after process cleanup. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Event Log shows `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
 
 ## Blueprint-Based Instruments
 

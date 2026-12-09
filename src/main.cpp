@@ -2531,7 +2531,7 @@ private:
                         ""};
             return {200, caliper_host::launched_json(b.manifest.id, b.manifest.version, false), ""};
         }
-        return caliper_host::launch_library(loader_->at(i), page_ == AppPage::Instrument && active_instrument_ == i, [&] {
+        return caliper_host::launch_library(*loader_, i, page_ == AppPage::Instrument && active_instrument_ == i, [&] {
             if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
             else if (page_ == AppPage::Live) leave_live_page();
             else if (page_ == AppPage::Blueprint) leave_blueprint_page();

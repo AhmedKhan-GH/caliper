@@ -1253,29 +1253,18 @@ void ApprovalTray::Impl::draw_card(const BlueprintLook& L, ImDrawList* dl, ImVec
             ImGui::PopStyleVar(2);
             ImGui::PopID();
         } else {
+            dl->PushClipRect(w.Min, w.Max, true);
             sternbild::text_tracked(dl, L.ui, L.small_size, ImVec2(w.Min.x, mid(w, small_h)), L.faint, tag.c_str(),
                                     tracking(L));
-            const float dx = w.Min.x + tag_w + inline_gap;
-            const float avail_w = std::max(1.0f, w.Max.x - dx);
-            ImGui::PushID(c.id.c_str());
-            ImGui::SetCursorScreenPos(ImVec2(dx, w.Min.y));
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
-            if (ImGui::BeginChild("##approval.card.warnings", ImVec2(avail_w, std::max(1.0f, w.GetHeight())),
-                                  ImGuiChildFlags_None,
-                                  ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_HorizontalScrollbar)) {
-                ImDrawList* cdl = ImGui::GetWindowDrawList();
-                for (const std::string& warning : c.warnings) {
-                    const ImVec2 q = ImGui::GetCursorScreenPos();
-                    const float lw = measure_small(warning);
-                    card_draw_text(cdl, L.ui, L.small_size, ImVec2(q.x, q.y + (w.GetHeight() - small_h) * 0.5f),
-                                   L.secondary, warning);
-                    ImGui::Dummy(ImVec2(std::max(1.0f, std::ceil(lw)), w.GetHeight()));
+            dl->PopClipRect();
+            const float dx = std::min(w.Max.x, w.Min.x + tag_w + inline_gap);
+            const float avail_w = w.Max.x - dx;
+            if (avail_w > 0.0f) {
+                const std::string fitted = card_fit_text(L.ui, L.small_size, c.warnings.front(), avail_w);
+                if (!fitted.empty()) {
+                    card_draw_text(dl, L.ui, L.small_size, ImVec2(dx, mid(w, small_h)), L.secondary, fitted);
                 }
             }
-            ImGui::EndChild();
-            ImGui::PopStyleVar(2);
-            ImGui::PopID();
         }
     }
 

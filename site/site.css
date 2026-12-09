@@ -57,3 +57,6 @@ html, body { overflow-x: clip; }
    --s-text, and the maximum width grows the content to 1040 px x --s-wide on screen. */
 .inner, .wrap { zoom: var(--s-text); width: 100%; max-width: calc(1040px * var(--s-wide) / var(--s-text) + 64px); margin: 0 auto; padding: 0 32px; }
 @media (max-width: 760px) { .inner, .wrap { padding: 0 16px; } }
+
+/* Contact Sales opens later: the header button is greyed out like the hero one, not bronze. */
+sternbild-product-header > [data-style][aria-disabled="true"] { border-color: #665137; }

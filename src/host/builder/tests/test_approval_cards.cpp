@@ -1107,8 +1107,10 @@ TEST_CASE("approval cards: narrow cards wrap multiple design-lint warnings and e
     // 2. The narrow tray exposes every warning through both paths to the Diff.
     {
         bool folded = false;
+        bool tight_row = false;
         SUBCASE("Visible Card") {}
         SUBCASE("Folded Card") { folded = true; }
+        SUBCASE("Tight Single-Row Warnings") { tight_row = true; }
 
         Rig r("narrow-warnings");
         std::future<CommandResult> first_call;
@@ -1166,7 +1168,8 @@ return {
         io.LogFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-        constexpr float kNarrowW = 360.0f, kNarrowH = 560.0f;
+        constexpr float kNarrowW = 360.0f;
+        const float kNarrowH = tight_row ? 380.0f : 560.0f;
         io.DisplaySize = ImVec2(kNarrowW, kNarrowH);
         io.DeltaTime = 1.0f / 60.0f;
 
@@ -1236,7 +1239,7 @@ return {
             return out;
         };
 
-        if (!folded) {
+        if (!folded && !tight_row) {
             // Verify the compact narrow card renders all wrapped warnings inside ##approval.card.warnings
             // with every line fitting within visible width + ScrollMax.x and total height reachable via ScrollMax.y.
             ImGuiWindow* compact_warn = find_window_containing("##approval.card.warnings");
@@ -1288,6 +1291,29 @@ return {
         lin.fill_height = strip_win->Size.y;
         const ApprovalStripLayout lay = layout_approval_strip(lin, lm, wm);
         REQUIRE(lay.cards.size() == 1);
+        if (tight_row) {
+            INFO("diff_lines=" << card.diff.size() << " rules=" << card.rules << " strip_h=" << strip_win->Size.y);
+            CHECK(find_window_containing("##approval.card.warnings") == nullptr);
+            CHECK(lay.cards[0].warnings.h == doctest::Approx(row_h));
+
+            const float tag_w = wm(std::to_string(card.warnings.size()) + " WARNINGS", WidgetFont::tag);
+            const float inline_gap = std::round(12.0f * look.text_scale);
+            const ApprovalLayoutInput ultra_in = approval_layout_input(*r.cards, 120.0f, kNarrowH);
+            const ApprovalStripLayout ultra_lay = layout_approval_strip(ultra_in, lm, wm);
+            REQUIRE(ultra_lay.cards.size() == 1);
+            CHECK(ultra_lay.cards[0].warnings.h == doctest::Approx(row_h));
+            CHECK(tag_w + inline_gap >= ultra_lay.cards[0].warnings.w);
+
+            io.DisplaySize = ImVec2(120.0f, kNarrowH);
+            step_frame(0.05);
+            CHECK(tray.shown_waiting() == 1);
+            CHECK(find_window_containing("##approval.card.warnings") == nullptr);
+
+            io.DisplaySize = ImVec2(kNarrowW, kNarrowH);
+            step_frame(0.05);
+            strip_win = find_window_containing("##caliper_approvals");
+            REQUIRE(strip_win != nullptr);
+        }
         const auto click = [&](float x, float y) {
             io.AddMousePosEvent(x, y);
             step_frame(0.05);

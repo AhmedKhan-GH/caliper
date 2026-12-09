@@ -858,7 +858,7 @@ export function createUnetView(view, { look = 'panel', labels = true, select = '
 // ---- Scroll-driven section ----
 // <section data-unet-scroll> holds a sticky .unet-stage with a [data-unet] view. #model rises over
 // #integrate as the live view of the generate.py run, pins for 400vh to explode the 18 slabs
-// (0 to 38% of the pin) and step through the 51 evaluations (28% to 92%, holding the completed
+// (4% to 22% of the pin, scrubbed by scroll) and step through the 51 evaluations (28% to 92%, holding the completed
 // image through 100%), and then hands off to #notebook. Nothing moves while the page is still.
 // The recording starts loading right after the document has parsed; until it arrives the slabs stay plain.
 const DATA_URL = 'assets/diffusion/';
@@ -988,8 +988,9 @@ function mountScroll(section) {
       }
       view.setScriptedClick(SCRIPTED_SLAB, clickGate.val, { isReduced: false, active: clickGate.target === 1 });
 
-      // Discrete explode pops the 18 slabs open crisply; continuous scroll scrubs the 51 evaluations and orbit.
-      t = explodeGate.val;
+      // Scroll scrubs the explode: the 18 slabs open from 4% to 22% of the pin, finishing before the scripted
+      // click, and close again when the reader scrolls back. The 51 evaluations and the orbit follow the same scroll.
+      t = ease(clamp01((smoothP - 0.04) / 0.18));
       step = Math.min(frames - 1, Math.floor(clamp01((smoothP - 0.14) / 0.78) * frames));
       const k = ease(smoothP);
       az = lerp(-8, -12, inGate.val) + lerp(0, -18, k);
