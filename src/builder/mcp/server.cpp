@@ -85,7 +85,7 @@ const std::string& instructions_text() {
         "(caliper://docs/agents/instrument-design.md) via MCP resources first, inspect live sources (catalog_list, "
         "catalog_describe, run_state), and choose one primary geometric visual (at most 4 panels) and at least one "
         "continuous direct-manipulation control (scene, canvas, draggable plot handle, cursor scrub, or run_eval) "
-        "yourself without asking the person for widget or chart choices. Build non-dashboard instruments: avoid "
+        "yourself without asking the person for widget or chart choices. Build instruments that are not grids of stock charts: avoid "
         "stacked stock charts, run-control button decks, deferred-apply sliders, and discrete click-filtered tables. "
         "Name the published method citation (authors, venue, year) in [instrument].description and copy its exact "
         "formula, baseline, and parameter schedule verbatim; never invent unreferenced \"exploratory\" ranges, window "

@@ -43,7 +43,7 @@ One `caliper-agent` process serves every ⌘K prompt. It starts at the first ⌘
 | Running | The request and the latest agent step | esc Cancel (discards the preview, keeps the request) |
 | Preview | The panel drawn from the preview, PREVIEW in its title strip, a one-line reply, and changed keys with old and new values | ⏎ Accept, esc Reject, Refine, Diff (the full diff and full reply), Ask in chat |
 | DECLINED | The model that declined | Rephrase, Retry, Model, Ask in chat |
-| Handoff | The handoff kind as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW DASHBOARD, ANOTHER TARGET, OUTSIDE SCOPE) and the agent reason | Ask in chat, Rephrase, esc Close |
+| Handoff | The handoff kind as a tag (LOADER, PROJECT CODE, EXPLANATION, NEW INSTRUMENT, ANOTHER TARGET, OUTSIDE SCOPE) and the agent reason | Ask in chat, Rephrase, esc Close |
 | CONFLICT | The open blueprint changed and the edit no longer applies | Refine (a new preview from the current blueprint), esc Reject, Diff |
 | STOPPED, FAILED | The error code | Retry, esc Close |
 | NO PROVIDER | The input. No agent starts | Use Ollama (when local Ollama answers), Setup, Ask in chat (Enter) |

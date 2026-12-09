@@ -181,32 +181,54 @@ To install the instrument for regular use, run `"$CALIPER" install build/instrum
 
 ## App Visibility
 
-Hello World appears in the **Instruments** pane of the landing screen. Select the row and press Enter, or double-click it, to open the instrument. If the row is absent, run `caliper check` on the folder. If the status is `REFUSED`, `FAILED`, or `QUARANTINED`, the **Inspector** pane shows the loader reason ([Refusal Messages](../reference/refusal-messages.md)). Press Esc or click `esc Home` to return to the landing screen.
+Hello World appears in the **Instruments** section of the landing screen. Select the row and press Enter, or double-click it, to open the instrument. If the row is absent, run `caliper check` on the folder. If the status is `REFUSED`, `FAILED`, or `QUARANTINED`, the **Inspector** beside the list shows the loader reason ([Refusal Messages](../reference/refusal-messages.md)). Press Esc or click `esc Home` to return to the landing screen.
 
 ## Landing Screen
 
-Start `./cmake-build-release/caliper` to open the landing screen. It holds a command bar, four docked panes, and a status bar that displays backend, GPU, memory, and instrument counts.
+Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, press Esc or click `esc Home` to show the landing screen.
 
-| Pane | Contents |
+The landing screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right. The status bar does not show your own actions: opening an instrument, going Home, and the commands that you give in the interface. The Event Log window lists them.
+
+Click the left of the status bar, which shows the newest event or the words Event Log, to open the **Event Log** window. The window shows each event with its time, its name, its object, and its detail, newest first. Click the event again, or press Esc in the window, to close it. The app keeps the newest 500 events in memory and stores none of them.
+
+The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below them are four sections. Click a section, or press `⌘1` to `⌘4`, to show it in the content area.
+
+| Section | Contents |
 |---|---|
-| **Projects** | Workspace instruments written as blueprints, one per row, plus `F2 Open folder` (disabled), `F3 New dashboard` ([Builder Pane](../builder/builder-pane.md)), and `F4 Attach to process` ([Training Script Attachment](#training-script-attachment)). |
-| **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. |
-| **Inspector** | Selected instrument manifest and `⏎ Launch` button, or the refusal reason beside a disabled button. |
-| **Activity** | Active jobs followed by the app log, newest first. |
+| **Projects** | The recent projects, with `New Project`, `F2 Open Project`, and `F4 Attach Session`. |
+| **Demos** | The built-in demos with their parts and status, and the inspector of the selected demo with its `⏎ Launch` button. |
+| **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. The Inspector shows the selected manifest and `⏎ Launch`, or the refusal reason beside a disabled button. The instruments of the open project are in its workspace, not in this list. |
+| **Sessions** | The live sessions and streams on this machine ([Training Script Attachment](#training-script-attachment)). |
 
-The command bar filters Projects and Instruments as you type. Every space-separated term must match name, id, or tag in any case. If the filter hides the selected row, selection moves to the top match, and Enter launches the highlighted row.
+### Projects
+
+A project is a folder that Caliper App opens as its workspace, and any folder opens. The list shows the recent projects, newest first. Each row shows the folder name, and under it the full path of the folder. **Open** at the right of a row marks the open project, which stays open while the landing screen shows. A row whose folder is missing is muted, shows **Not found**, and does not open.
+
+Double-click a row, or select it and press Enter, to open its project. The project opens in its workspace, on the instrument that was open in it ([Project Tabs](../builder/workspace.md#project-tabs)). The open project shows its workspace again. Right-click a row for **Open**, **Show in Finder**, and **Remove from Recent Projects**. **Show in Finder** shows the folder in a Finder window. Removal takes the project off the list and keeps its files. For a missing folder, **Open** and **Show in Finder** are disabled.
+
+Type in the command bar to search the projects as you type. Every space-separated term must match the folder name or the path, in any case. During a search, the heading gives the number of rows that match, such as "2 of 8 projects". When no row matches, the list says so.
+
+With no recent project, the section shows the sentence "No recent projects.", `New Project`, and `F2 Open Project`.
+
+`New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. `F2 Open Project` opens the folder panel of macOS, and then it opens the folder that you choose. On Windows and Linux, the app shows its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project. For `New Project`, the app asks before it makes the folder, so **Cancel** makes no folder.
+
+The list is the file `recent-projects.json` in the app-data folder, with the path and the last time that the app opened each project. The app adds a project when it opens the project from the landing screen, from `--workspace`, or at start. It also adds the default workspace when it first opens that folder. A demo keeps its own workspace and does not go on the list.
+
+### Command Bar and Keys
+
+The command bar searches the projects in Projects, and it filters the demos and the instruments in their sections, as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
 
 | Key | Action |
 |---|---|
 | `⌘K` | Focus the command bar. |
-| `↑` / `↓` | Move selection across Projects and Instruments as one list. |
-| `Esc` | Clear the filter and focus Instruments, or return Home when no popup or text field uses it. |
-| `Enter` | Launch the selected instrument. A double-click does the same. |
-| `⌘1`–`⌘4` | Focus Projects, Instruments, Inspector, or Activity. |
+| `⌘1`–`⌘4` | Show Projects, Demos, Instruments, or Sessions. |
+| `↑` / `↓` | Move the selection in the list of the section that shows. |
+| `Esc` | Clear the filter, or return Home when no popup or text field uses it. |
+| `Enter` | Open the selected project or demo, or launch the selected instrument. A double-click does the same. |
 | `⌘R` | Unload and relaunch an instrument quarantined by a C++ exception. After a signal, restart the app. |
-| `F4` | List live sessions and streams. Press Enter to attach or Esc to return. |
+| `F2` | Open a project folder. |
+| `F4` | Show the live sessions and streams. Press Enter to attach. |
 | `F5` | Open the live page of the attached session. |
-| `F6` | Open the blueprint page of the instrument open in the builder. |
 
 On Windows and Linux, use `Ctrl` in place of `⌘`.
 
@@ -228,4 +250,4 @@ Only `running`, `starting`, and `stream` rows attach. Caliper App removes stale 
 
 The **Jobs** tray sits above the status bar while a job runs or a failure stays visible. It shows progress with a `cancel` button, lists failed jobs with reasons, and stays open until you click `clear finished`.
 
-The app saves window layout in `imgui.ini` inside the app-data folder. Landing panes stay docked and only dividers move. Delete `imgui.ini` to restore defaults. The window opens at 95% of the screen work area unless `CALIPER_WINDOW_SIZE=<W>x<H>` (for example `1440x900`) sets a valid size.
+The app saves window layout in `imgui.ini` inside the app-data folder. Delete `imgui.ini` to restore defaults. The window opens at 95% of the screen work area unless `CALIPER_WINDOW_SIZE=<W>x<H>` (for example `1440x900`) sets a valid size.

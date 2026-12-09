@@ -10,7 +10,7 @@
 #include "live/scene_piece_form.h"
 #include "live/scene_queue.h"
 
-#include "host_version.h"
+#include "../../caliper_versions.gen.h"
 #include "live/live_shm.h"   // now_ns
 #include "net/wire.h"
 #include "net/ws.h"
@@ -857,7 +857,7 @@ private:
                                           CALIPER_NET_CAP_FINISHED_RUNS};
                         Json sw = Json::object();
                         sw.set("name", "caliper-app");
-                        sw.set("version", caliper_host::kHostVersionStr);
+                        sw.set("version", CALIPER_VERSION_PRODUCT);
                         h.software = sw;
                         send(h);
                         hello_ms = monotonic_ms();
