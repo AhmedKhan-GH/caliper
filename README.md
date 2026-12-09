@@ -58,7 +58,7 @@ Caliper Py runs inside the training script, and Caliper App runs in its own proc
 
 On Apple Silicon, the script passes the PyTorch matrix directly to `caliper.show`. Caliper Py exposes a shared-memory slot to PyTorch with `torch.from_dlpack`. PyTorch copies the matrix into that slot on the GPU. Caliper App draws the view from the slot without a CPU copy. Most views use three slots, and a series uses one. Caliper App copies series values and histogram bins to CPU memory for plots. See [Live Sessions](docs/python/live-streaming.md) and [Zero-Copy Tensors](docs/python/zero-copy-tensors.md).
 
-For the network route, start `caliper serve` and call `caliper.connect()` in the script before you publish views. Caliper Py reduces the matrix on the GPU when the data view requires it. A full `float32` matrix within the view budget can pass through unchanged. Caliper Py copies the snapshot to host memory.
+For the network route, start `caliper serve --assets` with the path to the installed `caliper/_web` directory. Open the viewer URL that the hub prints. Call `caliper.connect()` in the training script before you publish views. Caliper Py reduces the matrix on the GPU when the data view requires it. A full `float32` matrix within the view budget can pass through unchanged. Caliper Py copies the snapshot to host memory.
 
 The hub relays the snapshot over WebSocket with the Caliper Net protocol. Caliper Web connects to `/v3/stream` and uses WebGPU or Canvas 2D to draw views. Open the viewer in a browser on the same machine because the hub listens only on `127.0.0.1`. See [Caliper Net](docs/reference/wire-protocol.md), [Hub Streams](docs/web/hub-streaming.md), and [System Architecture](docs/development/system-architecture.md).
 
@@ -195,10 +195,12 @@ Digit Occlusion scans a gray square across a test digit to show which regions af
 
 ### Stable Diffusion
 
-Open **Demos** in **Settings**. Select **Install** beside **Stable Diffusion**, review the model license, and select **Accept & Install**. The CLI command below accepts the license and installs the demo in `<app_data>/demos/stable-diffusion/`.
+The installer in **Settings** needs the private Python environment and `uv`. After you set those up, open **Demos** in **Settings**. Select **Install** beside **Stable Diffusion**, review the model license, and select **Accept & Install**.
+
+For a source build, put `uv` on `PATH`. From the repository root, run this command to accept the license and install the demo in `<app_data>/demos/stable-diffusion/`.
 
 ```sh
-caliper demo install stable-diffusion --accept-license
+./cmake-build-release/caliper demo install stable-diffusion --accept-license
 ```
 
 On Home, select **Demos**, then select **Stable Diffusion**. If **Update** appears, select it before launch. Select **Launch** to open **Model 3D** in the demo workspace. Start inference separately in the demo environment. For the default macOS installation, run these commands.
