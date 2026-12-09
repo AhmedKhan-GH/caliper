@@ -30,7 +30,7 @@ img { display: block; }
 a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
 </style>
 <link rel="stylesheet" href="site.css?v=202612022400">
-<link rel="stylesheet" href="landing.css?v=202612082200">
+<link rel="stylesheet" href="landing.css?v=202612082300">
 <link rel="stylesheet" href="finetune.css?v=202612022400">
 <link rel="stylesheet" href="player.css?v=202612022400">
 <script type="importmap">{ "imports": { "three": "./vendor/three-0.187.0/three.module.min.js" } }</script>
@@ -444,30 +444,30 @@ a:focus-visible { outline: 1px solid var(--bronze); outline-offset: 3px; }
           <div class="ex-shots">
             <figure class="ex-shot">
               <img src="assets/mnist-instrument.jpg" width="1600" height="1000" alt="Class Separation in Caliper App at step 400 of MNIST training, caught mid-rotation of the Grand Tour while dragging the Class 2 axis handle with Digit 259’s step trail enabled beside the Test Digit Inspector, confusion matrix, and batch accuracy curve." loading="lazy" decoding="async">
-              <figcaption class="ex-cap"><b>Class Separation</b> · Dragging the Class 2 axis handle mid-rotation in the Grand Tour.</figcaption>
+              <figcaption class="ex-cap"><b>Class Separation</b> · Class 2 axis drag.</figcaption>
             </figure>
             <figure class="ex-shot">
               <img src="assets/examples/mnist-stroke-evidence.jpg" width="1600" height="1000" alt="Stroke Evidence in Caliper App at step 400 of MNIST training, caught mid-draw on a partial stroke of digit 7 with the brush ring at the pen tip, live 95.2 percent prediction, layer activation maps, and 23-by-23 occlusion evidence." loading="lazy" decoding="async">
-              <figcaption class="ex-cap"><b>Stroke Evidence</b> · Partial stroke of digit 7 mid-draw with live layer maps and evidence.</figcaption>
+              <figcaption class="ex-cap"><b>Stroke Evidence</b> · Digit 7 mid-draw.</figcaption>
             </figure>
             <figure class="ex-shot">
               <img src="assets/examples/mnist-morph.jpg" width="1600" height="1000" alt="Morph in Caliper App at step 400 of MNIST training, with the Morph alpha slider held at 0.5487 near the 0.5385 flip point where the prediction crosses from digit 4 to digit 9." loading="lazy" decoding="async">
-              <figcaption class="ex-cap"><b>Morph</b> · Blending 4 into 9 near the α* = 0.5385 flip point.</figcaption>
+              <figcaption class="ex-cap"><b>Morph</b> · 4 → 9 blend near α* = 0.54.</figcaption>
             </figure>
             <figure class="ex-shot">
               <img src="assets/examples/mnist-spatial-robustness.jpg" width="1600" height="1000" alt="Spatial Robustness in Caliper App at step 400 of MNIST training, with the rotation ring handle dragged to +22 degrees and a +1.5 pixel horizontal shift selected on the cross-entropy loss landscape." loading="lazy" decoding="async">
-              <figcaption class="ex-cap"><b>Spatial Robustness</b> · Rotating +22° and shifting +1.5 px.</figcaption>
+              <figcaption class="ex-cap"><b>Spatial Robustness</b> · +22° and +1.5 px.</figcaption>
             </figure>
             <figure class="ex-shot">
               <img src="assets/examples/mnist-digit-occlusion.jpg" width="1600" height="1000" alt="Digit Occlusion in Caliper App at step 400 of MNIST training, with a 6-pixel grey cover dragged onto the upper corner of digit 7 beside the 529-position correct-class probability map." loading="lazy" decoding="async">
-              <figcaption class="ex-cap"><b>Digit Occlusion</b> · A 6 px cover placed on digit 7.</figcaption>
+              <figcaption class="ex-cap"><b>Digit Occlusion</b> · 6 px cover on 7.</figcaption>
             </figure>
           </div>
           <div class="ex-body">
             <span class="ex-kind">Built in</span>
-            <h3 class="ex-title"><a class="ex-link" href="docs/examples/mnist/">MNIST</a></h3>
+            <h3 class="ex-title"><a class="ex-link" href="docs/examples/mnist/" aria-labelledby="ex-mnist-title ex-mnist-docs"><span id="ex-mnist-title">MNIST</span></a></h3>
             <p class="ex-text">Caliper App runs MNIST training live with Class Separation, Stroke Evidence, Spatial Robustness, Morph, and Digit Occlusion. Class Separation plots model scores for test digits in 2-D and marks class centroids. Turn on Trail to see how the selected digit’s scores change across training steps. During the run, you can also inspect drawn-digit activations, shift-and-rotation loss landscapes, and decision-boundary blends. Pause or finish training for a complete Digit Occlusion map at one model step.</p>
-            <span class="feat-link" aria-hidden="true">Docs →</span>
+            <span class="feat-link" id="ex-mnist-docs">Docs →</span>
           </div>
         </article>
         <article class="ex-card">
