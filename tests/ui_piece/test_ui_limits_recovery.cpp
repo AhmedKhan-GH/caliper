@@ -10,11 +10,15 @@
 #include <imgui_internal.h>
 #include <implot.h>
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include "test_clock.h"
 #include <vector>
 
@@ -1987,4 +1991,175 @@ TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
     CHECK_FALSE(retired.expired());
     pool.promote_pending();
     CHECK(retired.expired());
+}
+
+TEST_CASE("ui_piece: heap shrink after full GC and concurrent VM load remain safe") {
+    struct NoopUiBackend final : caliper_ui::UiBackend {
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return false; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+    };
+
+    SUBCASE("heap shrink across full GC followed by incremental GC cycles") {
+        const std::string src = R"luau(
+--!strict
+local persistent: { { number } } = {}
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 1 then
+            for i = 1, 10000 do
+                persistent[i] = { i }
+            end
+        elseif ctx.frame == 2 then
+            local scratch: { { number } } = {}
+            for i = 1, 100000 do
+                scratch[i] = { i }
+            end
+        else
+            local transient: { { number } } = {}
+            for i = 1, 500 do
+                transient[i] = { i }
+            end
+        end
+        ui.text("Frame " .. tostring(ctx.frame))
+    end,
+}
+)luau";
+
+        caliper_ui::UiFrameLimits lim;
+        lim.max_memory_bytes = 64 * 1024 * 1024;
+        lim.max_steps = 50'000'000;
+        lim.max_frame_ms = 5000.0;
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src, lim), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        NoopUiBackend backend;
+        caliper_ui::UiFrameInput in;
+
+        in.frame = 1;
+        const auto f1 = vm.frame(in, backend);
+        REQUIRE_MESSAGE(f1.ok(), f1.error.code << ": " << f1.error.message);
+
+        in.frame = 2;
+        const auto f2 = vm.frame(in, backend);
+        REQUIRE_MESSAGE(f2.ok(), f2.error.code << ": " << f2.error.message);
+
+        const std::size_t live_after_gc = vm.collect_garbage();
+        CHECK(live_after_gc > 0);
+        CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+
+        for (std::uint64_t frame = 3; frame <= 26; ++frame) {
+            CAPTURE(frame);
+            in.frame = frame;
+            const auto res = vm.frame(in, backend);
+            CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+
+    SUBCASE("concurrent UiVm load, frames, and GC across threads") {
+        const std::string src = R"luau(
+--!strict
+local persistent: { { number } } = {}
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 1 then
+            for i = 1, 500 do
+                persistent[i] = { i }
+            end
+        else
+            local tmp: { { number } } = {}
+            for i = 1, 2000 do
+                tmp[i] = { i }
+            end
+        end
+        ui.text("Worker " .. tostring(ctx.frame))
+    end,
+}
+)luau";
+
+        constexpr int kThreads = 4;
+        std::atomic<bool> start{false};
+        std::mutex load_mu;
+        std::atomic<int> loaded_count{0};
+        std::array<bool, kThreads> ok{};
+        std::array<std::string, kThreads> err_msgs{};
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                while (!start.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+
+                caliper_ui::UiFrameLimits lim;
+                lim.max_memory_bytes = 64 * 1024 * 1024;
+                lim.max_steps = 50'000'000;
+                lim.max_frame_ms = 5000.0;
+
+                caliper_ui::UiVm vm;
+                bool loaded = false;
+                {
+                    // Luau::Frontend type-checking uses non-atomic static counters in Luau.Analysis.
+                    std::lock_guard<std::mutex> lock(load_mu);
+                    loaded = vm.load(src, lim);
+                }
+                if (!loaded) {
+                    err_msgs[t] = vm.diagnostic().code + ": " + vm.diagnostic().message;
+                    loaded_count.fetch_add(1, std::memory_order_acq_rel);
+                    return;
+                }
+
+                loaded_count.fetch_add(1, std::memory_order_acq_rel);
+                while (loaded_count.load(std::memory_order_acquire) < kThreads) {
+                    std::this_thread::yield();
+                }
+
+                NoopUiBackend backend;
+                caliper_ui::UiFrameInput in;
+                for (std::uint64_t frame = 1; frame <= 3; ++frame) {
+                    in.frame = frame;
+                    const auto res = vm.frame(in, backend);
+                    if (!res.ok()) {
+                        err_msgs[t] = res.error.code + ": " + res.error.message;
+                        return;
+                    }
+                }
+
+                const std::size_t live = vm.collect_garbage();
+                if (live == 0 || !vm.diagnostic().ok()) {
+                    err_msgs[t] = vm.diagnostic().code + ": " + vm.diagnostic().message;
+                    return;
+                }
+
+                in.frame = 4;
+                const auto res = vm.frame(in, backend);
+                if (!res.ok() || !vm.diagnostic().ok()) {
+                    err_msgs[t] = res.error.code + ": " + res.error.message;
+                    return;
+                }
+
+                ok[t] = true;
+            });
+        }
+
+        start.store(true, std::memory_order_release);
+        for (auto& w : workers) {
+            w.join();
+        }
+
+        for (int t = 0; t < kThreads; ++t) {
+            CAPTURE(t);
+            CHECK_MESSAGE(ok[t], err_msgs[t]);
+        }
+    }
 }

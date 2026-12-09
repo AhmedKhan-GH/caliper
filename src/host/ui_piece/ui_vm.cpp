@@ -45,6 +45,7 @@
 #include <vector>
 
 LUAU_FASTINT(DebugLuauTypeFunctionRuntimeHeapLimit)
+LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace caliper_ui {
 namespace {
@@ -4492,6 +4493,12 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         impl_->diagnostic = checked.diagnostic;
         return false;
     }
+
+    // Enable upstream Luau 0.748 heap-shrink GC fix once after static constructors complete.
+    static std::once_flag s_init_luau_gc_flags;
+    std::call_once(s_init_luau_gc_flags, []() {
+        DFFlag::LuauGcHeapShrinkFix.value = true;
+    });
 
     impl_->L = lua_newstate(&budgeted_alloc, &impl_->memory);
     if (!impl_->L) {
