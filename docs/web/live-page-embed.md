@@ -15,7 +15,7 @@ Load `caliper-view.js` as an ES module from the stream server or from your own s
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Live Training Dashboard</title>
+  <title>Live Training Instrument</title>
   <script type="module" src="http://127.0.0.1:7340/caliper-view.js"></script>
   <style>
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }

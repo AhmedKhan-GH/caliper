@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
+#include <system_error>
 #include <utility>
 
 namespace caliper_host {
@@ -112,6 +113,8 @@ enum class WorkerTask { none, workspace_scan, other_command };
 WorkerTask worker_task(const cb::CommandInvocation& inv) {
     const std::string& n = inv.name;
     if (n == "instrument.list" || n == "piece.list") return WorkerTask::workspace_scan;
+    if (n == "instrument.save" || n == "instrument.copy" || n == "instrument.rename" || n == "instrument.remove")
+        return WorkerTask::other_command;
     if (n == "data.import" || n == "data.query" || n == "loader.run" || n == "piece.remove")
         return WorkerTask::other_command;
     if (n == "loader.create" || n == "loader.update") {
@@ -548,6 +551,7 @@ struct AppSession::Impl {
     struct Line {
         std::string name, origin, error, allowed_by;
         bool ok = true;
+        bool own = false;   // from the "ui" origin and done: the person's own action
     };
     struct ActivityLog {
         std::string event, object, detail;
@@ -634,6 +638,7 @@ struct AppSession::Impl {
     std::atomic<uint64_t> piece_files_revision{0};
     std::atomic<uint64_t> blueprints_opened{0};       // every instrument.open, and an agent's blueprint.new or blueprint.open, that succeeded
     std::atomic<uint64_t> agent_blueprints_opened{0};   // of those, the ones an agent sent
+    std::atomic<uint64_t> documents_opened{0};   // every replacement of the open document, from any origin
     std::atomic<uint64_t> instruments_saved{0};  // saved file changes, including history
 
     // Caliper API's gateway (command_gateway()), and the pending approvals as
@@ -679,6 +684,20 @@ struct AppSession::Impl {
         activity_logs.push_back({std::move(event), std::move(object), std::move(detail)});
     }
 
+    struct InFlightGuard {
+        Impl* im;
+        bool owns_worker = false;
+        explicit InFlightGuard(Impl* im, bool owns_worker = false) : im(im), owns_worker(owns_worker) {}
+        InFlightGuard(const InFlightGuard&) = delete;
+        InFlightGuard& operator=(const InFlightGuard&) = delete;
+        ~InFlightGuard() {
+            std::lock_guard<std::mutex> lock(im->m);
+            if (owns_worker) im->worker.store(WorkerTask::none, std::memory_order_release);
+            --im->in_flight;
+            im->cv.notify_all();
+        }
+    };
+
     void on_memory_pressure(MemoryPressureLevel level) {
         if (level == MemoryPressureLevel::kNormal) return;
         cb::Session* s = nullptr;
@@ -688,14 +707,7 @@ struct AppSession::Impl {
             if (state == State::ready) s = session.get();
             ++in_flight;
         }
-        struct InFlightGuard {
-            Impl* im;
-            ~InFlightGuard() {
-                std::lock_guard<std::mutex> lock(im->m);
-                --im->in_flight;
-                im->cv.notify_all();
-            }
-        } guard{this};
+        InFlightGuard guard{this};
 
         if (s) s->history().shrink_for_pressure();
 #if defined(__APPLE__) && defined(CALIPER_HAVE_METAL)
@@ -744,9 +756,16 @@ struct AppSession::Impl {
         if (hooks.log) hooks.log(event, object, detail);
     }
 
-    void run(const std::string& label, std::function<void()> fn) {
-        if (hooks.run_job) hooks.run_job(label, std::move(fn));
-        else std::thread(std::move(fn)).detach();
+    std::string run(const std::string& label, std::function<void()> fn) {
+        if (hooks.run_job) return hooks.run_job(label, std::move(fn));
+        std::thread thread;
+        try {
+            thread = std::thread(std::move(fn));
+        } catch (const std::system_error&) {
+            return "The job could not start a worker thread.";
+        }
+        thread.detach();
+        return {};
     }
 
     // ---- opening ---------------------------------------------------------
@@ -758,7 +777,8 @@ struct AppSession::Impl {
             state = State::opening;
             ++in_flight;
         }
-        run("workspace", [this] {
+        std::string refusal = run("workspace", [this] {
+            InFlightGuard guard{this};
             const auto t0 = Clock::now();
             // Release the previous workspace lock before opening even the same folder again.
             if (previous) {
@@ -797,9 +817,15 @@ struct AppSession::Impl {
                 error = o.error.message.empty() ? o.error.code : o.error.message;
                 if (state == State::opening) state = State::failed;
             }
-            --in_flight;
-            cv.notify_all();
         });
+        if (!refusal.empty()) {
+            InFlightGuard guard{this};
+            std::lock_guard<std::mutex> lock(m);
+            if (state == State::opening) {
+                error = std::move(refusal);
+                state = State::failed;
+            }
+        }
     }
 
     // The frame thread takes the session the worker opened, or reports why
@@ -873,6 +899,8 @@ struct AppSession::Impl {
                 }
             }
         }
+        if (e.ok && (e.name == "instrument.open" || (e.name == "blueprint.new" && !staged_new) || e.name == "blueprint.open"))
+            documents_opened.fetch_add(1, std::memory_order_acq_rel);
         if (e.ok && (e.name == "instrument.open" ||
                      (agent && ((e.name == "blueprint.new" && !staged_new) || e.name == "blueprint.open")))) {
             if (agent) agent_blueprints_opened.fetch_add(1, std::memory_order_acq_rel);
@@ -884,6 +912,8 @@ struct AppSession::Impl {
         Line l;
         l.name = e.name;
         l.origin = cb::command_origin_name(e.origin);
+        // A failure is news, also of the person's own command: it goes to log.
+        l.own = e.origin == cb::CommandOrigin::ui && e.ok;
         l.ok = e.ok;
         l.error = e.error;
         l.allowed_by = e.allowed_by;
@@ -908,7 +938,8 @@ struct AppSession::Impl {
             // the OBJECT column; DETAIL holds the error code of a failure.
             // A command a mode or a rule let run without a card says what did.
             const std::string detail = !l.ok ? l.error : l.allowed_by.empty() ? std::string() : "allowed by " + l.allowed_by;
-            log(l.origin + " command", l.name, detail);
+            if (l.own && hooks.log_own) hooks.log_own(l.origin + " command", l.name, detail);
+            else log(l.origin + " command", l.name, detail);
             say("command " + l.name + " (" + l.origin + ")" + (detail.empty() ? std::string() : ": " + detail));
         }
         for (const ActivityLog& p : activity) {
@@ -929,16 +960,18 @@ struct AppSession::Impl {
     void start_worker(cb::CommandQueue& q, const std::string& label, WorkerTask task) {
         {
             std::lock_guard<std::mutex> lock(m);
+            if (state != State::ready) return;
             ++in_flight;
+            worker.store(task, std::memory_order_release);
         }
-        worker.store(task, std::memory_order_release);
-        run(label, [this, &q] {
+        std::string refusal = run(label, [this, &q] {
+            InFlightGuard guard{this, true};
             q.drain(1);
-            worker.store(WorkerTask::none, std::memory_order_release);
-            std::lock_guard<std::mutex> lock(m);
-            --in_flight;
-            cv.notify_all();
         });
+        if (!refusal.empty()) {
+            InFlightGuard guard{this, true};
+            q.reject_next(cb::Error(caliper_codes::kCommandFailed, std::move(refusal), label));
+        }
     }
 
     void pump(cb::Session& s) {
@@ -1516,6 +1549,7 @@ uint64_t AppSession::blueprints_opened() const { return impl_->blueprints_opened
 uint64_t AppSession::agent_blueprints_opened() const {
     return impl_->agent_blueprints_opened.load(std::memory_order_acquire);
 }
+uint64_t AppSession::documents_opened() const { return impl_->documents_opened.load(std::memory_order_acquire); }
 
 uint64_t AppSession::instruments_saved() const { return impl_->instruments_saved.load(std::memory_order_acquire); }
 
@@ -1650,6 +1684,7 @@ uint64_t AppSession::journaled() const { return 0; }
 uint64_t AppSession::piece_files_revision() const { return 0; }
 uint64_t AppSession::blueprints_opened() const { return 0; }
 uint64_t AppSession::agent_blueprints_opened() const { return 0; }
+uint64_t AppSession::documents_opened() const { return 0; }
 uint64_t AppSession::instruments_saved() const { return 0; }
 std::vector<AppSession::Applied> AppSession::take_applied() { return {}; }
 std::shared_ptr<caliper_api::CommandGateway> AppSession::command_gateway() { return nullptr; }

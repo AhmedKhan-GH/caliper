@@ -233,9 +233,10 @@ public:
     // What the app gives the session. Every function runs on the frame thread
     // unless it says otherwise.
     struct Hooks {
-        // Runs fn once on a worker thread, under a label for the jobs tray.
-        // Without it, fn runs on a thread of its own.
-        std::function<void(const std::string& label, std::function<void()> fn)> run_job;
+        // Starts fn once on a worker thread, under a label for the jobs tray.
+        // An empty string means accepted. A refusal gives the reason and never calls fn.
+        // Without this hook, fn runs on a thread of its own.
+        std::function<std::string(const std::string& label, std::function<void()> fn)> run_job;
         std::function<std::string()> info_json;      // the body of GET /v0/info
         std::function<std::string()> instruments_json;   // the body of GET /v0/instruments
         // `origin` is the command origin of whoever asked ("ui", "api",
@@ -251,6 +252,10 @@ public:
         std::function<bool(const uint8_t* rgba, uint32_t w, uint32_t h, std::string* png)> encode_png;
         // One Activity line (WHEN / EVENT / OBJECT / DETAIL).
         std::function<void(const std::string& event, const std::string& object, const std::string& detail)> log;
+        // The same for a journaled command of the person's own that succeeded,
+        // from the "ui" origin, which the start screen's status bar skips (a
+        // failure goes to log); unset, it goes to log.
+        std::function<void(const std::string& event, const std::string& object, const std::string& detail)> log_own;
         std::ostream* err = nullptr;   // the [session] lines; standard error when null
     };
 
@@ -379,6 +384,11 @@ public:
     // Of those, the ones an agent sent (the origins agent and mcp): an
     // instrument.open, a blueprint.new or a blueprint.open.
     uint64_t agent_blueprints_opened() const;
+    // Each replacement of the open document that succeeded, from any origin:
+    // blueprint.new (not a staged one), blueprint.open and instrument.open. A
+    // dialog about the open document closes when it changes (the Save dialog
+    // of an instrument that was never saved has no ID to compare).
+    uint64_t documents_opened() const;
     // Each change to saved instrument files: the app lists the workspace's
     // instruments again for each.
     uint64_t instruments_saved() const;

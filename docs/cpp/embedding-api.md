@@ -196,7 +196,7 @@ All typed live-view calls run on the frame thread, between frames and after `att
 
 ## Live Session Attachment
 
-An embed host attaches to the live session of a training script with the C calls of `caliper/live.h`. Caliper App uses the same calls for "Attach to process", and Caliper Viewer (`caliper-viewer`) uses them too. The app owns its window and renderer, so it attaches through a hosted core that borrows them, and its session list follows the same rules as the viewer list.
+An embed host attaches to the live session of a training script with the C calls of `caliper/live.h`. Caliper App uses the same calls for "Attach Session", and Caliper Viewer (`caliper-viewer`) uses them too. The app owns its window and renderer, so it attaches through a hosted core that borrows them, and its session list follows the same rules as the viewer list.
 
 Listing sessions works from any thread. The `caliper_core_live_*` calls need an embed core with an attached canvas, and they run on its frame thread:
 

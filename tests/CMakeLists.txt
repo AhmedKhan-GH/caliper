@@ -1158,14 +1158,19 @@ foreach(_caliper_pg_dir programmable_graphics points_match draw_parity surface_m
     endif()
 endforeach()
 
-# Built-in demo discovery, workspace materialization, and start-screen missing-feature offer
-# (src/host/demo_workspace.h, src/host/pages/landing_screen.h), headless with no GPU.
+# Built-in demo discovery, workspace materialization, the start screen's missing-feature
+# offer and its recent projects (src/host/demo_workspace.h, src/host/pages/landing_screen.h,
+# src/host/pages/recent_projects.h), headless with no GPU.
 add_executable(caliper_demo_workspace_tests
     test_main.cpp
     test_demo_workspace.cpp
+    test_recent_projects.cpp
+    test_event_log.cpp
     ${CMAKE_SOURCE_DIR}/src/host/pages/landing_screen.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/pages/recent_projects.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/pages/app_icon.cpp
 )
-target_include_directories(caliper_demo_workspace_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host)
+target_include_directories(caliper_demo_workspace_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/host ${THIRD_PARTY_DIR}/stb)
 target_link_libraries(caliper_demo_workspace_tests PRIVATE
     doctest::doctest libcaliper caliper_sternbild_ui caliper::sdk caliper_test_run_marker)
 target_compile_definitions(caliper_demo_workspace_tests PRIVATE
@@ -1225,4 +1230,13 @@ endforeach()
 if(APPLE)
     caliper_nightly_cases(caliper_gfx_tests)
     caliper_nightly_cases(caliper_gfx_views_tests)
+endif()
+
+if(NOT CALIPER_WITH_BUILDER AND (APPLE OR WIN32))
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME caliper_no_builder_project
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_no_builder_project.py $<TARGET_FILE:caliper>)
+        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360)
+    endif()
 endif()

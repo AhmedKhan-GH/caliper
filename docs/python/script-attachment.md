@@ -43,10 +43,10 @@ Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `vi
 
 ## Caliper App Attachment
 
-1. Open the Caliper App landing screen and press `F4`, or click `F4 Attach to process` in the Projects pane.
+1. Open the Caliper App landing screen and press `F4`, or click `F4 Attach Session` in the Projects section.
 2. Highlight a live session or stream row with the arrow keys and press Enter, or click `⏎ Attach`.
 
-The Projects pane lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with `⏎ Attach` disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
+The Sessions section lists both shared-memory sessions and local `caliper.serve()` streams ([Caliper Viewer](viewer.md#session-list)). Rows that cannot attach appear dimmed with `⏎ Attach` disabled. For a stream from another data directory or a hub, follow [Network Streams](stream-links.md).
 
 To attach automatically at app launch, set `CALIPER_AUTOATTACH=<pid>`:
 
@@ -115,7 +115,7 @@ In Caliper App, `esc Home` keeps the session attached while you inspect blueprin
 
 | Symptom | Cause | Remedy |
 |---|---|---|
-| `attach failed` in Activity | Another viewer holds the session, the session closed, or Metal is inactive | Detach the active viewer or select another session |
+| `attach failed` in the Event Log | Another viewer holds the session, the session closed, or Metal is inactive | Detach the active viewer or select another session |
 | `caliper-viewer` exits with status 2 | No session matches the token | Check the token and `CALIPER_DATA_DIR` in the session list |
 | Session missing from list | Script and viewer use different `CALIPER_DATA_DIR` values | Start the viewer with the same data directory |
 | `Attach` button disabled | Row state is `viewed by <pid>`, `closing`, or `protocol vN` | Check state meanings in [Caliper Viewer](viewer.md#session-list) |

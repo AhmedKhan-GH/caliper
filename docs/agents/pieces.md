@@ -647,9 +647,9 @@ New Version accepts source text from the clipboard and moves the matching pins i
 
 A person drags a piece row onto the middle of a scene panel, or focuses a scene panel and uses Add. The pane then sends `program.create` with the pin of the piece and that panel. The pane binds no input. A piece with inputs is refused with `piece.bad_binding`, and the message says that the program must be written in the blueprint text or by the agent. A drop that would make a new panel is refused with `program.bad_target`, because a piece makes no panel. A piece that only publishes needs no panel.
 
-## MNIST Probe Dashboard
+## MNIST Probe Instrument
 
-The MNIST probe dashboard verifies the full piece pipeline through `caliper-mcp` alone. An agent starts `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`) as a managed run. The script trains the canonical PyTorch MNIST CNN and publishes `live:loss`, `live:accuracy`, `live:probe.images`, `live:probe.labels`, and `live:probe.logits`. The dashboard puts two custom graphics in two scene panels with no built-in primitives, a multi-line chart with a legend, a two-tab curve strip, and an intervention toggle.
+The MNIST probe instrument verifies the full piece pipeline through `caliper-mcp` alone. An agent starts `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`) as a managed run. The script trains the canonical PyTorch MNIST CNN and publishes `live:loss`, `live:accuracy`, `live:probe.images`, `live:probe.labels`, and `live:probe.logits`. The instrument puts two custom graphics in two scene panels with no built-in primitives, a multi-line chart with a legend, a two-tab curve strip, and an intervention toggle.
 
 The workspace pieces live in `tests/programmable_graphics/pieces/`. The piece `digit_ring` computes per-digit probe accuracy, error counts, and confidence in its derive half. Its draw half renders ten 3-D columns on a ring with picks and digit labels. The piece `confusion_grid` computes the 10x10 row-normalized confusion matrix and draws it with a fragment-only pass and row labels. Its parameters follow the `digit` state and the last pick in `digits`.
 
@@ -670,4 +670,4 @@ Two points need care when a piece is written. Without multisampling, geometry th
 
 ## Tests
 
-[Testing](../development/testing.md) lists the tests of pieces. The test `tests/piece_path/driver.py` follows one piece from its command to a pick on MNIST `live:fc1.weight`. The test `tests/draw_parity/` compares Caliper App and Caliper Web on a recorded MNIST dashboard (`tests/draw_parity/dashboard/`). The tests `caliper_programmable_graphics_acceptance` and `caliper_dashboard_viewer_acceptance` build and inspect the MNIST probe dashboard through `caliper-mcp`. Each refusal of this page has a test in `src/builder/programs/tests/test_pieces.cpp` or in the suite of the runtime that gives it.
+[Testing](../development/testing.md) lists the tests of pieces. The test `tests/piece_path/driver.py` follows one piece from its command to a pick on MNIST `live:fc1.weight`. The test `tests/draw_parity/` compares Caliper App and Caliper Web on a recorded MNIST instrument (`tests/draw_parity/dashboard/`). The tests `caliper_programmable_graphics_acceptance` and `caliper_dashboard_viewer_acceptance` build and inspect the MNIST probe instrument through `caliper-mcp`. Each refusal of this page has a test in `src/builder/programs/tests/test_pieces.cpp` or in the suite of the runtime that gives it.

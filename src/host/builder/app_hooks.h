@@ -18,9 +18,8 @@
 
 #include <cstdlib>
 #include <functional>
-#include <memory>
 #include <string>
-#include <thread>
+#include <utility>
 
 namespace caliper_host {
 
@@ -61,13 +60,7 @@ inline AppSession::Hooks app_session_hooks() {
     // The session's worker is a job of the host's job system, so a long
     // command shows in the jobs tray.
     h.run_job = [](const std::string& label, std::function<void()> fn) {
-        auto* user = new std::function<void()>(std::move(fn));
-        const CaliperJobFn run = [](void* u, const CaliperJobControl*) {
-            std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(u));
-            (*f)();
-        };
-        if (host_job_system().submit(label, run, user) == 0)
-            std::thread([user, run] { run(user, nullptr); }).detach();
+        return host_job_system().submit(label, std::move(fn)).refusal;
     };
     h.info_json = [] {
         CliContext ctx;

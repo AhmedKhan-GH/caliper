@@ -10,6 +10,8 @@
 #include "stderr_line.h"
 #include "ui/dock_layout.h"
 #include "pages/landing_screen.h"
+#include "pages/recent_projects.h"
+#include "folder_picker.h"
 #include "pages/workspace_restore.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -69,6 +71,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
@@ -77,6 +80,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <deque>
 #include <optional>
 #include <set>
 #include <system_error>
@@ -568,7 +572,7 @@ public:
             exit_after = std::atof(ea);
         const double t0 = glfwGetTime();
 
-        while (!glfwWindowShouldClose(window_) || loader_->close_processes_for_quit()) {
+        while (!glfwWindowShouldClose(window_) || loader_->close_processes_for_quit() || recent_updates_pending()) {
             if (exit_after > 0.0 && glfwGetTime() - t0 >= exit_after)
                 glfwSetWindowShouldClose(window_, GLFW_TRUE);
             if (g_app_stop) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -639,12 +643,23 @@ public:
                 pending_demo_instrument_.clear();
                 launch_builtin_demo_now(demo_id, instrument);
             }
+            if (!pending_project_.empty()) {
+                const std::string folder = std::move(pending_project_);
+                pending_project_.clear();
+                open_project_now(folder, pending_project_from_);
+            }
+            // The app opens the default workspace only when something first
+            // needs it; it goes on the recent list then.
+            if (recorded_project_ != workspace_dir_ && session_->session()) remember_project(workspace_dir_);
+            poll_recent_updates();
             save_prompt_.frame(*session_);   // "Save changes to <name>?" and what waits on it
             approvals_->frame(session_->session(), session_->worker_busy(), glfwGetTime());
+#if CALIPER_WITH_BUILDER
             // The same note in the instrument's status bar while the demo is open and no run is attached.
             blueprint_page_->set_status_note(
                 active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
                 active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
+#endif
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
             note_drops();
@@ -704,20 +719,50 @@ public:
                     ctx.live = &live_row;
                     ctx.show_live = [this] { show_live_page(); };
                 }
-                // F6 Dashboard: the session's open blueprint, the way back to its
-                // page, as F5 is to the live page.
-                ctx.open_blueprint = open_blueprint_title();
-                if (!ctx.open_blueprint.empty()) ctx.show_blueprint = [this] { open_blueprint_page(); };
                 ctx.blueprint_facts = [](const caliper_host::InstrumentEntry& e, BlueprintInstrumentFacts* f) {
                     return caliper_host::BlueprintPage::facts(e.blueprint_path, f);
                 };
                 ctx.shown_path = [this](const std::string& p) { return workspace_relative(p); };
-                // F3 New dashboard asks "Save changes to <name>?" first when
-                // the open blueprint has unsaved changes.
-                if (caliper_host::BlueprintPage::built())
-                    ctx.new_blueprint = [this](const std::string& title) {
-                        save_prompt_.ask("new dashboard", [this, title] { new_blueprint(title); });
-                    };
+                // Projects: the recent projects, the open one, and Open
+                // Project, New Project and Remove from Recent Projects.
+                ctx.recent = &recent_projects_.projects();
+                ctx.recent_revision = recent_projects_.revision();
+                ctx.open_project = demo_workspace(workspace_dir_) ? std::string() : workspace_dir_;
+                ctx.open_project_folder = [this](const std::string& folder) { request_project(folder, "Open Project"); };
+                // New Project: the form's checks at Create, then "Save changes?"
+                // before anything is made, so Cancel leaves no folder; the
+                // folder is made when the open goes on.
+                ctx.new_project = [this](const std::string& name, const std::string& location, std::string* why) {
+                    std::string folder;
+                    if (!caliper_host::check_project_folder(name, location, &folder, why)) return false;
+                    save_prompt_.ask("open " + name, [this, name, location] {
+                        std::string made, why_not;
+                        if (!caliper_host::create_project_folder(name, location, &made, &why_not)) {
+                            landing_.log("project not made", name, why_not);
+                            return;
+                        }
+                        landing_.log("new project", home_relative(made));
+                        pending_project_ = made;
+                        pending_project_from_ = "New Project";
+                    });
+                    return true;
+                };
+                ctx.remove_recent = [this](const std::string& folder) {
+                    queue_recent_update(folder, 0, true);
+                };
+                // Open Project and New Project's Browse: the platform's folder
+                // chooser (NSOpenPanel on macOS; a hidden app's request waits
+                // for the driver), else the in-app dialog.
+                if (!folder_chooser_) folder_chooser_ = caliper_host::native_folder_chooser(window_, hidden_);
+                ctx.choose_folder = folder_chooser_;
+#ifdef __APPLE__
+                // Show in Finder in a row's menu; a hidden app opens no Finder
+                // window and only says it in the Event Log.
+                ctx.show_in_finder = [this](const std::string& folder) {
+                    landing_.log("show in finder", home_relative(folder));
+                    if (!hidden_) caliper_host::reveal_in_finder(folder);
+                };
+#endif
 #if CALIPER_WITH_BUILDER
                 save_prompt_.instruments.bind(ctx, *session_, save_prompt_);
                 ctx.agent_settings = [this] { agent_settings_.set_open(true); };
@@ -824,6 +869,12 @@ public:
             }
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
+                // A demo reopened at launch shows its instrument and starts no
+                // run: a run starts only with the person's Launch.
+                if (demo_without_run_ && !pending_demo_run_.empty()) {
+                    pending_demo_run_.clear();
+                    demo_without_run_ = false;
+                }
                 if (!pending_demo_run_.empty() && !demo_open_inflight_ && pending_blueprint_open_.empty()) {
                     // The person's own launch of the unchanged shipped demo starts its run at once. No card
                     // and no panel come up, and a launch by an agent or the API starts nothing.
@@ -1000,7 +1051,7 @@ public:
         set_host_status_note([this] {
             std::string note = api_.running() ? "api " + api_address() : std::string();
             if (page_ == AppPage::Instrument && !agent_blueprint_note_.empty())
-                note += (note.empty() ? "" : "  \xc2\xb7  ") + ("dashboard " + agent_blueprint_note_ + " open");
+                note += (note.empty() ? "" : "  \xc2\xb7  ") + ("instrument " + agent_blueprint_note_ + " open");
             return note;
         });
         jobs_tray_.set_next_strip([this] { approvals_->draw_strip(); });
@@ -1097,23 +1148,70 @@ public:
             });
         }
 #endif
+        // A workspace chosen with --workspace (or CALIPER_WORKSPACE) goes on
+        // the recent projects as it opens; a reopened project opens at once.
+        if (launch_.reopen && launch_.demo.empty()) so.chosen = true;
+        if (so.chosen) remember_project(workspace_dir_);
         configure_workspace_session(std::move(so));
 #if CALIPER_WITH_BUILDER
         builtin_demos_ = caliper_host::discover_builtin_demos(caliper::shipped_examples_dir());
         if (!builtin_demos_.empty()) refresh_demo_python_state();
 #endif
+        reopen_at_launch();
+    }
+
+    // The workspace at launch (launch_choice, recent_projects.h): the last
+    // workspace, a project or a demo, reopens, as JetBrains reopens the last
+    // project on startup; a workspace that the command line names, a live link
+    // to attach (--url) and CALIPER_AUTOLAUNCH keep the start screen, as before.
+    void choose_launch_workspace(const caliper_host::CommandLine& cl) {
+        recent_projects_ = caliper_host::RecentProjects(caliper::app_data_path("recent-projects.json"));
+        if (std::string why; !recent_projects_.load(&why)) landing_.log("recent projects not read", "recent-projects.json", why);
+        const caliper_host::AppSession::Options options = caliper_host::app_session_options(cl);
+        const char* autolaunch = std::getenv(caliper_env::kAutolaunch);
+        const bool named = options.chosen || cl.command != caliper_host::CommandLine::Command::Run || !cl.url.empty() ||
+                           (autolaunch && *autolaunch);
+        if (named) {
+            workspace_dir_ = caliper_host::landing_workspace(cl);
+            return;
+        }
+        launch_ = caliper_host::launch_choice(false, {}, options.workspace, recent_projects_.projects(),
+                                              caliper_host::last_demo(caliper::demo_workspaces_root()),
+                                              caliper::demo_workspaces_root());
+        workspace_dir_ = launch_.workspace;
+    }
+
+    // After the session started: the reopened workspace shows, a demo's
+    // without starting a run (a run starts only with the person's Launch);
+    // a newest project whose folder is gone leaves the start screen with its
+    // row selected and NOT FOUND, and says so in the Event Log.
+    void reopen_at_launch() {
+        if (!launch_.missing.empty()) {
+            landing_.select_project(launch_.missing);
+            landing_.log("project not opened", home_relative(launch_.missing), "the folder is not there");
+        }
+        if (!launch_.reopen) return;
+#if CALIPER_WITH_BUILDER
+        if (!launch_.demo.empty()) {
+            pending_demo_launch_id_ = launch_.demo;
+            demo_without_run_ = true;
+            return;
+        }
+#endif
+        show_project_workspace();
     }
 
     // Wires session_, runner_, blueprint_page_, approvals_, and chat_ for `so`.
     void configure_workspace_session(caliper_host::AppSession::Options so) {
         caliper_host::AppSession::Hooks h = caliper_host::app_session_hooks();
         h.stop_instrument = [this](const std::string& id) { return loader_->stop_process(id); };
-        h.instruments_json = [this] { return caliper_host::instruments_json(*loader_); };
+        h.instruments_json = [this] { return listed_instruments_json(); };
         h.launch = [this](const std::string& id, const caliper_api::CommandSource& source) { return launch_by_id(id, source); };
         if (!renderer_->window_capture_supported())
             h.capture_unavailable = caliper_host::WindowCaptures::unsupported(renderer_->name());
         h.request_capture = [this] { captures_.add(caliper_host::AppSession::kCaptureTicket); };
         h.log = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log(e, o, d); };
+        h.log_own = [this](const std::string& e, const std::string& o, const std::string& d) { landing_.log_own(e, o, d); };
         session_->start(std::move(so), std::move(h));
         blueprint_page_->set_hidden(hidden_);
         // The attached script's run (design/instruments.md, Run Control in
@@ -1234,9 +1332,13 @@ public:
         af.revoke = [this](const std::string& file) { api_.revoke_agent_file(file); };
         blueprint_page_->set_api_files(std::move(af));
 #if CALIPER_WITH_BUILDER
-        blueprint_page_->set_save_copy([this](const std::string& id, std::function<void()> save) { return save_prompt_.instruments.offer_save(*session_, id, std::move(save)); });
+        blueprint_page_->set_save_copy([this](const std::string& id, std::function<void()> save) { return save_prompt_.offer_save(*session_, id, std::move(save)); });
         blueprint_page_->set_agent_settings(&agent_settings_);
+        // New Instrument, and the project's name on its page while no
+        // instrument is open.
+        blueprint_page_->set_new_instrument([this] { request_new_instrument(); });
 #endif
+        blueprint_page_->set_project_name(project_name());
         if (api_.running()) api_.set_command_gateway(session_->command_gateway());
     }
 
@@ -1274,7 +1376,7 @@ public:
         return api_.running();
     }
 
-    // ⌘O Open in browser on the blueprint page: the saved dashboard `instrument`
+    // ⌘O Open in browser on the blueprint page: the saved instrument `instrument`
     // (its workspace id) in the person's default browser, at the blueprint page of
     // Caliper API with a single-use launch code, which the page exchanges for
     // the browser session (api_server.h, THE BROWSER SESSION). Without --api the API starts for
@@ -1439,6 +1541,209 @@ private:
 #endif
     }
 
+    // A demo's own workspace (under demos/ in the app-data folder), which does
+    // not enter the recent projects.
+    static bool demo_workspace(const std::string& dir) {
+        const std::filesystem::path root = std::filesystem::path(caliper::demo_workspaces_root()).lexically_normal();
+        const std::filesystem::path rel = std::filesystem::path(dir).lexically_normal().lexically_relative(root);
+        return !rel.empty() && *rel.begin() != ".." && *rel.begin() != ".";
+    }
+
+    // Puts the workspace's folder first on the recent projects, unless it is a
+    // demo's own workspace.
+    void remember_project(const std::string& dir) {
+        recorded_project_ = dir;
+        if (dir.empty() || demo_workspace(dir)) return;
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch()).count();
+        queue_recent_update(dir, static_cast<int64_t>(now), false);
+    }
+
+    struct RecentUpdate {
+        std::string folder;
+        int64_t opened = 0;
+        bool remove = false;
+    };
+    struct RecentUpdates {
+        explicit RecentUpdates(const caliper_host::RecentProjects& value) : projects(value), worker([this] { run(); }) {}
+
+        ~RecentUpdates() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stopping = true;
+            }
+            wake.notify_one();
+            worker.join();
+        }
+
+        void run() {
+            std::unique_lock<std::mutex> lock(mutex);
+            for (;;) {
+                wake.wait(lock, [this] { return stopping || (ready && !pending.empty()); });
+                if (stopping) return;
+                const RecentUpdate update = pending.front();
+                lock.unlock();
+                std::string why;
+                bool busy = false;
+                const bool ok = update.remove ? projects.remove(update.folder, &why, &busy)
+                                              : projects.add(update.folder, update.opened, &why, &busy);
+                lock.lock();
+                if (busy) {
+                    // The next frame can retry. On quit, a held lock must not
+                    // delay shutdown or let later updates overtake this one.
+                    ready = false;
+                    continue;
+                }
+                pending.pop_front();
+                completed.emplace_back(projects, ok ? std::string() : std::move(why));
+            }
+        }
+
+        std::mutex mutex;
+        std::condition_variable wake;
+        caliper_host::RecentProjects projects;
+        std::deque<RecentUpdate> pending;
+        std::deque<std::pair<caliper_host::RecentProjects, std::string>> completed;
+        bool ready = true;
+        bool stopping = false;
+        std::thread worker;
+    };
+
+    void queue_recent_update(const std::string& folder, int64_t opened, bool remove) {
+        if (!recent_updates_) recent_updates_ = std::make_unique<RecentUpdates>(recent_projects_);
+        {
+            std::lock_guard<std::mutex> lock(recent_updates_->mutex);
+            recent_updates_->pending.push_back({folder, opened, remove});
+        }
+        recent_updates_->wake.notify_one();
+    }
+
+    void poll_recent_updates() {
+        if (!recent_updates_) return;
+        std::deque<std::pair<caliper_host::RecentProjects, std::string>> done;
+        bool retry = false;
+        {
+            std::lock_guard<std::mutex> lock(recent_updates_->mutex);
+            done.swap(recent_updates_->completed);
+            retry = !recent_updates_->ready && !glfwWindowShouldClose(window_);
+            if (retry) recent_updates_->ready = true;
+        }
+        if (retry) recent_updates_->wake.notify_one();
+        for (auto& result : done) {
+            recent_projects_ = std::move(result.first);
+            if (!result.second.empty()) landing_.log("recent projects not saved", "recent-projects.json", result.second);
+        }
+    }
+
+    bool recent_updates_pending() const {
+        if (!recent_updates_) return false;
+        std::lock_guard<std::mutex> lock(recent_updates_->mutex);
+        return recent_updates_->ready && !recent_updates_->pending.empty();
+    }
+
+    // Open Project, New Project and a recent row's Open: the folder becomes
+    // the workspace after "Save changes to <name>?" has answered, as a demo
+    // launch does, and its workspace shows. The open project shows its
+    // workspace again (JetBrains brings the open project's window forward).
+    void request_project(const std::string& folder, const char* from) {
+        if (caliper_host::same_project(folder, workspace_dir_)) {
+            show_open_workspace();
+            return;
+        }
+        const std::string name = std::filesystem::path(folder).filename().string();
+        save_prompt_.ask("open " + name, [this, folder, from = std::string(from)] {
+            pending_project_ = folder;
+            pending_project_from_ = from;
+        });
+    }
+
+    // Opens `folder` as the workspace (VS Code: any folder opens), puts it on
+    // the recent projects and shows its workspace; a folder that is gone is
+    // said in the log, and the start screen stays.
+    void open_project_now(const std::string& folder, const std::string& from) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(folder, ec)) {
+            landing_.log("project not opened", home_relative(folder), "the folder is not there");
+            return;
+        }
+        switch_workspace(folder, from);
+        // The recent-list update can arrive after Home draws its first frame.
+        landing_.select_project(workspace_dir_);
+        remember_project(workspace_dir_);
+        show_project_workspace();
+    }
+
+    // The open project's name: its demo's title for a demo's own workspace,
+    // else its folder's name.
+    std::string project_name() const {
+#if CALIPER_WITH_BUILDER
+        if (active_demo_ && demo_workspace(workspace_dir_)) return active_demo_->title;
+#endif
+        return std::filesystem::path(workspace_dir_).filename().string();
+    }
+
+    // Opening a project lands in its workspace, as JetBrains, VS Code and Xcode
+    // open a project in its window: the instrument that its session had open,
+    // as JetBrains reopens the editors that were open; else its first
+    // instrument tab; a project with no instrument shows its workspace page
+    // with New Instrument. Once the session is open: the save prompt waits for
+    // it, and nothing is unsaved in a workspace that has just opened.
+    void show_project_workspace() {
+#if CALIPER_WITH_BUILDER
+        session_->ensure_open();
+        save_prompt_.ask("open " + project_name(), [this] { open_first_instrument(); }, {},
+                         [this] { resume_project_instrument(); }, /*resume_workspace=*/true);
+#else
+        page_ = AppPage::Landing;
+#endif
+    }
+
+    // The open project's workspace again, from the start screen: the open
+    // instrument's page, else as show_project_workspace(). It never asks to
+    // save (JetBrains brings an open project's window forward). While a long
+    // command or another process holds the workspace, the session cannot say
+    // what is open, and the page keeps its last complete frame, so the page
+    // shows.
+    void show_open_workspace() {
+        session_->ensure_open();
+        if (session_->session() &&
+            (session_->worker_busy() || caliper_host::BlueprintPage::has_open_blueprint(*session_)))
+            open_blueprint_page();
+        else show_project_workspace();
+    }
+
+    // The session's instrument, unless an update removed or renamed it since:
+    // then the first tab, with no notice.
+    void resume_project_instrument() {
+        std::string id;
+        caliper_host::SavePrompt::state(*session_, &id);
+        if (!id.empty() && workspace_blueprint_entry(id) < 0) open_first_instrument();
+        else open_blueprint_page();
+    }
+
+    // The project's first instrument tab, or its workspace page with no
+    // instrument when it has none.
+    void open_first_instrument() {
+        std::string first;
+#if CALIPER_WITH_BUILDER
+        first = save_prompt_.instruments.tabs.first_available();
+#endif
+        if (first.empty()) {
+            open_blueprint_page();
+            return;
+        }
+        pending_blueprint_open_ = first;
+        pending_blueprint_source_ = {"ui"};
+    }
+
+    // New Instrument on the workspace page (F3, the "+" at the end of the
+    // instrument tabs, and the empty project's action): a new instrument in
+    // build mode, after "Save changes to <name>?" when the open one has
+    // unsaved changes.
+    void request_new_instrument() {
+        save_prompt_.ask("new instrument", [this] { new_blueprint({}); });
+    }
+
     // Switches the active workspace cleanly between frames (never while an
     // instrument or blueprint frame is in flight): tears down the previous
     // session, runner, providers, and blueprint page in cleanup() order,
@@ -1464,8 +1769,6 @@ private:
         pending_drops_.clear();
         drop_new_asked_ = false;
         drop_new_error_.clear();
-        open_blueprint_title_.clear();
-        open_blueprint_read_ = ~uint64_t(0);
         instruments_saved_ = 0;
         blueprint_entry_.clear();
         agent_blueprint_note_.clear();
@@ -1676,6 +1979,7 @@ private:
     }
 
     void request_launch_demo(const std::string& demo_id, const std::string& instrument = {}, bool by_person = true) {
+        demo_without_run_ = false;   // the person's Launch starts the run
         const auto* demo = find_builtin_demo(demo_id);
         if (!demo) return;
         demo_launch_by_person_ = by_person;
@@ -1767,7 +2071,7 @@ private:
         agent_blueprint_note_.clear();
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log("home", left);
+        landing_.log_own("home", left);
     }
 
     // Home from the live page, after the frame that drew its views. The
@@ -1777,7 +2081,7 @@ private:
     void leave_live_page() {
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log("home", live_script_);
+        landing_.log_own("home", live_script_);
     }
 
     // F5 Live page on the landing (or Enter on the attached session's row of
@@ -1810,11 +2114,11 @@ private:
         demo_open_inflight_ = false;
         if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
         blueprint_page_->enter(*session_);   // reads the open blueprint
-        if (page_ != AppPage::Blueprint) landing_.log("open", blueprint_page_->title(), "blueprint");
+        if (page_ != AppPage::Blueprint) landing_.log_own("open", blueprint_page_->title(), "blueprint");
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         // The workspace's blueprint-based instrument that the page shows is ACTIVE,
-        // also when it already was (an agent's open of the dashboard on screen).
+        // also when it already was (an agent's open of the instrument on screen).
         mark_blueprint_entry(workspace_blueprint_entry(blueprint_page_->instrument_id()));
         agent_blueprint_note_.clear();
     }
@@ -1827,7 +2131,7 @@ private:
         mark_blueprint_entry(-1);
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
-        landing_.log("home", left);
+        landing_.log_own("home", left);
     }
 
     // The blueprint-based instrument the blueprint page shows is ACTIVE while it shows
@@ -1850,9 +2154,9 @@ private:
     }
 
     // A launch from the landing screen (a row, Enter, ⏎ Launch, the command
-    // line): a dashboard of the workspace replaces the open blueprint, so it asks
+    // line): an instrument of the workspace replaces the open blueprint, so it asks
     // "Save changes to <name>?" first when the open blueprint has unsaved changes,
-    // and the open blueprint's own dashboard shows its page, unsaved changes and
+    // and the open blueprint's own instrument shows its page, unsaved changes and
     // all, instead of reading its file again. Other instruments launch at
     // once. app.launch and the API's launch never come here: an agent's
     // request is not the person's.
@@ -1941,7 +2245,7 @@ private:
             landing_.log("launch failed", name, *why);
             return false;
         }
-        landing_.log("open", blueprint_page_->title(), "blueprint");
+        landing_.log_own("open", blueprint_page_->title(), "blueprint");
         page_ = AppPage::Blueprint;
         glfwSetWindowTitle(window_, app_window_title(blueprint_page_->title()).c_str());
         mark_blueprint_entry(idx);
@@ -1950,10 +2254,8 @@ private:
 
     // Once per frame, after the session's: a pending launch of a workspace
     // blueprint-based instrument goes out as instrument.open, its refusal goes to
-    // Activity, every instrument.open that succeeded, from any origin, shows
-    // the blueprint page, and every instrument.save lists the workspace's
-    // instruments again, while no library instrument runs (the loader moves
-    // its entries).
+    // Activity, and every instrument.open that succeeded shows the blueprint
+    // page. Completed file commands also refresh the workspace's instrument list.
     void note_blueprint_instruments() {
         if (!pending_blueprint_open_.empty()) {
             if (session_->session()) {
@@ -1999,60 +2301,55 @@ private:
             if (page_ == AppPage::Instrument && blueprint_page_->opened_by_agent()) note_agent_blueprint();
             else open_blueprint_page();
         }
-        // A new blueprint (F3 New dashboard, or a drop with none open): the page in build mode.
+        // A new blueprint (New Instrument, or a drop with none open): the page in build mode.
         if (blueprint_page_->take_new()) {
             open_blueprint_page();
             blueprint_page_->set_build_mode(true);
             new_pending_ = false;
             drop_new_asked_ = false;   // the drop's new blueprint is made: it goes into it, wherever the person is now
         }
-        if (session_->instruments_saved() != instruments_saved_) {
-            instruments_saved_ = session_->instruments_saved();
-            const int sel = landing_.selected_index();
-            const std::string selected = sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : "";
-            const std::string shown = blueprint_entry_;
-            const int listed = loader_->rescan_workspace(&active_instrument_);
-            if (listed >= 0) {
+        refresh_workspace_instruments();
+    }
+
+    void refresh_workspace_instruments() {
+        const uint64_t saved = session_->instruments_saved();
+        if (saved == instruments_saved_) return;
+        instruments_saved_ = saved;
+        const int sel = landing_.selected_index();
+        const std::string selected = sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : "";
+        const std::string shown = blueprint_entry_;
+        if (loader_->rescan_workspace(&active_instrument_) < 0) return;
 #if CALIPER_WITH_BUILDER
-                save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
+        save_prompt_.instruments.set_catalog(*loader_, active_demo_ ? &*active_demo_ : nullptr);
 #endif
-                if (!selected.empty()) landing_.select(loader_->find(selected));
-                // The blueprint the page shows is ACTIVE and the landing's
-                // selection, so that Home returns to its row: also once it
-                // is saved for the first time, which lists it only now.
-                if (page_ == AppPage::Blueprint) {
-                    const int now = workspace_blueprint_entry(blueprint_page_->instrument_id());
-                    if (now >= 0) mark_blueprint_entry(now);
-                    else if (!shown.empty()) mark_blueprint_entry(loader_->find(shown));
-                }
-            }
+        if (!selected.empty()) landing_.select(loader_->find(selected));
+        // The open instrument stays ACTIVE when the scan replaces its entry.
+        if (page_ == AppPage::Blueprint) {
+            const int now = workspace_blueprint_entry(blueprint_page_->instrument_id());
+            if (now >= 0) mark_blueprint_entry(now);
+            else if (!shown.empty()) mark_blueprint_entry(loader_->find(shown));
         }
     }
 
-    // The session's open blueprint's title, read again only when the journal
-    // moved and no long command holds the session; "" when none is open.
-    const std::string& open_blueprint_title() {
-        const uint64_t j = session_->journaled();
-        if (session_->session() && j != open_blueprint_read_ && !session_->worker_busy()) {
-            open_blueprint_title_ = caliper_host::BlueprintPage::open_title(*session_);
-            open_blueprint_read_ = j;
-        }
-        return open_blueprint_title_;
+    // File commands can answer from the worker before the frame refreshes the loader.
+    std::string listed_instruments_json() {
+        refresh_workspace_instruments();
+        return caliper_host::instruments_json(*loader_);
     }
 
     // An agent's blueprint.new, blueprint.open or instrument.open while the person is on
     // a library instrument's page: the page stays, Activity and standard error
-    // say that a dashboard was opened and how to get to it, and the page's
+    // say that an instrument was opened and how to get to it, and the page's
     // status bar names it until the person leaves the page. The person's own
     // opens show the blueprint page as before.
     void note_agent_blueprint() {
         const std::string title = caliper_host::BlueprintPage::open_title(*session_);
-        agent_blueprint_note_ = title.empty() ? std::string("a dashboard") : title;
-        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then F6 Dashboard");
+        agent_blueprint_note_ = title.empty() ? std::string("an instrument") : title;
+        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then open the project");
         // The session worker writes its own lines to standard error, so this line goes through the shared
         // writer, with one write and one mutex for it.
         caliper_host::write_stderr_line("[blueprint] an agent opened " + agent_blueprint_note_ +
-                                        "; the instrument's page stays (esc Home, then F6 Dashboard)");
+                                        "; the instrument's page stays (esc Home, then open the project)");
     }
 
     // The entry of the workspace's blueprint-based instrument `id` (its folder's
@@ -2070,7 +2367,7 @@ private:
         return -1;
     }
 
-    // F3 New dashboard on the landing, or a drop with no open blueprint: blueprint.new
+    // New Instrument on the workspace page, or a drop with no open blueprint: blueprint.new
     // from the ui origin once the session is open, with an id derived from
     // the title; note_blueprint_instruments() shows the page in build mode when it
     // succeeds.
@@ -2164,7 +2461,7 @@ private:
         for (const caliper_api::Call& c : api_.take()) {
             switch (c.kind) {
                 case caliper_api::Call::Kind::Instruments:
-                    api_.reply(c.ticket, 200, caliper_host::instruments_json(*loader_));
+                    api_.reply(c.ticket, 200, listed_instruments_json());
                     break;
                 case caliper_api::Call::Kind::Launch:
                     api_launch(c);
@@ -2189,6 +2486,7 @@ private:
     // `origin`: who asked, "ui" for the person (and CALIPER_AUTOLAUNCH, the
     // person's own setting), else the app.launch's or the API token's.
     caliper_host::LaunchOutcome launch_by_id(const std::string& id, const caliper_api::CommandSource& source) {
+        refresh_workspace_instruments();
         const int i = loader_->find(id);
         if (i < 0)
             return {404, "no instrument with the id " + id + " in the search folders (GET /v0/instruments lists them)",
@@ -2530,16 +2828,13 @@ private:
                            : page_ == AppPage::Instrument ? "instrument"
                                                           : "live");
         blueprint_ui_->set_drop([this](std::vector<std::string> paths) { on_drop(std::move(paths)); });
+        blueprint_ui_->set_choose_folder([this](const std::string& folder) { return landing_.choose_folder(folder); });
         blueprint_ui_->set_command_line(landing_.command_text());
         blueprint_ui_->set_cards([this] { return approvals_->shown_waiting(); });
         blueprint_ui_->set_platform_button([this](int b, bool down, float x, float y) { platform_button(b, down, x, y); });
         {
             const int sel = landing_.selected_index();
-            std::vector<std::string> projects;
-            for (const int i : landing_.project_rows())
-                if (i >= 0 && i < loader_->count()) projects.push_back(loader_->at(i).manifest.id);
-            blueprint_ui_->set_landing(landing_, sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : std::string(),
-                                  std::move(projects));
+            blueprint_ui_->set_landing(landing_, sel >= 0 && sel < loader_->count() ? loader_->at(sel).manifest.id : std::string());
         }
         blueprint_ui_->set_save_prompt(&save_prompt_);
         blueprint_ui_->set_browser_back([this] { take_back_from_browser(); });
@@ -3012,18 +3307,26 @@ private:
 #endif
     std::string pending_demo_instrument_;
     std::string pending_demo_launch_id_;                    // built-in demo id to launch after save prompt
+    // The start screen's recent projects (pages/recent_projects.h), in
+    // recent-projects.json in the app-data folder, and a folder that Open
+    // Project or New Project opens as the workspace once the save prompt has
+    // answered, with what opened it ("Open Project", "New Project").
+    caliper_host::RecentProjects recent_projects_;
+    std::unique_ptr<RecentUpdates> recent_updates_;
+    caliper_host::FolderChooser folder_chooser_;   // the start screen's folder chooser (folder_picker.h)
+    caliper_host::LaunchChoice launch_;            // the workspace at launch (choose_launch_workspace)
+    bool demo_without_run_ = false;                // a demo reopened at launch: its run does not start
+    std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
+    std::string pending_project_;
+    std::string pending_project_from_;
     bool demo_open_inflight_ = false;                       // demo instrument.open is queued or awaiting take_open()
     caliper_host::CommandLine cl_;          // for starting Caliper API later, for the chat
     bool api_started_here_ = false;         // the app started the API without --api (api_for())
     bool api_for_chat_ = false;             // ... and the side chat's agent uses it
     bool api_for_browser_ = false;          // ... and Open in browser gave its link out
-    // The dashboard an agent opened while a library instrument's page showed,
+    // The instrument an agent opened while a library instrument's page showed,
     // which that page's status bar names (note_agent_blueprint()); "" for none.
     std::string agent_blueprint_note_;
-    // The open blueprint's title for the landing's F6 Dashboard, read again when
-    // the journal moved (open_blueprint_title()).
-    std::string open_blueprint_title_;
-    uint64_t open_blueprint_read_ = ~uint64_t(0);
 
     // The API's address as the status bar and Activity show it: 127.0.0.1:<port>.
     std::string api_address() const {
@@ -3164,7 +3467,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "caliper: login shell environment skipped (%s)\n", shell_env.error.c_str());
     }
     CaliperApp app(cl.instrument_dirs, hidden);
-    app.set_workspace(caliper_host::landing_workspace(cl));
+    app.choose_launch_workspace(cl);
     // initialize() prints its own refusal, such as the renderer's.
     if (!app.initialize()) return 1;
     void (*old_int)(int) = SIG_DFL;

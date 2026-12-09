@@ -30,8 +30,9 @@ The folder holds these items:
 | `api.json` | The Caliper API file while the app or `caliper shot` serves [Caliper API](../agents/http-api.md) (mode 0600). It holds the address, an outside-agent token for reviewed commands, and the blueprint page link. The process removes it on exit, and it never holds your session token. Without `CALIPER_DATA_DIR`, `shot` writes it in its temporary folder. |
 | `api-agent-<pid>-<n>.json` | The Caliper API file for an external ACP chat agent or Caliper AI sidecar while that session lasts. It has the same keys as `api.json`, with a dedicated token for reviewed commands (mode 0600). See [Caliper API](../agents/http-api.md#app-startup). |
 | `live/` | The live session folder. A script that calls `caliper.show` writes `<pid>.json` here, and the viewer lists these files. See [Caliper Viewer Attachment](../python/script-attachment.md). |
-| `streams/` | One `<pid>.json` (mode 0600) for each script whose `caliper.serve()` listens: its stream link with the token. The server removes it when it closes. The app's `F4 Attach to process` lists these streams. See [Stream Links](../python/stream-links.md). |
+| `streams/` | One `<pid>.json` (mode 0600) for each script whose `caliper.serve()` listens: its stream link with the token. The server removes it when it closes. The app's `F4 Attach Session` lists these streams. See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
+| `recent-projects.json` | The recent projects of the landing screen: the path and the last-opened time of each project folder. Removal from the list leaves the folders. See [Landing Screen](../instruments/hello-world.md#projects). |
 | `metrics.duckdb`, `data.duckdb`, `artifacts.duckdb` | The stores behind [`metrics.v1`](../instruments/services/caliper-metrics-v1.md), [`data.v1`](../instruments/services/caliper-data-v1.md) and [`artifacts.v1`](../instruments/services/caliper-artifacts-v1.md). |
 | `artifacts/` | The content-addressed files of `artifacts.v1`. |
 | `workspace/` | The builder's default workspace: its loaders, blueprints, saved blueprint-based instruments, the command journal `journal/commands.jsonl` and `workspace.duckdb`. The app creates it when the builder first needs it. `--workspace` or `CALIPER_WORKSPACE` names another folder in its place. See [Workspace](cli.md#workspace). |
@@ -51,7 +52,7 @@ One session owns the workspace checkpoint. A second session receives `session.st
 
 A normal quit, workspace close, or `SIGTERM` drains pending changes before exit. A workspace switch finishes the old checkpoint on the worker before it opens the next workspace. If `SIGKILL` or a power loss interrupts a write, recovery uses the last complete checkpoint. Edits after that checkpoint can be lost, even if their commands returned success.
 
-If a write fails, Activity reports `session.state_write` and the history stays in memory. The next change, an identical edit, or a close retries the write.
+If a write fails, the Event Log reports `session.state_write` and the history stays in memory. The next change, an identical edit, or a close retries the write.
 
 A loader file can reach disk before its checkpoint. The loader checks for `history.conflict` before undo changes the file. If the file differs, the command returns `history.undo_failed` and keeps the file.
 
@@ -123,7 +124,7 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_PROBE_HEARTBEAT` | `bool` | `0` | Emits rate-limited `[probe]` progress lines on standard error during `caliper-agent probe` when equal to `1`. |
 <!-- END generated env host -->
 
-On Linux and macOS, Caliper App reads `HOME` (on Windows, `USERPROFILE`) to shorten paths in the Activity log and find the app-data folder.
+On Linux and macOS, Caliper App reads `HOME` (on Windows, `USERPROFILE`) to shorten paths in the Event Log and find the app-data folder.
 
 Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the startup line of Caliper App into your shell to run script commands without review. Caliper never writes that token to a file.
 
@@ -277,7 +278,7 @@ Progress watchdogs across Caliper App, Caliper MCP, workspace database queries, 
 
 ## Startup Log Lines
 
-The `caliper` executable writes these to stderr and, for the renderer, to the Activity pane.
+The `caliper` executable writes these to stderr and, for the renderer, to the Event Log.
 
 | Line | Meaning |
 |---|---|
