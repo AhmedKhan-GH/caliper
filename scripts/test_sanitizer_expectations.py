@@ -1,10 +1,12 @@
 """Tests for scripts/sanitizer_expectations.py."""
 import io
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -168,7 +170,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                 e_path.write_text(EXPECTATIONS, encoding="utf-8")
                 j_path.write_text(skipped_junit, encoding="utf-8")
                 buf = io.StringIO()
-                with redirect_stdout(buf):
+                with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(buf):
                     rc = se.main(["asan", str(e_path), str(j_path)])
                 self.assertEqual(rc, 1)
 
@@ -178,34 +180,36 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
             j_path = Path(tmp, "j.xml")
             e_path.write_text(EXPECTATIONS, encoding="utf-8")
             j_path.write_text(GPU_PASS_JUNIT, encoding="utf-8")
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = se.main(["asan", str(e_path), str(j_path), "--require-gpu"])
-            self.assertEqual(rc, 0)
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = se.main(["asan", str(e_path), str(j_path), "--require-gpu"])
+                self.assertEqual(rc, 0)
 
-            skipped_one = GPU_PASS_JUNIT.replace(
-                '<testcase name="caliper_gfx_tests" status="run">',
-                '<testcase name="caliper_gfx_tests" status="notrun">',
-            )
-            j_path.write_text(skipped_one, encoding="utf-8")
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                skipped_one = GPU_PASS_JUNIT.replace(
+                    '<testcase name="caliper_gfx_tests" status="run">',
+                    '<testcase name="caliper_gfx_tests" status="notrun">',
+                )
+                j_path.write_text(skipped_one, encoding="utf-8")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
 
-            no_metal_marker = GPU_PASS_JUNIT.replace("[embed] renderer: metal", "[embed] renderer: none")
-            j_path.write_text(no_metal_marker, encoding="utf-8")
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                no_metal_marker = GPU_PASS_JUNIT.replace("[embed] renderer: metal", "[embed] renderer: none")
+                j_path.write_text(no_metal_marker, encoding="utf-8")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
 
-            no_metal_device = GPU_PASS_JUNIT.replace("gfx ok", "SKIP: no Metal device")
-            j_path.write_text(no_metal_device, encoding="utf-8")
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                no_metal_device = GPU_PASS_JUNIT.replace("gfx ok", "SKIP: no Metal device")
+                j_path.write_text(no_metal_device, encoding="utf-8")
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
 
     def test_reports_dir_allows_known_signals_and_ub_and_rejects_unexpected(self):
         green_junit = '<?xml version="1.0"?><testsuite tests="1"><testcase name="good" status="run"><system-out>ok</system-out></testcase></testsuite>'
         with tempfile.TemporaryDirectory() as tmp:
             e_path = Path(tmp, "e.txt")
             j_path = Path(tmp, "j.xml")
+            s_path = Path(tmp, "summary.md")
             r_dir = Path(tmp, "reports")
             r_dir.mkdir()
             e_path.write_text(EXPECTATIONS, encoding="utf-8")
@@ -214,45 +218,47 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
             (r_dir / "asan.101").write_text(LUAU_MULTI_UB_REPORT, encoding="utf-8")
             (r_dir / "asan.102").write_text(STB_UB_REPORT, encoding="utf-8")
 
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)])
-            self.assertEqual(rc, 0)
-            out = buf.getvalue()
-            self.assertIn("#### Deliberate Crash-Guard Signals", out)
-            self.assertIn("#### Known Third-Party UBSan Findings", out)
-            self.assertEqual(out.count("::warning title=Known third-party UBSan finding::"), 3)
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(s_path)}):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)])
+                self.assertEqual(rc, 0)
+                summary_text = s_path.read_text(encoding="utf-8")
+                self.assertIn("#### Deliberate Crash-Guard Signals", summary_text)
+                self.assertIn("#### Known Third-Party UBSan Findings", summary_text)
+                out = buf.getvalue()
+                self.assertEqual(out.count("::warning title=Known third-party UBSan finding::"), 3)
 
-            # Unexpected child ASan heap-use-after-free fails even with green JUnit.
-            (r_dir / "asan.103").write_text(
-                "==103==ERROR: AddressSanitizer: heap-use-after-free on address 0x1234\n"
-                "    #0 0x100 in foo src/host/app.cpp:42\n",
-                encoding="utf-8",
-            )
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)]), 1)
-            (r_dir / "asan.103").unlink()
+                # Unexpected child ASan heap-use-after-free fails even with green JUnit.
+                (r_dir / "asan.103").write_text(
+                    "==103==ERROR: AddressSanitizer: heap-use-after-free on address 0x1234\n"
+                    "    #0 0x100 in foo src/host/app.cpp:42\n",
+                    encoding="utf-8",
+                )
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)]), 1)
+                (r_dir / "asan.103").unlink()
 
-            # Unexpected Caliper UBSan report fails even with green JUnit.
-            (r_dir / "asan.104").write_text(
-                "/work/src/host/ui_piece/ui_vm.cpp:42:9: runtime error: signed integer overflow: 1 + 2\n"
-                "    #0 0x100 in caliper_ui::UiVm::tick() ui_vm.cpp:42\n",
-                encoding="utf-8",
-            )
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)]), 1)
-            (r_dir / "asan.104").unlink()
+                # Unexpected Caliper UBSan report fails even with green JUnit.
+                (r_dir / "asan.104").write_text(
+                    "/work/src/host/ui_piece/ui_vm.cpp:42:9: runtime error: signed integer overflow: 1 + 2\n"
+                    "    #0 0x100 in caliper_ui::UiVm::tick() ui_vm.cpp:42\n",
+                    encoding="utf-8",
+                )
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--reports-dir", str(r_dir)]), 1)
+                (r_dir / "asan.104").unlink()
 
-            # Any TSan warning fails under tsan even with green JUnit.
-            t_dir = Path(tmp, "tsan-reports")
-            t_dir.mkdir()
-            (t_dir / "tsan.200").write_text(
-                "WARNING: ThreadSanitizer: data race (pid=200)\n"
-                "    #0 0x100 in worker src/host/app.cpp:10\n",
-                encoding="utf-8",
-            )
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["tsan", str(e_path), str(j_path), "--reports-dir", str(t_dir)]), 1)
+                # Any TSan warning fails under tsan even with green JUnit.
+                t_dir = Path(tmp, "tsan-reports")
+                t_dir.mkdir()
+                (t_dir / "tsan.200").write_text(
+                    "WARNING: ThreadSanitizer: data race (pid=200)\n"
+                    "    #0 0x100 in worker src/host/app.cpp:10\n",
+                    encoding="utf-8",
+                )
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(se.main(["tsan", str(e_path), str(j_path), "--reports-dir", str(t_dir)]), 1)
 
     def test_classify_paths(self):
         self.assertFalse(
