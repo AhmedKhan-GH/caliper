@@ -4,10 +4,3 @@
 # every access in such a block looks like a race with the block copy on the submitting thread.
 # Triage of 2026-12-04 (main c8773e4b6): 418 of 458 reports, none in Caliper state that races.
 race:MTLDispatchListApply
-# feed_provider_mac.mm read_cpu_ticks (kept out of line with noinline) reads the out-of-line Mach
-# reply pages of host_processor_info and releases them immediately with vm_deallocate. Bounded
-# valid-lifetime tests on macOS arm64 (2026-12-08) confirmed that when a later Mach or Metal mapping
-# reuses those kernel-released pages after release succeeds, TSan still pairs the new write with the
-# earlier read_cpu_ticks read under both vm_deallocate and mach_vm_deallocate (observed on main
-# against NetSourceImpl::on_snapshot and Metal buffer stats writes).
-race:read_cpu_ticks
