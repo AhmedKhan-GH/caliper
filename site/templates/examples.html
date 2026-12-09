@@ -129,6 +129,13 @@
   .card-media:hover { border-color: var(--caliper-rule); }
   .card-media img { width: 100%; height: auto; display: block; }
   .example-card-wide { grid-template-columns: minmax(0, 1fr); }
+  @media (width > 1000px) {
+    .example-card-wide {
+      /* Use the full .wrap width and keep its 32 px desktop gutters at the viewport edges. */
+      width: min(calc(100% + 64px), calc(100vw / var(--s-text) - 64px));
+      justify-self: center;
+    }
+  }
   .example-card-wide .card-stage {
     padding: 0;
     background: var(--caliper-night);
@@ -140,6 +147,7 @@
     gap: 12px;
     padding: 14px;
   }
+  .card-shots:focus-visible { outline-offset: -2px; }
   .card-shot {
     margin: 0;
     min-width: 0;

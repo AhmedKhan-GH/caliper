@@ -154,7 +154,6 @@ def _approximate_size(num_bytes: int) -> str:
 
 MNIST_SHOTS: tuple[dict[str, str], ...] = (
     {
-        "poster": "site/assets/mnist-instrument.jpg",
         "instrument": "Class Separation",
         "caption": "Class 2 axis drag.",
         "alt": (
@@ -222,9 +221,12 @@ def render_builtin_card(demo: dict[str, Any], *, index: int) -> str:
     req_items = "\n".join(f"                <li>{_esc(req)}</li>" for req in reqs)
     if demo_id == "mnist":
         card_class = "example-card example-card-wide"
-        shot_lines = ['            <div class="card-shots">']
+        shot_lines = [
+            f'            <a class="card-shots" href="{_esc(docs_href)}" '
+            f'aria-label="{_esc(title)} documentation">'
+        ]
         for shot_idx, shot in enumerate(MNIST_SHOTS):
-            shot_src = "../" + shot["poster"].removeprefix("site/")
+            shot_src = poster_src if shot_idx == 0 else "../" + shot["poster"].removeprefix("site/")
             shot_loading = loading if shot_idx == 0 else "lazy"
             shot_lines.extend(
                 [
@@ -240,7 +242,7 @@ def render_builtin_card(demo: dict[str, Any], *, index: int) -> str:
                     "              </figure>",
                 ]
             )
-        shot_lines.append("            </div>")
+        shot_lines.append("            </a>")
         stage_inner = "\n".join(shot_lines)
     else:
         card_class = "example-card"
