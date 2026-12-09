@@ -64,15 +64,14 @@ The hub relays the snapshot over WebSocket with the Caliper Net protocol. Calipe
 
 ## Platforms
 
-Caliper runs on Apple Silicon Macs, and Caliper Web runs in a browser. Support for NVIDIA GPUs is in development. AMD, Intel, and more NVIDIA platforms are on the roadmap.
+Caliper runs on Apple Silicon Macs, and Caliper Web runs in a browser. The [platform registry](registry/offerings.toml) lists Windows with NVIDIA CUDA in preparation and Linux on arm64 as planned.
 
 | Platform | Graphics and Compute | Status |
 |---|---|---|
 | Apple Silicon Mac, macOS 14 Sonoma or later | Metal | Supported |
 | Web browser (Caliper Web) | WebGPU and Canvas 2D | Supported |
-| NVIDIA DGX Spark, Linux on Arm | CUDA, unified memory | In development |
-| NVIDIA RTX on Linux | CUDA | In development |
-| NVIDIA RTX on Windows | Vulkan and CUDA | In development |
+| Windows with an NVIDIA GPU | Vulkan and CUDA | In preparation |
+| Linux on arm64 | — | Planned |
 
 ## Installation
 
@@ -178,7 +177,7 @@ Spatial Robustness measures how shifts and rotations affect predictions on test 
 When the run pauses or finishes, the instrument evaluates 512 test digits on the 775-point grid of Engstrom and others. The grid uses five shifts on each axis and 31 rotations. A digit counts as correct only if the model predicts its class at every grid point. The chart marks the completed result at its model step.
 
 <p align="center">
-  <img src="docs/assets/readme/spatial-robustness.webp" width="100%" alt="Spatial Robustness at step 400. The rotation handle turns a shifted 7 by 22 degrees. The model still predicts 7. The loss landscape and accuracy curves show the other tested transforms.">
+  <img src="docs/assets/readme/spatial-robustness.webp" width="100%" alt="Spatial Robustness at step 400. The rotation handle turns a shifted 7 by 22 degrees. The model still predicts 7. The loss landscape shows the tested transforms. The accuracy curves show results across training steps.">
 </p>
 
 #### Morph
