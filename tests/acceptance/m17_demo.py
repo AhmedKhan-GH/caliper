@@ -317,7 +317,7 @@ class App:
         m = self.budget.until(f"api.json and session token ({self.label})", ready, POLL_FAST_S)
         renderer = re.search(r"\[renderer\] (\S+)", self.log_path.read_text(errors="replace"))
         if renderer and renderer.group(1).lower() != "metal":
-            raise Skip(f"renderer is {renderer.group(1)}, not Metal")
+            raise Skip(f"the renderer is {renderer.group(1)}, not Metal")
         self.base, self.token = m.group(1), m.group(2)
 
     def wait_for_ui(self, marker: Path, what: str) -> None:
@@ -553,6 +553,18 @@ def drive(a) -> dict:
 
     if not (data_dir / "MNIST" / "raw").exists():
         raise Skip(f"cached MNIST dataset not found under {data_dir}")
+
+    if not packaged and sys.platform == "darwin":
+        gpu = subprocess.run(
+            [runner_python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+            check=False, env=base_env, capture_output=True, text=True,
+            timeout=budget.timeout("PyTorch MPS preflight"),
+        )
+        if gpu.returncode == 3:
+            raise Skip("PyTorch MPS is unavailable on this machine")
+        if gpu.returncode != 0:
+            detail = (gpu.stderr.strip() or gpu.stdout.strip())[-300:]
+            raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
 
     try:
         work.mkdir(mode=0o700, parents=True)
@@ -1010,12 +1022,16 @@ def main() -> int:
     try:
         report = drive(a)
     except Skip as e:
-        print(f"SKIP: {e}")
-        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else SKIP
+        if os.environ.get("CALIPER_REQUIRE_GPU") == "1":
+            print(f"caliper_m17_demo_acceptance FAILED: {e}", file=sys.stderr, flush=True)
+            return 1
+        print(f"caliper_m17_demo_acceptance skipped: {e}", flush=True)
+        return SKIP
     except (Fail, subprocess.TimeoutExpired) as e:
         print(f"FAIL: {e}")
         return 1
-    print("PASS " + json.dumps(report))
+    print("PASS " + json.dumps(report), flush=True)
+    print("caliper_m17_demo_acceptance passed", flush=True)
     return 0
 
 
