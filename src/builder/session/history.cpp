@@ -1225,6 +1225,8 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
             if (had_newest_before_backfill && seen != impl_->newest.end() && step > seen->second) continue;
             max_backfilled = max_backfilled ? std::max(*max_backfilled, step) : step;
         } else if (i >= first_new) {
+            if (i == first_new && !had_newest_before_backfill && max_backfilled)
+                impl_->newest[catalog_id] = *max_backfilled;
             const auto seen = impl_->newest.find(catalog_id);
             if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
             impl_->newest[catalog_id] = step;

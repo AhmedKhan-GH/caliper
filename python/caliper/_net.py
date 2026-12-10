@@ -767,7 +767,7 @@ class _Producer:
             st.watched = True
             link.wake.set()
             self.ring.changed()
-            if s_busy:
+            if s_busy or st.q:
                 self.ring._wake()
             return
         with self.ring.lock:

@@ -497,11 +497,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 except Fail:
                     shape = None
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
+                loss = [source for source in cursor.get("sources", []) if source["id"] == "loss"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
-                                             "accuracy": accuracy, "live_shape": shape})
-                return any(source.get("last") == 399 for source in accuracy)
+                                             "accuracy": accuracy, "loss": loss, "live_shape": shape})
+                return (any(source.get("last") == 399 for source in accuracy)
+                        and any(source.get("last") == 399 for source in loss))
             try:
-                s.until("Class Separation final accuracy flush", final_accuracy_ready, 45)
+                s.until("Class Separation final accuracy and loss flush", final_accuracy_ready, 45)
             except Fail as error:
                 live = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
                 kept = s.call("catalog_sample", {"id": f"run:{rid}/accuracy", "start": [0], "count": [1]})
@@ -514,7 +516,11 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 399 else None)
+            s.until("Class Separation held final accuracy and loss",
+                    lambda: (lambda values: values if (values["accuracy_x"][1].size > 0
+                                                       and int(values["accuracy_x"][1][-1]) == 399
+                                                       and values["loss_x"][1].size > 0
+                                                       and int(values["loss_x"][1][-1]) == 399) else None)
                     (values_snapshot(s, "class_separation")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
