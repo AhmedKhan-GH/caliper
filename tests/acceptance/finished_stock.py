@@ -844,17 +844,44 @@ def main(args) -> dict:
 
 
 def run_acceptance(arguments) -> int:
+    suite = "caliper_finished_stock_early_acceptance" if arguments.early_finish else "caliper_finished_stock_acceptance"
     try:
         if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
             raise Skip("cached MNIST dataset not found")
+        if sys.platform == "darwin":
+            gpu = subprocess.run(
+                [
+                    arguments.python,
+                    "-c",
+                    "try:\n"
+                    "    import torch\n"
+                    "except ModuleNotFoundError as exc:\n"
+                    "    if exc.name == 'torch':\n"
+                    "        raise SystemExit(77)\n"
+                    "    raise\n"
+                    "raise SystemExit(0 if torch.backends.mps.is_available() else 3)\n",
+                ],
+                check=False, capture_output=True, text=True,
+            )
+            if gpu.returncode == 77:
+                raise Skip("Python runtime module missing: torch")
+            if gpu.returncode == 3:
+                raise Skip("PyTorch MPS is unavailable on this machine")
+            if gpu.returncode != 0:
+                detail = (gpu.stderr.strip() or gpu.stdout.strip())[-300:]
+                raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
         report = main(arguments)
     except Skip as exc:
-        print(f"caliper_finished_stock_acceptance skipped: {exc}", flush=True)
-        return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if arguments.ctest else 2)
+        if os.environ.get("CALIPER_REQUIRE_GPU") == "1":
+            print(f"{suite} FAILED: {exc}", file=sys.stderr, flush=True)
+            return 1
+        print(f"{suite} skipped: {exc}", flush=True)
+        return 77 if arguments.ctest else 2
     except (Fail, ClassHistoryFail) as exc:
-        print(f"caliper_finished_stock_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
+        print(f"{suite} FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
-    print(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2), flush=True)
+    print(f"{suite} passed", flush=True)
     return 0
 
 
