@@ -432,13 +432,18 @@ return {
             if run_state == nil or run_state == "none" then
                 pending = nil
                 next_case = 1
+                if shown_map == nil or shown_map.scores ~= scores then
+                    scores, scores_steps = {}, {}
+                    completed = 0
+                    scan_min_step = -1
+                    scan_step_lo, scan_step_hi = math.huge, -1
+                end
             end
             if run_state == nil and last_run_state ~= nil then
                 detached = true
             elseif run_state ~= nil then
                 if detached then
-                    last_scan_model_step = -1
-                    scan_step_lo = -1
+                    epoch = ""
                 end
                 detached = false
             end

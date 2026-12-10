@@ -10069,4 +10069,67 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
         }
     }
     CHECK(swapped);
+
+    // Test mid-scan detach followed by reattach at BOTH a lower step (20) and a higher step (180):
+    // partial detached batches must be discarded without mixing runs or stalling, while keeping the last
+    // complete shown_map on screen throughout.
+    for (const std::int64_t reattach_step : {std::int64_t{20}, std::int64_t{180}}) {
+        CAPTURE(reattach_step);
+        // Start a 24x24 cover scan (5x5 = 25 cells, 1 batch) or 22x22 cover scan (7x7 = 49 cells, 2 batches).
+        input.states["cover_width"] = (reattach_step == 20) ? 22 : 20;
+        input.states["cover_height"] = (reattach_step == 20) ? 22 : 20;
+        const int expected_w = (reattach_step == 20) ? 7 : 9;
+        const int expected_total = expected_w * expected_w;
+
+        // Answer batch 1 at step 120 so 32 partial cells exist before detach.
+        input.step = 120;
+        input.cursor.step = 120;
+        input.cursor.latest = 120;
+        input.series["loss"] = {{119.0}, {0.15}};
+        auto partial_out = step_frame();
+        REQUIRE(partial_out.commands.size() == 1u);
+        answer(partial_out.commands[0], 120, 0.25, 8);
+        partial_out = step_frame();
+        REQUIRE(input.states.at("completed").get<int>() == 32);
+
+        // Detach mid-scan: drops partial scan, sends nothing, hides recompute bar, and keeps prior complete map.
+        const auto prior_rgba = backend.last_map_rgba;
+        const int prior_w = backend.map_w;
+        input.run_state.reset();
+        const auto detached_out = step_frame();
+        CHECK(detached_out.commands.empty());
+        CHECK(input.states.at("completed").get<int>() == 0);
+        CHECK(input.states.at("retained").get<bool>());
+        CHECK(backend.map_w == prior_w);
+        CHECK(backend.last_map_rgba == prior_rgba);
+        CHECK(backend.rect_colors.size() == settled_rects);
+
+        // Reattach directly in "paused" at reattach_step (without passing through "none"):
+        // must re-evaluate all positions cleanly on reattach_step with zero stall and zero mixed cells.
+        input.run_state = "paused";
+        input.step = reattach_step;
+        input.cursor.step = reattach_step;
+        input.cursor.latest = reattach_step;
+        input.series["loss"] = {{static_cast<double>(reattach_step - 1)}, {0.12}};
+        bool reattach_done = false;
+        for (int b = 0; b < 6; ++b) {
+            const auto out = step_frame();
+            const int comp = input.states.at("completed").get<int>();
+            if (comp < expected_total) {
+                CHECK(backend.map_w == prior_w);
+                CHECK(backend.last_map_rgba == prior_rgba);
+                REQUIRE(out.commands.size() == 1u);
+                answer(out.commands[0], reattach_step, 0.85, 8);
+            } else {
+                CHECK(comp == expected_total);
+                CHECK(backend.map_w == expected_w);
+                CHECK(input.states.at("scan_step").get<int>() == reattach_step);
+                CHECK(input.states.at("score_step").get<int>() == reattach_step);
+                CHECK(out.commands.empty());
+                reattach_done = true;
+                break;
+            }
+        }
+        CHECK(reattach_done);
+    }
 }
