@@ -5,8 +5,8 @@ Usage: ctest_summary.py <folder with ctest --output-junit files>
 
 A test that ctest reports as skipped or disabled did not run. It is never counted as passed.
 The script writes a table of passed, failed and not run tests, lists each test that did not run
-with its reason, and prints one ::notice:: workflow command with the count. It writes the table
-to the file named by GITHUB_STEP_SUMMARY, or to standard output when that variable is unset. It
+with its reason, and prints one ::notice:: workflow command with the count and each skipped test.
+It always prints the table to standard output and appends it to GITHUB_STEP_SUMMARY when set. It
 always exits 0, because the pass or fail of the job belongs to the ctest steps.
 """
 import os
@@ -35,16 +35,29 @@ def read_results(folder: Path) -> dict[str, tuple[str, str]]:
     return results
 
 
+CMAKE_PROBE_SKIP_RE = re.compile(r"^(Check for working|Detecting)\b.*-\s*skipped$", re.IGNORECASE)
+
+
 def _reason(case: ET.Element, skipped: ET.Element | None, status: str) -> str:
     """The line of the test's own output that says why it skipped, else the CTest rule that skipped it."""
     if status == "disabled":
         return "disabled in CTest"
     output = case.findtext("system-out") or ""
-    for line in output.splitlines():
-        if re.search(r"\bskipped\b", line, re.IGNORECASE):
-            return line.strip()
+    for line in reversed(output.splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("[doctest]"):
+            continue
+        cleaned = re.sub(r"^--\s+", "", stripped)
+        if CMAKE_PROBE_SKIP_RE.match(cleaned):
+            continue
+        if re.search(r"\bskipped\b", cleaned, re.IGNORECASE) or cleaned.upper().startswith("SKIP:"):
+            return cleaned
     rule = skipped.get("message", "") if skipped is not None else ""
     return rule or "skipped"
+
+
+def _escape_workflow_data(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 def cell(text: str) -> str:
@@ -93,14 +106,23 @@ def main(argv: list[str]) -> int:
         print("::notice title=CTest results::No CTest result file was written, so the job summary has no test table.")
         return 0
     text = render(results)
+    print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write(text + "\n")
+    not_run_items = sorted((n, r) for n, (s, r) in results.items() if s == "not run")
+    if not_run_items:
+        notice_lines = [
+            f"{len(not_run_items)} of {len(results)} CTest tests did not run on this runner and are not counted as passed:",
+            *(f"- {name}: {reason}" for name, reason in not_run_items),
+        ]
+        notice_data = _escape_workflow_data("\n".join(notice_lines))
     else:
-        print(text)
-    not_run = sum(1 for s, _ in results.values() if s == "not run")
-    print(f"::notice title=Tests {NOT_RUN_LABEL.lower()}::{not_run} of {len(results)} CTest tests did not run on this runner and are not counted as passed.")
+        notice_data = _escape_workflow_data(
+            f"0 of {len(results)} CTest tests did not run on this runner and are not counted as passed."
+        )
+    print(f"::notice title=Tests {NOT_RUN_LABEL.lower()}::{notice_data}")
     return 0
 
 

@@ -44,7 +44,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     if(NOT WIN32 AND TARGET caliper-mcp)
         add_test(NAME caliper_approval_cards_app COMMAND caliper_approval_cards_tests --test-suite=app)
         # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-        set_tests_properties(caliper_approval_cards_app PROPERTIES LABELS "cli;builder" TIMEOUT 240
+        set_tests_properties(caliper_approval_cards_app PROPERTIES LABELS "cli;builder" TIMEOUT 240 RESOURCE_LOCK gpu
             ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1"
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
     endif()
