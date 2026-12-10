@@ -416,11 +416,29 @@ void LiveCatalog::reset_retained_series() {
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     retained_series_.clear();
+    retained_session_.clear();
     fresh_retention_ = true;
+}
+
+void LiveCatalog::set_retained_session(const std::string& wire_session) {
+    if (wire_session.empty()) return;
+    std::lock_guard<std::mutex> hlock(history_append_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if ((!retained_session_.empty() && retained_session_ != wire_session) ||
+        (retained_session_.empty() && !fresh_retention_)) {
+        retained_series_.clear();
+    }
+    retained_session_ = wire_session;
+    fresh_retention_ = false;
 }
 
 void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
                                 const std::vector<std::int64_t>& steps) {
+    retain_series({}, name, start, values, steps);
+}
+
+void LiveCatalog::retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
+                                const std::vector<float>& values, const std::vector<std::int64_t>& steps) {
     const std::size_t count = std::min(values.size(), steps.size());
     if (count == 0) return;
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
@@ -429,6 +447,14 @@ void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, co
     std::vector<std::int64_t> tail_steps;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!wire_session.empty()) {
+            if ((!retained_session_.empty() && retained_session_ != wire_session) ||
+                (retained_session_.empty() && !fresh_retention_)) {
+                retained_series_.clear();
+            }
+            retained_session_ = wire_session;
+            fresh_retention_ = false;
+        }
         RetainedSeries& r = retained_series_[name];
         r.from_retention = true;
         std::size_t tail_offset = 0;
@@ -499,12 +525,57 @@ void LiveCatalog::update(const caliper_live::Attachment& attachment, bool starti
             attachment.attached() && !status.alive && !status.pending, std::move(stopped_programs)});
 }
 
+bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32_t skind, const RetainedSeries& r,
+                                           bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const {
+    if (!options_.history || !series_work || r.values.empty() || r.steps.empty()) return false;
+    const std::size_t n = std::min(r.values.size(), r.steps.size());
+    const EpochTail tail = epoch_tail_of(r.steps, n);
+    if (!tail.last_step || tail.distinct_steps == 0) return false;
+    const std::string id = make_catalog_id(CatalogKind::live, sname);
+    const std::size_t need =
+        will_clear_history ? tail.distinct_steps
+                           : options_.history->series_refill_steps(id, tail.distinct_steps, *tail.last_step);
+    if (need == 0) return false;
+    const std::size_t bstart = backfill_start_of(r.steps, n, tail.epoch_offset, need);
+    if (bstart >= n) return false;
+    TensorResult sliced = make_f32_slice(r.values.data() + bstart, n - bstart);
+    if (sliced.error) return false;
+    SeriesKeepWork work;
+    work.name = sname;
+    work.kind = skind;
+    work.values = std::move(sliced.tensor);
+    work.steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(bstart),
+                      r.steps.begin() + static_cast<std::ptrdiff_t>(n));
+    work.offset = work.steps.size();
+    work.backfill_from = 0;
+    series_work->push_back(std::move(work));
+    return true;
+}
+
 void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePublicationState state) {
     if (!core) {
         if (options_.history && !options_.history->run().empty()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            state.ended = !state.announcing;
-            set_publication(std::move(state));
+            std::unique_lock<std::mutex> hlock(history_append_mutex_);
+            std::vector<SeriesKeepWork> series_work;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state.ended = !state.announcing;
+                set_publication(std::move(state));
+                for (const auto& [sname, r] : retained_series_) {
+                    schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, false, &series_work);
+                }
+            }
+            if (!series_work.empty()) {
+                keep_steps({}, {}, series_work);
+                hlock.unlock();
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (const SeriesKeepWork& work : series_work) {
+                    const auto it = views_.find(work.name);
+                    if (it == views_.end()) continue;
+                    it->second.generation = next_generation_++;
+                    ++served_version_;
+                }
+            }
             return;
         }
         apply(false, {}, {}, std::move(state));
@@ -577,6 +648,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
             views_.clear();
             retained_series_.clear();
+            retained_session_.clear();
             fresh_retention_ = false;
             attached_ = false;
             session_.clear();
@@ -585,11 +657,17 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
         if (new_attachment) {
-            if (!fresh_retention_ && attached_ && !session_.empty() && session_ != session) retained_series_.clear();
+            const bool keep_retained =
+                (!retained_session_.empty() && (retained_session_ == session || session_ != retained_session_)) ||
+                (retained_session_.empty() && fresh_retention_);
+            if (!keep_retained && attached_ && !session_.empty() && session_ != session) {
+                retained_series_.clear();
+                retained_session_.clear();
+            }
             views_.clear();
             ++served_version_;
         }
-        fresh_retention_ = false;
+        if (!retained_series_.empty()) fresh_retention_ = false;
         const bool will_clear_history = new_attachment && options_.history && options_.history->run().empty();
         if (!attached_) ++revision_;
         attached_ = true;
@@ -607,32 +685,6 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             }
         }
         std::set<std::string> checked_retained;
-        const auto schedule_retained_refill = [&](const std::string& sname, std::uint32_t skind,
-                                                  const RetainedSeries& r) {
-            if (!options_.history || r.values.empty() || r.steps.empty()) return false;
-            const std::size_t n = std::min(r.values.size(), r.steps.size());
-            const EpochTail tail = epoch_tail_of(r.steps, n);
-            if (!tail.last_step || tail.distinct_steps == 0) return false;
-            const std::string id = make_catalog_id(CatalogKind::live, sname);
-            const std::size_t need =
-                will_clear_history ? tail.distinct_steps
-                                   : options_.history->series_refill_steps(id, tail.distinct_steps, *tail.last_step);
-            if (need == 0) return false;
-            const std::size_t bstart = backfill_start_of(r.steps, n, tail.epoch_offset, need);
-            if (bstart >= n) return false;
-            TensorResult sliced = make_f32_slice(r.values.data() + bstart, n - bstart);
-            if (sliced.error) return false;
-            SeriesKeepWork work;
-            work.name = sname;
-            work.kind = skind;
-            work.values = std::move(sliced.tensor);
-            work.steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(bstart),
-                              r.steps.begin() + static_cast<std::ptrdiff_t>(n));
-            work.offset = work.steps.size();
-            work.backfill_from = 0;
-            series_work.push_back(std::move(work));
-            return true;
-        };
         for (const ViewFrame& f : views) {
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
@@ -735,10 +787,17 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                             }
                         }
                     } else if (!f.retained) {
-                        schedule_retained_refill(f.name, f.kind, r);
+                        schedule_retained_refill(f.name, f.kind, r, will_clear_history, &series_work);
                     }
-                } else if (!f.retained) {
-                    schedule_retained_refill(f.name, f.kind, r);
+                } else {
+                    if (count > 0 && first < r.first && f.dtype == DType::f32 &&
+                        f.payload_bytes >= count * sizeof(float)) {
+                        const std::size_t prefix_count =
+                            std::min<std::size_t>(count, static_cast<std::size_t>(r.first - first));
+                        merge_retained_series(r, first, reinterpret_cast<const float*>(f.data), f.series_steps.data(),
+                                              prefix_count, false, nullptr, nullptr);
+                    }
+                    if (!f.retained) schedule_retained_refill(f.name, f.kind, r, will_clear_history, &series_work);
                 }
                 if (v.copied_updates == f.updates) continue;
             } else {
@@ -770,7 +829,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             to_copy.push_back(&f);
         }
         for (const auto& [sname, r] : retained_series_) {
-            if (!checked_retained.count(sname)) schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r);
+            if (!checked_retained.count(sname))
+                schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, will_clear_history, &series_work);
         }
     }
     if (new_attachment && options_.history && options_.history->run().empty()) options_.history->clear();

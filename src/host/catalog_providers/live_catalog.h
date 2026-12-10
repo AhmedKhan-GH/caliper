@@ -112,7 +112,11 @@ public:
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    // Receive thread: record the active wire session and clear retained series when it switches.
+    void set_retained_session(const std::string& wire_session);
     // Receive thread: retain stamped series chunks before the display ring drops older samples.
+    void retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
+                       const std::vector<float>& values, const std::vector<std::int64_t>& steps);
     void retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
                        const std::vector<std::int64_t>& steps);
     // Clears retained series state before attaching a new stream.
@@ -264,6 +268,8 @@ private:
     static void merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
                                       const std::int64_t* stps, std::size_t count, bool full_window,
                                       caliper_builder::SeriesCorrections* corrections, std::size_t* new_tail_offset);
+    bool schedule_retained_refill(const std::string& sname, std::uint32_t skind, const RetainedSeries& r,
+                                  bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const;
     void push_clamped_cursor_event(const caliper_builder::CursorState& before,
                                    const caliper_builder::CursorState& after);
     // Appends the copies of the views whose steps the history keeps, at
@@ -278,6 +284,7 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
     std::map<std::string, RetainedSeries> retained_series_;   // by name
+    std::string retained_session_;
     bool fresh_retention_ = false;
     bool attached_ = false;
     void set_publication(LivePublicationState state);  // Caller holds mutex_.

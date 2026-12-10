@@ -897,3 +897,85 @@ TEST_CASE("concurrent retain_series backfill and catalog apply never trigger a f
         CHECK(acc.back().first == 50);
     }
 }
+
+TEST_CASE("pending stream attach, hub session switch, and detached ended-run refill preserve step 0") {
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n");
+    REQUIRE(bp.ok());
+
+    StepHistory history;
+    history.select_run("run-net");
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    catalog.reset_retained_series();
+
+    // Pending attach: frame 1 observes the display URL before VIEWS/SESSIONS arrive.
+    catalog.apply(true, "ws://127.0.0.1:9999/caliper", {});
+
+    // VIEWS and initial SERIES chunk [0..99] arrive for wire session clp-a before the display ring syncs.
+    catalog.set_retained_session("clp-a");
+    std::vector<float> vals_a1(100), vals_a2(50), vals_a_all(150);
+    std::vector<std::int64_t> stps_a1(100), stps_a2(50), stps_a_all(150);
+    for (int i = 0; i < 150; ++i) {
+        const float v = 0.1f + 0.001f * static_cast<float>(i);
+        vals_a_all[static_cast<std::size_t>(i)] = v;
+        stps_a_all[static_cast<std::size_t>(i)] = i;
+        if (i < 100) {
+            vals_a1[static_cast<std::size_t>(i)] = v;
+            stps_a1[static_cast<std::size_t>(i)] = i;
+        } else {
+            vals_a2[static_cast<std::size_t>(i - 100)] = v;
+            stps_a2[static_cast<std::size_t>(i - 100)] = i;
+        }
+    }
+    catalog.retain_series("clp-a", "accuracy", 0, vals_a1, stps_a1);
+
+    // Frame 2 transitions label from URL to clp-a while payload is still pending, then chunk 2 [100..149] lands.
+    LiveCatalog::ViewFrame announced;
+    announced.name = "accuracy";
+    announced.kind = CALIPER_LIVE_KIND_SERIES;
+    catalog.apply(true, "clp-a", {announced});
+    catalog.retain_series("clp-a", "accuracy", 100, vals_a2, stps_a2);
+
+    const auto frame_a = stamped_series("accuracy", 1, vals_a_all, stps_a_all);
+    catalog.apply(true, "clp-a", {frame_a});
+
+    // Run ends and detaches BEFORE Class Separation opens: opening on the detached run refills all 150 steps.
+    catalog.update(nullptr, {}, {false, true, {}});
+    const std::uint64_t gen_before_detached_open = catalog.generation("live:accuracy");
+    history.configure(bp.blueprint, "class_separation");
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(catalog.generation("live:accuracy") > gen_before_detached_open);
+    auto kept_a = history.window("accuracy", 0, 1000);
+    REQUIRE(kept_a.size() == 150);
+    CHECK(kept_a.front().first == 0);
+    CHECK(kept_a.back().first == 149);
+    CHECK(kept_a.front().second.element(0) == doctest::Approx(0.1f));
+
+    // Pressure shrink on a detached/restored run refills from retained_series_ on the next detached update.
+    const std::uint64_t gen_before_shrink = catalog.generation("live:accuracy");
+    history.shrink_for_pressure();
+    CHECK(history.window("accuracy", 0, 1000).size() == 1);
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(catalog.generation("live:accuracy") > gen_before_shrink);
+    CHECK(history.window("accuracy", 0, 1000).size() == 150);
+
+    // Hub switches to session clp-b without AppProviders::connect(): clp-a's tail is cleared and clp-b keeps 0..79.
+    catalog.set_retained_session("clp-b");
+    std::vector<float> vals_b(80);
+    std::vector<std::int64_t> stps_b(80);
+    for (int i = 0; i < 80; ++i) {
+        vals_b[static_cast<std::size_t>(i)] = 0.8f + 0.001f * static_cast<float>(i);
+        stps_b[static_cast<std::size_t>(i)] = i;
+    }
+    catalog.retain_series("clp-b", "accuracy", 0, vals_b, stps_b);
+    const auto frame_b = stamped_series("accuracy", 1, vals_b, stps_b);
+    catalog.apply(true, "clp-b", {frame_b});
+    const auto kept_b = history.window("accuracy", 0, 1000);
+    REQUIRE(kept_b.size() == 80);
+    CHECK(kept_b.front().first == 0);
+    CHECK(kept_b.back().first == 79);
+    CHECK(kept_b.front().second.element(0) == doctest::Approx(0.8f));
+}

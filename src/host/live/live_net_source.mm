@@ -1522,6 +1522,10 @@ private:
         }
         if (!views_session_.empty() && views_session_ != *v.session) forget_session_state();
         session_id_ = *v.session;
+        if (retention_) {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->session) retention_->session(session_id_);
+        }
         note_session_caps();
         session_seen_on_connection_ = true;
         bool live = true;
@@ -1791,7 +1795,7 @@ private:
         }
         if (retention_ && !delta.steps.empty()) {
             std::lock_guard<std::mutex> lock(retention_->mutex);
-            if (retention_->series) retention_->series(v.name, delta.start, delta.values, delta.steps);
+            if (retention_->series) retention_->series(session_id_, v.name, delta.start, delta.values, delta.steps);
         }
         const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);
