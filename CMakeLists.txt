@@ -1139,7 +1139,7 @@ if(TARGET caliper_builder_session)
             set_target_properties(caliper_app_route_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
             add_dependencies(caliper_app_route_tests caliper caliper-mcp)
             add_test(NAME caliper_app_route COMMAND caliper_app_route_tests)
-            set_tests_properties(caliper_app_route PROPERTIES LABELS "cli;builder" TIMEOUT 240
+            set_tests_properties(caliper_app_route PROPERTIES LABELS "cli;builder" TIMEOUT 240 RESOURCE_LOCK gpu
                 ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()
@@ -1203,7 +1203,7 @@ if(TARGET caliper_builder_session)
         if(NOT WIN32)
             add_test(NAME caliper_app_session_hidden
                      COMMAND caliper_app_session_tests "--test-case=app session: the hidden app*")
-            set_tests_properties(caliper_app_session_hidden PROPERTIES LABELS "cli;builder" TIMEOUT 240
+            set_tests_properties(caliper_app_session_hidden PROPERTIES LABELS "cli;builder" TIMEOUT 240 RESOURCE_LOCK gpu
                 ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_TEST_INSTRUMENTS=${CMAKE_BINARY_DIR}/instruments;CALIPER_AGENT_OFFLINE=1"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()

@@ -318,7 +318,7 @@ if(APPLE)
     set_target_properties(caliper_mouse_latency_tests PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     add_test(NAME caliper_mouse_latency_tests COMMAND caliper_mouse_latency_tests)
-    set_tests_properties(caliper_mouse_latency_tests PROPERTIES TIMEOUT 30)
+    set_tests_properties(caliper_mouse_latency_tests PROPERTIES TIMEOUT 30 RESOURCE_LOCK gpu)
 endif()
 
 # The colormap by keys against map_f32_to_rgba8 for all 2^32 inputs on each boundary range,
@@ -549,7 +549,7 @@ if(TARGET caliper)
             "-DPYTHON_DIR=${CMAKE_SOURCE_DIR}/python"
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/data-guard-work"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/data_guard_run.cmake")
-        set_tests_properties(caliper_test_data_guard PROPERTIES LABELS "cli;shot" TIMEOUT 600)
+        set_tests_properties(caliper_test_data_guard PROPERTIES LABELS "cli;shot" TIMEOUT 600 RESOURCE_LOCK gpu)
     endif()
 
     caliper_cli_test(serve_operand ARGS "serve|extra" EXIT 2 ERROR "serve takes no operands")
@@ -627,7 +627,7 @@ if(TARGET caliper)
         # close on SIGTERM. Skipped without a Metal device.
         add_test(NAME caliper_cli_app_hidden
                  COMMAND caliper_tests "--test-case=api: the hidden app serves*")
-        set_tests_properties(caliper_cli_app_hidden PROPERTIES LABELS "cli;api" TIMEOUT 180
+        set_tests_properties(caliper_cli_app_hidden PROPERTIES LABELS "cli;api" TIMEOUT 180 RESOURCE_LOCK gpu
             ENVIRONMENT "${_api_env}"
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         # The app's live page as a 3.1 viewer (tests/test_net_hub.cpp): the
@@ -1250,7 +1250,7 @@ if(NOT CALIPER_WITH_BUILDER AND (APPLE OR WIN32))
     if(Python3_Interpreter_FOUND)
         add_test(NAME caliper_no_builder_project
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_no_builder_project.py $<TARGET_FILE:caliper>)
-        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360
+        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360 RESOURCE_LOCK gpu
             SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
     endif()
 endif()
