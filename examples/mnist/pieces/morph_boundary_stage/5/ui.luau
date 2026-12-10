@@ -87,6 +87,7 @@ local curve_version = 0
 local curve_exact = false
 local recomputing_curve = false
 local last_run_state: string? = nil
+local last_live_latest = -1
 local detached = false
 local shown_slot_a = -1
 local shown_slot_b = -1
@@ -1005,6 +1006,7 @@ return {
 			end
 			if run_state == nil and last_run_state ~= nil then
 				detached = true
+				last_live_latest = -1
 			elseif run_state ~= nil then
 				if detached then
 					work_curve_step = -1
@@ -1035,10 +1037,22 @@ return {
 				active_slot_b = -1
 				active_mode = ""
 				active_rescan = -1
+				live_due = false
+				last_live_latest = -1
 			end
 			last_run_state = run_state
 		end
-		local can_send = evaluable and not detached and live_cursor.live
+		if run_state ~= "none" and live_cursor.latest >= 0 then
+			if last_live_latest >= 0 and live_cursor.latest < last_live_latest then
+				work_curve_step = -1
+				request = nil
+				prep = nil
+				recomputing_curve = (#samples >= 2)
+				restart_scan()
+			end
+			last_live_latest = live_cursor.latest
+		end
+		local can_send = evaluable and not detached and run_state ~= "none" and live_cursor.live
 
 		if playing then
 			local target = if play_dir > 0 then 1 else 0
@@ -1180,7 +1194,7 @@ return {
 						live_due = false
 					end
 				end
-			elseif request == nil and not retry_next_frame then
+			elseif request == nil and run_state ~= "none" and not retry_next_frame then
 				-- Stored replies of this input, when the sources hold one.
 				local result = sources.tensor("eval_result")
 				local generation = if result then (result.generation or 0) else 0
@@ -1192,6 +1206,12 @@ return {
 				local stored = adopt_result
 				if stored and adopt_stored(stored) then
 					adopt_result = nil
+				end
+			elseif run_state == "none" then
+				local result = sources.tensor("eval_result")
+				if result then
+					observed_generation = math.max(observed_generation, result.generation or 0)
+					adopt_generation = observed_generation
 				end
 			end
 
@@ -1258,6 +1278,9 @@ return {
 		end
 		ui.same_line()
 		local status_txt = if not evaluable then "  Read-only view: model evaluation is unavailable."
+			elseif not can_send then (if curve_exact then string.format("  Exact (%d evals) at step %d", #samples, curve_step)
+				elseif #samples >= 2 then string.format("  %d evals at step %d", #samples, curve_step)
+				else "")
 			elseif recomputing_curve and scan_stage == 3 then "  Refining 2/2..."
 			elseif recomputing_curve and scan_stage == 2 then "  Refining 1/2..."
 			elseif recomputing_curve then "  Scanning..."
@@ -1730,7 +1753,7 @@ return {
 				pred_class = pred_c, title = "Live Probabilities", orientation = "vertical",
 			})
 			canvas.finish()
-		elseif evaluable and live_cursor.live then
+		elseif can_send then
 			local rows = if request and not request.retired and request.kind ~= "drain"
 				then request.rows elseif prep and prep.kind ~= "drain" then #prep.alphas + 1 else COARSE_COUNT + 1
 			local _, before_h = ui.avail_size()

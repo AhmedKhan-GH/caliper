@@ -9908,6 +9908,11 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
 
     struct LiveProbeBackend final : RecordingBackend {
         caliper_ui::VectorSurface surface;
+        caliper_ui::UiCanvasInput next_input;
+        float last_canvas_w = 1.0f;
+        float last_canvas_h = 1.0f;
+        float digit_top = 0.0f;
+        float digit_size = 0.0f;
         std::vector<std::string> texts;
         std::vector<std::uint32_t> rect_colors;
         int map_images = 0;
@@ -9926,15 +9931,67 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
             return true;
         }
         void area_end() override {}
+        caliper_ui::VectorPointerScreen make_ptr() const {
+            caliper_ui::VectorPointerScreen p;
+            p.hovered = next_input.hovered;
+            p.active = next_input.active;
+            p.screen_pos = ImVec2(next_input.x, next_input.y);
+            p.screen_delta = ImVec2(next_input.dx, next_input.dy);
+            p.screen_press_origin = ImVec2(next_input.origin_x, next_input.origin_y);
+            p.down = next_input.down.left;
+            p.pressed = next_input.pressed.left;
+            p.released = next_input.released.left;
+            p.clicked = next_input.clicked.left;
+            p.double_clicked = next_input.double_clicked.left;
+            p.hit_enabled = next_input.hovered || next_input.active;
+            return p;
+        }
         caliper_ui::UiCanvasInput canvas_begin(std::string_view, float w, float h) override {
-            const float cw = std::max(1.0f, w);
-            const float ch = std::max(1.0f, h);
-            surface.begin(nullptr, ImVec2(0.0f, 0.0f), ImVec2(cw, ch),
-                          ImVec2(0.0f, 0.0f), caliper_ui::VectorPointerScreen{});
-            return {};
+            last_canvas_w = std::max(1.0f, w);
+            last_canvas_h = std::max(1.0f, h);
+            surface.begin(nullptr, ImVec2(0.0f, 0.0f), ImVec2(last_canvas_w, last_canvas_h),
+                          ImVec2(0.0f, 0.0f), make_ptr());
+            return next_input;
         }
         std::string canvas_finish() override { return surface.finish(); }
         void canvas_unwind() override { surface.unwind(); }
+        std::string canvas_hit() const override { return surface.live_hit_id(); }
+        caliper_ui::UiCanvasInput canvas_input() const override { return next_input; }
+        bool canvas_push_transform(std::string*) override { return surface.push_transform(); }
+        bool canvas_pop_transform(std::string*) override { return surface.pop_transform(); }
+        void canvas_reset_transform() override { surface.reset_transform(); }
+        bool canvas_translate(float dx, float dy, std::string*) override {
+            surface.translate(dx, dy);
+            return true;
+        }
+        bool canvas_scale(float sx, float sy, std::string*) override {
+            surface.scale(sx, sy);
+            return true;
+        }
+        std::pair<float, float> canvas_to_local(float sx, float sy) const override {
+            const ImVec2 p = surface.to_local(sx, sy);
+            return {p.x, p.y};
+        }
+        std::pair<float, float> canvas_to_screen(float lx, float ly) const override {
+            const ImVec2 p = surface.to_screen(lx, ly);
+            return {p.x, p.y};
+        }
+        caliper_ui::UiGesturePointer gesture_pointer() const override {
+            caliper_ui::UiGesturePointer ptr;
+            ptr.valid = true;
+            ptr.hovered = next_input.hovered;
+            ptr.surface_active = next_input.active;
+            ptr.local_x = next_input.x;
+            ptr.local_y = next_input.y;
+            ptr.screen_x = next_input.x;
+            ptr.screen_y = next_input.y;
+            ptr.surface_w = last_canvas_w;
+            ptr.surface_h = last_canvas_h;
+            ptr.left_down = next_input.down.left;
+            ptr.left_pressed = next_input.pressed.left;
+            ptr.left_released = next_input.released.left;
+            return ptr;
+        }
         void canvas_rect_filled(float, float, float, float, std::uint32_t color) override {
             rect_colors.push_back(color);
         }
@@ -9946,8 +10003,11 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
             texts.emplace_back(text);
             return true;
         }
-        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
-            if (!(w == 28 && h == 28)) {
+        void canvas_image(float, float y, float disp_w, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (w == 28 && h == 28) {
+                digit_top = y;
+                digit_size = disp_w;
+            } else {
                 ++map_images;
                 map_w = w;
                 map_h = h;
@@ -10133,7 +10193,8 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
         CHECK(reattach_done);
     }
 
-    // Run restart via run_state = "none" while cursor.latest still holds the prior run's high step (180):
+    // Run restart via run_state = "none" while cursor.latest still holds the prior run's high step (180),
+    // including a corner-handle cover resize from 20x20 to 19x19 (10x10 = 100 cells) during "none":
     // must clear shown_map without latching scan_min_step = 180 or sending a stale batch, and must complete
     // cleanly once the new run emits step 0 in "running".
     input.cursor.live = true;
@@ -10142,6 +10203,33 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     CHECK(none_out.commands.empty());
     CHECK(backend.map_images == 0);
     CHECK(input.states.at("completed").get<int>() == 0);
+    REQUIRE(backend.digit_size > 0.0f);
+
+    const float cell = backend.digit_size / 28.0f;
+    const int px_now = input.states.at("probe_x").get<int>();
+    const int py_now = input.states.at("probe_y").get<int>();
+    const float corner_x0 = static_cast<float>(px_now + 20) * cell;
+    const float corner_y0 = backend.digit_top + static_cast<float>(py_now + 20) * cell;
+    const float corner_x1 = static_cast<float>(px_now + 19) * cell;
+    const float corner_y1 = backend.digit_top + static_cast<float>(py_now + 19) * cell;
+
+    backend.next_input = {};
+    backend.next_input.hovered = true;
+    backend.next_input.active = true;
+    backend.next_input.x = corner_x0;
+    backend.next_input.y = corner_y0;
+    backend.next_input.down.left = true;
+    backend.next_input.pressed.left = true;
+    CHECK(step_frame().commands.empty());
+
+    backend.next_input.x = corner_x1;
+    backend.next_input.y = corner_y1;
+    backend.next_input.pressed.left = false;
+    backend.next_input.dragging = true;
+    CHECK(step_frame().commands.empty());
+    backend.next_input = {};
+    REQUIRE(input.states.at("cover_width").get<int>() == 19);
+    REQUIRE(input.states.at("cover_height").get<int>() == 19);
 
     input.run_state = "running";
     input.step = 0;
@@ -10152,13 +10240,13 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     for (int b = 0; b < 6; ++b) {
         const auto out = step_frame();
         const int comp = input.states.at("completed").get<int>();
-        if (comp < 81) {
+        if (comp < 100) {
             REQUIRE(out.commands.size() == 1u);
             answer(out.commands[0], 0, 0.70, 8);
         } else {
-            CHECK(comp == 81);
+            CHECK(comp == 100);
             CHECK(backend.map_images == 1);
-            CHECK(backend.map_w == 9);
+            CHECK(backend.map_w == 10);
             CHECK(input.states.at("scan_step").get<int>() == 0);
             CHECK(input.states.at("score_step").get<int>() == 0);
             restart_done = true;
@@ -10169,8 +10257,8 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     const auto step0_rgba = backend.last_map_rgba;
 
     // In-attachment live step reset (StepHistory::new_epoch without "none" or nil) mid-scan:
-    // advance to step 300, answer batch 1 (32/81 partial cells), then reset cursor.latest to step 1
-    // while run_state stays "running". Must retain step0_rgba without blanking and finish all 81 cells at step 1.
+    // advance to step 300, answer batch 1 (32/100 partial cells), then reset cursor.latest to step 1
+    // while run_state stays "running". Must retain step0_rgba without blanking and finish all 100 cells at step 1.
     input.step = 300;
     input.cursor.step = 300;
     input.cursor.latest = 300;
@@ -10190,15 +10278,15 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     for (int b = 0; b < 6; ++b) {
         const auto out = step_frame();
         const int comp = input.states.at("completed").get<int>();
-        if (comp < 81) {
+        if (comp < 100) {
             CHECK(backend.map_images == 1);
             CHECK(backend.last_map_rgba == step0_rgba);
             REQUIRE(out.commands.size() == 1u);
             answer(out.commands[0], 1, 0.92, 8);
         } else {
-            CHECK(comp == 81);
+            CHECK(comp == 100);
             CHECK(backend.map_images == 1);
-            CHECK(backend.map_w == 9);
+            CHECK(backend.map_w == 10);
             CHECK(backend.last_map_rgba != step0_rgba);
             CHECK(input.states.at("scan_step").get<int>() == 1);
             CHECK(input.states.at("score_step").get<int>() == 1);

@@ -640,7 +640,7 @@ return {
                 x = math.clamp(ax, lo_x, hi_x)
                 y = math.clamp(ay, lo_y, hi_y)
                 local resized_key = string.format("occlusion:%d:%d:%d:%d", digit, cover_w, cover_h, rescan_seq)
-                if resized_key ~= epoch then
+                if run_state ~= "none" and resized_key ~= epoch then
                     epoch, scores, scores_steps, pending, next_case, completed = resized_key, {}, {}, nil, 1, 0
                     scan_min_step = if cursor_info.live then cursor_info.latest else -1
                     scan_step_lo, scan_step_hi = math.huge, -1

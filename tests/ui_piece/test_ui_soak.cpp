@@ -1667,4 +1667,26 @@ end
     }
     REQUIRE(mode_stages.size() == 3);
     CHECK(mode_swapped);
+
+    // Run restart through run_state == "none" for two frames while cursor.latest still holds step 110:
+    // must dispatch zero requests and draw zero progress bars during "none", then accept step 0 immediately on "running".
+    run.in.cursor.live = true;
+    run.in.cursor.latest = 110;
+    run.in.run_state = "none";
+    for (int f = 0; f < 2; ++f) {
+        const auto& none_out = run.frame();
+        CHECK(none_out.commands.empty());
+        CHECK(run.in.states.value("progress_this_frame", -1) == 0);
+        CHECK(run.in.states.value("bars_this_frame", -1) == 0);
+    }
+    run.in.run_state = "running";
+    run.in.step = 0;
+    run.in.cursor.step = 0;
+    run.in.cursor.latest = 0;
+    run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    run.reply(MorphRun::sent_values(run.sent[0]), 0, 8);
+    run.frame();
+    CHECK(run.in.states.value("test_curve_step", -1) == 0);
+    CHECK(run.in.states.value("test_samples", 0) == 15);
 }
