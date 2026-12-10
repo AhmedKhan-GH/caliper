@@ -32,7 +32,7 @@ Pull requests and pushes use the merge lane. The nightly workflow, which starts 
 
 The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, and SDK checks. The packaged install check runs nightly. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
 
-Hosted availability of Metal and PyTorch MPS can differ. Some GPU and acceptance suites permit device skips. At the end of each native job, the step `CTest summary` reads the JUnit files of every `ctest` step and runs `scripts/ctest_summary.py`. The script writes a table of passed, failed, and `NOT RUN ON THIS RUNNER` tests to the job summary, lists each test that did not run with its reason, and adds one `notice` annotation with the count. A skipped test never counts as passed there. The result of the job does not change. The `ctest` line "tests passed" counts skipped tests as passed, thus read the job summary for the real counts.
+Hosted macOS runners expose no GPU for PyTorch MPS, thus GPU and MPS acceptance suites can skip for lack of a device. At the end of each native job, `CTest summary` reads the JUnit files of every `ctest` step with `scripts/ctest_summary.py`. The script writes the passed, failed, and `NOT RUN ON THIS RUNNER` table to the CI log and the job summary. It lists each skipped test with its reason and emits one `notice` annotation with those names and reasons. A skipped test never counts as passed there, because the `ctest` line counts skipped tests as passed.
 
 Before a merge, the lead runs the eight [local real-model acceptance suites](testing.md#local-real-model-gate) with `CALIPER_REQUIRE_GPU=1` on a Mac with Metal. Every suite must pass, and a skip fails the gate. The pull request records each result.
 
@@ -66,9 +66,13 @@ The macOS merge lane adds Python, builder, and interpretability checks:
 - Verifies Rust tools and sets `CALIPER_WGSL_FROM_SOURCE=ON` to compile the runtime WGSL library.
 - Builds `_producer`, `_native`, and `_live` in `cmake-build-python` against `libcaliper_wgsl.a` and copies them into `python/caliper/`.
 - Runs `builder_agent_py` in its own CTest step with a 900 s timeout and fails if the suite skips.
-- Runs the MNIST acceptance suites (`caliper_instrument_acceptance`, `caliper_hosted_runs_acceptance`, `caliper_gpu_programs_acceptance`, `caliper_instrument_building_acceptance`, `caliper_programmable_graphics_acceptance`, `caliper_piece_path_acceptance`, and `caliper_mnist_agent_acceptance`), and fails on any skip except a missing Metal device.
+- Runs the individual acceptance suites for MNIST and programmable graphics. Each Metal or PyTorch MPS skip emits a CI log notice, and any other prerequisite skip fails the step.
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
+
+The `Dashboard Viewer Acceptance` step runs only `caliper_dashboard_viewer_acceptance` after the build, Python modules, and `Browser Fixtures and Module` steps succeed. It reuses the test Python, MNIST cache, web packages, and headless Chromium. It copies the WebAssembly views from the fixture build into `python/caliper/_web/`.
+
+The [Viewer test](testing.md#dashboard-viewer-acceptance) runs the MNIST example on PyTorch MPS. Hosted macOS runners expose no GPU for PyTorch MPS, thus this step emits a `notice` in the CI log on a GPU skip. `CTest summary` also lists the skipped test and its reason in the CI log and the job summary. Any non-GPU prerequisite skip, absent test, or nonzero CTest exit fails the step. Set `CALIPER_REQUIRE_GPU=1` on a GPU machine, such as the local Mac Studio gate, to turn a GPU skip into a failure.
 
 The nightly `macos-package` job in `.github/workflows/build.yml` runs on `macos-15`. It packages `Caliper.app`, `Caliper-cpp-macos-arm64.tar.gz`, the wheel, and `install.sh` with `scripts/package_macos.py`, then runs the clean-prefix packaged acceptance check (`scripts/acceptance_packaged_install.py`).
 
