@@ -81,6 +81,7 @@ type Job = {
 	pred: { number },
 	step_lo: number,
 	step_hi: number,
+	sent_latest: number,
 }
 type Frame = {
 	digit: number,
@@ -96,6 +97,7 @@ type Frame = {
 	strip: { number }, -- the worst loss for each up-down shift
 	step_lo: number,
 	step_hi: number,
+	sent_latest: number,
 }
 
 -- Module state.
@@ -411,7 +413,7 @@ local function finish_job(current: Job): Frame
 	}
 end
 
-local function new_job(digit: number, label: number): Job
+local function new_job(digit: number, label: number, sent_latest: number): Job
 	local copy: { number } = table.create(784, 0.0)
 	for k = 1, 784 do
 		copy[k] = image_values[k]
@@ -430,6 +432,7 @@ local function new_job(digit: number, label: number): Job
 		pred = table.create(SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT, 0),
 		step_lo = math.huge,
 		step_hi = -1,
+		sent_latest = sent_latest,
 	}
 end
 
@@ -450,7 +453,7 @@ local function take_stored(sel: number, label: number): Frame?
 	if not reply_fits(t, 1 + SHIFT_COUNT * SHIFT_COUNT * ANGLE_COUNT) then
 		return nil
 	end
-	local current = new_job(sel, label)
+	local current = new_job(sel, label, -1)
 	store_rows(current, t.values, 0, SHIFT_COUNT)
 	return finish_job(current)
 end
@@ -584,6 +587,7 @@ return {
 			receive_chunk(running)
 			if not running.waiting and running.chunk >= #CHUNKS then
 				frame_shown = finish_job(running)
+				last_latest_sent = running.sent_latest
 				job = nil
 			end
 		end
@@ -666,9 +670,8 @@ return {
 		load_draws(if frame ~= nil then frame.digit else sel, ctx.step or cur.step)
 		if job == nil and can_send and image_digit == sel and label ~= nil then
 			if frame == nil or frame.digit ~= sel or (cur.live and cur.latest ~= last_latest_sent) then
-				local fresh = new_job(sel, label)
+				local fresh = new_job(sel, label, cur.latest)
 				job = fresh
-				last_latest_sent = cur.latest
 				send_chunk(fresh)
 			end
 		end

@@ -2307,6 +2307,8 @@ copies = [
     { file = "src/host/net/wire_controls.cpp", pattern = 'kEvalReplyRowsMax = (?P<value>\d+);' },
     { file = "examples/mnist/pieces/mnist_probe_scores/2/ui.luau", pattern = '^local REPLY_ROWS_MAX = (?P<value>\d+)' },
     { file = "examples/mnist/pieces/mnist_probe_scores/4/ui.luau", pattern = '^local REPLY_ROWS_MAX = (?P<value>\d+)' },
+    { file = "examples/mnist/pieces/spatial_robustness/1/ui.luau", pattern = '^local REPLY_ROWS_MAX = (?P<value>\d+)' },
+    { file = "examples/mnist/pieces/spatial_robustness/2/ui.luau", pattern = '^local REPLY_ROWS_MAX = (?P<value>\d+)' },
     { file = "src/builder/session/intervene_commands.cpp", pattern = 'kEvalReplyRowsMax = (?P<value>\d+);' },
     { file = "python/caliper/_interpret_protocol.py", pattern = '^EVAL_REPLY_ROWS_MAX = (?P<value>\d+)$' },
 ]

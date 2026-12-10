@@ -463,7 +463,7 @@ return {
 		local same_digit = sr_digit == digit
 		local land_done = state_typed.int("sr_land_done", 0)
 		local land_total = state_typed.int("sr_land_total", 13)
-		local land_busy = ctx.can_evaluate and (not same_digit or (land_total > 0 and land_done < land_total))
+		local land_busy = ctx.can_evaluate and not detached and (not same_digit or (land_total > 0 and land_done < land_total))
 		local wrong = if has_scores then state_typed.int("sr_wrong", -1) else -1
 		local _, panel_h = ui.avail_size()
 		-- The layout of the sketch and the old panel: the probe line and the class bars at the top, then three groups
@@ -561,13 +561,17 @@ return {
 			ui.text(accuracy_line("Worst of 10", state_typed.number("sr_acc_worst", -1)))
 			-- The grid takes two rows in every state, so that nothing moves when its pass starts or ends.
 			local grid = state_typed.number("sr_acc_grid", -1)
+			local shown_grid_step = if grid_step >= 0 then grid_step else state_typed.int("sr_grid_step", -1)
+			local shown_grid_digits = if last_digits > 0 then last_digits else count
 			local running_grid = grid_pass
 			if grid >= 0 then
-				ui.text(string.format("Grid: %.1f%% at step %d", grid * 100, grid_step))
+				ui.text(if shown_grid_step >= 0
+					then string.format("Grid: %.1f%% at step %d", grid * 100, shown_grid_step)
+					else string.format("Grid: %.1f%%", grid * 100))
 				if running_grid ~= nil then
 					ui.text_muted(string.format("Updating: %d of %d digits", running_grid.digit, count))
 				else
-					ui.text_muted(string.format("%d of %d digits wrong at some point", math.floor((1 - grid) * last_digits + 0.5), last_digits))
+					ui.text_muted(string.format("%d of %d digits wrong at some point", math.floor((1 - grid) * shown_grid_digits + 0.5), shown_grid_digits))
 				end
 			elseif running_grid ~= nil then
 				-- The first grid pass before any complete grid accuracy exists: its real progress in whole digits.

@@ -60,6 +60,7 @@ for i = 1, FILM_COUNT do
     staging_film_tds[i] = { shape = { 28, 28 }, dtype = "f32", values = table.create(784, 0.0) }
 end
 local shown_has_film = false
+local staging_film_ready = false
 local filmstrip_next = FILM_COUNT + 1 -- next tile to rebuild, above FILM_COUNT when the strip is current
 local FILM_PER_FRAME = 3
 local film_pred: { number } = {}
@@ -700,6 +701,14 @@ local function show_flip_image(mode: string): ()
     flip_img_alpha = target
 end
 
+local function promote_staged_filmstrip(): ()
+    for i = 1, FILM_COUNT do
+        table.move(staging_film_tds[i].values, 1, 784, 1, shown_film_tds[i].values)
+    end
+    shown_has_film = true
+    staging_film_ready = false
+end
+
 local function commit_work_curve(): ()
     samples = work_samples
     flips = work_flips
@@ -713,6 +722,16 @@ local function commit_work_curve(): ()
     shown_slot_a = active_slot_a
     shown_slot_b = active_slot_b
     recomputing_curve = false
+    if filmstrip_next <= FILM_COUNT then
+        for i = filmstrip_next, FILM_COUNT do
+            write_morphed(film_alphas[i], active_mode, staging_film_tds[i].values, 0, false)
+        end
+        filmstrip_next = FILM_COUNT + 1
+        staging_film_ready = true
+    end
+    if staging_film_ready then
+        promote_staged_filmstrip()
+    end
     publish_flip_states()
     show_flip_image(active_mode)
 end
@@ -846,10 +865,10 @@ local function rebuild_filmstrip_step(mode: string): ()
     end
     filmstrip_next = last + 1
     if filmstrip_next > FILM_COUNT then
-        for i = 1, FILM_COUNT do
-            table.move(staging_film_tds[i].values, 1, 784, 1, shown_film_tds[i].values)
+        staging_film_ready = true
+        if not recomputing_curve then
+            promote_staged_filmstrip()
         end
-        shown_has_film = true
     end
 end
 
@@ -998,6 +1017,7 @@ return {
                 curve_exact = false
                 recomputing_curve = false
                 shown_has_film = false
+                staging_film_ready = false
                 shown_slot_a = -1
                 shown_slot_b = -1
                 active_slot_a = -1
@@ -1040,6 +1060,7 @@ return {
             write_morphed(cur_alpha, mode, img_cur, 0, false)
             last_cur_alpha = cur_alpha
             filmstrip_next = 1
+            staging_film_ready = false
 
             work_samples = {}
             work_flips = {}

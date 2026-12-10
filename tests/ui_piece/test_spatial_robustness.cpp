@@ -881,4 +881,16 @@ TEST_CASE("landscape v2: changing probe_digit keeps the previous complete landsc
     CHECK(h.backend.fills.size() == settled_fills);
     CHECK(h.input.states["sr_digit"].get<int>() == 9);
     CHECK(h.input.states["sr_land_done"].get<int>() == 13);
+
+    // Advance the live step to 15, start switching back to digit 0, then abort back to digit 9 before digit 0
+    // finishes: digit 9 must still refresh to step 15 rather than staying pinned to step 10.
+    h.input.step = 15;
+    h.input.cursor.step = 15;
+    h.input.cursor.latest = 15;
+    h.input.states["probe_digit"] = 0;
+    h.frame();
+    const std::size_t after_switch_cmds = h.sent.size();
+    h.input.states["probe_digit"] = 9;
+    h.frame();
+    CHECK(h.sent.size() == after_switch_cmds + 1u);
 }

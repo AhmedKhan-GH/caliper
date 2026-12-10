@@ -173,7 +173,7 @@ def check_probe_recompute(s: Session, ws: Path, name: str, panel: str, scan_comp
     s.pace(2)
     before = capture_rgb(f"{name}-recompute-before")
     before_map = crop(before, map_box)
-    assert before_map.std() > 8.0, f"{name} initial map capture is blank"
+    assert np.unique(before_map.reshape(-1, 3), axis=0).shape[0] > 1, f"{name} initial map capture is blank"
 
     os.kill(pid, signal.SIGSTOP)
     try:

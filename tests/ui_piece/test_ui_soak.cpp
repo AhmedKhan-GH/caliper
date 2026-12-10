@@ -1538,7 +1538,10 @@ TEST_CASE("Decision Boundary v5 keeps the previous complete curve, filmstrip, an
     const std::string film_img = "canvas.image(tx + 1, ty + 1, tile_s - 2, tile_s - 2, shown_film_tds[i], {";
     const auto film_at = source.find(film_img);
     REQUIRE(film_at != std::string::npos);
-    source.insert(film_at, "state.set(\"film_images_frame\", i)\n                ");
+    source.insert(film_at,
+                  "state.set(\"film_images_frame\", i)\n"
+                  "                if i == 5 then state.set(\"film_mid_sum\", shown_film_tds[5].values[1] + shown_film_tds[5].values[200] + shown_film_tds[5].values[400]) end\n"
+                  "                ");
     source.insert(source.find("\n") + 1, R"(
 local bars_count = 0
 local function observe_bars(x: number, y: number, w: number, h: number, values: any, opts: any): ()
@@ -1563,12 +1566,13 @@ end
     REQUIRE(run.in.states.value("film_images_frame", 0) == 9);
     REQUIRE(run.in.states.value("bars_this_frame", 0) == 1);
     const double initial_flip = run.in.states.at("flip_alpha").get<double>();
+    const double initial_film_sum = run.in.states.at("film_mid_sum").get<double>();
     REQUIRE(initial_flip > 0.0);
 
     // Switch target digit to slot 64 (class 8) and answer the 3-stage scan with a flip at an earlier row (row 3)
     // so the new exact crossing differs from initial_flip. Across every intermediate frame (pair setup, 3-frame
     // filmstrip rebuild, stage 1 coarse reply, stage 2 refinement reply), the previous complete curve, all 9
-    // filmstrip images, and the bottom class bars stay on screen with zero ui.progress_bar calls.
+    // filmstrip tile pixels, and the bottom class bars stay on screen with zero ui.progress_bar calls.
     run.in.states["digit_b"] = 64;
     std::vector<std::size_t> stages;
     bool swapped = false;
@@ -1582,6 +1586,7 @@ end
         const double cur_flip = run.in.states.at("flip_alpha").get<double>();
         if (stages.size() < 3) {
             CHECK(cur_flip == doctest::Approx(initial_flip));
+            CHECK(run.in.states.at("film_mid_sum").get<double>() == doctest::Approx(initial_film_sum));
         }
         if (!run.sent.empty()) {
             const std::size_t rows = run.sent_rows();
@@ -1596,6 +1601,7 @@ end
                     CHECK(run.in.states.value("progress_this_frame", 0) == 0);
                     CHECK(run.in.states.value("test_curve_step", -1) == 105);
                     CHECK(run.in.states.at("flip_alpha").get<double>() != doctest::Approx(initial_flip));
+                    CHECK(run.in.states.at("film_mid_sum").get<double>() != doctest::Approx(initial_film_sum));
                     swapped = true;
                     break;
                 }

@@ -23,6 +23,7 @@ constexpr int kDigits = 512;
 struct Backend final : caliper_ui::UiBackend {
     std::vector<std::string> texts;
     int progress_bars = 0;
+    int rect_fills = 0;
     std::vector<float> bars;  // the fractions of the progress bars of this frame
     bool click_rescan = false;
     float panel_height = 240.0f;
@@ -44,6 +45,7 @@ struct Backend final : caliper_ui::UiBackend {
         ++progress_bars;
         bars.push_back(fraction);
     }
+    void canvas_rect_filled(float, float, float, float, std::uint32_t) override { ++rect_fills; }
     bool shows(const std::string& part) const {
         return std::any_of(texts.begin(), texts.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
     }
@@ -111,6 +113,7 @@ struct Probe {
     void frame() {
         backend.texts.clear();
         backend.progress_bars = 0;
+        backend.rect_fills = 0;
         backend.bars.clear();
         ++input.frame;
         const auto out = vm.frame(input, backend);
@@ -715,9 +718,15 @@ TEST_CASE("probe scores v4: changing probe_digit and running a second grid pass 
     p.input.run_state = "paused";
     p.model_step(16);
     p.frame();
+    const int busy_rects = p.backend.rect_fills;
     CHECK(p.backend.progress_bars == 0);
     CHECK(p.backend.shows("Grid: 75.0% at step 8"));
     CHECK(p.backend.shows("Updating: 0 of 512 digits"));
     CHECK(p.backend.shows("Top-1 Change:"));
     CHECK(p.backend.shows("Consistency:"));
+
+    // Detaching mid-scan hides the thin recompute bar above the retained class bars even if can_evaluate stays true.
+    p.input.run_state.reset();
+    p.frame();
+    CHECK(p.backend.rect_fills + 2 == busy_rects);
 }

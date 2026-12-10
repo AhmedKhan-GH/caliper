@@ -9926,12 +9926,15 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
             return true;
         }
         void area_end() override {}
-        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float w, float h) override {
-            surface.begin(id, w, h, {});
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view, float w, float h) override {
+            const float cw = std::max(1.0f, w);
+            const float ch = std::max(1.0f, h);
+            surface.begin(nullptr, ImVec2(0.0f, 0.0f), ImVec2(cw, ch),
+                          ImVec2(0.0f, 0.0f), caliper_ui::VectorPointerScreen{});
             return {};
         }
-        std::optional<std::string> canvas_finish() override { return surface.finish(); }
-        caliper_ui::VectorSurface* active_vector_surface() override { return &surface; }
+        std::string canvas_finish() override { return surface.finish(); }
+        void canvas_unwind() override { surface.unwind(); }
         void canvas_rect_filled(float, float, float, float, std::uint32_t color) override {
             rect_colors.push_back(color);
         }
@@ -10022,6 +10025,7 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     REQUIRE(backend.map_w == 23);
     REQUIRE(backend.map_h == 23);
     const auto digit0_map_rgba = backend.last_map_rgba;
+    const std::size_t settled_rects = backend.rect_colors.size();
 
     // Switch to probe_digit = 1 with a 10x10 cover (19x19 = 361 positions, 12 batches) while live training
     // advances model_step on EVERY single batch frame. The scan must never reset completed to 0 mid-scan,
@@ -10035,10 +10039,11 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     int prev_completed = -1;
     bool swapped = false;
     for (int b = 0; b < 14; ++b) {
-        input.step = 101 + b;
-        input.cursor.step = input.step;
-        input.cursor.latest = input.step;
-        input.series["loss"] = {{static_cast<double>(input.step - 1)}, {0.20}};
+        const std::int64_t cur_step = 101 + b;
+        input.step = cur_step;
+        input.cursor.step = cur_step;
+        input.cursor.latest = cur_step;
+        input.series["loss"] = {{static_cast<double>(cur_step - 1)}, {0.20}};
 
         const auto out = step_frame();
         const int comp = input.states.at("completed").get<int>();
@@ -10049,14 +10054,16 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
             CHECK(backend.map_w == 23);
             CHECK(backend.map_h == 23);
             CHECK(backend.last_map_rgba == digit0_map_rgba);
-            CHECK(std::find(backend.rect_colors.begin(), backend.rect_colors.end(),
-                            caliper_ui::sternbild_ui_look().status_wait) != backend.rect_colors.end());
+            CHECK(backend.rect_colors.size() == settled_rects + 2u);
+            CHECK(std::any_of(backend.texts.begin(), backend.texts.end(),
+                              [](const std::string& t) { return t.find("/361") != std::string::npos; }));
             REQUIRE(out.commands.size() == 1u);
-            answer(out.commands[0], input.step, 0.60, 8);
+            answer(out.commands[0], cur_step, 0.60, 8);
         } else {
             CHECK(comp == 361);
             CHECK(backend.map_w == 19);
             CHECK(backend.map_h == 19);
+            CHECK(backend.rect_colors.size() == settled_rects);
             swapped = true;
             break;
         }

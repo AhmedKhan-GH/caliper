@@ -47,6 +47,7 @@ local scan_step_hi = -1
 local rescan_seq = 0
 local last_scan_model_step = -1
 local last_run_state: string? = nil
+local detached = false
 local last_scores: { number } = {}
 local last_case = -1
 local last_step = -1
@@ -431,6 +432,11 @@ return {
             if run_state == nil or run_state == "none" then
                 pending = nil
             end
+            if run_state == nil and last_run_state ~= nil then
+                detached = true
+            elseif run_state ~= nil then
+                detached = false
+            end
             if run_state == "none" then
                 shown_map = nil
                 epoch = ""
@@ -442,6 +448,7 @@ return {
             end
             last_run_state = run_state
         end
+        local can_eval = not ctx.viewer_only and ctx.can_evaluate and not detached
         if not labels then labels = sources.tensor("labels") end
         local truth = labels
         local ready = truth ~= nil and not truth.truncated
@@ -559,7 +566,7 @@ return {
             just_completed = true
         end
         if not just_completed and completed == total and pending == nil and cursor_info.live
-            and not ctx.viewer_only and ctx.can_evaluate
+            and can_eval
             and scan_step_lo < model_step and model_step > last_scan_model_step then
             scores, scores_steps, pending, next_case, completed = {}, {}, nil, 1, 0
             scan_min_step = cursor_info.latest
@@ -660,7 +667,7 @@ return {
             local prog_opts: CanvasTextOpts = { mono = true, size = theme.small_size, align_x = 1 }
             local prog_txt = ""
             local title_budget = w - second
-            if completed < total then
+            if completed < total and can_eval then
                 prog_txt = string.format("%d/%d", completed, total)
                 local prog_w, _ = canvas.text_size(prog_txt, prog_opts)
                 title_budget = math.min(w - second, size - prog_w - theme.space_1)
@@ -679,7 +686,7 @@ return {
             if #map_title > 0 then
                 canvas.text(second, 0, map_title, theme.text)
             end
-            if completed < total then
+            if completed < total and can_eval then
                 canvas.text(second + size, 0, prog_txt, theme.status_wait, prog_opts)
                 local bar_y = top - theme.space_1
                 local fill_w = if completed > 0 and total > 0
@@ -754,6 +761,6 @@ return {
             ui.text_muted(line2)
             ui.text_muted(line3)
         end)
-        if not ctx.viewer_only then send(ctx.dt, digit, cover_w, cover_h, map_w, map_h, total, selected) end
+        if can_eval then send(ctx.dt, digit, cover_w, cover_h, map_w, map_h, total, selected) end
     end,
 }
