@@ -694,7 +694,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                 const std::uint64_t first = total - count;
                 RetainedSeries& r = retained_series_[f.name];
                 if (!r.from_retention) {
-                    if (f.updates != r.applied_updates && count > 0) {
+                    if (f.updates != r.applied_updates && count > 0 && f.dtype == DType::f32 &&
+                        f.payload_bytes >= count * sizeof(float)) {
                         r.applied_updates = f.updates;
                         SeriesCorrections corrections;
                         std::size_t tail_offset = 0;
@@ -783,8 +784,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
     if (made.empty() && series_work.empty()) return;
     keep_steps(made, steps, series_work);
     hlock.unlock();
-    if (made.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
+    std::set<std::string> bumped;
     for (auto& [f, tensor] : made) {
         const auto it = views_.find(f->name);
         if (it == views_.end()) continue;
@@ -796,6 +797,14 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         v.copied_updates = f->updates;
         v.copied_at = t;
         ++copies_;
+        bumped.insert(f->name);
+    }
+    for (const SeriesKeepWork& work : series_work) {
+        if (!bumped.insert(work.name).second) continue;
+        const auto it = views_.find(work.name);
+        if (it == views_.end()) continue;
+        it->second.generation = next_generation_++;
+        ++served_version_;
     }
 }
 

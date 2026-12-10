@@ -2159,6 +2159,7 @@ TEST_CASE("prepare_panel uses window step stamps on native series panels and mul
     auto opened = caliper_builder::Session::open(ws);
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
     auto& s = *opened.session;
+    s.data_sources().set(caliper_builder::CatalogKind::live, std::make_shared<SyntheticLiveSource>());
 
     const std::string toml = R"toml(
 caliper_blueprint = 4

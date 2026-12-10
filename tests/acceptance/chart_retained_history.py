@@ -447,6 +447,11 @@ def drive(args: argparse.Namespace) -> dict:
         )
         s.call("run_pause", {"op": "pause", "run": rid2})
         s.until("run2 paused at midrun checkpoint", lambda: s.runs().get(rid2, {}).get("state") == "paused", 30)
+        paused_step = int(s.runs().get(rid2, {}).get("step") or 0)
+        if paused_step < MIDRUN_TARGET_STEP:
+            raise Fail(f"expected paused_step >= {MIDRUN_TARGET_STEP}, got {paused_step}")
+        paused_batch_last = paused_step - 1
+        paused_probe_last = ((paused_step - 1) // 2) * 2
 
         # Late subscriber attaching mid-run reads retained history from step 0 first, then continues live.
         ws_late_mid = work / "ws-late-mid"
@@ -458,15 +463,15 @@ def drive(args: argparse.Namespace) -> dict:
         s_late = late_mid_app.connect(str(mcp_exe), deadline)
         s_late.call("instrument_open", {"id": "spatial_robustness"})
         late_initial = check_spatial_charts(
-            s_late, "late_midrun_initial", min_points=10, min_last_step=MIDRUN_TARGET_STEP
+            s_late, "late_midrun_initial", min_points=10, min_last_step=paused_probe_last
         )
         s_late.capture("late-midrun-spatial_robustness")
         s_late.call("instrument_open", {"id": "class_separation"})
         late_class = check_class_separation_charts(
             s_late,
             "late_midrun_class_separation",
-            min_batch_points=MIDRUN_TARGET_STEP,
-            min_batch_last=MIDRUN_TARGET_STEP,
+            min_batch_points=paused_step,
+            min_batch_last=paused_batch_last,
             min_probe_points=1,
             min_probe_last=0,
             require_trajectory=False,
@@ -476,17 +481,17 @@ def drive(args: argparse.Namespace) -> dict:
         # Open chart instruments mid-run in the main app while paused to verify retained backfill from step 0.
         s.call("instrument_open", {"id": "spatial_robustness"})
         spatial_opened = check_spatial_charts(
-            s, "midrun_open", min_points=10, min_last_step=MIDRUN_TARGET_STEP
+            s, "midrun_open", min_points=10, min_last_step=paused_probe_last
         )
         s.capture("midrun-spatial_robustness")
         s.call("instrument_open", {"id": "class_separation"})
         class_opened = check_class_separation_charts(
             s,
             "midrun_open",
-            min_batch_points=MIDRUN_TARGET_STEP,
-            min_batch_last=MIDRUN_TARGET_STEP,
+            min_batch_points=paused_step,
+            min_batch_last=paused_batch_last,
             min_probe_points=10,
-            min_probe_last=MIDRUN_TARGET_STEP,
+            min_probe_last=paused_probe_last,
         )
         s.capture("midrun-class_separation")
 

@@ -716,12 +716,14 @@ TEST_CASE("opening an instrument mid-run or after the run backfills stamped seri
         steps.push_back(i * 2);
     }
     const auto s120 = stamped_series("robust.natural", 1, values, steps);
-    const auto probe = frame("act", 1, {42.0f}, 238);
+    const std::vector<float> probe_vals{42.0f};
+    const auto probe = frame("act", 1, probe_vals, 238);
     f.catalog->apply(true, "s1", {s120, probe});
 
     // Before the Spatial Robustness blueprint opens, the raw cache kept only kDefaultLiveDepth (64) steps.
     CHECK(f.history.window("live:robust.natural", 0, 1000).size() == static_cast<std::size_t>(kDefaultLiveDepth));
     CHECK(f.history.window("live:robust.natural", 0, 1000).front().first > 0);
+    const std::uint64_t gen_before_open = f.catalog->generation("live:robust.natural");
 
     // Opening the instrument while the series is unchanged (paused or finished) refills from step 0 without rewinding.
     const auto spatial = blueprint::parse_toml(
@@ -732,6 +734,8 @@ TEST_CASE("opening an instrument mid-run or after the run backfills stamped seri
     REQUIRE(spatial.ok());
     f.history.configure(spatial.blueprint, "spatial_robustness");
     f.catalog->apply(true, "s1", {s120, probe});
+    const std::uint64_t gen_after_open = f.catalog->generation("live:robust.natural");
+    CHECK(gen_after_open > gen_before_open);
 
     auto full = f.history.window("robust_natural", 0, 1000);
     REQUIRE(full.size() == 120);
@@ -746,6 +750,7 @@ TEST_CASE("opening an instrument mid-run or after the run backfills stamped seri
     f.history.shrink_for_pressure();
     CHECK(f.history.window("robust_natural", 0, 1000).size() == 1);
     f.catalog->apply(true, "s1", {s120, probe});
+    CHECK(f.catalog->generation("live:robust.natural") > gen_after_open);
     full = f.history.window("robust_natural", 0, 1000);
     REQUIRE(full.size() == 120);
     CHECK(full.front().first == 0);
@@ -862,8 +867,8 @@ TEST_CASE("concurrent retain_series backfill and catalog apply never trigger a f
         LiveCatalog catalog(options);
         catalog.reset_retained_series();
 
-        const float probe_val = 42.0f;
-        ViewFrame probe = f32_frame("act", 1, &probe_val, {1}, 50);
+        const std::vector<float> probe_vals{42.0f};
+        const LiveCatalog::ViewFrame probe = frame("act", 1, probe_vals, 50);
         catalog.apply(true, "s-concurrent", {probe});
         REQUIRE(history.at("act", 50));
 
