@@ -6276,13 +6276,17 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Decision 
         // Exercise morph_boundary_stage coarse sweep ingestion, all three ImPlot trajectory modes,
         // and zero-flip boundary state publishing.
         if (piece_name == "morph_boundary_stage") {
-            auto run_coarse_batch = [&](caliper_ui::UiFrameInput frame_in, bool trigger_flip) {
+            auto run_coarse_batch = [&](caliper_ui::UiFrameInput frame_in, bool trigger_flip, bool expect_retained_curve = false) {
                 // Frame A: submit coarse batch via run.eval.
                 frame_in.frame += 1;
                 const caliper_ui::UiPanelDrawOutput submit_out = draw_host_frame(frame_in);
                 REQUIRE_FALSE(submit_out.error_card);
                 REQUIRE_MESSAGE(submit_out.error.ok(), submit_out.error.code << ": " << submit_out.error.message);
-                CHECK(submit_out.plot_points_drawn == 0u);
+                if (expect_retained_curve) {
+                    CHECK(submit_out.plot_points_drawn > 0u);
+                } else {
+                    CHECK(submit_out.plot_points_drawn == 0u);
+                }
                 REQUIRE(submit_out.commands.size() == 1u);
                 REQUIRE(submit_out.commands[0].name == "run.eval");
                 const nlohmann::json& cmd_vals = submit_out.commands[0].args.at("values");
@@ -6345,18 +6349,19 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Decision 
                 CHECK(mode_out.plot_points_drawn > 0u);
             }
 
-            // Switch to a same-class pair with zero flips and verify flip_alpha writes -0.25.
+            // Switch to a same-class pair with zero flips and verify the previous complete curve
+            // stays on screen during the recompute until the new sweep writes flip_alpha == -0.25.
             caliper_ui::UiFrameInput no_flip_in = pop_input;
             no_flip_in.frame = 10;
             no_flip_in.states["digit_b"] = 33;
             const caliper_ui::UiPanelDrawOutput pair_out = draw_host_frame(no_flip_in);
             CHECK_FALSE(pair_out.error_card);
             CHECK_MESSAGE(pair_out.error.ok(), pair_out.error.code << ": " << pair_out.error.message);
-            CHECK(pair_out.plot_points_drawn == 0u);
+            CHECK(pair_out.plot_points_drawn > 0u);
             CHECK(pair_out.commands.empty());
 
-            // The refinement of the previous pair answers after the reset. The new sweep starts
-            // in that frame, and the retired reply must leave the plot empty.
+            // The refinement of the previous pair answers after the pair change. The new sweep starts
+            // in that frame while keeping the previous complete curve on screen.
             REQUIRE(flip_out.commands.size() == 1u);
             REQUIRE(flip_out.commands[0].name == "run.eval");
             const auto& refinement = flip_out.commands[0].args.at("values");
@@ -6373,7 +6378,7 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Decision 
             }
             no_flip_in.tensors["eval_result"] = make_tensor({refinement_rows, 795}, std::move(retired_reply));
 
-            const caliper_ui::UiPanelDrawOutput no_flip_out = run_coarse_batch(no_flip_in, false);
+            const caliper_ui::UiPanelDrawOutput no_flip_out = run_coarse_batch(no_flip_in, false, true);
             CHECK_FALSE(no_flip_out.error_card);
             CHECK_MESSAGE(no_flip_out.error.ok(), no_flip_out.error.code << ": " << no_flip_out.error.message);
             bool saw_no_flip_alpha = false;
@@ -6446,14 +6451,18 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"dense_layer_response", "1"},
         {"morph_boundary_stage", "3"},
         {"morph_boundary_stage", "4"},
+        {"morph_boundary_stage", "5"},
         {"morph_digit_selector", "2"},
         {"morph_digit_selector", "3"},
         {"mnist_transform_probe", "5"},
         {"mnist_transform_probe", "6"},
         {"mnist_transform_probe", "7"},
+        {"mnist_transform_probe", "8"},
         {"mnist_probe_scores", "1"},
         {"mnist_probe_scores", "3"},
+        {"mnist_probe_scores", "4"},
         {"spatial_robustness", "1"},
+        {"spatial_robustness", "2"},
         {"robustness_chart", "1"},
         {"digit_draw_pad", "4"},
         {"conv_layer_maps", "2"},
@@ -9884,4 +9893,173 @@ return {
     // Outside the chrome the slider keeps its plate and its accent grab at the alpha look.
     const DisabledDraw panel = draw_disabled_button(src, false, false);
     CHECK(panel.imgui_errors == 0);
+}
+
+TEST_CASE("mnist_transform_probe v8: live training step increments never abort an in-flight scan and swap the complete map in one frame") {
+    const auto probe_path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/mnist_transform_probe/8/ui.luau";
+    const std::string probe_source = read_text_file(probe_path);
+    const auto checked_probe = caliper_ui::check_and_compile_ui_piece(probe_source);
+    REQUIRE_MESSAGE(checked_probe.ok(), checked_probe.diagnostic.message);
+    CHECK(checked_probe.lint.empty());
+
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(probe_source), vm.diagnostic().message);
+
+    struct LiveProbeBackend final : RecordingBackend {
+        caliper_ui::VectorSurface surface;
+        std::vector<std::string> texts;
+        std::vector<std::uint32_t> rect_colors;
+        int map_images = 0;
+        std::vector<std::uint32_t> last_map_rgba;
+        int map_w = 0;
+        int map_h = 0;
+
+        void clear_frame() {
+            calls.clear();
+            texts.clear();
+            rect_colors.clear();
+            map_images = 0;
+        }
+        std::pair<float, float> avail_size() override { return {640.0f, 520.0f}; }
+        bool area_begin(std::string_view, float, float, float, float, const caliper_ui::UiAreaOptions&) override {
+            return true;
+        }
+        void area_end() override {}
+        caliper_ui::UiCanvasInput canvas_begin(std::string_view id, float w, float h) override {
+            surface.begin(id, w, h, {});
+            return {};
+        }
+        std::optional<std::string> canvas_finish() override { return surface.finish(); }
+        caliper_ui::VectorSurface* active_vector_surface() override { return &surface; }
+        void canvas_rect_filled(float, float, float, float, std::uint32_t color) override {
+            rect_colors.push_back(color);
+        }
+        void canvas_text(float, float, std::string_view text, std::uint32_t, bool) override {
+            texts.emplace_back(text);
+        }
+        bool canvas_text_ex(float, float, std::string_view text, std::uint32_t,
+                            const caliper_ui::UiCanvasTextOptions&, bool, std::string*) override {
+            texts.emplace_back(text);
+            return true;
+        }
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (!(w == 28 && h == 28)) {
+                ++map_images;
+                map_w = w;
+                map_h = h;
+                last_map_rgba.assign(rgba, rgba + static_cast<std::size_t>(w * h));
+            }
+        }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 640.0f;
+    input.height = 520.0f;
+    input.dt = 1.0f / 60.0f;
+    input.run_state = "running";
+    input.step = 100;
+    input.cursor.live = true;
+    input.cursor.step = 100;
+    input.cursor.latest = 100;
+    input.series["loss"] = {{99.0}, {0.25}};
+    // 6x6 cover gives 23x23 = 529 positions across 17 batches of up to 32 rows.
+    input.states = {{"cover_index", 3}, {"cover_width", 6}, {"cover_height", 6}, {"probe_digit", 0}, {"probe_x", 11}, {"probe_y", 11}};
+    for (int page = 0; page < 8; ++page) {
+        std::vector<double> vals(64 * 784, 0.2);
+        if (page == 0) {
+            for (int i = 0; i < 784; ++i) vals[static_cast<std::size_t>(i)] = (i % 28 == 14) ? 0.9 : 0.1;
+            for (int i = 0; i < 784; ++i) vals[784u + static_cast<std::size_t>(i)] = (i / 28 == 14) ? 0.95 : 0.05;
+        }
+        input.tensors["images_" + std::to_string(page)] = {{64, 784}, "f32", std::move(vals)};
+    }
+    input.tensors["labels"] = {{2}, "f32", {3.0, 8.0}};
+
+    std::uint64_t gen = 0;
+    auto answer = [&](const caliper_ui::UiCommandCall& cmd, std::int64_t step, double true_prob, int true_cls) {
+        const auto& bytes = *cmd.buffers.at("values");
+        const std::size_t rows = bytes.size() / (784u * sizeof(float));
+        std::vector<double> paired(rows * 795u, 0.0);
+        for (std::size_t r = 0; r < rows; ++r) {
+            const std::size_t base = r * 795u;
+            paired[base] = static_cast<double>(step);
+            for (std::size_t i = 0; i < 784u; ++i) {
+                float f = 0.0f;
+                std::memcpy(&f, bytes.data() + (r * 784u + i) * sizeof(float), sizeof(float));
+                paired[base + 1u + i] = static_cast<double>(f);
+            }
+            const double vary = std::clamp(true_prob - 0.25 * (static_cast<double>(r) / 32.0), 0.05, 0.95);
+            const double rem = (1.0 - vary) / 9.0;
+            for (int c = 0; c < 10; ++c)
+                paired[base + 785u + static_cast<std::size_t>(c)] = (c == true_cls) ? vary : rem;
+        }
+        caliper_ui::UiTensorData td;
+        td.shape = {static_cast<std::int64_t>(rows), 795};
+        td.dtype = "f32";
+        td.values = std::move(paired);
+        td.generation = ++gen;
+        input.tensors["eval_result"] = std::move(td);
+    };
+
+    auto step_frame = [&]() {
+        backend.clear_frame();
+        ++input.frame;
+        const auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& w : out.state_writes) input.states[w.id] = w.value;
+        return out;
+    };
+
+    // Complete initial 17-batch scan for digit 0 at step 100.
+    for (int b = 0; b < 18; ++b) {
+        const auto out = step_frame();
+        if (input.states.value("completed", 0) == 529) break;
+        REQUIRE(out.commands.size() == 1u);
+        answer(out.commands[0], 100, 0.90, 3);
+    }
+    REQUIRE(input.states.at("completed").get<int>() == 529);
+    REQUIRE(backend.map_images == 1);
+    REQUIRE(backend.map_w == 23);
+    REQUIRE(backend.map_h == 23);
+    const auto digit0_map_rgba = backend.last_map_rgba;
+
+    // Switch to probe_digit = 1 with a 10x10 cover (19x19 = 361 positions, 12 batches) while live training
+    // advances model_step on EVERY single batch frame. The scan must never reset completed to 0 mid-scan,
+    // must keep digit 0's 23x23 complete map on screen across all 12 in-flight frames, and must swap to the
+    // 19x19 complete map in one frame on completion.
+    input.states["probe_digit"] = 1;
+    input.states["cover_width"] = 10;
+    input.states["cover_height"] = 10;
+    input.states["cover_index"] = 0;
+
+    int prev_completed = -1;
+    bool swapped = false;
+    for (int b = 0; b < 14; ++b) {
+        input.step = 101 + b;
+        input.cursor.step = input.step;
+        input.cursor.latest = input.step;
+        input.series["loss"] = {{static_cast<double>(input.step - 1)}, {0.20}};
+
+        const auto out = step_frame();
+        const int comp = input.states.at("completed").get<int>();
+        CHECK(comp >= prev_completed);
+        prev_completed = comp;
+        REQUIRE(backend.map_images == 1);
+        if (comp < 361) {
+            CHECK(backend.map_w == 23);
+            CHECK(backend.map_h == 23);
+            CHECK(backend.last_map_rgba == digit0_map_rgba);
+            CHECK(std::find(backend.rect_colors.begin(), backend.rect_colors.end(),
+                            caliper_ui::sternbild_ui_look().status_wait) != backend.rect_colors.end());
+            REQUIRE(out.commands.size() == 1u);
+            answer(out.commands[0], input.step, 0.60, 8);
+        } else {
+            CHECK(comp == 361);
+            CHECK(backend.map_w == 19);
+            CHECK(backend.map_h == 19);
+            swapped = true;
+            break;
+        }
+    }
+    CHECK(swapped);
 }
