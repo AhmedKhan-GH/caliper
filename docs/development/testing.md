@@ -419,9 +419,9 @@ The text is compared apart. The box of every string that the page draws is maske
 
 The test runs both browser projects, `webgpu` and `swiftshader`. In each project, both programs must run, and each panel must contain at least 500 pixels that differ from its background. The test counts those pixels in the same task as the module frame. After the app opens another blueprint, the test checks the saved dashboard's banner and panel states.
 
-The driver (`tests/programmable_graphics/viewer_driver.py`) needs the app, Caliper MCP, NumPy, PyTorch with MPS, torchvision, and the native sender and producer modules. It also needs Node, the web package dependencies, headless Chromium, and the WebAssembly views in `python/caliper/_web/`. The driver normally returns 77 if a prerequisite check finds a missing dependency. Broken imports, MPS probe errors, and browser driver errors fail the test.
+The driver (`tests/programmable_graphics/viewer_driver.py`) needs the app, Caliper MCP, NumPy, PyTorch with MPS, torchvision, and the native sender and producer modules. It also needs Node, the web packages, headless Chromium, and the WebAssembly views in `python/caliper/_web/`. The driver exits with code 77 when a prerequisite or PyTorch MPS is absent. Broken imports, MPS probe errors, and browser driver errors fail the test.
 
-Use `CALIPER_REQUIRE_GPU=1` to fail on a missing prerequisite. The hosted macOS merge gate uses this setting, and a runner without PyTorch MPS fails the gate.
+Hosted macOS runners expose no GPU for PyTorch MPS, thus the hosted CI step emits a `notice` on a GPU skip. `CTest summary` lists the skipped test and its reason in both the CI log and the job summary. Any non-GPU prerequisite skip fails the CI step. On a GPU machine such as the local Mac Studio gate, set `CALIPER_REQUIRE_GPU=1` to fail any skip:
 
 ```sh
 CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
