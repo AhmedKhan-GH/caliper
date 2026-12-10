@@ -180,10 +180,13 @@ struct ReceivedResource {
 struct Retention {
     std::mutex mutex;
     std::function<void(const std::string&, const Snapshot&)> snapshot;
+    std::function<void(const std::string&, std::uint64_t, const std::vector<float>&,
+                       const std::vector<std::int64_t>&)> series;
     std::function<void(const ReceivedResource&)> resource;
     void close() {
         std::lock_guard<std::mutex> lock(mutex);
         snapshot = {};
+        series = {};
         resource = {};
     }
 };

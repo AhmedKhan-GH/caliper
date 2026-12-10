@@ -1038,10 +1038,57 @@ std::uint64_t StepHistory::retained_bytes() const {
 std::map<std::string, StepHistory::RetainedView> StepHistory::latest_views() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::map<std::string, RetainedView> out;
-    for (const auto& [id, ring] : impl_->rings)
-        if (ring.raw_view && !ring.values.empty())
-            out.emplace(id, RetainedView{ring.values.rbegin()->first, ring.values.rbegin()->second, ring.kind, ring.dims});
+    for (const auto& [id, ring] : impl_->rings) {
+        if (!ring.raw_view || ring.values.empty()) continue;
+        if (ring.series) {
+            const std::size_t n = ring.values.size();
+            TensorResult packed = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(n)});
+            if (packed.error) continue;
+            float* dst = reinterpret_cast<float*>(packed.tensor.mutable_data());
+            std::vector<std::int64_t> steps;
+            steps.reserve(n);
+            std::size_t i = 0;
+            for (const auto& [step, val] : ring.values) {
+                dst[i++] = val.valid() && val.numel() > 0 ? static_cast<float>(val.element(val.numel() - 1)) : 0.0f;
+                steps.push_back(step);
+            }
+            out.emplace(id, RetainedView{ring.values.rbegin()->first, std::move(packed.tensor), ring.kind, ring.dims,
+                                         std::move(steps)});
+        } else {
+            out.emplace(id,
+                        RetainedView{ring.values.rbegin()->first, ring.values.rbegin()->second, ring.kind, ring.dims, {}});
+        }
+    }
     return out;
+}
+
+std::size_t StepHistory::series_refill_steps(const std::string& catalog_id, std::size_t available_steps,
+                                             std::int64_t last_step) const {
+    if (available_steps == 0) return 0;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto seen = impl_->newest.find(catalog_id);
+    if (seen != impl_->newest.end() && last_step > seen->second) return 0;
+    const auto raw = impl_->rings.find(catalog_id);
+    const bool raw_has_values = raw != impl_->rings.end() && !raw->second.values.empty();
+    bool any_target = false;
+    std::size_t max_needed = 0;
+    for (const auto& [id, r] : impl_->rings) {
+        if (r.plan.catalog != catalog_id || !r.plan.declared) continue;
+        any_target = true;
+        if (r.depth <= 0) continue;
+        if (!r.raw_view && !r.steps.empty() && raw_has_values && r.values.empty()) continue;
+        const std::size_t want = std::min<std::size_t>(available_steps, static_cast<std::size_t>(r.depth));
+        if (r.values.size() < want || (!r.values.empty() && r.values.rbegin()->first < last_step))
+            max_needed = std::max(max_needed, want);
+    }
+    if (any_target) return max_needed;
+    if (catalog_id.rfind("live:", 0) != 0 || impl_->budget_bytes < sizeof(float)) return 0;
+    const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
+                                         [](const auto& entry) { return entry.second.raw_view; });
+    if (raw_count >= 256) return 0;
+    const std::int64_t budget_cap = static_cast<std::int64_t>(impl_->budget_bytes / sizeof(float));
+    const std::int64_t want = std::min<std::int64_t>(impl_->raw_request(catalog_id), budget_cap);
+    return want > 0 ? std::min<std::size_t>(available_steps, static_cast<std::size_t>(want)) : 0;
 }
 
 void StepHistory::clear() {
@@ -1102,13 +1149,15 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
 
 void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                               const TensorData& value, std::size_t offset, std::uint32_t kind,
-                              const SeriesCorrections& corrections) {
+                              const SeriesCorrections& corrections,
+                              std::optional<std::size_t> backfill_from) {
     if (!value.valid()) return;
     const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
     offset = std::min(offset, count);
+    const std::size_t backfill = std::min(backfill_from.value_or(offset), offset);
     constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
     std::vector<std::pair<std::int64_t, TensorData>> entries;
-    entries.reserve(corrections.values.size() + count - offset);
+    entries.reserve(corrections.values.size() + count - backfill);
     const auto add = [&](std::int64_t step, float sample) {
         TensorResult one = TensorData::allocate(DType::f32, {});
         if (one.error) return false;
@@ -1119,6 +1168,9 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
     for (const auto& [step, sample] : corrections.values)
         if (!sample) entries.emplace_back(step, TensorData{});
         else if (!add(step, *sample)) return;
+    const std::size_t first_backfill = entries.size();
+    for (std::size_t i = backfill; i < offset; ++i)
+        if (steps[i] != absent && !add(steps[i], static_cast<float>(value.element(i)))) return;
     const std::size_t first_new = entries.size();
     for (std::size_t i = offset; i < count; ++i)
         if (steps[i] != absent && !add(steps[i], static_cast<float>(value.element(i)))) return;
@@ -1164,9 +1216,15 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         else impl_->newest.erase(old);
     }
 
+    const bool had_newest_before_backfill = impl_->newest.count(catalog_id) != 0;
+    std::optional<std::int64_t> max_backfilled;
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& [step, scalar] = entries[i];
-        if (i >= first_new) {
+        if (i >= first_backfill && i < first_new) {
+            const auto seen = impl_->newest.find(catalog_id);
+            if (had_newest_before_backfill && seen != impl_->newest.end() && step > seen->second) continue;
+            max_backfilled = max_backfilled ? std::max(*max_backfilled, step) : step;
+        } else if (i >= first_new) {
             const auto seen = impl_->newest.find(catalog_id);
             if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
             impl_->newest[catalog_id] = step;
@@ -1204,6 +1262,8 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         }
         impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     }
+    if (!had_newest_before_backfill && first_new == entries.size() && max_backfilled)
+        impl_->newest[catalog_id] = *max_backfilled;
     impl_->fit_inactive();
     impl_->bounds();
 }

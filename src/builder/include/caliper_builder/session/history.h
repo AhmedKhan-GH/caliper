@@ -217,8 +217,14 @@ public:
         TensorData value;
         std::uint32_t kind = 0;
         std::vector<std::string> dims;
+        std::vector<std::int64_t> series_steps;
     };
     std::map<std::string, RetainedView> latest_views() const;
+    // How many recent distinct current-epoch steps `catalog_id` needs refilled
+    // (0 when every target ring already holds them or when `last_step` belongs
+    // to an epoch before a run rewind).
+    std::size_t series_refill_steps(const std::string& catalog_id, std::size_t available_steps,
+                                    std::int64_t last_step) const;
     // Clear the active run and all inactive runs.
     void clear();
 
@@ -243,11 +249,14 @@ public:
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
     // Appends the new tail [offset, value.numel()) of a stamped live series.
-    // Corrections to earlier samples replace or erase a kept step without
-    // rewinding the run. INT64_MIN tail entries are skipped.
+    // Samples in [backfill_from, offset) refill missing steps of the current
+    // epoch without starting a new epoch. Corrections to earlier samples
+    // replace or erase a kept step without rewinding the run. INT64_MIN tail
+    // entries are skipped.
     void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                      const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
-                     const SeriesCorrections& corrections = {});
+                     const SeriesCorrections& corrections = {},
+                     std::optional<std::size_t> backfill_from = std::nullopt);
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up

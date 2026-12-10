@@ -112,6 +112,11 @@ public:
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    // Receive thread: retain stamped series chunks before the display ring drops older samples.
+    void retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
+                       const std::vector<std::int64_t>& steps);
+    // Clears retained series state before attaching a new stream.
+    void reset_retained_series();
     // Frame thread: restore the active run from its bounded raw history.
     void restore();
     // The same for any core whose live views to read (null: detached), with
@@ -220,8 +225,6 @@ private:
         // frame thread only
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
-        std::uint64_t kept_series_total = 0;
-        std::shared_ptr<const std::vector<std::int64_t>> kept_series_steps;
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
@@ -241,23 +244,39 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
-    struct SeriesUpdate {
-        std::uint64_t first;
-        std::size_t offset;
-        std::uint64_t previous_total;
-        caliper_builder::TensorData previous_values;
-        std::shared_ptr<const std::vector<std::int64_t>> previous_steps;
+    struct RetainedSeries {
+        std::uint64_t first = 0;
+        std::uint64_t total = 0;
+        std::uint64_t applied_updates = 0;
+        std::vector<float> values;
+        std::vector<std::int64_t> steps;
+        bool from_retention = false;
     };
+    struct SeriesKeepWork {
+        std::string name;
+        std::uint32_t kind = 0;
+        caliper_builder::TensorData values;
+        std::vector<std::int64_t> steps;
+        std::size_t offset = 0;
+        std::optional<std::size_t> backfill_from;
+        caliper_builder::SeriesCorrections corrections;
+    };
+    static void merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
+                                      const std::int64_t* stps, std::size_t count, bool full_window,
+                                      caliper_builder::SeriesCorrections* corrections, std::size_t* new_tail_offset);
+    void push_clamped_cursor_event(const caliper_builder::CursorState& before,
+                                   const caliper_builder::CursorState& after);
     // Appends the copies of the views whose steps the history keeps, at
     // their steps, outside the catalog's lock.
     void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
                     const std::map<std::string, std::int64_t>& steps,
-                    const std::map<std::string, SeriesUpdate>& series_updates);
+                    const std::vector<SeriesKeepWork>& series_work);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
+    std::map<std::string, RetainedSeries> retained_series_;   // by name
     bool attached_ = false;
     void set_publication(LivePublicationState state);  // Caller holds mutex_.
     LivePublicationState publication_;

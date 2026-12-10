@@ -291,3 +291,68 @@ def test_a_new_view_is_listed_with_its_sources(sender, monkeypatch):
         s.close()
     bare = [m for m in views if lists("fresh")(m) and not entry(m, "fresh")["sources"]]
     assert bare == [], "a VIEWS listed the new view without its sources"
+
+
+@pytest.mark.parametrize("sender", SENDERS)
+def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, monkeypatch):
+    """A late subscriber that sends SUBSCRIBE while pre-subscribe series samples sit in st.q
+    (because unwatched float taps do not wake the idle pump) receives the retained backfill
+    from sample 0 first, then continues live."""
+    if sender == "native":
+        monkeypatch.setattr(_net_native, "IDLE_MS", int(HANG_S * 100 * 1000))
+    else:
+        monkeypatch.setattr(_net, "IDLE_S", HANG_S * 100)
+    s = serve(monkeypatch, sender)
+    for step in range(5):
+        caliper.step()
+        caliper.series(float(step) * 0.25, "acc")
+    # Announce the view list once, then push five unwatched samples into st.q while the pump sleeps.
+    caliper.flush()
+    s.producer.pump_once()
+    for step in range(5, 10):
+        caliper.step()
+        caliper.series(float(step) * 0.25, "acc")
+    assert len(s.ring.series["acc"].q) == 5
+
+    async def go_stamped():
+        url = s.stream_url
+        async with connect(url, max_size=None, compression=None, ping_interval=None,
+                           close_timeout=1) as ws:
+            await ws.send(w.encode(w.Hello("viewer", capabilities=[w.CAP_TIMELINES],
+                                           software={"name": "test", "version": "0"})))
+            while True:
+                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
+                if isinstance(m, w.Ping):
+                    await ws.send(w.encode(w.Pong(m.nonce)))
+                if isinstance(m, w.Views) and lists("acc")(m):
+                    break
+            await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
+                                               data_view={"budget": {"max_backfill": 100}})))
+            got = []
+            while sum(len(x) for x in got) < 10:
+                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
+                if isinstance(m, w.Ping):
+                    await ws.send(w.encode(w.Pong(m.nonce)))
+                elif isinstance(m, w.Series) and m.sub == 1:
+                    import numpy as np
+                    vals = np.frombuffer(m.values.data, dtype="<f4").tolist()
+                    if not got:
+                        assert m.start == 0
+                    got.append(vals)
+            caliper.step()
+            caliper.series(10 * 0.25, "acc")
+            caliper.flush()
+            while sum(len(x) for x in got) < 11:
+                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
+                if isinstance(m, w.Ping):
+                    await ws.send(w.encode(w.Pong(m.nonce)))
+                elif isinstance(m, w.Series) and m.sub == 1:
+                    import numpy as np
+                    got.append(np.frombuffer(m.values.data, dtype="<f4").tolist())
+            return [v for chunk in got for v in chunk]
+
+    try:
+        values = asyncio.run(go_stamped())
+    finally:
+        s.close()
+    assert values == [float(i) * 0.25 for i in range(11)]

@@ -1789,6 +1789,10 @@ private:
                 delta.steps.assign(count, step == CALIPER_NET_STAMP_ABSENT ? INT64_MIN : step);
             }
         }
+        if (retention_ && !delta.steps.empty()) {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->series) retention_->series(v.name, delta.start, delta.values, delta.steps);
+        }
         const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);
         v.series_stamp = s.stamp_ns;

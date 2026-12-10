@@ -704,3 +704,121 @@ TEST_CASE("an append after a correction to the final series stamp does not rewin
     CHECK(f.history.window("act", 4, 4).empty());
     CHECK(f.history.window("quiet", 6, 6).size() == 1);
 }
+
+TEST_CASE("opening an instrument mid-run or after the run backfills stamped series from step 0 and continues live") {
+    Fixture f;
+    std::vector<float> values;
+    std::vector<std::int64_t> steps;
+    for (int i = 0; i < 120; ++i) {
+        values.push_back(0.1f + 0.005f * static_cast<float>(i));
+        steps.push_back(i * 2);
+    }
+    const auto s120 = stamped_series("robust.natural", 1, values, steps);
+    const auto probe = frame("act", 1, {42.0f}, 238);
+    f.catalog->apply(true, "s1", {s120, probe});
+
+    // Before the Spatial Robustness blueprint opens, the raw cache kept only kDefaultLiveDepth (64) steps.
+    CHECK(f.history.window("live:robust.natural", 0, 1000).size() == static_cast<std::size_t>(kDefaultLiveDepth));
+    CHECK(f.history.window("live:robust.natural", 0, 1000).front().first > 0);
+
+    // Opening the instrument while the series is unchanged (paused or finished) refills from step 0 without rewinding.
+    const auto spatial = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'act'\ncatalog = 'live:act'\nhistory = 64\n"
+        "[[source]]\nid = 'robust_natural'\ncatalog = 'live:robust.natural'\nhistory = 1024\n"
+        "[[source]]\nid = 'robust_natural_steps'\nfrom = 'robust_natural'\ntransform = [{ op = 'window' }]\n");
+    REQUIRE(spatial.ok());
+    f.history.configure(spatial.blueprint, "spatial_robustness");
+    f.catalog->apply(true, "s1", {s120, probe});
+
+    auto full = f.history.window("robust_natural", 0, 1000);
+    REQUIRE(full.size() == 120);
+    CHECK(full.front().first == 0);
+    CHECK(full.back().first == 238);
+    CHECK(full.front().second.element(0) == doctest::Approx(values.front()));
+    // Snapshot history on other views was not wiped by a false run rewind.
+    REQUIRE(f.history.at("act", 238));
+    CHECK(f.history.at("act", 238)->second.element(0) == doctest::Approx(42.0f));
+
+    // After memory-pressure shrink, the next catalog frame refills the retained stamped series from step 0.
+    f.history.shrink_for_pressure();
+    CHECK(f.history.window("robust_natural", 0, 1000).size() == 1);
+    f.catalog->apply(true, "s1", {s120, probe});
+    full = f.history.window("robust_natural", 0, 1000);
+    REQUIRE(full.size() == 120);
+    CHECK(full.front().first == 0);
+    CHECK(full.back().first == 238);
+
+    // Live updates continue appending onto the full series from step 0.
+    for (int i = 120; i < 125; ++i) {
+        values.push_back(0.1f + 0.005f * static_cast<float>(i));
+        steps.push_back(i * 2);
+    }
+    f.catalog->apply(true, "s1", {stamped_series("robust.natural", 2, values, steps), probe});
+    full = f.history.window("robust_natural", 0, 1000);
+    REQUIRE(full.size() == 125);
+    CHECK(full.front().first == 0);
+    CHECK(full.back().first == 248);
+}
+
+TEST_CASE("retain_series preserves stamped history past the 4096 display ring and restores full series across runs") {
+    StepHistory history;
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    history.select_run("run-a");
+
+    // Simulate a late subscriber receiving 5,000 samples in two wire chunks before the instrument opens.
+    for (std::size_t chunk_start : {std::size_t(0), std::size_t(4096)}) {
+        const std::size_t chunk_len = std::min<std::size_t>(4096, 5000 - chunk_start);
+        std::vector<float> vals(chunk_len);
+        std::vector<std::int64_t> stps(chunk_len);
+        for (std::size_t i = 0; i < chunk_len; ++i) {
+            const std::size_t idx = chunk_start + i;
+            vals[i] = static_cast<float>(idx) * 0.0001f;
+            stps[i] = static_cast<std::int64_t>(idx);
+        }
+        catalog.retain_series("accuracy", chunk_start, vals, stps);
+    }
+
+    // Now open Class Separation (history = 65536) after all 5,000 samples arrived; the display ring holds only 4,096.
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n"
+        "[[source]]\nid = 'accuracy_history'\nfrom = 'accuracy'\ntransform = [{ op = 'window' }]\n");
+    REQUIRE(bp.ok());
+    history.configure(bp.blueprint, "class_separation");
+
+    std::vector<float> display_vals(4096);
+    std::vector<std::int64_t> display_steps(4096);
+    for (std::size_t i = 0; i < 4096; ++i) {
+        const std::size_t idx = 5000 - 4096 + i;
+        display_vals[i] = static_cast<float>(idx) * 0.0001f;
+        display_steps[i] = static_cast<std::int64_t>(idx);
+    }
+    auto display = stamped_series("accuracy", 1, display_vals, display_steps);
+    display.series_total = 5000;
+    catalog.apply(true, "run-a-session", {display});
+
+    const auto kept = history.window("accuracy", 0, 10000);
+    REQUIRE(kept.size() == 5000);
+    CHECK(kept.front().first == 0);
+    CHECK(kept.back().first == 4999);
+    CHECK(kept.front().second.element(0) == doctest::Approx(0.0f));
+    CHECK(kept.back().second.element(0) == doctest::Approx(0.4999f));
+
+    // Switch to another run and restore run-a: the catalog serves the full 1-D retained series, not a 0-d scalar.
+    catalog.reset_retained_series();
+    history.select_run("run-b");
+    catalog.apply(true, "run-b-session", {});
+    history.select_run("run-a");
+    catalog.restore();
+
+    const ServedData restored = catalog.read("live:accuracy", {});
+    REQUIRE_MESSAGE(restored.error.ok(), restored.error.message);
+    REQUIRE(restored.tensor.valid());
+    CHECK(restored.tensor.shape() == std::vector<std::int64_t>{5000});
+    CHECK(restored.tensor.element(0) == doctest::Approx(0.0f));
+    CHECK(restored.tensor.element(4999) == doctest::Approx(0.4999f));
+    CHECK(restored.step == 4999);
+}
