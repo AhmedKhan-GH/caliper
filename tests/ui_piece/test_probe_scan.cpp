@@ -675,3 +675,49 @@ TEST_CASE("grid pass: replies from different model steps discard the pass") {
     CHECK(grid_count(p) == 3);
     CHECK_FALSE(p.input.states.contains("sr_grid_value"));
 }
+
+TEST_CASE("probe scores v4: changing probe_digit and running a second grid pass keep complete scores and grid accuracy without progress bars") {
+    Probe p;
+    REQUIRE_MESSAGE(p.vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_probe_scores/4/ui.luau")),
+                    p.vm.diagnostic().message);
+    p.complete_first_scan(7, 8);
+    auto labels = p.input.tensors["labels"];
+    labels.values[9] = 7.0;
+    p.input.tensors["labels"] = labels;
+
+    p.input.states["sr_digit"] = 0;
+    p.input.states["sr_true"] = 3;
+    p.input.states["sr_wrong"] = 55;
+    p.input.states["sr_pred"] = 4;
+    p.input.states["sr_loss"] = 0.3;
+    for (int c = 0; c < 10; ++c) p.input.states["sr_score_" + std::to_string(c)] = (c == 4) ? 0.82 : 0.02;
+    p.input.states["sr_land_done"] = 13;
+    p.input.states["sr_land_total"] = 13;
+    p.input.states["sr_acc_grid"] = 0.75;
+    p.input.states["sr_grid_step"] = 8;
+    p.frame();
+    REQUIRE(p.backend.progress_bars == 0);
+    REQUIRE(p.backend.shows("Wrong grid points: 55 of 775"));
+    REQUIRE(p.backend.shows("Predicted 4"));
+    REQUIRE(p.backend.shows("Grid: 75.0% at step 8"));
+
+    // Change probe_digit to 9 while landscape scan is in flight (sr_digit still 0, sr_land_done = 7):
+    // keeps prior class bars and wrong-point readout with zero ui.progress_bar calls.
+    p.input.states["probe_digit"] = 9;
+    p.input.states["sr_land_done"] = 7;
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    CHECK(p.backend.shows("Probe 9  /  True Class 7"));
+    CHECK(p.backend.shows("Wrong grid points: 55 of 775"));
+    CHECK(p.backend.shows("Predicted 4"));
+
+    // Pause at a newer model step (16): starts both a shift rescan and a second grid pass while keeping prior Grid and Shift Measures visible.
+    p.input.run_state = "paused";
+    p.model_step(16);
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    CHECK(p.backend.shows("Grid: 75.0% at step 8"));
+    CHECK(p.backend.shows("Updating: 0 of 512 digits"));
+    CHECK(p.backend.shows("Top-1 Change:"));
+    CHECK(p.backend.shows("Consistency:"));
+}

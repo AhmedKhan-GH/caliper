@@ -826,3 +826,59 @@ TEST_CASE("landscape: draw projection identifies a different or unknown model st
     h.frame();
     CHECK_MESSAGE(h.backend.shows("draws: step unknown"), h.backend.all_texts());
 }
+
+TEST_CASE("landscape v2: changing probe_digit keeps the previous complete landscape with a thin recompute bar and swaps in one frame") {
+    Harness h;
+    const auto v2_path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/spatial_robustness/2/ui.luau";
+    std::ifstream in_file(v2_path, std::ios::binary);
+    REQUIRE_MESSAGE(in_file.good(), v2_path.string());
+    std::ostringstream ss;
+    ss << in_file.rdbuf();
+    REQUIRE_MESSAGE(h.vm.load(ss.str()), h.vm.diagnostic().message);
+
+    auto labels = h.input.tensors["labels"];
+    labels.values[9] = 7.0;
+    h.input.tensors["labels"] = labels;
+    h.set_digit_image(9, one_pixel(6, 20));
+
+    h.complete({7, 8});
+    REQUIRE(h.input.states["sr_digit"].get<int>() == 0);
+    REQUIRE(h.input.states["sr_land_done"].get<int>() == 13);
+    REQUIRE(h.backend.bars.empty());
+    const std::size_t settled_fills = h.backend.fills.size();
+    REQUIRE(settled_fills >= static_cast<std::size_t>(kShifts * kAngles));
+    const auto digit0_pixels = h.backend.digit;
+
+    // Switch to probe_digit 9: left input preview updates immediately, while digit 0's complete 13x31 landscape stays on screen.
+    h.input.states["probe_digit"] = 9;
+    h.frame();
+    CHECK(h.backend.bars.empty());
+    CHECK(h.backend.shows("Digit 9  label 7"));
+    CHECK(h.backend.digit != digit0_pixels);
+    CHECK(h.backend.shows("0/13"));
+    CHECK(h.backend.shows("map: digit 0"));
+    CHECK(h.backend.fills.size() > settled_fills);
+    CHECK(h.input.states["sr_digit"].get<int>() == 0);
+    CHECK(h.input.states["sr_land_done"].get<int>() == 0);
+
+    // Answer chunk 1 (7 of 13 shifts): still keeps digit 0's complete landscape with 7/13 progress and no partial half-map.
+    h.input.tensors["eval_reply"] = h.reply(h.sent.back(), 10);
+    h.frame();
+    CHECK(h.backend.bars.empty());
+    CHECK(h.backend.shows("7/13"));
+    CHECK(h.backend.shows("map: digit 0"));
+    CHECK(h.backend.fills.size() > settled_fills);
+    CHECK(h.input.states["sr_digit"].get<int>() == 0);
+    CHECK(h.input.states["sr_land_done"].get<int>() == 7);
+
+    // Answer chunk 2 (13 of 13 shifts): swaps in one frame to digit 9's complete landscape and clears the recompute bar.
+    h.input.tensors["eval_reply"] = h.reply(h.sent.back(), 10);
+    h.frame();
+    CHECK(h.backend.bars.empty());
+    CHECK_FALSE(h.backend.shows("/13"));
+    CHECK_FALSE(h.backend.shows("map: digit 0"));
+    CHECK(h.backend.shows("step 10"));
+    CHECK(h.backend.fills.size() == settled_fills);
+    CHECK(h.input.states["sr_digit"].get<int>() == 9);
+    CHECK(h.input.states["sr_land_done"].get<int>() == 13);
+}
