@@ -817,16 +817,15 @@ jobs:
       # PyTorch MPS, so a missing Metal or MPS skip is logged as a notice and listed in CTest summary; any
       # non-GPU skip or missing pass fails the step.
       - timeout-minutes: 45
-        if: ${{ !cancelled() && !inputs.nightly }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
         name: Dashboard Viewer Acceptance
         env:
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
           PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
           BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
         run: |
           set -euo pipefail
-          if [ "$BUILD_OUTCOME/$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success/success" ]; then
-            echo "::error::Dashboard Viewer prerequisites failed (build=$BUILD_OUTCOME, Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
+          if [ "$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success" ]; then
+            echo "::error::Dashboard Viewer prerequisites failed (Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
             exit 1
           fi
           cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \

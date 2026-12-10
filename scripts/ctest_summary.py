@@ -35,16 +35,21 @@ def read_results(folder: Path) -> dict[str, tuple[str, str]]:
     return results
 
 
+CMAKE_PROBE_SKIP_RE = re.compile(r"^(Check for working|Detecting)\b.*-\s*skipped$", re.IGNORECASE)
+
+
 def _reason(case: ET.Element, skipped: ET.Element | None, status: str) -> str:
     """The line of the test's own output that says why it skipped, else the CTest rule that skipped it."""
     if status == "disabled":
         return "disabled in CTest"
     output = case.findtext("system-out") or ""
-    for line in output.splitlines():
+    for line in reversed(output.splitlines()):
         stripped = line.strip()
         if not stripped or stripped.startswith("[doctest]"):
             continue
         cleaned = re.sub(r"^--\s+", "", stripped)
+        if CMAKE_PROBE_SKIP_RE.match(cleaned):
+            continue
         if re.search(r"\bskipped\b", cleaned, re.IGNORECASE) or cleaned.upper().startswith("SKIP:"):
             return cleaned
     rule = skipped.get("message", "") if skipped is not None else ""

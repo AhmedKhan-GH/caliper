@@ -24,15 +24,24 @@ JUNIT = """<?xml version="1.0"?>
 """
 
 JUNIT_REASONS = """<?xml version="1.0"?>
-<testsuite name="(empty)" tests="4">
+<testsuite name="(empty)" tests="5">
   <testcase name="doctest_gpu" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/>
     <system-out>[doctest] doctest version is "2.4.11"
+TEST CASE: draw runtime skipped frame counter
 [doctest] test cases: 12 | 12 passed | 0 failed | 0 skipped
 [caliper-tests] skipped 12 of 12 test cases: 12 no GPU, 0 not applicable -> exit 77 (ctest: Skipped)
 </system-out></testcase>
   <testcase name="cmake_probe" status="notrun"><skipped message="SKIP_REGULAR_EXPRESSION"/>
     <system-out>-- Building probe
 --   headless run skipped: no GPU (100% skipped)
+</system-out></testcase>
+  <testcase name="caliper_embed_install" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/>
+    <system-out>-- The CXX compiler identification is MSVC 19.52.37025.0
+-- Detecting CXX compiler ABI info - skipped
+-- Check for working CXX compiler: C:/VC/Tools/MSVC/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features - skipped
+-- Configuring done (0.4s)
+-- embed install proof: OK up to the build; headless run skipped: no GPU
 </system-out></testcase>
   <testcase name="skip_prefix" status="notrun"><skipped message="SKIP_RETURN_CODE=77"/>
     <system-out>SKIP: PyTorch MPS is unavailable on this machine
@@ -71,6 +80,10 @@ class CtestSummaryTest(unittest.TestCase):
             ("not run", "[caliper-tests] skipped 12 of 12 test cases: 12 no GPU, 0 not applicable -> exit 77 (ctest: Skipped)"),
         )
         self.assertEqual(results["cmake_probe"], ("not run", "headless run skipped: no GPU (100% skipped)"))
+        self.assertEqual(
+            results["caliper_embed_install"],
+            ("not run", "embed install proof: OK up to the build; headless run skipped: no GPU"),
+        )
         self.assertEqual(results["skip_prefix"], ("not run", "SKIP: PyTorch MPS is unavailable on this machine"))
         self.assertEqual(results["ok_case"], ("passed", ""))
 
@@ -91,9 +104,14 @@ class CtestSummaryTest(unittest.TestCase):
             self.assertIn("#### Tests Not Run", summary_text)
             self.assertIn("| doctest_gpu | [caliper-tests] skipped 12 of 12 test cases:", out)
             self.assertIn("| cmake_probe | headless run skipped: no GPU (100% skipped) |", summary_text)
+            self.assertIn(
+                "| caliper_embed_install | embed install proof: OK up to the build; headless run skipped: no GPU |",
+                summary_text,
+            )
             expected_notice = (
                 "::notice title=Tests not run on this runner::"
-                "3 of 4 CTest tests did not run on this runner and are not counted as passed:"
+                "4 of 5 CTest tests did not run on this runner and are not counted as passed:"
+                "%0A- caliper_embed_install: embed install proof: OK up to the build; headless run skipped: no GPU"
                 "%0A- cmake_probe: headless run skipped: no GPU (100%25 skipped)"
                 "%0A- doctest_gpu: [caliper-tests] skipped 12 of 12 test cases: 12 no GPU, 0 not applicable -> exit 77 (ctest: Skipped)"
                 "%0A- skip_prefix: SKIP: PyTorch MPS is unavailable on this machine"

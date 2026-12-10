@@ -850,9 +850,21 @@ def run_acceptance(arguments) -> int:
             raise Skip("cached MNIST dataset not found")
         if sys.platform == "darwin":
             gpu = subprocess.run(
-                [sys.executable, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
+                [
+                    arguments.python,
+                    "-c",
+                    "try:\n"
+                    "    import torch\n"
+                    "except ModuleNotFoundError as exc:\n"
+                    "    if exc.name == 'torch':\n"
+                    "        raise SystemExit(77)\n"
+                    "    raise\n"
+                    "raise SystemExit(0 if torch.backends.mps.is_available() else 3)\n",
+                ],
                 check=False, capture_output=True, text=True,
             )
+            if gpu.returncode == 77:
+                raise Skip("Python runtime module missing: torch")
             if gpu.returncode == 3:
                 raise Skip("PyTorch MPS is unavailable on this machine")
             if gpu.returncode != 0:
