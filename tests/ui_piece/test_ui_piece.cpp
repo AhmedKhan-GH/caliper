@@ -10227,6 +10227,14 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     backend.next_input.pressed.left = false;
     backend.next_input.dragging = true;
     CHECK(step_frame().commands.empty());
+    REQUIRE(input.states.at("cover_width").get<int>() == 19);
+    REQUIRE(input.states.at("cover_height").get<int>() == 19);
+
+    backend.next_input.down.left = false;
+    backend.next_input.dragging = false;
+    backend.next_input.released.left = true;
+    backend.next_input.active = false;
+    CHECK(step_frame().commands.empty());
     backend.next_input = {};
     REQUIRE(input.states.at("cover_width").get<int>() == 19);
     REQUIRE(input.states.at("cover_height").get<int>() == 19);
@@ -10282,7 +10290,7 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
             CHECK(backend.map_images == 1);
             CHECK(backend.last_map_rgba == step0_rgba);
             REQUIRE(out.commands.size() == 1u);
-            answer(out.commands[0], 1, 0.92, 8);
+            answer(out.commands[0], 1, 0.92, 0);
         } else {
             CHECK(comp == 100);
             CHECK(backend.map_images == 1);

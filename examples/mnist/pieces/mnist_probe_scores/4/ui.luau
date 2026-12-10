@@ -511,6 +511,9 @@ return {
 				return
 			end
 			local w, h = ui.avail_size()
+			if w <= 0 or h <= 0 then
+				return
+			end
 			canvas.begin("scores", w, h)
 			if land_busy and w > 0 and h > theme.space_2 then
 				local bar_h = theme.rule_width * 2

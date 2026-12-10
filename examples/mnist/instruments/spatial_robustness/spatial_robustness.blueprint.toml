@@ -360,7 +360,7 @@ bind = { images_0 = "images_0", images_1 = "images_1", images_2 = "images_2", im
 [[program]]
 id = "probe_scores_ui"
 panel = "probe_scores"
-piece = { from = "workspace", name = "mnist_probe_scores", version = 4, hash = "sha256:e6a76a7c1aad8ec01fae37d3b59c70e6fd89e81f06c8f171599674dd216ad62d" }
+piece = { from = "workspace", name = "mnist_probe_scores", version = 4, hash = "sha256:bd157decfb69d41a10b48990d5b714133cda3afb9632620b9533bc697027da5c" }
 
 [[panel]]
 id = "robustness_chart"
