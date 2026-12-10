@@ -2145,3 +2145,85 @@ return {
         CHECK(active_rate < std::numeric_limits<std::int64_t>::max());
     }
 }
+
+TEST_CASE("ui_piece: ui.scan_progress keeps the last good frame and draws a thin recompute bar without a loading cover") {
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("scan_recompute", "scan_recompute", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local done = state_typed.int("done", 0)
+        local total = state_typed.int("total", 4)
+        local color = state_typed.int("color", 0xFF228844)
+        ui.scan_progress(done, total)
+        canvas.begin("stage", 240, 140)
+        canvas.rect_filled(8, 16, 160, 96, color)
+        canvas.finish()
+    end,
+}
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    input.panel_id = "scan_panel";
+    input.width = 300.0f;
+    input.height = 180.0f;
+    input.step = 10;
+    input.cursor.step = 10;
+    input.cursor.latest = 10;
+    input.cursor.live = true;
+    input.bound_sources = {{"src", "src", caliper::SourceState::ready, 10}};
+
+    auto draw = [&]() {
+        ++input.frame;
+        ui.new_frame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(320.0f, 200.0f));
+        ImGui::Begin("ScanProgressHost");
+        const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(300.0f, 180.0f), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+
+    // First load before any complete frame exists: shows the loading surface, not the partial draw.
+    input.states = {{"done", 0}, {"total", 4}, {"color", 0xFF228844u}};
+    auto out = draw();
+    CHECK(out.loading);
+    CHECK_FALSE(out.kept_last_good_frame);
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+
+    // Complete initial frame: shows the complete color with no recompute mark.
+    input.states = {{"done", 4}, {"total", 4}, {"color", 0xFF228844u}};
+    out = draw();
+    CHECK_FALSE(out.loading);
+    CHECK_FALSE(out.kept_last_good_frame);
+    CHECK_FALSE(out.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+
+    // Recompute in flight: keeps the last good frame on screen, rejects the partial color, and draws the thin status_wait bar.
+    input.states = {{"done", 1}, {"total", 4}, {"color", 0xFFAA3311u}};
+    out = draw();
+    CHECK(out.loading);
+    CHECK(out.kept_last_good_frame);
+    CHECK(out.held_mark);
+    CHECK(out.held_stage.id == caliper::LoadStageId::scan);
+    REQUIRE(out.held_stage.units.has_value());
+    CHECK(out.held_stage.units->done == 1);
+    CHECK(out.held_stage.units->total == 4);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFFAA3311u));
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+
+    // Recompute complete: swaps in one frame to the new complete color and clears the recompute bar.
+    input.states = {{"done", 4}, {"total", 4}, {"color", 0xFF2266CCu}};
+    out = draw();
+    CHECK_FALSE(out.loading);
+    CHECK_FALSE(out.kept_last_good_frame);
+    CHECK_FALSE(out.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+}
