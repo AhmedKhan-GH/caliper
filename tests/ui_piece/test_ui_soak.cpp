@@ -1613,4 +1613,43 @@ end
     CHECK(stages[1] == 28);
     CHECK(stages[2] == 39);
     CHECK(swapped);
+
+    // Also switch blend mode to "sharp" and verify the retained curve, filmstrip pixels, and bars stay intact until stage 3 swaps.
+    const double pair_flip = run.in.states.at("flip_alpha").get<double>();
+    const double pair_film_sum = run.in.states.at("film_mid_sum").get<double>();
+    run.in.states["morph_mode"] = "sharp";
+    std::vector<std::size_t> mode_stages;
+    bool mode_swapped = false;
+    for (int f = 0; f < 30; ++f) {
+        const auto& out = run.frame();
+        CHECK(out.plot_points_drawn > 0u);
+        CHECK(run.in.states.value("film_images_frame", 0) == 9);
+        CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+        CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+        if (mode_stages.size() < 3) {
+            CHECK(run.in.states.at("flip_alpha").get<double>() == doctest::Approx(pair_flip));
+            CHECK(run.in.states.at("film_mid_sum").get<double>() == doctest::Approx(pair_film_sum));
+        }
+        if (!run.sent.empty()) {
+            const std::size_t rows = run.sent_rows();
+            if (rows > 1) {
+                mode_stages.push_back(rows);
+                run.reply(MorphRun::sent_values(run.sent[0]), 110, 11);
+                if (mode_stages.size() == 3) {
+                    const auto& swap_out = run.frame();
+                    CHECK(swap_out.plot_points_drawn > 0u);
+                    CHECK(run.in.states.value("film_images_frame", 0) == 9);
+                    CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+                    CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+                    CHECK(run.in.states.value("test_curve_step", -1) == 110);
+                    CHECK(run.in.states.at("flip_alpha").get<double>() != doctest::Approx(pair_flip));
+                    CHECK(run.in.states.at("film_mid_sum").get<double>() != doctest::Approx(pair_film_sum));
+                    mode_swapped = true;
+                    break;
+                }
+            }
+        }
+    }
+    REQUIRE(mode_stages.size() == 3);
+    CHECK(mode_swapped);
 }

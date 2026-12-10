@@ -87,8 +87,10 @@ local curve_version = 0
 local curve_exact = false
 local recomputing_curve = false
 local last_run_state: string? = nil
+local detached = false
 local shown_slot_a = -1
 local shown_slot_b = -1
+local shown_mode = ""
 local adopt_generation = -1
 local adopt_result: TensorData? = nil
 
@@ -713,7 +715,7 @@ local function commit_work_curve(): ()
     samples = work_samples
     flips = work_flips
     min_conf_alpha = work_min_conf_alpha
-    if selected_flip_idx > #flips then
+    if shown_slot_a ~= active_slot_a or shown_slot_b ~= active_slot_b or shown_mode ~= active_mode or selected_flip_idx > #flips then
         selected_flip_idx = 1
     end
     curve_step = work_curve_step
@@ -721,6 +723,7 @@ local function commit_work_curve(): ()
     curve_exact = (scan_stage == 4)
     shown_slot_a = active_slot_a
     shown_slot_b = active_slot_b
+    shown_mode = active_mode
     recomputing_curve = false
     if filmstrip_next <= FILM_COUNT then
         for i = filmstrip_next, FILM_COUNT do
@@ -993,13 +996,20 @@ return {
         local live_cursor = cursor.get()
         -- A read-only view and a held cursor ask for nothing. They show the stored replies.
         local evaluable = ctx.can_evaluate
-        local can_send = evaluable and live_cursor.live
 
         local run_state = ctx.run_state
         if run_state ~= last_run_state then
             if run_state == nil or run_state == "none" then
                 request = nil
                 prep = nil
+            end
+            if run_state == nil and last_run_state ~= nil then
+                detached = true
+            elseif run_state ~= nil then
+                if detached then
+                    work_curve_step = -1
+                end
+                detached = false
             end
             if run_state == "none" then
                 samples = {}
@@ -1020,6 +1030,7 @@ return {
                 staging_film_ready = false
                 shown_slot_a = -1
                 shown_slot_b = -1
+                shown_mode = ""
                 active_slot_a = -1
                 active_slot_b = -1
                 active_mode = ""
@@ -1027,6 +1038,7 @@ return {
             end
             last_run_state = run_state
         end
+        local can_send = evaluable and not detached and live_cursor.live
 
         if playing then
             local target = if play_dir > 0 then 1 else 0
@@ -1271,7 +1283,7 @@ return {
         local h_inp = canvas.begin("hero_stage", cw, hero_h)
         canvas.rect_filled(0, 0, cw, hero_h, theme.deep)
         canvas.rect(0.5, 0.5, cw - 1.0, hero_h - 1.0, theme.rule_faint, 1.0)
-        local busy_recompute = evaluable and live_cursor.live
+        local busy_recompute = can_send
             and (recomputing_curve or (scored_alpha >= 0 and (scan_stage <= 3 or request ~= nil or not scored_matches_active or scored_alpha ~= cur_alpha)))
         if busy_recompute then
             local bar_w = math.max(1.0, cw - 2.0)
@@ -1283,7 +1295,7 @@ return {
                 else 0
             local fill_w = if prog_rows > 0
                 then math.clamp(bar_w * (prog_rows / SCAN_ROWS_MAX), theme.space_3, bar_w)
-                else math.min(bar_w, theme.space_4 * 2)
+                else math.min(bar_w, theme.space_3 * 2)
             canvas.rect_filled(1.0, 1.0, bar_w, bar_h, theme.plate)
             canvas.rect_filled(1.0, 1.0, fill_w, bar_h, theme.status_wait)
         end

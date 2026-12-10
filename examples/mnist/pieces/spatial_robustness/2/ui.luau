@@ -97,7 +97,6 @@ type Frame = {
 	strip: { number }, -- the worst loss for each up-down shift
 	step_lo: number,
 	step_hi: number,
-	sent_latest: number,
 }
 
 -- Module state.

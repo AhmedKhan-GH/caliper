@@ -431,10 +431,15 @@ return {
         if run_state ~= last_run_state then
             if run_state == nil or run_state == "none" then
                 pending = nil
+                next_case = 1
             end
             if run_state == nil and last_run_state ~= nil then
                 detached = true
             elseif run_state ~= nil then
+                if detached then
+                    last_scan_model_step = -1
+                    scan_step_lo = -1
+                end
                 detached = false
             end
             if run_state == "none" then
