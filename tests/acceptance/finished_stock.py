@@ -178,9 +178,17 @@ def values_snapshot(s: Session, name: str) -> dict:
         series = inspector["series"]["accuracy"]
         x = decode_values(series["x"]).copy()
         y = decode_values(series["y"]).copy()
+        loss_series = inspector["series"]["loss"]
+        lx = decode_values(loss_series["x"]).copy()
+        ly = decode_values(loss_series["y"]).copy()
+        traj_series = inspector["series"]["trajectory"]
+        tx = decode_values(traj_series["x"]).copy()
         return {
             "accuracy_x": ((x.size,), x),
             "accuracy_y": ((y.size,), y),
+            "loss_x": ((lx.size,), lx),
+            "loss_y": ((ly.size,), ly),
+            "trajectory_x": ((tx.size,), tx),
             **projection,
         }
     if name == "stroke_evidence":
@@ -513,8 +521,15 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         if name == "class_separation":
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
-                raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
+            if steps.size < 2 or int(steps[0]) != 0 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
+                raise Fail(f"Class Separation final accuracy is incomplete: {steps[:5]}..{steps[-5:]}, {accuracy[-5:]}")
+            loss_steps = final_values["loss_x"][1]
+            loss_vals = final_values["loss_y"][1]
+            if loss_steps.size < 2 or int(loss_steps[0]) != 0 or int(loss_steps[-1]) != 399 or not np.isfinite(loss_vals).all():
+                raise Fail(f"Class Separation final loss is incomplete: {loss_steps[:5]}..{loss_steps[-5:]}, {loss_vals[-5:]}")
+            traj_steps = final_values["trajectory_x"][1]
+            if traj_steps.size < 2 or int(traj_steps[0]) != 0 or int(traj_steps[-1]) != 400:
+                raise Fail(f"Class Separation final digit trace does not span 0..400: {traj_steps[:5]}..{traj_steps[-5:]}")
         elif spatial is not None:
             landscape = s.call("panel_data", {"panel": "landscape"})["data"]
             final_replies = spatial_replies(s, landscape, 400)
@@ -526,8 +541,8 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             direct_prediction = int(natural_probabilities.argmax())
             curves_at_finish = spatial_curves(s)
             for measure, (steps, accuracy) in curves_at_finish.items():
-                if not steps.size or not np.isfinite(accuracy).all():
-                    raise Fail(f"Spatial Robustness has no complete {measure} history: {steps}, {accuracy}")
+                if not steps.size or int(steps[0]) != 0 or not np.isfinite(accuracy).all():
+                    raise Fail(f"Spatial Robustness has no complete {measure} history from step 0: {steps}, {accuracy}")
         else:
             shape, flat = final_values["eval_result"]
             if len(shape) != 2 or shape[1] != 795:
@@ -604,6 +619,14 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 kept = final_steps <= held_step
                 np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
                 np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
+                final_loss_steps = final_values["loss_x"][1]
+                final_loss = final_values["loss_y"][1]
+                kept_loss = final_loss_steps <= held_step
+                np.testing.assert_array_equal(actual["loss_x"][1], final_loss_steps[kept_loss])
+                np.testing.assert_array_equal(actual["loss_y"][1], final_loss[kept_loss])
+                final_traj_steps = final_values["trajectory_x"][1]
+                kept_traj = final_traj_steps <= held_step
+                np.testing.assert_array_equal(actual["trajectory_x"][1], final_traj_steps[kept_traj])
                 check_class_logits(s, held_step, early_values[name], actual)
         if name == "digit_occlusion":
             check_occlusion_map(s)
