@@ -562,8 +562,15 @@ return {
 			ui.text(accuracy_line("Random", state_typed.number("sr_acc_random", -1)))
 			ui.text(accuracy_line("Worst of 10", state_typed.number("sr_acc_worst", -1)))
 			-- The grid takes two rows in every state, so that nothing moves when its pass starts or ends.
-			local grid = state_typed.number("sr_acc_grid", -1)
-			local shown_grid_step = if grid_step >= 0 then grid_step else state_typed.int("sr_grid_step", -1)
+			local grid: number
+			local shown_grid_step: number
+			if grid_value >= 0 and grid_step >= 0 then
+				grid = if not cur.has_history or cur.step >= grid_step then grid_value else -1
+				shown_grid_step = grid_step
+			else
+				grid = state_typed.number("sr_acc_grid", -1)
+				shown_grid_step = state_typed.int("sr_grid_step", -1)
+			end
 			local shown_grid_digits = if last_digits > 0 then last_digits else count
 			local running_grid = grid_pass
 			if grid >= 0 then

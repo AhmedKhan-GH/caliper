@@ -10075,7 +10075,7 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
     // complete shown_map on screen throughout.
     for (const std::int64_t reattach_step : {std::int64_t{20}, std::int64_t{180}}) {
         CAPTURE(reattach_step);
-        // Start a 24x24 cover scan (5x5 = 25 cells, 1 batch) or 22x22 cover scan (7x7 = 49 cells, 2 batches).
+        // Start a 22x22 cover scan (7x7 = 49 cells, 2 batches) or 20x20 cover scan (9x9 = 81 cells, 3 batches).
         input.states["cover_width"] = (reattach_step == 20) ? 22 : 20;
         input.states["cover_height"] = (reattach_step == 20) ? 22 : 20;
         const int expected_w = (reattach_step == 20) ? 7 : 9;
@@ -10132,4 +10132,79 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
         }
         CHECK(reattach_done);
     }
+
+    // Run restart via run_state = "none" while cursor.latest still holds the prior run's high step (180):
+    // must clear shown_map without latching scan_min_step = 180 or sending a stale batch, and must complete
+    // cleanly once the new run emits step 0 in "running".
+    input.cursor.live = true;
+    input.run_state = "none";
+    const auto none_out = step_frame();
+    CHECK(none_out.commands.empty());
+    CHECK(backend.map_images == 0);
+    CHECK(input.states.at("completed").get<int>() == 0);
+
+    input.run_state = "running";
+    input.step = 0;
+    input.cursor.step = 0;
+    input.cursor.latest = 0;
+    input.series["loss"] = {{0.0}, {2.30}};
+    bool restart_done = false;
+    for (int b = 0; b < 6; ++b) {
+        const auto out = step_frame();
+        const int comp = input.states.at("completed").get<int>();
+        if (comp < 81) {
+            REQUIRE(out.commands.size() == 1u);
+            answer(out.commands[0], 0, 0.70, 8);
+        } else {
+            CHECK(comp == 81);
+            CHECK(backend.map_images == 1);
+            CHECK(backend.map_w == 9);
+            CHECK(input.states.at("scan_step").get<int>() == 0);
+            CHECK(input.states.at("score_step").get<int>() == 0);
+            restart_done = true;
+            break;
+        }
+    }
+    REQUIRE(restart_done);
+    const auto step0_rgba = backend.last_map_rgba;
+
+    // In-attachment live step reset (StepHistory::new_epoch without "none" or nil) mid-scan:
+    // advance to step 300, answer batch 1 (32/81 partial cells), then reset cursor.latest to step 1
+    // while run_state stays "running". Must retain step0_rgba without blanking and finish all 81 cells at step 1.
+    input.step = 300;
+    input.cursor.step = 300;
+    input.cursor.latest = 300;
+    input.series["loss"] = {{299.0}, {0.08}};
+    auto step300_out = step_frame();
+    REQUIRE(step300_out.commands.size() == 1u);
+    answer(step300_out.commands[0], 300, 0.30, 8);
+    step300_out = step_frame();
+    REQUIRE(input.states.at("completed").get<int>() == 32);
+    CHECK(backend.last_map_rgba == step0_rgba);
+
+    input.step = 1;
+    input.cursor.step = 1;
+    input.cursor.latest = 1;
+    input.series["loss"] = {{0.0}, {2.10}};
+    bool epoch_reset_done = false;
+    for (int b = 0; b < 6; ++b) {
+        const auto out = step_frame();
+        const int comp = input.states.at("completed").get<int>();
+        if (comp < 81) {
+            CHECK(backend.map_images == 1);
+            CHECK(backend.last_map_rgba == step0_rgba);
+            REQUIRE(out.commands.size() == 1u);
+            answer(out.commands[0], 1, 0.92, 8);
+        } else {
+            CHECK(comp == 81);
+            CHECK(backend.map_images == 1);
+            CHECK(backend.map_w == 9);
+            CHECK(backend.last_map_rgba != step0_rgba);
+            CHECK(input.states.at("scan_step").get<int>() == 1);
+            CHECK(input.states.at("score_step").get<int>() == 1);
+            epoch_reset_done = true;
+            break;
+        }
+    }
+    CHECK(epoch_reset_done);
 }

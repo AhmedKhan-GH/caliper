@@ -742,4 +742,16 @@ TEST_CASE("probe scores v4: changing probe_digit and running a second grid pass 
     p.input.run_state.reset();
     p.frame();
     CHECK(p.backend.rect_fills + 2 == busy_rects);
+
+    // Reattaching in "paused" at step 16 and completing the second 512-digit grid pass updates both the Grid
+    // percentage and step 16 on the same completion frame without a 1-frame stale-percentage skew.
+    p.sent.clear();
+    p.input.run_state = "paused";
+    p.frame();
+    REQUIRE(grid_count(p) == 1);
+    for (int digit = 0; digit < 511; ++digit) answer_grid(p, 16.0);
+    p.input.tensors["grid_reply"] = grid_reply(p, last_grid(p), 511, 16.0);
+    p.frame();
+    CHECK_MESSAGE(p.backend.shows("Grid: 99.2% at step 16"), p.backend.all_texts());
+    CHECK_FALSE(p.backend.shows("Grid: 75.0% at step 16"));
 }

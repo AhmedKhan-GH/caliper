@@ -46,6 +46,7 @@ local scan_step_lo = math.huge
 local scan_step_hi = -1
 local rescan_seq = 0
 local last_scan_model_step = -1
+local last_latest = -1
 local last_run_state: string? = nil
 local detached = false
 local last_scores: { number } = {}
@@ -441,6 +442,7 @@ return {
             end
             if run_state == nil and last_run_state ~= nil then
                 detached = true
+                last_latest = -1
             elseif run_state ~= nil then
                 if detached then
                     epoch = ""
@@ -451,14 +453,24 @@ return {
                 shown_map = nil
                 epoch = ""
                 scores, scores_steps = {}, {}
+                pending = nil
                 next_case, completed = 1, 0
+                scan_min_step = -1
+                scan_step_lo, scan_step_hi = math.huge, -1
                 last_scores = {}
                 last_case, last_step = -1, -1
                 last_scan_model_step = -1
+                last_latest = -1
             end
             last_run_state = run_state
         end
-        local can_eval = not ctx.viewer_only and ctx.can_evaluate and not detached
+        if run_state ~= "none" and cursor_info.latest >= 0 then
+            if last_latest >= 0 and cursor_info.latest < last_latest then
+                epoch = ""
+            end
+            last_latest = cursor_info.latest
+        end
+        local can_eval = not ctx.viewer_only and ctx.can_evaluate and not detached and run_state ~= "none"
         if not labels then labels = sources.tensor("labels") end
         local truth = labels
         local ready = truth ~= nil and not truth.truncated
@@ -546,7 +558,7 @@ return {
         local x = state_typed.int("probe_x", 11, lo_x, hi_x)
         local y = state_typed.int("probe_y", 11, lo_y, hi_y)
         local key = string.format("occlusion:%d:%d:%d:%d", digit, cover_w, cover_h, rescan_seq)
-        if key ~= epoch then
+        if run_state ~= "none" and key ~= epoch then
             epoch, scores, scores_steps, pending, next_case, completed = key, {}, {}, nil, 1, 0
             scan_min_step = if cursor_info.live then cursor_info.latest else -1
             scan_step_lo, scan_step_hi = math.huge, -1
