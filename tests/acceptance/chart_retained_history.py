@@ -65,7 +65,7 @@ SUITE_LIMIT_S = 300.0
 CHILD_EXIT_WAIT_S = 10.0
 STEP0_RUN_STEPS = 40
 MIDRUN_TARGET_STEP = 80   # > kDefaultLiveDepth (64) so default raw ring depth would drop step 0
-MIDRUN_TOTAL_STEPS = 180
+MIDRUN_TOTAL_STEPS = 240
 POSTRUN_TOTAL_STEPS = 140  # > 2 * kDefaultLiveDepth (64)
 
 STOCK_INSTRUMENTS = (
@@ -445,6 +445,8 @@ def drive(args: argparse.Namespace) -> dict:
             lambda: (s.runs().get(rid2, {}).get("step") or 0) >= MIDRUN_TARGET_STEP,
             90,
         )
+        s.call("run_pause", {"op": "pause", "run": rid2})
+        s.until("run2 paused at midrun checkpoint", lambda: s.runs().get(rid2, {}).get("state") == "paused", 30)
 
         # Late subscriber attaching mid-run reads retained history from step 0 first, then continues live.
         ws_late_mid = work / "ws-late-mid"
@@ -459,12 +461,6 @@ def drive(args: argparse.Namespace) -> dict:
             s_late, "late_midrun_initial", min_points=10, min_last_step=MIDRUN_TARGET_STEP
         )
         s_late.capture("late-midrun-spatial_robustness")
-        late_continued = check_spatial_charts(
-            s_late,
-            "late_midrun_continued",
-            min_points=late_initial["natural"]["points"] + 1,
-            min_last_step=late_initial["natural"]["last"] + 2,
-        )
         s_late.call("instrument_open", {"id": "class_separation"})
         late_class = check_class_separation_charts(
             s_late,
@@ -475,6 +471,33 @@ def drive(args: argparse.Namespace) -> dict:
             min_probe_last=0,
             require_trajectory=False,
         )
+        s_late.call("instrument_open", {"id": "spatial_robustness"})
+
+        # Open chart instruments mid-run in the main app while paused to verify retained backfill from step 0.
+        s.call("instrument_open", {"id": "spatial_robustness"})
+        spatial_opened = check_spatial_charts(
+            s, "midrun_open", min_points=10, min_last_step=MIDRUN_TARGET_STEP
+        )
+        s.capture("midrun-spatial_robustness")
+        s.call("instrument_open", {"id": "class_separation"})
+        class_opened = check_class_separation_charts(
+            s,
+            "midrun_open",
+            min_batch_points=MIDRUN_TARGET_STEP,
+            min_batch_last=MIDRUN_TARGET_STEP,
+            min_probe_points=10,
+            min_probe_last=MIDRUN_TARGET_STEP,
+        )
+        s.capture("midrun-class_separation")
+
+        # Resume run2 and verify live continuation from step 0 in both the late subscriber and the main app.
+        s.call("run_pause", {"op": "resume", "run": rid2})
+        late_continued = check_spatial_charts(
+            s_late,
+            "late_midrun_continued",
+            min_points=late_initial["natural"]["points"] + 1,
+            min_last_step=late_initial["natural"]["last"] + 2,
+        )
         report["late_subscriber"]["midrun"] = {
             "spatial_initial": late_initial,
             "spatial_continued": late_continued,
@@ -483,43 +506,28 @@ def drive(args: argparse.Namespace) -> dict:
         late_mid_app.close()
         late_mid_app = None
 
-        # Open each instrument mid-run in the main app: full series from step 0 + live continuation.
-        midrun_summary: dict[str, object] = {}
-        for inst in ("spatial_robustness", "class_separation", "digit_occlusion", "stroke_evidence", "decision_boundary"):
+        class_continued = check_class_separation_charts(
+            s,
+            "midrun_continue",
+            min_batch_points=class_opened["accuracy"]["points"] + 2,
+            min_batch_last=class_opened["accuracy"]["last"] + 2,
+            min_probe_points=class_opened["trajectory"]["points"] + 1,
+            min_probe_last=class_opened["trajectory"]["last"] + 2,
+        )
+        s.call("instrument_open", {"id": "spatial_robustness"})
+        spatial_continued = check_spatial_charts(
+            s,
+            "midrun_continue",
+            min_points=spatial_opened["natural"]["points"] + 1,
+            min_last_step=spatial_opened["natural"]["last"] + 2,
+        )
+        midrun_summary: dict[str, object] = {
+            "spatial_robustness": {"opened": spatial_opened, "continued": spatial_continued},
+            "class_separation": {"opened": class_opened, "continued": class_continued},
+        }
+        for inst in ("digit_occlusion", "stroke_evidence", "decision_boundary"):
             s.call("instrument_open", {"id": inst})
-            if inst == "spatial_robustness":
-                opened = check_spatial_charts(
-                    s, "midrun_open", min_points=10, min_last_step=MIDRUN_TARGET_STEP
-                )
-                s.capture("midrun-spatial_robustness")
-                continued = check_spatial_charts(
-                    s,
-                    "midrun_continue",
-                    min_points=opened["natural"]["points"] + 1,
-                    min_last_step=opened["natural"]["last"] + 2,
-                )
-                midrun_summary[inst] = {"opened": opened, "continued": continued}
-            elif inst == "class_separation":
-                opened = check_class_separation_charts(
-                    s,
-                    "midrun_open",
-                    min_batch_points=MIDRUN_TARGET_STEP,
-                    min_batch_last=MIDRUN_TARGET_STEP,
-                    min_probe_points=10,
-                    min_probe_last=MIDRUN_TARGET_STEP,
-                )
-                s.capture("midrun-class_separation")
-                continued = check_class_separation_charts(
-                    s,
-                    "midrun_continue",
-                    min_batch_points=opened["accuracy"]["points"] + 2,
-                    min_batch_last=opened["accuracy"]["last"] + 2,
-                    min_probe_points=opened["trajectory"]["points"] + 1,
-                    min_probe_last=opened["trajectory"]["last"] + 2,
-                )
-                midrun_summary[inst] = {"opened": opened, "continued": continued}
-            else:
-                midrun_summary[inst] = check_non_chart_instrument_clean(s, inst, "midrun")
+            midrun_summary[inst] = check_non_chart_instrument_clean(s, inst, "midrun")
 
         report["midrun"] = midrun_summary
         stop_run_cleanly(s, rid2)

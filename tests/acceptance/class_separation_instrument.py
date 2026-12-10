@@ -378,7 +378,7 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
                 last_batch = 0 if finished_step is None else min(target, finished_step - 1)
                 for name in ("accuracy", "loss"):
                     curve = data["series"][name]
-                    expected = np.arange(last_batch + 1) if name == "accuracy" else [last_batch]
+                    expected = np.arange(last_batch + 1)
                     np.testing.assert_array_equal(decode_values(curve["x"]), expected)
                     values = decode_values(curve["y"])
                     if values.size != len(expected) or not np.isfinite(values).all():

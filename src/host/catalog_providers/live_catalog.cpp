@@ -413,14 +413,17 @@ void LiveCatalog::merge_retained_series(RetainedSeries& r, std::uint64_t start, 
 }
 
 void LiveCatalog::reset_retained_series() {
+    std::lock_guard<std::mutex> hlock(history_append_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     retained_series_.clear();
+    fresh_retention_ = true;
 }
 
 void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
                                 const std::vector<std::int64_t>& steps) {
     const std::size_t count = std::min(values.size(), steps.size());
     if (count == 0) return;
+    std::lock_guard<std::mutex> hlock(history_append_mutex_);
     SeriesCorrections corrections;
     TensorData tail_tensor;
     std::vector<std::int64_t> tail_steps;
@@ -557,6 +560,7 @@ void LiveCatalog::set_publication(LivePublicationState state) {
 
 void LiveCatalog::apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views,
                         LivePublicationState state) {
+    std::unique_lock<std::mutex> hlock(history_append_mutex_);
     const std::uint64_t t = now();
     std::vector<const ViewFrame*> to_copy;
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
@@ -573,6 +577,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
             views_.clear();
             retained_series_.clear();
+            fresh_retention_ = false;
             attached_ = false;
             session_.clear();
             return;
@@ -580,10 +585,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
         if (new_attachment) {
-            if (attached_ && !session_.empty() && session_ != session) retained_series_.clear();
+            if (!fresh_retention_ && attached_ && !session_.empty() && session_ != session) retained_series_.clear();
             views_.clear();
             ++served_version_;
         }
+        fresh_retention_ = false;
         const bool will_clear_history = new_attachment && options_.history && options_.history->run().empty();
         if (!attached_) ++revision_;
         attached_ = true;
@@ -776,6 +782,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
     }
     if (made.empty() && series_work.empty()) return;
     keep_steps(made, steps, series_work);
+    hlock.unlock();
     if (made.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& [f, tensor] : made) {

@@ -755,14 +755,20 @@ class _Producer:
             st = self.ring.series.get(s.view)
             if st is None:
                 return
-            self._pump_series(st)
+            got, s_busy = self._pump_series(st)
             h = self.history(st)
             back = s.resolved["budget"]["max_backfill"]
             s.series = st
             s.next = max(h.first(), h.total - back)
+            if got and st.watched:
+                for ln in self.links:
+                    if any(x.series is st for x in ln.subs.values()):
+                        ln.wake.set()
             st.watched = True
             link.wake.set()
             self.ring.changed()
+            if s_busy:
+                self.ring._wake()
             return
         with self.ring.lock:
             v = self.ring.views.get(s.view)

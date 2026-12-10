@@ -14,10 +14,12 @@
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/source_gate.h>
 
+#include <atomic>
 #include <filesystem>
 #include <random>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace caliper_host;
@@ -807,10 +809,31 @@ TEST_CASE("retain_series preserves stamped history past the 4096 display ring an
     CHECK(kept.front().second.element(0) == doctest::Approx(0.0f));
     CHECK(kept.back().second.element(0) == doctest::Approx(0.4999f));
 
-    // Switch to another run and restore run-a: the catalog serves the full 1-D retained series, not a 0-d scalar.
+    // Switch from an active/ended run (where update(nullptr) preserves attached_/session_) to run-b,
+    // delivering pre-apply retain_series chunks before the first run-b catalog frame, then restore run-a.
+    catalog.update(nullptr, {}, {false, true, {}});
     catalog.reset_retained_series();
     history.select_run("run-b");
-    catalog.apply(true, "run-b-session", {});
+    for (std::size_t chunk_start : {std::size_t(0), std::size_t(4096)}) {
+        const std::size_t chunk_len = std::min<std::size_t>(4096, 5000 - chunk_start);
+        std::vector<float> vals(chunk_len);
+        std::vector<std::int64_t> stps(chunk_len);
+        for (std::size_t i = 0; i < chunk_len; ++i) {
+            const std::size_t idx = chunk_start + i;
+            vals[i] = 0.5f + static_cast<float>(idx) * 0.0001f;
+            stps[i] = static_cast<std::int64_t>(idx);
+        }
+        catalog.retain_series("accuracy", chunk_start, vals, stps);
+    }
+    catalog.apply(true, "run-b-session", {display});
+    history.configure(bp.blueprint, "class_separation");
+    catalog.apply(true, "run-b-session", {display});
+    const auto kept_b = history.window("accuracy", 0, 10000);
+    REQUIRE(kept_b.size() == 5000);
+    CHECK(kept_b.front().first == 0);
+    CHECK(kept_b.back().first == 4999);
+    CHECK(kept_b.front().second.element(0) == doctest::Approx(0.5f));
+
     history.select_run("run-a");
     catalog.restore();
 
@@ -821,4 +844,51 @@ TEST_CASE("retain_series preserves stamped history past the 4096 display ring an
     CHECK(restored.tensor.element(0) == doctest::Approx(0.0f));
     CHECK(restored.tensor.element(4999) == doctest::Approx(0.4999f));
     CHECK(restored.step == 4999);
+}
+
+TEST_CASE("concurrent retain_series backfill and catalog apply never trigger a false epoch wipe") {
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'act'\ncatalog = 'live:act'\nhistory = 64\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n");
+    REQUIRE(bp.ok());
+
+    for (int round = 0; round < 24; ++round) {
+        StepHistory history;
+        history.select_run("run-concurrent");
+        history.configure(bp.blueprint, "class_separation");
+        LiveCatalog::Options options;
+        options.history = &history;
+        LiveCatalog catalog(options);
+        catalog.reset_retained_series();
+
+        const float probe_val = 42.0f;
+        ViewFrame probe = f32_frame("act", 1, &probe_val, {1}, 50);
+        catalog.apply(true, "s-concurrent", {probe});
+        REQUIRE(history.at("act", 50));
+
+        std::vector<float> vals(51);
+        std::vector<std::int64_t> stps(51);
+        for (int i = 0; i <= 50; ++i) {
+            vals[static_cast<std::size_t>(i)] = static_cast<float>(i) * 0.01f;
+            stps[static_cast<std::size_t>(i)] = i;
+        }
+        auto series_frame = stamped_series("accuracy", 1, vals, stps);
+
+        std::atomic<bool> go{false};
+        std::thread receiver([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            catalog.retain_series("accuracy", 0, vals, stps);
+        });
+        go.store(true, std::memory_order_release);
+        catalog.apply(true, "s-concurrent", {series_frame, probe});
+        receiver.join();
+
+        REQUIRE(history.at("act", 50));
+        CHECK(history.at("act", 50)->second.element(0) == doctest::Approx(42.0f));
+        const auto acc = history.window("accuracy", 0, 100);
+        REQUIRE(acc.size() == 51);
+        CHECK(acc.front().first == 0);
+        CHECK(acc.back().first == 50);
+    }
 }

@@ -54,6 +54,7 @@
 
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/loaders/tensor.h>
+#include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
 
 #include <cstdint>
@@ -69,7 +70,6 @@
 struct CaliperCore;
 namespace caliper_builder {
 class EventSink;
-class StepHistory;
 }  // namespace caliper_builder
 namespace caliper_live { class Attachment; struct Snapshot; }
 
@@ -274,9 +274,11 @@ private:
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;
+    mutable std::mutex history_append_mutex_;
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
     std::map<std::string, RetainedSeries> retained_series_;   // by name
+    bool fresh_retention_ = false;
     bool attached_ = false;
     void set_publication(LivePublicationState state);  // Caller holds mutex_.
     LivePublicationState publication_;

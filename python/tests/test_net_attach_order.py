@@ -306,13 +306,19 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     for step in range(5):
         caliper.step()
         caliper.series(float(step) * 0.25, "acc")
-    # Announce the view list once, then push five unwatched samples into st.q while the pump sleeps.
     caliper.flush()
-    s.producer.pump_once()
-    for step in range(5, 10):
-        caliper.step()
-        caliper.series(float(step) * 0.25, "acc")
-    assert len(s.ring.series["acc"].q) == 5
+
+    def pump_is_idle() -> bool:
+        return bool(s._idle if sender == "native" else s._pump_idle)
+
+    async def wait_pump_idle_and_drained() -> None:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + HANG_S
+        while loop.time() < end:
+            if not s.ring.series["acc"].q and pump_is_idle():
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("pump did not drain initial series and return to idle")
 
     async def go_stamped():
         url = s.stream_url
@@ -326,6 +332,11 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                     await ws.send(w.encode(w.Pong(m.nonce)))
                 if isinstance(m, w.Views) and lists("acc")(m):
                     break
+            await wait_pump_idle_and_drained()
+            for step in range(5, 10):
+                caliper.step()
+                caliper.series(float(step) * 0.25, "acc")
+            assert len(s.ring.series["acc"].q) == 5
             await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
                                                data_view={"budget": {"max_backfill": 100}})))
             got = []

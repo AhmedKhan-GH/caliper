@@ -2199,7 +2199,7 @@ id = "inspector"
 primitive = "ui"
 bind = { loss = "loss_history", trajectory = "digit_trajectory" }
 )toml";
-    const auto parsed = blueprint::parse_toml(toml);
+    const auto parsed = caliper_builder::blueprint::parse_toml(toml);
     REQUIRE(parsed.ok());
     s.history().configure(parsed.blueprint);
 
