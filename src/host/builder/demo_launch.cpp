@@ -202,6 +202,24 @@ std::string DemoScriptCheck::notice_title(const BuiltInDemo& demo) {
     return demo.demo_dir.empty() ? "Demo Script Changed" : "Demo Not Started";
 }
 
+bool can_run_demo_again(const BuiltInDemo& demo, const std::string& workspace,
+                        const std::vector<cb::RunEntry>& runs, DemoScriptCheck& script_check) {
+    if (!demo.demo_dir.empty() || demo.run_script.empty() || workspace.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_directory(fs::u8path(workspace), ec)) return false;
+    if (script_check.changed(demo, workspace)) return false;
+    bool has_ended_demo_run = false;
+    for (const auto& run : runs) {
+        if (run.state == "starting" || run.state == "running" || run.state == "paused" || run.state == "stepping")
+            return false;
+        if (run.managed && run.script == demo.run_script && run.args == demo.run_args &&
+            (run.state == "finished" || run.state == "failed" || run.state == "stopped" || run.state == "exited")) {
+            has_ended_demo_run = true;
+        }
+    }
+    return has_ended_demo_run;
+}
+
 std::string advance_demo_forks(const BuiltInDemo& demo, cb::ModelRunner& runner,
                                std::set<std::string>& attempted) {
     const auto runs = runner.list();

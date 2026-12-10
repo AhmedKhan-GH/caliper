@@ -7,6 +7,10 @@
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/blueprint/blueprint.h>
 
+#if defined(CALIPER_HAVE_UI_VM)
+#include "ui_piece/ui_vm.h"
+#endif
+
 #include <doctest/doctest.h>
 
 #include <fstream>
@@ -837,13 +841,13 @@ TEST_CASE("an r32uint texture declares at most one scalar item field") {
 }
 
 TEST_CASE("ui piece manifest, hash pinning, Luau :: preservation and UI refusal codes") {
-    // All 8 UI refusal code constants are exposed and distinct.
+    // All 7 UI refusal code constants are exposed and distinct.
     const std::set<std::string> ui_codes = {
-        cp::kPieceUiParseError,   cp::kPieceUiTypeError,   cp::kPieceUiCheckTimeout,
+        cp::kPieceUiParseError,   cp::kPieceUiTypeError,
         cp::kProgramUiError,      cp::kProgramUiOverMemory, cp::kProgramUiOverSteps,
         cp::kProgramUiOverTime,   cp::kProgramUiOverLimits,
     };
-    CHECK(ui_codes.size() == 8);
+    CHECK(ui_codes.size() == 7);
 
     cs::Piece p;
     p.name = "slider_demo";
@@ -855,6 +859,18 @@ TEST_CASE("ui piece manifest, hash pinning, Luau :: preservation and UI refusal 
         "    ui.text(tostring(v))\nend\nreturn { draw = draw }\n";
     CHECK_MESSAGE(cp::check_piece_manifest(p).ok(), cp::check_piece_manifest(p).message);
     CHECK(cp::check_piece_file(p, "ui.luau").ok());
+
+#if defined(CALIPER_HAVE_UI_VM)
+    const caliper_ui::UiCheckResult checked_default =
+        caliper_ui::check_and_compile_ui_piece(p.files.at("ui.luau"));
+    CHECK_MESSAGE(checked_default.ok(), checked_default.diagnostic.message);
+    CHECK(!checked_default.bytecode.empty());
+
+    const caliper_ui::UiCheckResult checked_explicit = caliper_ui::check_and_compile_ui_piece(
+        p.files.at("ui.luau"), caliper_ui::limits::kSourceBytesMax, p.name);
+    CHECK_MESSAGE(checked_explicit.ok(), checked_explicit.diagnostic.message);
+    CHECK(!checked_explicit.bytecode.empty());
+#endif
 
     // resolve_imports skips ui.luau so Luau :: type assertions pass through untouched.
     const cp::Resolved r = cp::resolve_imports(p);

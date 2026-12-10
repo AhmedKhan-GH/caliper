@@ -109,7 +109,8 @@ target_link_libraries(caliper_tests PRIVATE caliper_gfx)
 # The colormap by keys on the CPU (src/host/gfx/colormap_keys.h) on the boundary sets of
 # tests/shaders/colormap_cases.h, against the reference compiled into this binary.
 target_sources(caliper_tests PRIVATE test_colormap_keys.cpp)
-target_sources(caliper_tests PRIVATE test_loader.cpp)
+target_sources(caliper_tests PRIVATE test_loader.cpp
+    ${CMAKE_SOURCE_DIR}/src/host/instrument_process/launch.cpp)
 # UI recovery after an instrument fault (src/host/ui/ui_recovery.h, header-only):
 # headless ImGui/ImPlot/ImPlot3D contexts handed to the throwing fixture.
 target_sources(caliper_tests PRIVATE test_ui_recovery.cpp)
@@ -258,11 +259,11 @@ add_executable(caliper_ui_tests
     ui_piece/test_robustness_chart.cpp
     test_sternbild_fonts.cpp)
 target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui doctest::doctest)
+target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui Luau.VM doctest::doctest)
 set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
-set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity")
+set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity" RUN_SERIAL TRUE)
 
 # 2,000-frame soak test across all MNIST exemplar UI pieces: verifies zero refusals
 # and flat post-GC Luau VM heap after warmup.
@@ -1071,6 +1072,15 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_class_separation_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
+    # Same 300 s CTest hang guard as caliper_class_separation_acceptance and caliper_m17_demo_acceptance.
+    add_test(NAME caliper_demo_run_again_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/demo_run_again.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/demo-run-again-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/demo-run-again-work" --ctest)
+    set_tests_properties(caliper_demo_run_again_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
     add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/finished_stock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-captures"
@@ -1085,6 +1095,19 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>"
         --work "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-early-work" --early-finish --ctest)
     set_tests_properties(caliper_finished_stock_early_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 600
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    # The M17 demo script (docs/builder/saved-instruments.md): a copy of Class Separation with a hand
+    # edit and two agent turns, undo history across a clean SIGTERM restart, save, rename and remove,
+    # and the C++ MNIST instrument in its own host process ended from outside.
+    # Use the Class Separation driver's 240 s limit for test work. The 300 s CTest cap also covers
+    # Python startup and process cleanup.
+    add_test(NAME caliper_m17_demo_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/m17_demo.py"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/m17-demo-work" --instruments "${CMAKE_BINARY_DIR}/instruments"
+        --limit-s 240)
+    set_tests_properties(caliper_m17_demo_acceptance PROPERTIES LABELS "mnist;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
     # The packaged-app acceptance builds no wheel: it runs only when the cache names a staged Caliper.app
@@ -1227,6 +1250,7 @@ if(NOT CALIPER_WITH_BUILDER AND (APPLE OR WIN32))
     if(Python3_Interpreter_FOUND)
         add_test(NAME caliper_no_builder_project
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_no_builder_project.py $<TARGET_FILE:caliper>)
-        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360)
+        set_tests_properties(caliper_no_builder_project PROPERTIES LABELS "landing" TIMEOUT 360
+            SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
     endif()
 endif()

@@ -88,4 +88,10 @@ const Fonts& fonts();
 // or no Display face is loaded.
 float display_kern(unsigned int left_cp, unsigned int right_cp);
 
+// Replaces any UTF-8 code point absent from `font` (or above ImGui's ImWchar
+// ceiling) with reversible lowercase JSON \uXXXX or \uD8XX\uDCXX surrogate-pair
+// escapes, and any invalid UTF-8 byte with \xHH. When `font` is null, uses the
+// active ImGui font if one is loaded, else escapes all non-ASCII bytes.
+std::string escape_missing_glyphs(ImFont* font, const std::string& text);
+
 }  // namespace sternbild

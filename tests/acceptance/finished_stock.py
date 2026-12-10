@@ -131,29 +131,29 @@ def check_morph_newest(s: Session, held_step: int, captures: Path) -> None:
 
     before = cursor_position()
     if before != (False, held_step):
-        raise Fail(f"Morph cursor moved before the newest reply check: {before}")
-    held, live, evaluation_id = s.until("same newest Morph reply at live and held cursors", matching_replies, 45)
+        raise Fail(f"Decision Boundary cursor moved before the newest reply check: {before}")
+    held, live, evaluation_id = s.until("same newest Decision Boundary reply at live and held cursors", matching_replies, 45)
     after = cursor_position()
     if after != before:
-        raise Fail(f"Morph live lookup changed the held cursor from {before} to {after}")
+        raise Fail(f"Decision Boundary live lookup changed the held cursor from {before} to {after}")
 
     shape, held_flat = tensor_value(held, "eval_result")
     live_shape, live_flat = tensor_value(live, "eval_result")
     if len(shape) != 2 or shape[0] < 1 or shape[1] != 795 or live_shape != shape:
-        raise Fail(f"Morph newest evaluation shapes differ or are incomplete: held {shape}, live {live_shape}")
+        raise Fail(f"Decision Boundary newest evaluation shapes differ or are incomplete: held {shape}, live {live_shape}")
     np.testing.assert_array_equal(held_flat, live_flat)
     rows = live_flat.reshape(shape)
     np.testing.assert_array_equal(rows[:, 0], 400)
     check_morph_input(live, rows[0])
     probabilities = rows[:, 785:]
     if not np.isfinite(probabilities).all() or not np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-5):
-        raise Fail("The newest Morph probabilities are invalid.")
+        raise Fail("The newest Decision Boundary probabilities are invalid.")
     for data in (held, live):
         probs_shape, probs = tensor_value(data, "eval_probs")
         if probs_shape != (shape[0], 10):
-            raise Fail(f"The newest Morph probability tensor has shape {probs_shape}.")
+            raise Fail(f"The newest Decision Boundary probability tensor has shape {probs_shape}.")
         np.testing.assert_allclose(probs.reshape(probs_shape), probabilities, rtol=0, atol=1e-7)
-    (captures / "finished-morph-newest.json").write_text(json.dumps({
+    (captures / "finished-decision-boundary-newest.json").write_text(json.dumps({
         "cursor_before": before, "cursor_after": after, "evaluation_id": evaluation_id, "step": 400,
         "shape": shape, "content_sha256": sha256(live_flat.tobytes()).hexdigest(),
     }, indent=2))
@@ -196,7 +196,7 @@ def values_snapshot(s: Session, name: str) -> dict:
             "eval_fc2": tensor_value(dense, "eval_fc2"),
             "eval_reply": tensor_value(evidence, "eval_reply"),
         }
-    if name == "morph":
+    if name == "decision_boundary":
         data = s.call("panel_data", {"panel": "morph_stage"})["data"]
         return {key: tensor_value(data, key) for key in ("eval_result", "eval_probs")}
     if name == "spatial_robustness":
@@ -306,58 +306,88 @@ def check_occlusion_map(s: Session) -> None:
     pages = [tensor_value(data, key)[1] for key in sorted(data["tensors"]) if key.startswith("images_")]
     bank = np.concatenate(pages).reshape(512, 28, 28)
     digit = int(data["states"]["probe_digit"])
-    cover = (3, 5, 6, 28)[int(data["states"]["cover_index"]) - 1]
-    side = 29 - cover
-    total = side * side
     base = bank[digit]
-    expected = np.empty((total, 10), dtype=np.float32)
-    for first in range(0, total, 32):
-        count = min(32, total - first)
-        images = []
-        for case in range(first, first + count):
-            x, y = case % side, case // side
-            image = base.copy()
-            image[y:y + cover, x:x + cover] = .1307
-            images.append(((image - .1307) / .3081).astype(np.float32).ravel())
-        batch = np.stack(images)
-        evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
 
-        def matching():
-            columns = []
-            # Compare with the direct evaluator's reply separately from the
-            # result of the instrument's own scan.
-            for start in range(0, 795, 64):
-                width = min(64, 795 - start)
-                sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
-                                                   "count": [count, width]}, allow_error=True)
-                if sample.get("shape") != [count, 795]:
+    def verify_cover(cover_w: int, cover_h: int, expected_index: int) -> None:
+        map_w, map_h = 29 - cover_w, 29 - cover_h
+        total = map_w * map_h
+        def cover_ready():
+            got = {item["id"]: item["value"] for item in s.call("state_get", {
+                "ids": ["cover_width", "cover_height", "cover_index", "completed"],
+            })["states"]}
+            return (got["cover_width"] == cover_w and got["cover_height"] == cover_h
+                    and got["cover_index"] == expected_index and got["completed"] == total)
+        s.until(f"occlusion {cover_w}x{cover_h} scan ({total} positions)", cover_ready, 180)
+
+        expected = np.empty((total, 10), dtype=np.float32)
+        for first in range(0, total, 32):
+            count = min(32, total - first)
+            images = []
+            for case in range(first, first + count):
+                x, y = case % map_w, case // map_w
+                image = base.copy()
+                image[y:y + cover_h, x:x + cover_w] = .1307
+                images.append(((image - .1307) / .3081).astype(np.float32).ravel())
+            batch = np.stack(images)
+            evaluate(s, batch.ravel().tolist(), [count, 1, 28, 28])
+
+            def matching():
+                columns = []
+                # Compare with the direct evaluator's reply separately from the
+                # result of the instrument's own scan.
+                for start in range(0, 795, 64):
+                    width = min(64, 795 - start)
+                    sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
+                                                       "count": [count, width]}, allow_error=True)
+                    if sample.get("shape") != [count, 795]:
+                        return None
+                    columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
+                rows = np.concatenate(columns, axis=1)
+                if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
                     return None
-                columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
-            rows = np.concatenate(columns, axis=1)
-            if np.any(rows[:, 0] != 400) or not np.array_equal(rows[:, 1:785], batch):
-                return None
-            return rows.tolist()
+                return rows.tolist()
 
-        reply = s.until(f"direct occlusion batch {first}", matching, 45)
-        rows = np.asarray(reply, dtype=np.float32)
-        expected[first:first + count] = rows[:, 785:]
+            reply = s.until(f"direct occlusion {cover_w}x{cover_h} batch {first}", matching, 45)
+            rows = np.asarray(reply, dtype=np.float32)
+            expected[first:first + count] = rows[:, 785:]
 
-    ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
-    for case in range(total):
-        s.call("state_set", {"id": "probe_x", "value": case % side})
-        s.call("state_set", {"id": "probe_y", "value": case // side})
-        observed = {}
-        def selected():
-            nonlocal observed
-            states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
-            observed = states
-            return states if states["score_case"] == case + 1 and states["score_step"] == 400 else None
-        try:
-            states = s.until(f"occlusion map value {case}", selected, 45)
-        except Fail as error:
-            raise Fail(f"{error}; observed={json.dumps(observed)}") from error
-        shown = np.array([states[f"score_{i}"] for i in range(10)])
-        np.testing.assert_allclose(shown, expected[case], rtol=0, atol=1e-6)
+        ids = ["score_case", "score_step"] + [f"score_{i}" for i in range(10)]
+        for case in range(total):
+            s.call("state_set", {"id": "probe_x", "value": case % map_w})
+            s.call("state_set", {"id": "probe_y", "value": case // map_w})
+            observed = {}
+            def selected():
+                nonlocal observed
+                states = {item["id"]: item["value"] for item in s.call("state_get", {"ids": ids})["states"]}
+                observed = states
+                return states if states["score_case"] == case + 1 and states["score_step"] == 400 else None
+            try:
+                states = s.until(f"occlusion {cover_w}x{cover_h} map value {case}", selected, 45)
+            except Fail as error:
+                raise Fail(f"{error}; observed={json.dumps(observed)}") from error
+            shown = np.array([states[f"score_{i}"] for i in range(10)])
+            np.testing.assert_allclose(shown, expected[case], rtol=0, atol=1e-6)
+
+    cover_w = int(data["states"]["cover_width"])
+    cover_h = int(data["states"]["cover_height"])
+    cover_index = int(data["states"]["cover_index"])
+    if (cover_w, cover_h, cover_index) != (6, 6, 3):
+        raise Fail(f"unexpected default occlusion cover: {(cover_w, cover_h, cover_index)}")
+    verify_cover(cover_w, cover_h, cover_index)
+
+    # Resize to a non-square rectangle and verify the full 20 x 24 map against direct evaluation.
+    s.call("state_set", {"id": "cover_width", "value": 9})
+    s.call("state_set", {"id": "cover_height", "value": 5})
+    verify_cover(9, 5, 0)
+
+    # Restore the default 6 x 6 preset so subsequent state matches default.
+    s.call("state_set", {"id": "cover_index", "value": 3})
+    def restored():
+        got = {item["id"]: item["value"] for item in s.call("state_get", {
+            "ids": ["cover_width", "cover_height", "cover_index", "completed"],
+        })["states"]}
+        return got["cover_width"] == 6 and got["cover_height"] == 6 and got["cover_index"] == 3 and got["completed"] == 529
+    s.until("occlusion restored default 6x6 scan", restored, 180)
 
 
 def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
@@ -371,7 +401,7 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
         piece = data.get("ui_piece")
         if piece and (piece.get("state") != "ready" or piece.get("error")):
             raise Fail(f"{name}/{item['id']} has a UI error: {json.dumps(piece)}")
-    if name == "morph":
+    if name == "decision_boundary":
         check_morph_frames(s, [])
         return {"ok": True, "panels": []}
     check = s.call("blueprint_check", {"width": 1440, "height": 900, "gestures": [gesture]})
@@ -407,9 +437,9 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         raise Fail(f"finished producer {pid} exited") from error
 
     specs = [
-        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .784, "fy": .472, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
+        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .627, "fy": .531, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
         ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "frames": 4, "expect_linked_change": True}),
-        ("morph", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
+        ("decision_boundary", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
         ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
         ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "frames": 4, "expect_linked_change": True}),
     ]
@@ -423,12 +453,12 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         if name == "digit_occlusion":
             s.call("state_set", {"id": "probe_digit", "value": 7})
             s.call("state_set", {"id": "cover_index", "value": 3})
-        if name == "morph":
+        if name == "decision_boundary":
             s.call("state_set", {"id": "morph_alpha", "value": .35})
         required = {
             "class_separation": ["labels", "logits", "trajectory"],
             "stroke_evidence": ["eval_conv1", "eval_conv2", "eval_probs"],
-            "morph": ["bank", "meta", "eval_probs"],
+            "decision_boundary": ["bank", "meta", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
         def ready():
             data = s.call("panel_data", {"panel": panel}).get("data") or {}
@@ -436,13 +466,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         s.until(f"{name} complete model data", ready, 90)
         if name == "stroke_evidence":
             s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
-        if name == "morph":
-            def final_morph_ready():
+        if name == "decision_boundary":
+            def final_decision_boundary_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
                 tensor = data.get("tensors", {}).get("eval_result")
                 return (data.get("states", {}).get("flip_alpha", -1) >= -.25
                         and tensor is not None and tensor.get("shape") == [1, 795])
-            s.until("Morph sweep and live scores", final_morph_ready, 90)
+            s.until("Decision Boundary sweep and live scores", final_decision_boundary_ready, 90)
         spatial = None
         if name == "spatial_robustness":
             s.call("cursor_set", {"live": True})
@@ -511,7 +541,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             natural_probabilities = probabilities[0]
             direct_input = rows[0, 1:785].tolist()
             direct_prediction = int(natural_probabilities.argmax())
-            if name in ("stroke_evidence", "morph"):
+            if name in ("stroke_evidence", "decision_boundary"):
                 probs = final_values["eval_probs"][1].reshape(-1, 10)
                 np.testing.assert_allclose(probs[0], probabilities[0], rtol=0, atol=1e-7)
             if name == "stroke_evidence":
@@ -519,7 +549,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 np.testing.assert_allclose(image, rows[0, 1:785].reshape(image.shape), rtol=0, atol=1e-7)
                 score_shape, scores = final_values["eval_reply"]
                 np.testing.assert_array_equal(scores.reshape(score_shape)[:, 1], 400)
-            if name == "morph":
+            if name == "decision_boundary":
                 data = s.call("panel_data", {"panel": panel})["data"]
                 check_morph_input(data, rows[0])
         s.call("cursor_set", {"live": True})
@@ -541,7 +571,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             replay = complete_frame(s, name, panel, gesture)
             if name in ("stroke_evidence", "spatial_robustness"):
                 check_recorded_values(s, name, early_values[name])
-            elif name == "morph":
+            elif name == "decision_boundary":
                 # The live selection can complete after the first finished snapshot.
                 # Compare the held and live reads of the same newest reply.
                 check_morph_newest(s, held_step, captures)
@@ -739,19 +769,19 @@ def main(args) -> dict:
         s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
         history_step = s.run_step(rid)
         early_values = {}
-        for instrument in ("class_separation", "stroke_evidence", "morph", "digit_occlusion", "spatial_robustness"):
+        for instrument in ("class_separation", "stroke_evidence", "decision_boundary", "digit_occlusion", "spatial_robustness"):
             s.call("instrument_open", {"id": instrument})
             if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
                 s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
-            if instrument == "morph":
+            if instrument == "decision_boundary":
                 s.call("state_set", {"id": "morph_alpha", "value": .35})
-                def early_morph_ready():
+                def early_decision_boundary_ready():
                     data = s.call("panel_data", {"panel": "morph_stage"}).get("data") or {}
                     tensor = data.get("tensors", {}).get("eval_result")
                     return (data.get("states", {}).get("flip_alpha", -1) >= -.25
                             and tensor is not None and tensor.get("shape") == [1, 795])
-                s.until("early Morph sweep and live scores", early_morph_ready, 90)
+                s.until("early Decision Boundary sweep and live scores", early_decision_boundary_ready, 90)
             if instrument == "digit_occlusion":
                 s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
                         ["states"][0]["value"] == 23 * 23, 180)

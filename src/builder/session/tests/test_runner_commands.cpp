@@ -14,7 +14,9 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <filesystem>
+#include <future>
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -52,6 +54,8 @@ struct FakeRunner final : ModelRunner {
     FakeControl control;   // the control of the run "train-1"
     std::vector<InterventionPoint> points;   // what intervention_points() lists for every run
     std::vector<std::string> points_asked;
+    RunInterpreter interp;
+    RunInterpreter interpreter() override { return interp; }
 
     std::vector<RunEntry> list() override { return runs; }
     Error start(const RunStartRequest& r, RunEntry* out) override {
@@ -796,4 +800,66 @@ TEST_CASE("runner commands: run.fork refuses in the beta from builder, mcp, api,
         CHECK(f.runner.starts.empty());
         CHECK(f.runner.forks.empty());
     }
+}
+
+TEST_CASE("runner commands: stale run.start approval never launches after switching MCP mode to Allow all") {
+    Fixture f("runner_stale_allow_all");
+    const RunInterpreter initial{f.ws + "/python-a", "workspace"};
+    const RunInterpreter changed{f.ws + "/python-b", "environment"};
+    write_text(initial.path, "# Interpreter fixture\n");
+    write_text(changed.path, "# Interpreter fixture\n");
+    f.runner.interp = initial;
+
+    // Park a held MCP run.start while mode is Ask.
+    CommandInvocation inv;
+    inv.name = "run.start";
+    inv.args = {{"script", "scripts/train.py"}};
+    inv.origin = CommandOrigin::mcp;
+    std::future<CommandResult> held = f.s->queue().submit(inv);
+    f.s->queue().drain();
+    REQUIRE(f.s->registry().pending_approvals().size() == 1);
+    const std::string stale_id = f.s->registry().pending_approvals()[0].approval;
+
+    // Interpreter changes AND the person switches MCP mode to Allow all before approving the stale card.
+    f.runner.interp = changed;
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
+    f.s->queue().approve(stale_id);
+    f.s->queue().drain();
+
+    // The stale approval must NOT launch a run on the changed interpreter; it ends with history.conflict.
+    REQUIRE(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const CommandResult outcome = held.get();
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.code == caliper_codes::kHistoryConflict);
+    CHECK(f.runner.starts.empty());
+    CHECK(f.s->registry().pending_approvals().empty());
+
+    // A brand-new MCP run.start still follows Allow all and launches normally.
+    const CommandResult fresh = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::mcp, "");
+    REQUIRE(fresh.ok);
+    REQUIRE(f.runner.starts.size() == 1);
+}
+
+TEST_CASE("runner commands: pending start review holds only the selected interpreter") {
+    Fixture f("runner_pending_review_json");
+    const RunInterpreter choice{"/ws/.venv/bin/python", "workspace"};
+    f.runner.interp = choice;
+    const auto parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const auto pending = f.s->registry().pending_approvals();
+    REQUIRE(pending.size() == 1);
+    CHECK(pending.front().review == json{{"interpreter", {{"path", choice.path}, {"source", choice.source}}}});
+    CHECK(run_review_interpreter(pending.front().review) == std::optional<RunInterpreter>(choice));
+}
+
+TEST_CASE("runner commands: a selected interpreter needs metadata for approval") {
+    Fixture f("runner_missing_interpreter_metadata");
+    f.runner.interp = {f.ws + "/missing-python", "option"};
+    REQUIRE(run_interpreter_identity(f.runner.interp.path).empty());
+
+    const auto parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const auto approved = f.s->registry().approve(parked.approval);
+    CHECK(approved.error.code == caliper_codes::kHistoryConflict);
+    CHECK(f.runner.starts.empty());
 }

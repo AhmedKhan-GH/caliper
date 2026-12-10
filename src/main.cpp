@@ -659,6 +659,30 @@ public:
             blueprint_page_->set_status_note(
                 active_demo_ ? demo_script_check_.notice(*active_demo_, workspace_dir_, live_.attached()) : std::string(),
                 active_demo_ ? caliper_host::DemoScriptCheck::notice_title(*active_demo_) : std::string());
+            if (runner_) {
+                if (auto fresh = runner_->try_list()) demo_runs_cache_ = std::move(*fresh);
+            } else {
+                demo_runs_cache_.clear();
+            }
+            // Completed-run Run Again header action (modeled on GitHub Actions' workflow run
+            // header Re-run action): offered only when the built-in demo has an ended run and no
+            // live run, following the Launch restart path (#302).
+            const bool show_run_again =
+                active_demo_ && runner_ && session_->session() &&
+                pending_demo_launch_id_.empty() && pending_demo_run_.empty() &&
+                !demo_open_inflight_ && pending_blueprint_open_.empty() &&
+                caliper_host::can_run_demo_again(*active_demo_, workspace_dir_, demo_runs_cache_, demo_script_check_);
+            if (show_run_again) {
+                blueprint_page_->set_run_again([this] {
+                    if (!active_demo_) return;
+                    demo_without_run_ = false;
+                    demo_launch_by_person_ = true;
+                    const std::string current = blueprint_page_->instrument_id();
+                    pending_demo_run_ = current.empty() ? caliper_host::demo_start_instrument(*active_demo_) : current;
+                });
+            } else {
+                blueprint_page_->set_run_again({});
+            }
 #endif
             chat_->frame(*session_);   // the side chat polls its agent
             note_blueprint_instruments();
@@ -881,6 +905,10 @@ public:
                     std::string run_error;
                     caliper_host::start_demo_run(*active_demo_, workspace_dir_, *runner_, demo_launch_by_person_, &run_error);
                     if (!run_error.empty()) landing_.log("run failed", active_demo_->title, run_error);
+                    // Refresh the cached run list immediately so the next frame sees the starting run
+                    // and hides Run Again without a one-frame flicker.
+                    if (auto fresh = runner_->try_list()) demo_runs_cache_ = std::move(*fresh);
+                    else demo_runs_cache_.clear();
                     pending_demo_run_.clear();
                 }
                 const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
@@ -1234,6 +1262,7 @@ public:
             if (ec || ro.workspace.empty()) ro.workspace = session_->workspace();
             if (active_demo_ && !active_demo_->demo_dir.empty()) {
                 ro.python = active_demo_->python;
+                ro.python_source = "demo";
                 ro.environment = active_demo_->environment;
                 // The first run can download model weights before it publishes its link.
                 ro.start_limit_s = 1800.0;
@@ -1752,6 +1781,7 @@ private:
 #if CALIPER_WITH_BUILDER
         save_prompt_.instruments.reset();
         pending_demo_run_.clear();
+        demo_runs_cache_.clear();
         if (from != "demo") {
             active_demo_.reset();
             demo_capture_ = {};
@@ -2024,6 +2054,7 @@ private:
             active_demo_ = std::move(demo);
             demo_capture_ = std::move(capture);
             demo_forks_attempted_.clear();
+            demo_runs_cache_.clear();
             switch_workspace(workspace, "demo");
             program_host_.set_capture_blueprint(demo_capture_);
         } else {
@@ -2530,7 +2561,7 @@ private:
                         ""};
             return {200, caliper_host::launched_json(b.manifest.id, b.manifest.version, false), ""};
         }
-        return caliper_host::launch_library(loader_->at(i), page_ == AppPage::Instrument && active_instrument_ == i, [&] {
+        return caliper_host::launch_library(*loader_, i, page_ == AppPage::Instrument && active_instrument_ == i, [&] {
             if (page_ == AppPage::Instrument) leave_instrument_page(active_instrument_);
             else if (page_ == AppPage::Live) leave_live_page();
             else if (page_ == AppPage::Blueprint) leave_blueprint_page();
@@ -2747,6 +2778,7 @@ private:
     // Before the session closes: the session lets go of the runner, and the
     // runner ends every child by its process id, so that none outlives the app.
     void close_runner() {
+        demo_runs_cache_.clear();
         if (!runner_) return;
         if (runner_session_ && runner_session_ == session_->session()) {
             runner_session_->catalog().remove_provider("runs");
@@ -3297,6 +3329,7 @@ private:
     caliper_builder::blueprint::Blueprint demo_capture_;
     std::set<std::string> demo_forks_attempted_;
     std::string pending_demo_run_;
+    std::vector<caliper_builder::RunEntry> demo_runs_cache_;
     bool demo_launch_by_person_ = false;   // the launch that set pending_demo_run_ was the person's own action
     mutable caliper_host::DemoScriptCheck demo_script_check_;
     double demo_refresh_at_ = 0;

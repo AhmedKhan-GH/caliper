@@ -135,7 +135,7 @@ Codes under `app.*` originate from `src/main.cpp`.
 |---|---|---|
 | `app.instrument_not_found` | `src/main.cpp` | No instrument in the search folders of Caliper App matches the requested manifest ID. |
 | `app.launch_failed` | `src/main.cpp` | Caliper App fails to validate or start the requested instrument at launch. |
-| `app.launch_refused` | `src/main.cpp` | Caliper App refuses to launch the instrument because the loader status is not `READY`. |
+| `app.launch_refused` | `src/main.cpp` | The instrument status prevents launch, or the previous host for this instrument still needs cleanup. |
 | `app.instrument_process_result_limit` | `src/host/instrument_process/arrow_budget.h` | A table result exceeds the instrument service byte budget. |
 | `app.instrument_process_service` | `src/host/instrument_process/session.mm` | The library requires a service that the instrument process cannot supply. |
 
@@ -389,7 +389,7 @@ Codes under `history.*` originate from `src/builder/commands/registry.cpp`.
 | Code | Source | Summary |
 |---|---|---|
 | `history.changed` | `src/builder/commands/registry.cpp` | Undo and redo history changes during approval and invalidates the queued history request. |
-| `history.conflict` | `src/builder/commands/registry.cpp` | The workspace or blueprint state changes after command preparation or approval. |
+| `history.conflict` | `src/builder/commands/registry.cpp` | The workspace or blueprint state changes after command preparation or approval, or `run.start` cannot use the reviewed Python interpreter. |
 | `history.inconsistent` | `src/builder/commands/registry.cpp` | A composite edit or history rollback fails halfway and leaves history state inconsistent. |
 | `history.nothing_to_redo` | `src/builder/commands/registry.cpp` | The user requests `history.redo` when the redo stack is empty. |
 | `history.nothing_to_undo` | `src/builder/commands/registry.cpp` | The user requests `history.undo` when the undo stack is empty. |
@@ -637,16 +637,15 @@ Codes under `piece.*` originate from `src/builder/include/caliper_builder/progra
 | `piece.missing` | `src/builder/include/caliper_builder/programs/pieces.h` | A blueprint program pins a piece name and version absent from the library and workspace. |
 | `piece.not_found` | `src/builder/include/caliper_builder/programs/pieces.h` | No library, workspace, or inline piece matches the requested name, version, or file. |
 | `piece.read_only` | `src/builder/include/caliper_builder/programs/pieces.h` | Only workspace versions permit removal with `piece.remove`. |
-| `piece.ui_check_timeout` | `src/host/ui_piece/ui_vm.cpp` | Luau static type checking of a `ui.luau` piece exceeds the type-check time limit. |
 | `piece.ui_lint_baked_data` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval. |
 | `piece.ui_lint_button_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script forms a discrete run-control button deck, a fader bank without a view, or a looped button grid without geometry. |
 | `piece.ui_lint_discrete_filter_table` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script pairs a table with discrete selection without any canvas, scene, or plot geometric view. |
 | `piece.ui_lint_empty_panel` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script renders no widgets, plots, canvas primitives, or scene geometry. |
-| `piece.ui_lint_slow_frame` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms) while remaining below the 100 ms runaway guard. |
+| `piece.ui_lint_slow_frame` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms). The frame still draws. |
 | `piece.ui_lint_stock_chart_stack` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau script stacks more than 2 simultaneous stock ImPlot charts without custom canvas, scene, or plot drag geometry. |
 | `piece.ui_lint_text_clipped` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance. |
 | `piece.ui_lint_text_overlap` | `src/host/blueprint_runtime/blueprint_offscreen.cpp` | Two distinct rendered text items in a UI panel collide with overlapping bounding boxes. |
-| `piece.ui_lint_unreadable_text` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range. |
+| `piece.ui_lint_unreadable_text` | `src/host/ui_piece/ui_lint.cpp` | A ui.luau text call sets an explicit font size below the 9.0 logical-pixel minimum. |
 | `piece.ui_parse_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script exceeds the 256 KiB cap, fails Luau parsing or compilation, or uses `--!nocheck`, `--!nonstrict`, or `type function`. |
 | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | A `ui.luau` script fails Luau strict static type checking against the built-in Caliper UI declarations. |
 | `piece.unknown_import` | `src/builder/include/caliper_builder/programs/pieces.h` | A piece imports an unknown library module or calls an item absent from that module. |
@@ -925,3 +924,11 @@ Codes under `transform.*` originate from `src/builder/loaders/tensor_ops.cpp`.
 | `transform.no_input` | `src/builder/loaders/tensor_ops.cpp` | A tensor transform fails because the input tensor is empty or invalid. |
 | `transform.unknown_key` | `src/builder/loaders/tensor_ops.cpp` | A tensor transform object contains a key invalid for that `op`. |
 | `transform.unknown_op` | `src/builder/loaders/tensor_ops.cpp` | A tensor transform declares an `op` outside `slice`, `reduce`, and `normalise`. |
+
+## Retired Codes
+
+Retired codes stay in the registry with a replacement reference instead of silent removal.
+
+| Code | Replaced By | Source | Summary |
+|---|---|---|---|
+| `piece.ui_check_timeout` | `piece.ui_type_error` | `src/host/ui_piece/ui_vm.cpp` | Former refusal when the Luau static type check exceeded the removed 0.5 s module time limit. |

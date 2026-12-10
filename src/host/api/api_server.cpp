@@ -594,7 +594,7 @@ struct Server::Impl {
     struct LayerCall {
         uint64_t ticket = 0;
         bool lookup = false;             // GET /v0/approvals/{id}
-        CommandRequest request;          // POST /v0/commands/{name}
+        CommandRequest request;          // the command, or the browser session of a lookup
         std::string approval;            // the lookup's approval id
         uint64_t session_generation = 0; // origin ui: the browser session it came in
     };
@@ -837,6 +837,11 @@ struct Server::Impl {
             case Route::Approval:
                 layer.lookup = true;
                 layer.approval = v.routed.name;
+                if (v.origin == "ui" && v.client == "browser") {
+                    layer.request.origin = v.origin;
+                    layer.session_generation = tokens.session_generation;
+                    layer.request.session = std::to_string(tokens.session_generation);
+                }
                 to_layer = true;
                 break;
             case Route::Capture:
@@ -980,7 +985,7 @@ struct Server::Impl {
             return;
         }
         if (l.lookup) {
-            std::string body = gw->approval_json(l.approval);
+            std::string body = gw->approval_json(l.approval, l.request.session);
             if (claim(l.ticket, &c)) answer(c, 200, "application/json", std::move(body));
             return;
         }
@@ -1326,12 +1331,16 @@ std::vector<Call> Server::take() {
         m.publish_counts();
     }
     for (Impl::LayerCall& l : layer) {
-        // A command of a browser session that ended while it waited never runs.
-        if (!l.lookup && l.request.origin == "ui" && l.session_generation != session_generation()) {
-            ConnId c = 0;
-            if (m.claim(l.ticket, &c))
-                m.answer_error(c, 401, "the browser session ended", {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
-            continue;
+        // Only a live browser session can run its command or read its interpreter review.
+        if (l.request.origin == "ui" && l.session_generation != session_generation()) {
+            if (l.lookup) {
+                l.request.session.clear();
+            } else {
+                ConnId c = 0;
+                if (m.claim(l.ticket, &c))
+                    m.answer_error(c, 401, "the browser session ended", {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
+                continue;
+            }
         }
         m.serve_layer(gw, std::move(l));
     }

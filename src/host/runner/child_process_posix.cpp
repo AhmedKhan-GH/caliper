@@ -159,11 +159,13 @@ std::unique_ptr<ChildProcess> start_child(const ChildSpec& spec, std::string* er
 
     pid_t pid = -1;
     int rc = input_rc;
-    if (chdir_ok && rc == 0)
+    const bool refused = chdir_ok && rc == 0 && spec.check_program && !spec.check_program();
+    if (chdir_ok && rc == 0 && !refused)
         rc = ::posix_spawn(&pid, spec.program.c_str(), &actions, &attr, argv.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     if (!chdir_ok) return failed("this platform cannot start a child in another working folder.");
+    if (refused) return failed("the reviewed program changed.");
     if (rc != 0) return failed(std::string(std::strerror(rc)) + ".");
     return std::make_unique<PosixChild>(pid);
 }

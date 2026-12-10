@@ -218,6 +218,9 @@ public:
     // the end of the instrument tabs, and the action of a project with no
     // instrument, whose page says so in one sentence. Null leaves them out.
     void set_new_instrument(std::function<void()> make);
+    // The built-in demo's Run Again action in the page bar while the demo has an ended run and no live run;
+    // empty when no restart is offered. Named after GitHub Actions' completed-run Re-run header action.
+    void set_run_again(std::function<void()> run_again);
     // The open project's name, which the page bar and title() give while no
     // instrument is open.
     void set_project_name(std::string name);

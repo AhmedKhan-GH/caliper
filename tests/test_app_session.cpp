@@ -35,6 +35,7 @@
 #include <caliper_builder/commands/schema.h>
 #include <caliper_builder/mcp/loopback_http.h>
 #include <caliper_builder/operators/operators.h>
+#include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/session.h>
 #include <caliper_builder/blueprint/format.h>
 
@@ -842,7 +843,7 @@ TEST_CASE("app session: a workspace that cannot be opened leaves the app running
     const auto until = std::chrono::steady_clock::now() + 5s;
     while (loop.lines().empty() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
     const uint64_t frames = loop.frames;
-    std::this_thread::sleep_for(20ms);
+    while (loop.frames == frames && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(2ms);
     CHECK(loop.frames > frames);   // the frames go on
     loop.finish();
     const auto lines = loop.lines();
@@ -1560,6 +1561,277 @@ TEST_CASE("app session: blueprint.check with reveal=false keeps blueprint staged
     REQUIRE(shown != nullptr);
     CHECK(shown->title == "Updated");
     CHECK(loop.session.blueprints_opened() == 1);
+}
+
+TEST_CASE("app session: blueprint.check reveals staged blueprint on design warnings and blocks on correctness errors") {
+    TempDir t("staged-design-warnings");
+    FrameLoop loop;
+    loop.run(options(t.str("ws")));
+    cb::Session& s = loop.open();
+    s.set_review(cb::CommandOrigin::agent, false);
+
+    const std::string tiny_png_b64 = b64(std::string("\x89PNG\r\n\x1a\n", 8) + std::string("\0\0\0\x0d", 4) +
+                                         "IHDR" + std::string("\0\0\0\x02", 4) + std::string("\0\0\0\x03", 4) +
+                                         std::string(17, '\0'));
+
+    class LintSeam final : public caliper_host::PanelRenderSeam {
+    public:
+        std::atomic<bool> emit_blank_error{false};
+        std::atomic<bool> emit_runtime_error{false};
+        std::atomic<bool> emit_loading{false};
+        std::atomic<bool> emit_partial_frame{false};
+        std::atomic<double> panel_frame_ms{1.0};
+        std::string png_b64;
+        explicit LintSeam(std::string png) : png_b64(std::move(png)) {}
+        cb::CommandOutput render_panel(const cb::blueprint::Blueprint&, const cb::PanelData&, int width,
+                                       int height) override {
+            return cb::CommandOutput::ok({{"png_base64", png_b64}, {"width", width}, {"height", height}});
+        }
+        cb::CommandOutput check_blueprint(const cb::blueprint::Blueprint& bp, const std::vector<cb::PanelData>&,
+                                          int width, int height) override {
+            json panels = json::array();
+            json lint = json::array();
+            json runtime_errors = json::array();
+            const double fms = panel_frame_ms.load();
+            for (const auto& p : bp.panels) {
+                const std::string error = emit_runtime_error.load() ? "program.ui_error: Draw failed." : "";
+                if (!error.empty()) runtime_errors.push_back(p.id + ": " + error);
+                panels.push_back({
+                    {"id", p.id},
+                    {"primitive", cb::blueprint::to_string(p.primitive)},
+                    {"width", width},
+                    {"height", height},
+                    {"png_base64", png_b64},
+                    {"frame_ms", fms},
+                    {"loading", emit_loading.load()},
+                    {"partial_frame", emit_partial_frame.load()},
+                    {"runtime_error", error},
+                    {"missing_sources", json::array()},
+                    {"empty_sources", json::array()},
+                    {"nan_sources", json::array()},
+                    {"clipped_text", json::array()},
+                    {"overlapping_text", json::array()},
+                });
+                if (emit_blank_error.load()) {
+                    lint.push_back({
+                        {"severity", "error"},
+                        {"code", "blueprint.lint_empty_render"},
+                        {"message", "Panel '" + p.id + "' rendered a blank content area."},
+                        {"where", "panel." + p.id},
+                        {"line", 0},
+                        {"column", 0},
+                    });
+                }
+            }
+            return cb::CommandOutput::ok({
+                {"total_frame_ms", fms * static_cast<double>(bp.panels.size())},
+                {"panels", std::move(panels)},
+                {"runtime_errors", std::move(runtime_errors)},
+                {"missing_sources", json::array()},
+                {"empty_sources", json::array()},
+                {"nan_values", json::array()},
+                {"clipped_text", json::array()},
+                {"overlapping_text", json::array()},
+                {"lint", std::move(lint)},
+            });
+        }
+    };
+
+    auto seam = std::make_shared<LintSeam>(tiny_png_b64);
+    loop.session.set_panel_renderer(seam);
+
+    // 1. Staged blueprint with no slider or transport emits blueprint.lint_no_continuous_link as a warning,
+    //    passes blueprint.check, and reveals the staged blueprint.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Confusion Pair"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+
+    // When both a warning and a correctness lint are present, blueprint.check fails and returns both.
+    seam->emit_blank_error.store(true);
+    const cb::CommandResult both = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(both.ok);
+    CHECK(both.result["ok"] == false);
+    CHECK(both.result["staged"] == true);
+    CHECK(both.result["revealed"] == false);
+    REQUIRE(both.result["lint"].size() == 2);
+    CHECK(both.result["lint"][0]["code"] == "blueprint.lint_no_continuous_link");
+    CHECK(both.result["lint"][0]["severity"] == "warning");
+    CHECK(both.result["lint"][1]["code"] == "blueprint.lint_empty_render");
+    CHECK(both.result["lint"][1]["severity"] == "error");
+
+    // When only the continuous-link warning remains, blueprint.check passes and reveals the blueprint.
+    seam->emit_blank_error.store(false);
+    const cb::CommandResult warn_only = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(warn_only.ok);
+    CHECK(warn_only.result["ok"] == true);
+    CHECK(warn_only.result["staged"] == false);
+    CHECK(warn_only.result["revealed"] == true);
+    REQUIRE(warn_only.result["lint"].size() == 1);
+    CHECK(warn_only.result["lint"][0]["code"] == "blueprint.lint_no_continuous_link");
+    CHECK(warn_only.result["lint"][0]["severity"] == "warning");
+    CHECK(warn_only.result["lint"][0]["message"].get<std::string>().find(
+              "add a slider or the step transport and link it to a view") != std::string::npos);
+    CHECK(loop.session.blueprints_opened() == 1);
+
+    // The session fallback reports small host timing overruns with their full precision.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Slow Warning"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    seam->panel_frame_ms.store(16.004);
+    const cb::CommandResult slow_only = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(slow_only.ok);
+    CHECK(slow_only.result["ok"] == true);
+    CHECK(slow_only.result["staged"] == false);
+    CHECK(slow_only.result["revealed"] == true);
+    bool saw_slow_warning = false;
+    for (const auto& item : slow_only.result["lint"]) {
+        if (item["code"] == "piece.ui_lint_slow_frame") {
+            saw_slow_warning = true;
+            CHECK(item["severity"] == "warning");
+            const std::string msg = item["message"].get<std::string>();
+            CHECK(msg.find("16.004 ms") != std::string::npos);
+            CHECK(msg.find("16.0 ms") != std::string::npos);
+            CHECK(msg.find("host-reported") != std::string::npos);
+            CHECK(msg.find("draw less in a frame or move the work into a program") != std::string::npos);
+        }
+    }
+    CHECK(saw_slow_warning);
+
+    // A runtime error from the host blocks reveal. A long host time alone reports a warning.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Host Timing"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    seam->panel_frame_ms.store(120.0);
+    seam->emit_runtime_error.store(true);
+    const cb::CommandResult host_error = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(host_error.ok);
+    CHECK(host_error.result["ok"] == false);
+    CHECK(host_error.result["staged"] == true);
+    CHECK(host_error.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    CHECK(host_error.result["runtime_errors"] == json::array({"pair: program.ui_error: Draw failed."}));
+    REQUIRE(host_error.result["panels"].size() == 1);
+    CHECK(host_error.result["panels"][0]["runtime_error"] == "program.ui_error: Draw failed.");
+    CHECK(host_error.result["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+
+    seam->emit_runtime_error.store(false);
+    const cb::CommandResult long_draw = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(long_draw.ok);
+    CHECK(long_draw.result["ok"] == true);
+    CHECK(long_draw.result["staged"] == false);
+    CHECK(long_draw.result["revealed"] == true);
+    CHECK(long_draw.result["runtime_errors"].empty());
+    bool saw_long_draw = false;
+    for (const auto& item : long_draw.result["lint"]) {
+        if (item["code"] != "piece.ui_lint_slow_frame") continue;
+        saw_long_draw = true;
+        CHECK(item["severity"] == "warning");
+        const std::string message = item["message"].get<std::string>();
+        CHECK(message.find("host-reported") != std::string::npos);
+        CHECK(message.find("120.0 ms") != std::string::npos);
+    }
+    CHECK(saw_long_draw);
+
+    // Incomplete (loading or partial_frame) panels block reveal and skip the session slow-frame warning fallback.
+    REQUIRE(call(s, inv("blueprint.new", {{"title", "Incomplete Frame"}, {"staged", true}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s, inv("source.add", {{"id", "one"}, {"sql", "SELECT 1 AS x, 2 AS y"}}, cb::CommandOrigin::agent)).ok);
+    REQUIRE(call(s,
+                 inv("panel.create",
+                     {{"id", "pair"}, {"primitive", "series"}, {"bind", {{"x", "one.x"}, {"y", {"one.y"}}}}},
+                     cb::CommandOrigin::agent))
+                .ok);
+    CHECK(s.open_blueprint_staged());
+    seam->panel_frame_ms.store(120.0);
+    seam->emit_loading.store(true);
+    const cb::CommandResult loading_draw = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(loading_draw.ok);
+    CHECK(loading_draw.result["ok"] == false);
+    CHECK(loading_draw.result["staged"] == true);
+    CHECK(loading_draw.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    CHECK(loading_draw.result["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+
+    seam->emit_loading.store(false);
+    seam->emit_partial_frame.store(true);
+    const cb::CommandResult partial_draw = call(s, inv("blueprint.check", json::object(), cb::CommandOrigin::agent));
+    REQUIRE(partial_draw.ok);
+    CHECK(partial_draw.result["ok"] == false);
+    CHECK(partial_draw.result["staged"] == true);
+    CHECK(partial_draw.result["revealed"] == false);
+    CHECK(s.open_blueprint_staged());
+    CHECK(partial_draw.result["lint"].dump().find("piece.ui_lint_slow_frame") == std::string::npos);
+
+    seam->emit_loading.store(false);
+    seam->emit_partial_frame.store(false);
+
+    // A declared UI quality budget of 0.0014 ms retains its value in the session fallback.
+    {
+        cb::blueprint::Piece piece;
+        piece.name = "subtenth_fallback";
+        piece.version = 1;
+        piece.ui = cb::blueprint::Ui{0.0014};
+        piece.files["ui.luau"] =
+            "return { draw = function(_ctx: UiContext) "
+            "canvas.begin('c', 120, 80) "
+            "local nx, _ny, d = canvas.drag('h', 20, 20) "
+            "if d.changed then state.set('v', nx) end "
+            "canvas.rect_filled(4, 4, 40, 20, theme.accent) "
+            "canvas.finish() end }\n";
+        piece.hash = cb::programs::piece_hash(piece);
+
+        cb::blueprint::Blueprint bp;
+        bp.version = cb::blueprint::kFormatVersion;
+        bp.instrument.title = "Subtenth Fallback";
+        cb::blueprint::StateVar sv;
+        sv.id = "v";
+        sv.type = cb::blueprint::StateType::number;
+        sv.default_value = 0.0;
+        bp.states.push_back(sv);
+        cb::blueprint::Panel panel;
+        panel.id = "main";
+        panel.primitive = cb::blueprint::Primitive::ui;
+        panel.title = "Main";
+        bp.panels.push_back(panel);
+        bp.pieces.push_back(piece);
+        cb::blueprint::Program prog;
+        prog.id = "main_ui";
+        prog.panel = "main";
+        prog.piece = cb::blueprint::PieceRef{piece.name, piece.version, piece.hash,
+                                             cb::blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(prog);
+
+        seam->panel_frame_ms.store(0.25);
+        const cb::CommandResult sub = call(
+            s, inv("blueprint.check", {{"text", cb::blueprint::to_toml(bp)}}, cb::CommandOrigin::agent));
+        REQUIRE(sub.ok);
+        CHECK(sub.result["ok"] == true);
+        bool saw_sub = false;
+        for (const auto& item : sub.result["lint"]) {
+            if (item["code"] == "piece.ui_lint_slow_frame") {
+                saw_sub = true;
+                CHECK(item["severity"] == "warning");
+                const std::string msg = item["message"].get<std::string>();
+                CHECK(msg.find("0.25 ms") != std::string::npos);
+                CHECK(msg.find("exceeding its 0.0014 ms") != std::string::npos);
+            }
+        }
+        CHECK(saw_sub);
+    }
 }
 
 TEST_CASE("blueprint page: Command K and Escape have one meaning each, by whether a panel has the focus") {

@@ -221,6 +221,9 @@ The constants in `src/builder/include/caliper_builder/programs/pieces.h` fix the
 
 The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, and host runtimes return structured `piece.*` and `program.*` codes.
 
+The offscreen quality budget for a UI piece panel is 16 ms or a smaller declared `[ui].frame_ms`.
+The settle check uses the component budget for a library panel or control.
+
 | Code | Constant | Stage | Condition |
 |---|---|---|---|
 | `program.not_built` | `kProgramNotBuilt` | Composer and reflection | A part of programmable graphics that this build does not have yet. |
@@ -259,9 +262,8 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `program.browser_refused` | `kProgramBrowserRefused` | Host runtime | WebGPU refused a module or a pipeline |
 | `piece.ui_parse_error` | `kPieceUiParseError` | UI static check | Luau syntax or compile error, source over 256 KiB, or forbidden directive |
 | `piece.ui_type_error` | `kPieceUiTypeError` | UI static check | Luau strict static type-check error |
-| `piece.ui_check_timeout` | `kPieceUiCheckTimeout` | UI static check | Luau static type check exceeded its time limit |
 | `piece.ui_lint_empty_panel` | `kPieceUiLintEmptyPanel` | UI static check | UI script renders no widgets, plots, canvas primitives, or scene geometry |
-| `piece.ui_lint_unreadable_text` | `kPieceUiLintUnreadableText` | UI static check | explicit text font size outside the readable \[9.0, 72.0\] px range |
+| `piece.ui_lint_unreadable_text` | `kPieceUiLintUnreadableText` | UI static check | explicit text font size below the 9.0 px minimum |
 | `piece.ui_lint_stock_chart_stack` | `kPieceUiLintStockChartStack` | UI static check | more than 2 simultaneous stock ImPlot charts without custom geometry |
 | `piece.ui_lint_button_panel` | `kPieceUiLintButtonPanel` | UI static check | discrete run-control button deck, fader bank without a view, or looped button grid without geometry |
 | `piece.ui_lint_discrete_filter_table` | `kPieceUiLintDiscreteFilterTable` | UI static check | table paired with discrete selection without a geometric view or continuous control |
@@ -272,7 +274,7 @@ The composer, manifest validator (`piece_checks.cpp`), WGSL reflection checker, 
 | `piece.ui_lint_text_clipped` | `kPieceUiLintTextClipped` | UI offscreen layout check | rendered text in a UI panel extends past its active clip rectangle beyond the antialiasing tolerance |
 | `piece.ui_lint_text_overlap` | `kPieceUiLintTextOverlap` | UI offscreen layout check | two distinct rendered text items in a UI panel collide with overlapping bounding boxes |
 | `piece.ui_lint_heap_growth` | `kPieceUiLintHeapGrowth` | UI offscreen quality check | sustained post-GC heap growth across settle frames |
-| `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget below the 100 ms runaway guard |
+| `piece.ui_lint_slow_frame` | `kPieceUiLintSlowFrame` | UI offscreen quality check | rendered UI panel or control frame exceeded its 16 ms quality budget |
 | `program.ui_error` | `kProgramUiError` | Host runtime | runtime Luau error or missing draw export |
 | `program.ui_over_memory` | `kProgramUiOverMemory` | Host runtime | Luau VM heap allocation exceeded its memory limit |
 | `program.ui_over_steps` | `kProgramUiOverSteps` | Host runtime | UI piece frame exceeded its step limit |

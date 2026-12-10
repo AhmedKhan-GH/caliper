@@ -781,14 +781,37 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     uint32_t prog = 0;
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
+    // Single-pass synchronous GPU timing contract (src/host/producer/producer.mm:1609-1641,1677-1680
+    // and src/host/gfx/core.cpp:156-163): caliper_producer_run waits for GPU completion and records
+    // the GPU pass duration on the first pass.
     caliper_producer_frame frame{1, 0.0, 1};
-    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, nullptr, &e) == CALIPER_PRODUCER_OK);
+    caliper_producer_pass cal_pass{};
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &cal_pass, &e) == CALIPER_PRODUCER_OK);
     caliper_producer_program_status st{};
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(cal_pass.ran == 1);
+    REQUIRE(st.runs == 1);
     REQUIRE(st.last_pass_ms > 0.0);
+    CHECK(cal_pass.gpu_ms == st.last_pass_ms);
+    CHECK(cal_pass.wall_ms >= st.last_pass_ms);
+
+    // Warm calibration across 3 passes, matching test_producer_derive_metal.mm:719 and
+    // test_producer_metal.mm:743, so first-submit GPU residency and idle clocks do not
+    // under-scale w[1] for the 400 ms target pass.
+    for (int64_t step = 2; step <= 3; ++step) {
+        frame.step = step;
+        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &cal_pass, &e) == CALIPER_PRODUCER_OK);
+        REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+        CHECK(cal_pass.ran == 1);
+        REQUIRE(st.runs == static_cast<uint64_t>(step));
+        REQUIRE(st.last_pass_ms > 0.0);
+        CHECK(cal_pass.gpu_ms == st.last_pass_ms);
+        CHECK(cal_pass.wall_ms >= st.last_pass_ms);
+    }
     w[1] = float(std::min(1e9, 100000.0 * 400.0 / st.last_pass_ms));
     MESSAGE("100000 iterations took ", st.last_pass_ms, " ms; the long pass runs ", w[1], " of them");
 
+    frame.step = 4;
     caliper_producer_pass pass{};
     const auto t0 = clock::now();
     REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);

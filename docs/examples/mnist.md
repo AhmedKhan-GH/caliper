@@ -32,7 +32,7 @@ On Home, select **Demos**, select **MNIST**, and click **Launch**.
 Caliper opens the demo workspace and its default instrument, then starts the training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Morph, Digit Occlusion, and Spatial Robustness.
+The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Decision Boundary, Digit Occlusion, and Spatial Robustness.
 
 ## Class Separation
 
@@ -48,7 +48,7 @@ The **Grand Tour Rotation** option turns the reference motion on and off. The mo
 
 The start of the instrument differs from the reference in three small ways. The start matrix is the symmetric Fourier basis of the first version of this instrument, not the start matrix of the reference. The **Trail** option is off at the start. The **Grand Tour Rotation** option is a check box like **Trail** and **Centroids**. When a new frame arrives in a live or playing run, the points, the error rings and the class centroids move to their new places in 0.5 second.
 
-The view radius comes from the data. It is the largest distance from the origin of a projected point or a class-axis handle that the piece has seen in the projection space, and it never shrinks until you choose **Reset Axes**. A model with larger outputs draws points outside the unit circle, and the view radius grows to include them. The unit circle and its label `r=1.0` show only when the whole circle lies inside the plot. In the Probabilities space they appear after you drag a class-axis handle outward and the view grows.
+The view radius comes from the scene dimensions alone, with a 16-pixel margin for the handle circles. It stays constant before and after any handle drag and across projection spaces. When the window changes size, the radius updates with the scene. The plot shows both the unit circle (`r=1.0`) and the equal-weight circle (`r = sqrt(0.2)`).
 
 The Logits space divides the centered logits by the fixed number 14, kept from the first version of this instrument. It is a display scale and bounds nothing. On the stock demo (seed 1, 400 steps) the longest centered logit vector of the 512 probe digits is 20.20 at step 390, and the largest single component is 15.46. After the division the longest vector is 1.44, so points can lie outside the unit circle in late steps. With the start basis, the longest projected distance on the stock demo is 0.79, at step 206. A model with larger logits draws a larger picture in the same way.
 
@@ -70,7 +70,7 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 | Panel or Control | Implementation | Role |
 |---|---|---|
-| `class_projection` | `mnist_class_axes@4` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `class_projection` | `mnist_class_axes@5` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
@@ -128,13 +128,15 @@ Install `caliper[examples]` on [Installation](../introduction/installation.md), 
 
 ## Digit Occlusion
 
-Digit Occlusion shows how a grey square changes the network output. Drag the square across a probe digit, or select a map cell. The map shows the correct-class probability or the predicted class at each valid origin. The correct class comes from `live:probe.labels`, including when the original prediction is wrong.
+Digit Occlusion shows how a gray cover changes the network output. Drag the cover across a probe digit, drag its bottom-right corner to resize it, or select a map cell. The map shows the correct-class probability or the predicted class at each valid origin. The correct class comes from `live:probe.labels`. It stays the true label when the original prediction is wrong.
 
-The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf). The square uses the MNIST training mean, `0.1307`, and moves one pixel per map cell. Cover sizes are the model receptive fields: 3 pixels for `conv1`, 5 for `conv2`, 6 for pooling, and 28 for `fc1`. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
+The method follows Section 4.2 of [Zeiler and Fergus, ECCV 2014](https://cs.nyu.edu/~fergus/papers/zeilerECCV2014.pdf) and Captum `Occlusion` (`sliding_window_shapes` and `strides`). The cover fills its pixels with the MNIST mean, `0.1307`, and steps by one pixel on each axis. Three quick picks match model receptive fields: 3 pixels for `conv1`, 5 pixels for `conv2`, and 6 pixels for `pool`. The **Width** and **Height** sliders or the corner handle set any rectangle from 1 to 27 pixels per side. When the cover size or shape changes, the right-hand map computes again for the new window. Input normalization uses mean `0.1307` and standard deviation `0.3081`.
 
-Each complete probability map uses its own lowest and highest probability. The color bar labels both values. A uniform map uses one color and shows the same value at both ends. **Colormap** changes only the colors. Point at a cell to see its probability and predicted class. The **Top Class** map keeps one color per class across scans.
+Only the **True-Class P** map uses a continuous colormap and a color bar. Each complete probability map scales between its lowest and highest values, and the color bar labels both ends. A uniform map uses one color and shows the same value at both ends. The **Colormap** selector changes only the probability colors. Point at a cell to read its probability and predicted class.
 
-Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause training for a complete map at one model step. The progress bar counts positions until the map is complete. A new model step starts a new scan. The score panel marks prior results as retained while an evaluation is in flight.
+The **Top Class** map is categorical and shows no color bar, as in Figure 7 of Zeiler and Fergus. It draws each digit from 0 to 9 with one fixed color from Class Separation. Cells that match the true class appear muted, while cells that flip to another class use full color with a crisp outline. A key of ten labeled swatches below the map lists the classes present and the flip count.
+
+Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause the run for a complete map at one model step. A new model step, digit, or cover size starts a new scan. While a new scan runs, the previous complete map stays on screen beside a small progress indicator. When the new scan finishes, the full map replaces the previous map in one frame without blank frames or partial maps. The score panel updates the selected cursor position immediately and marks older scores as retained before that position arrives.
 
 ## Spatial Robustness
 
@@ -163,9 +165,9 @@ caliper --workspace examples/mnist
 
 One additional part in `examples/mnist/instruments/`, **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`), evaluates custom inputs through `run.eval` with five versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@4`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@2`, `pool_and_channel_detail@2`, and `dense_layer_response@2`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate. A fifth panel (`stroke_evidence@1`) maps how a movable grey square changes class probabilities across the drawn digit.
 
-## Morph
+## Decision Boundary
 
-**Morph** (`examples/mnist/instruments/morph/morph.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@2` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@3` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
+**Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@3` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@4` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
 
 The linear mode uses the input interpolation formula from mixup, `x = lambda * x_i + (1 - lambda) * x_j`, with `lambda = 1 - alpha`. [Zhang, Cisse, Dauphin, and Lopez-Paz, ICLR 2018](https://arxiv.org/abs/1710.09412)
 The sharp mode multiplies the linear blend by `1 + 0.55 * 4 * alpha * (1 - alpha)`. It clips the result to the pixel range.
@@ -251,7 +253,7 @@ After 80 training steps, the script pauses the run and captures the baseline ins
 
 ## Visual Signals
 
-Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Class Separation, Stroke Evidence, Morph, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
+Inspect the seven views from `python/caliper/examples/mnist.py` alongside the Class Separation, Stroke Evidence, Decision Boundary, and agent panels during a run. Early steps show noisy `conv1.filters`, mixed digit clouds in `embedding`, and high `loss`. Within two epochs, filters sharpen into oriented edge detectors, `embedding` separates into 10 digit clusters, and `accuracy` rises steeply.
 
 During the agent intervention, watch the confusion matrix diagonal and off-diagonal cells when `conv1#3` switches off. Digits that rely on the stroke direction of that filter lose recall on the diagonal. Off-diagonal confusion cells grow, and new wrong predictions appear in the `image_grid@1` panel. After the script clears `conv1#3`, diagonal values recover and those added errors disappear.
 
@@ -267,10 +269,10 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
-| `class_projection` | `mnist_class_axes@4` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
+| `class_projection` | `mnist_class_axes@5` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Stroke Evidence | `digit_draw_pad@4`, `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, `stroke_evidence@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, `fc2`, class probabilities, and occlusion evidence live. |
-| Morph | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@2`, `morph_boundary_stage@3` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
+| Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@4` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
 ## Training Script Source
 

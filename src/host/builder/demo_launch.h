@@ -5,6 +5,7 @@
 #include <caliper_builder/blueprint/blueprint.h>
 #include <map>
 #include <set>
+#include <vector>
 
 namespace caliper_host {
 
@@ -52,6 +53,12 @@ private:
     };
     std::map<std::string, Entry> cache_;
 };
+
+// True when the built-in demo has an ended run (finished, failed, stopped or exited), no live run,
+// and its unchanged shipped script can be started again from the instrument page.
+bool can_run_demo_again(const BuiltInDemo& demo, const std::string& workspace,
+                        const std::vector<caliper_builder::RunEntry>& runs,
+                        DemoScriptCheck& script_check);
 
 // What the start screen and the instrument say when the script was changed.
 inline constexpr char kDemoScriptChangedNotice[] =

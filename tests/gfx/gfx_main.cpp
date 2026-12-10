@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <limits>
 #include <set>
 #include <cstdint>
@@ -235,6 +236,8 @@ struct MetalEnv {
         }
         bridge = std::make_unique<TensorBridge>(*renderer);
         ok = true;
+        std::printf("[gfx] renderer: %s\n", renderer->name());
+        std::fflush(stdout);
     }
     ~MetalEnv() {
         if (!ok) return;

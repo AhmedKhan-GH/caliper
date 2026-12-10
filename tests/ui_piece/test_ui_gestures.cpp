@@ -12,6 +12,7 @@
 #include <implot.h>
 #include <implot_internal.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -1489,7 +1490,7 @@ public:
     void abort_viewport() override {}
 };
 
-constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/4/ui.luau";
+constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/5/ui.luau";
 constexpr char kDigitInspectorPiece[] = "examples/mnist/pieces/mnist_digit_inspector/4/ui.luau";
 
 // One piece of the Class Separation instrument with its inputs, drawn frame by frame.
@@ -1532,7 +1533,7 @@ struct ClassSeparationPiece {
         REQUIRE_MESSAGE(in.good(), relative);
         std::ostringstream text;
         text << in.rdbuf();
-        REQUIRE(vm.load(text.str()));
+        REQUIRE_MESSAGE(vm.load(text.str()), vm.diagnostic().code << ": " << vm.diagnostic().message);
     }
 
     static caliper_ui::UiTensorData tensor(std::vector<std::int64_t> shape, std::vector<double> values) {
@@ -1994,4 +1995,364 @@ TEST_CASE("ui_gestures: a return to the first digit does not keep the trail of t
     piece.frame();
     CHECK(piece.scene.lines > 0);
     CHECK(piece.scene.lines_sum == first);          // digit 3 shows its own kept trail, not the tensor of digit 4
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection ring radius comes from the view size alone across drags, spaces and window resizes") {
+    class PanZoomScene final : public caliper_ui::UiSceneProvider {
+    public:
+        ImVec2 rect_min{0.0f, 0.0f};
+        ImVec2 rect_max{0.0f, 0.0f};
+        ImVec2 size{1.0f, 1.0f};
+        double center_x = 0.0;
+        double center_y = 0.0;
+        double half_h = 1.5;
+        double half_w = 1.5;
+        int points = 0;
+        double points_sum = 0.0;
+        std::array<std::pair<double, double>, 10> axes_world{};
+        bool have_axes = false;
+
+        BeginResult begin_viewport(
+            std::string_view,
+            std::string_view,
+            ImVec2 rmin,
+            ImVec2 rmax,
+            const caliper_ui::UiSceneOpts& opts,
+            const caliper_ui::UiCanvasInput& canvas_input,
+            const caliper_ui::UiLookColors&) override {
+            rect_min = rmin;
+            rect_max = rmax;
+            size = ImVec2(std::max(1.0f, rmax.x - rmin.x), std::max(1.0f, rmax.y - rmin.y));
+            center_x = opts.center_x.value_or(0.0);
+            center_y = opts.center_y.value_or(0.0);
+            half_h = (opts.half_height.has_value() && *opts.half_height > 0.0) ? *opts.half_height : 1.5;
+            half_w = half_h * (static_cast<double>(size.x) / static_cast<double>(size.y));
+            BeginResult res;
+            res.ok = true;
+            res.input.canvas = canvas_input;
+            return res;
+        }
+
+        void stage_points(std::string_view id, const caliper_ui::UiScenePoints& pts) override {
+            if (id != "digits") return;
+            ++points;
+            points_sum = 0.0;
+            for (std::size_t i = 0; i < pts.count; ++i)
+                points_sum += static_cast<double>(pts.xs[i]) + 3.0 * static_cast<double>(pts.ys[i]);
+        }
+
+        void stage_lines(std::string_view id, const caliper_ui::UiSceneLines& lines) override {
+            if (id != "axes" || lines.count != 20) return;
+            for (std::size_t c = 0; c < 10; ++c)
+                axes_world[c] = {static_cast<double>(lines.xs[c * 2 + 1]), static_cast<double>(lines.ys[c * 2 + 1])};
+            have_axes = true;
+        }
+
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+            const double nx = (x - center_x) / half_w;
+            const double ny = (y - center_y) / half_h;
+            return {
+                static_cast<float>((nx + 1.0) * 0.5 * static_cast<double>(size.x)),
+                static_cast<float>((1.0 - ny) * 0.5 * static_cast<double>(size.y)),
+            };
+        }
+
+        std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+            const double nx = (2.0 * static_cast<double>(px) / static_cast<double>(size.x)) - 1.0;
+            const double ny = 1.0 - (2.0 * static_cast<double>(py) / static_cast<double>(size.y));
+            return {center_x + nx * half_w, center_y + ny * half_h, z};
+        }
+
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    };
+
+    struct DrawVertex {
+        ImVec2 pos;
+        ImU32 col;
+    };
+
+    struct RingStats {
+        std::size_t count = 0;
+        double mean_r = 0.0;
+        double min_r = 0.0;
+        double max_r = 0.0;
+        unsigned quadrants = 0;
+    };
+
+    namespace fs = std::filesystem;
+    std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / kClassAxesPiece, std::ios::binary);
+    REQUIRE_MESSAGE(in.good(), kClassAxesPiece);
+    std::ostringstream text;
+    text << in.rdbuf();
+
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(text.str()), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+    PanZoomScene scene;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    // Luau resolves theme.* imports at load time before a frame backend is bound, so canvas overlays
+    // draw with the default UiThemeTokens colors.
+    const caliper_ui::UiThemeTokens theme_defaults;
+    const ImU32 unit_col = (theme_defaults.rule & ~IM_COL32_A_MASK) | (static_cast<ImU32>(155) << IM_COL32_A_SHIFT);
+    const ImU32 inner_col = (theme_defaults.rule_faint & ~IM_COL32_A_MASK) | (static_cast<ImU32>(115) << IM_COL32_A_SHIFT);
+    REQUIRE(unit_col != inner_col);
+
+    auto make_tensor = [](std::vector<std::int64_t> shape, std::vector<double> values) {
+        caliper_ui::UiTensorData t;
+        t.shape = std::move(shape);
+        t.dtype = "f32";
+        t.values = std::move(values);
+        return t;
+    };
+
+    std::vector<DrawVertex> vertices;
+    float win_w = 900.0f;
+    float win_h = 600.0f;
+    float mouse_x = -50.0f;
+    float mouse_y = -50.0f;
+    bool mouse_down = false;
+    std::string projection_space = "probs";
+    bool large_logits = false;
+    int step = 10;
+
+    auto frame = [&]() {
+        std::vector<double> labels(512), logits(5120, large_logits ? -8.0 : -2.0);
+        for (int i = 0; i < 512; ++i) {
+            labels[static_cast<std::size_t>(i)] = i % 10;
+            logits[static_cast<std::size_t>(i * 10 + i % 10)] = large_logits ? 24.0 : 4.0;
+        }
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "class_axes_ring_test";
+        input.width = win_w;
+        input.height = win_h;
+        input.step = step;
+        input.dt = 1.0f / 60.0f;
+        input.states["selected_digit"] = 3;
+        input.states["grand_tour_rotation"] = false;
+        input.states["projection_space"] = projection_space;
+        input.tensors["labels"] = make_tensor({512}, std::move(labels));
+        input.tensors["logits"] = make_tensor({512, 10}, std::move(logits));
+        input.bound_sources.push_back({"probe_logits", "logits", caliper::SourceState::ready, step});
+        input.cursor.step = step;
+        input.cursor.first = 10;
+        input.cursor.latest = 12;
+        input.cursor.live = false;
+        input.cursor.has_history = true;
+        input.cursor.steps = {10, 12};
+
+        ImGui::GetIO().DisplaySize = ImVec2(win_w, win_h);
+        gui.step_input(mouse_x, mouse_y, mouse_down);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(win_w, win_h), ImGuiCond_Always);
+        ImGui::Begin("##class_axes_ring_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(
+            look, ImVec2(0.0f, 0.0f), ImVec2(win_w, win_h), widgets, "class_axes_ring_test", &scene);
+        scene.points = 0;
+        scene.have_axes = false;
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        vertices.clear();
+        const ImDrawList* dl = ImGui::GetWindowDrawList();
+        vertices.reserve(static_cast<std::size_t>(dl->VtxBuffer.Size));
+        for (const ImDrawVert& v : dl->VtxBuffer)
+            vertices.push_back(DrawVertex{v.pos, v.col});
+        ImGui::End();
+        gui.end_frame();
+    };
+
+    auto measure_ring = [&](ImU32 col, double min_radius_filter) -> RingStats {
+        const double ox = static_cast<double>(scene.rect_min.x) + static_cast<double>(scene.size.x) * 0.5;
+        const double oy = static_cast<double>(scene.rect_min.y) + static_cast<double>(scene.size.y) * 0.5;
+        RingStats stats;
+        double sum_r = 0.0;
+        for (const DrawVertex& v : vertices) {
+            if (v.col != col) continue;
+            if (v.pos.x < scene.rect_min.x - 1.0f || v.pos.x > scene.rect_max.x + 1.0f ||
+                v.pos.y < scene.rect_min.y - 1.0f || v.pos.y > scene.rect_max.y + 1.0f) {
+                continue;
+            }
+            const double dx = static_cast<double>(v.pos.x) - ox;
+            const double dy = static_cast<double>(v.pos.y) - oy;
+            const double r = std::hypot(dx, dy);
+            if (r <= min_radius_filter) continue;
+            if (stats.count == 0) {
+                stats.min_r = r;
+                stats.max_r = r;
+            } else {
+                stats.min_r = std::min(stats.min_r, r);
+                stats.max_r = std::max(stats.max_r, r);
+            }
+            sum_r += r;
+            ++stats.count;
+            if (dx > 0.0 && dy > 0.0) stats.quadrants |= 1u;
+            if (dx < 0.0 && dy > 0.0) stats.quadrants |= 2u;
+            if (dx < 0.0 && dy < 0.0) stats.quadrants |= 4u;
+            if (dx > 0.0 && dy < 0.0) stats.quadrants |= 8u;
+        }
+        if (stats.count > 0) stats.mean_r = sum_r / static_cast<double>(stats.count);
+        return stats;
+    };
+
+    auto check_rings = [&](std::string_view phase) -> std::pair<double, double> {
+        CAPTURE(phase);
+        CAPTURE(win_w);
+        CAPTURE(win_h);
+        CAPTURE(scene.size.x);
+        CAPTURE(scene.size.y);
+        const double expected_unit =
+            std::max(std::min(static_cast<double>(scene.size.x), static_cast<double>(scene.size.y)) * 0.5 - 16.0, 1.0);
+        const double expected_inner = std::sqrt(0.2) * expected_unit;
+        const RingStats unit = measure_ring(unit_col, 10.0);
+        const RingStats inner = measure_ring(inner_col, 1.0);
+        REQUIRE(unit.count >= 72u);
+        REQUIRE(inner.count >= 72u);
+        CHECK(unit.quadrants == 0xFu);
+        CHECK(inner.quadrants == 0xFu);
+        // Each circle segment is a 1 px stroke with butt caps (0.5 px inset), so core vertices lie within 1 px.
+        CHECK(std::abs(unit.mean_r - expected_unit) < 0.5);
+        CHECK(std::abs(unit.min_r - expected_unit) < 1.0);
+        CHECK(std::abs(unit.max_r - expected_unit) < 1.0);
+        CHECK(std::abs(inner.mean_r - expected_inner) < 0.5);
+        CHECK(std::abs(inner.min_r - expected_inner) < 1.0);
+        CHECK(std::abs(inner.max_r - expected_inner) < 1.0);
+        return {unit.mean_r, inner.mean_r};
+    };
+
+    auto handle_screen_pos = [&](std::size_t cls) -> std::pair<float, float> {
+        REQUIRE(scene.have_axes);
+        const auto [lx, ly] = scene.world_to_pixels(scene.axes_world[cls].first, scene.axes_world[cls].second, 0.0);
+        return {scene.rect_min.x + lx, scene.rect_min.y + ly};
+    };
+
+    // 1. Before drag at 900x600: ring radii match the view size alone.
+    frame();
+    frame();
+    REQUIRE(scene.points > 0);
+    const auto [unit_before, inner_before] = check_rings("before_drag_900x600");
+    const double sum_before = scene.points_sum;
+    const double ox0 = static_cast<double>(scene.rect_min.x) + static_cast<double>(scene.size.x) * 0.5;
+    const double oy0 = static_cast<double>(scene.rect_min.y) + static_cast<double>(scene.size.y) * 0.5;
+    const double ring0 =
+        std::min(static_cast<double>(scene.size.x), static_cast<double>(scene.size.y)) * 0.5 - 16.0;
+
+    // 2. Drag class 0 handle outward near r = 0.92 and release: cloud rotates, rings do not change.
+    mouse_x = static_cast<float>(ox0);
+    mouse_y = static_cast<float>(oy0 - std::sqrt(0.2) * ring0);
+    frame();
+    mouse_down = true;
+    frame();
+    check_rings("drag_outward_press");
+    mouse_y = static_cast<float>(oy0 - 0.92 * ring0);
+    frame();
+    frame();
+    CHECK(scene.points_sum != sum_before);
+    const auto [unit_held, inner_held] = check_rings("drag_outward_held");
+    CHECK(std::abs(unit_held - unit_before) < 0.25);
+    CHECK(std::abs(inner_held - inner_before) < 0.25);
+    mouse_down = false;
+    mouse_x = -50.0f;
+    mouse_y = -50.0f;
+    frame();
+    frame();
+    const double sum_after_outward = scene.points_sum;
+    CHECK(sum_after_outward != sum_before);
+    const auto [unit_after, inner_after] = check_rings("drag_outward_release");
+    CHECK(std::abs(unit_after - unit_before) < 0.25);
+    CHECK(std::abs(inner_after - inner_before) < 0.25);
+
+    // 3. Drag class 2 handle inward and switch to logits with large values ([-8, +24]): rings do not change.
+    const auto [h2x, h2y] = handle_screen_pos(2);
+    mouse_x = h2x;
+    mouse_y = h2y;
+    frame();
+    mouse_down = true;
+    frame();
+    mouse_x = static_cast<float>(ox0 + 0.12 * ring0);
+    mouse_y = static_cast<float>(oy0);
+    frame();
+    frame();
+    CHECK(scene.points_sum != sum_after_outward);
+    check_rings("drag_inward_held");
+    mouse_down = false;
+    mouse_x = -50.0f;
+    mouse_y = -50.0f;
+    frame();
+    frame();
+    const auto [unit_inward, inner_inward] = check_rings("drag_inward_release");
+    CHECK(std::abs(unit_inward - unit_before) < 0.25);
+    CHECK(std::abs(inner_inward - inner_before) < 0.25);
+
+    projection_space = "logits";
+    large_logits = true;
+    step = 12;
+    frame();
+    frame();
+    const auto [unit_logits, inner_logits] = check_rings("large_logits_900x600");
+    CHECK(std::abs(unit_logits - unit_before) < 0.25);
+    CHECK(std::abs(inner_logits - inner_before) < 0.25);
+
+    projection_space = "probs";
+    large_logits = false;
+    step = 10;
+    frame();
+    frame();
+
+    // 4. Resize across wide, compact, and narrow/tall windows, dragging again at each size.
+    ImVec2 prev_size = scene.size;
+    struct ResizeCase {
+        float w;
+        float h;
+        double target_wx;
+        double target_wy;
+    };
+    const std::array<ResizeCase, 3> sizes{{
+        {1440.0f, 900.0f, 0.55, 0.55},
+        {760.0f, 480.0f, -0.60, 0.45},
+        {420.0f, 760.0f, 0.35, -0.75},
+    }};
+    for (const ResizeCase& rc : sizes) {
+        win_w = rc.w;
+        win_h = rc.h;
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+        mouse_down = false;
+        frame();
+        frame();
+        CHECK((scene.size.x != prev_size.x || scene.size.y != prev_size.y));
+        if (rc.w < rc.h) REQUIRE(scene.size.x < scene.size.y);
+        const auto [unit_resized, inner_resized] = check_rings("after_resize");
+
+        const double ox = static_cast<double>(scene.rect_min.x) + static_cast<double>(scene.size.x) * 0.5;
+        const double oy = static_cast<double>(scene.rect_min.y) + static_cast<double>(scene.size.y) * 0.5;
+        const double ring =
+            std::min(static_cast<double>(scene.size.x), static_cast<double>(scene.size.y)) * 0.5 - 16.0;
+        const double sum_before_resize_drag = scene.points_sum;
+        const auto [hx, hy] = handle_screen_pos(0);
+        mouse_x = hx;
+        mouse_y = hy;
+        frame();
+        mouse_down = true;
+        frame();
+        mouse_x = static_cast<float>(ox + rc.target_wx * ring);
+        mouse_y = static_cast<float>(oy - rc.target_wy * ring);
+        frame();
+        frame();
+        CHECK(scene.points_sum != sum_before_resize_drag);
+        const auto [unit_rheld, inner_rheld] = check_rings("after_resize_drag_held");
+        CHECK(std::abs(unit_rheld - unit_resized) < 0.25);
+        CHECK(std::abs(inner_rheld - inner_resized) < 0.25);
+        mouse_down = false;
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+        frame();
+        frame();
+        const auto [unit_rrel, inner_rrel] = check_rings("after_resize_drag_release");
+        CHECK(std::abs(unit_rrel - unit_resized) < 0.25);
+        CHECK(std::abs(inner_rrel - inner_resized) < 0.25);
+
+        prev_size = scene.size;
+    }
 }

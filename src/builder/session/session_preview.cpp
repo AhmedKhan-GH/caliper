@@ -59,8 +59,14 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
         const std::string before = blueprint::to_toml(doc->blueprint);
         const std::string after = blueprint::to_toml(e.blueprint);
         const std::string label = blueprint_label();
+        std::vector<blueprint::Diagnostic> warnings = e.warnings;
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, e.blueprint)) {
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
+                warnings.push_back(std::move(d));
+        }
         review = {{"diff", unified_line_diff(before, after, "a/" + label, "b/" + label)},
-                  {"warnings", warnings_json(e.warnings)}};
+                  {"warnings", warnings_json(warnings)}};
         kept = Reviewed{invocation_key(inv), doc->id, change_lines(before, after)};
     }
     std::lock_guard<std::mutex> lock(review_mutex);
@@ -70,9 +76,23 @@ json Session::Impl::review_of(const CommandInvocation& inv) {
     return review;
 }
 
-// What the registry keeps with a parked invocation: the review the policy
-// just computed for it.
+// What the registry keeps with a parked invocation.
 ApprovalContent Session::Impl::parked_review(const CommandInvocation& inv) {
+    if (inv.name == "run.start") {
+        ModelRunner* runner = model_runner.load();
+        if (!runner) return ApprovalContent(nullptr, [] { return false; });
+        const RunInterpreter choice = runner->interpreter();
+        const std::string identity = run_interpreter_identity(choice.path);
+        ApprovalContent content({{"interpreter", {{"path", choice.path}, {"source", choice.source}}}},
+                                [this, choice, identity] {
+            ModelRunner* current = model_runner.load();
+            return current && (choice.path.empty() || !identity.empty()) && current->interpreter() == choice &&
+                   run_interpreter_identity(choice.path) == identity;
+        });
+        content.digest = identity;
+        return content;
+    }
+
     std::lock_guard<std::mutex> lock(review_mutex);
     if (last_review.first != invocation_key(inv)) {
         const bool needs_binding = inv.name == "instrument.copy" || inv.name == "instrument.rename" ||
@@ -118,16 +138,11 @@ CommandOutput Session::Impl::approval_decide(const CommandContext& ctx) {
     const auto card = std::find_if(waiting.begin(), waiting.end(), [&](const PendingApproval& p) { return p.approval == approval; });
     if (card == waiting.end())
         return fail(caliper_codes::kCommandUnknownApproval, "No command waits for approval under this id.", "args.approval");
-    if (ctx.invocation.client == "browser") {
-        const CommandInvocation& asked = card->invocation;
-        const bool own = asked.origin == CommandOrigin::ui && asked.client == "browser" && !asked.session.empty() &&
-                         asked.session == ctx.invocation.session && (asked.name == "run.start" || asked.name == "run.fork");
-        if (!own)
-            return fail(caliper_codes::kCommandNotAllowed,
-                        "The browser page decides only the run starts and forks that it asked for; the person decides "
-                        "this card in Caliper App.",
-                        "args.approval");
-    }
+    if (ctx.invocation.client == "browser" && !browser_owns_run_approval(*card, ctx.invocation.session))
+        return fail(caliper_codes::kCommandNotAllowed,
+                    "The browser page decides only the run starts and forks that it asked for; the person decides "
+                    "this card in Caliper App.",
+                    "args.approval");
     if (decision == "approve") queue->approve(approval);
     else queue->deny(approval);
     return CommandOutput::ok({{"approval", approval}, {"decision", decision}});
@@ -353,11 +368,17 @@ CommandOutput Session::Impl::preview_diff(const CommandContext& ctx) {
     Preview* p = nullptr;
     if (Error e = use_preview(str_arg(ctx.invocation.args, "id"), "args.id", &p)) return CommandOutput::fail(e);
     const std::string label = blueprint_label();
+    std::vector<blueprint::Diagnostic> diags = blueprint::validate(p->shadow, resolver()).diagnostics;
+    for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, p->shadow)) {
+        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+            d.code != caliper_codes::kPieceUiLintUnreadableText)
+            diags.push_back(std::move(d));
+    }
     return CommandOutput::ok(
         {{"id", p->id},
          {"edits", p->stack.size()},
          {"diff", unified_line_diff(blueprint::to_toml(doc->blueprint), blueprint::to_toml(p->shadow), "a/" + label, "b/" + label)},
-         {"warnings", warnings_json(blueprint::validate(p->shadow, resolver()).diagnostics)},
+         {"warnings", warnings_json(diags)},
          {"panel", scope_json(p->panel)},
          {"source", scope_json(p->source)}});
 }
@@ -375,11 +396,17 @@ CommandOutput Session::Impl::preview_commit(const CommandContext& ctx) {
     Preview* p = nullptr;
     if (Error e = use_preview(str_arg(ctx.invocation.args, "id"), "args.id", &p)) return CommandOutput::fail(e);
     const std::string label = blueprint_label();
+    std::vector<blueprint::Diagnostic> diags = blueprint::validate(p->shadow, resolver()).diagnostics;
+    for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, p->shadow)) {
+        if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+            d.code != caliper_codes::kPieceUiLintUnreadableText)
+            diags.push_back(std::move(d));
+    }
     json result{
         {"id", p->id},
         {"edits", p->stack.size()},
         {"diff", unified_line_diff(blueprint::to_toml(doc->blueprint), blueprint::to_toml(p->shadow), "a/" + label, "b/" + label)},
-        {"warnings", warnings_json(blueprint::validate(p->shadow, resolver()).diagnostics)}};
+        {"warnings", warnings_json(diags)}};
     std::vector<CommandInvocation> edits = std::move(p->stack);
     const std::string group = p->id;
     previews.erase(group);

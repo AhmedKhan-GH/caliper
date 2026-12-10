@@ -98,21 +98,36 @@ body { background: transparent; }
 .ex-card { position: relative; display: flex; flex-direction: column; transition: border-color .15s; }
 .ex-card:hover, .ex-card:focus-within { border-color: var(--bronze); }
 .ex-card:has(.ex-link:focus-visible) { outline: 1px solid var(--bronze); outline-offset: 3px; }
-/* Both screenshots sit in matching 16:10 frames with contain so neither window is cropped. */
-.ex-card img { width: 100%; height: auto; aspect-ratio: 16 / 10; object-fit: contain; background: #12110f; border-bottom: 1px solid rgba(86, 198, 189, 0.18); }
+/* Screenshots sit in matching 16:10 frames with contain so no window is cropped. The featured MNIST card spans
+   the full column width and arranges its live captures in a ruled grid that stacks to one column on a phone. */
+.ex-card-wide { grid-column: 1 / -1; }
+.ex-card > img, .ex-shot img { width: 100%; height: auto; aspect-ratio: 16 / 10; object-fit: contain; background: #12110f; border-bottom: 1px solid rgba(86, 198, 189, 0.18); }
+.ex-shots { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; padding: 14px; background: #12110f; border-bottom: 1px solid rgba(86, 198, 189, 0.18); }
+.ex-shot { margin: 0; min-width: 0; grid-column: span 2; display: flex; flex-direction: column; background: #181715; border: 1px solid #2c2b28; }
+.ex-shot:nth-child(-n+2) { grid-column: span 3; }
+.ex-shot img { border-bottom-color: #2c2b28; }
+.ex-cap { margin: 0; padding: 8px 11px 9px; font: 400 13px/1.35 var(--text); color: var(--secondary); overflow-wrap: break-word; }
+.ex-cap b { font-weight: 400; color: var(--parchment); }
 .ex-body { display: flex; flex-direction: column; gap: 8px; padding: 20px 24px 24px; }
+.ex-card:hover .feat-link, .ex-card:focus-within .feat-link { color: var(--bronze-hover); }
 .ex-kind { font: 12px/1 var(--text); letter-spacing: .16em; text-transform: uppercase; color: var(--bronze); }
 .ex-title { margin: 0; font: 400 20px/1.2 var(--text); color: var(--parchment); }
 .ex-link::after { content: ""; position: absolute; inset: 0; }
 .ex-link:focus-visible { outline: none; }
 .ex-text { margin: 0; font: 400 15px/1.5 var(--text); color: var(--secondary); }
+.ex-card-wide .ex-text { max-width: 82ch; }
 .sec-more { margin: 24px 0 0; }
 @media (max-width: 1000px) {
   .feat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ex-shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ex-shot, .ex-shot:nth-child(-n+2) { grid-column: auto; }
+  .ex-shot:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 @media (max-width: 760px) {
   .features, .showcase { padding-top: 80px; }
   .feat-grid, .ex-grid { grid-template-columns: minmax(0, 1fr); }
+  .ex-shots { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
+  .ex-shot, .ex-shot:nth-child(-n+2), .ex-shot:last-child:nth-child(odd) { grid-column: auto; }
   .feat, .ex-body { padding: 20px; }
 }
 @media (prefers-reduced-motion: reduce) { .feat-link, .sec-more a, .ex-card { transition: none; } }

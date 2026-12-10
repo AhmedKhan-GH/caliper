@@ -786,10 +786,11 @@ copies = [
 ]
 
 [entries."app.launch_refused"]
-summary = "Caliper App refuses to launch the instrument because the loader status is not `READY`."
+summary = "The instrument status prevents launch, or the previous host for this instrument still needs cleanup."
 source = "src/main.cpp"
 status = "active"
 copies = [
+    { file = "src/host/instrument_process/launch.cpp", pattern = '\bkAppLaunchRefused\b' },
     { file = "src/main.cpp", pattern = '\bcaliper_codes::kAppLaunchRefused\b' },
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kAppLaunchRefused\b' },
     { file = "python/caliper/agent/caliper_api.py", pattern = '\bAPP_LAUNCH_REFUSED\b' },
@@ -1995,12 +1996,14 @@ copies = [
 ]
 
 [entries."history.conflict"]
-summary = "The workspace or blueprint state changes after command preparation or approval."
+summary = "The workspace or blueprint state changes after command preparation or approval, or `run.start` cannot use the reviewed Python interpreter."
 source = "src/builder/commands/registry.cpp"
 status = "active"
 copies = [
     { file = "src/builder/commands/registry.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
+    { file = "src/builder/session/runner_commands.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
     { file = "src/host/builder/approval_cards.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
+    { file = "src/host/runner/model_runner.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
 ]
 
 [entries."history.inconsistent"]
@@ -3309,13 +3312,11 @@ copies = [
 ]
 
 [entries."piece.ui_check_timeout"]
-summary = "Luau static type checking of a `ui.luau` piece exceeds the type-check time limit."
+summary = "Former refusal when the Luau static type check exceeded the removed 0.5 s module time limit."
 source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
-]
+status = "retired"
+replaced_by = "piece.ui_type_error"
+copies = []
 
 [entries."piece.ui_lint_baked_data"]
 summary = "A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval."
@@ -3354,7 +3355,7 @@ copies = [
 ]
 
 [entries."piece.ui_lint_slow_frame"]
-summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms) while remaining below the 100 ms runaway guard."
+summary = "A UI panel or control frame exceeded its 16 ms quality budget (or declared frame_ms). The frame still draws."
 source = "src/host/blueprint_runtime/blueprint_offscreen.cpp"
 status = "active"
 copies = [
@@ -3391,7 +3392,7 @@ copies = [
 ]
 
 [entries."piece.ui_lint_unreadable_text"]
-summary = "A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range."
+summary = "A ui.luau text call sets an explicit font size below the 9.0 logical-pixel minimum."
 source = "src/host/ui_piece/ui_lint.cpp"
 status = "active"
 copies = [
