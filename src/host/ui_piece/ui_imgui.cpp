@@ -2682,23 +2682,36 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.cursor_writes.clear();
         out.commands.clear();
         out.commands_queued = 0;
+        if (out.kept_last_good_frame) {
+            ImDrawList* overlay = child_win ? panel_overlay_draw_list(child_win) : child_dl;
+            if (!overlay) overlay = child_dl;
+            const ImVec2 mark_clip_min = child_win ? child_win->OuterRectClipped.Min : content_min;
+            const ImVec2 mark_clip_max = child_win ? child_win->OuterRectClipped.Max : content_max;
+            if (scan) {
+                out.held_mark = true;
+                out.held_stage = *scan;
+                if (overlay) {
+                    overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
+                    draw_ui_recompute_bar(content_min, content_max, *scan, look, overlay);
+                    if (!input.held_mark_in_chrome && impl_->shown_step)
+                        draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look, overlay);
+                    overlay->PopClipRect();
+                }
+            } else if (impl_->shown_step &&
+                       (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
+                out.held_stage = caliper::source_load_stage(out.source_gate);
+                if (!input.held_mark_in_chrome && overlay) {
+                    overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
+                    draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look, overlay);
+                    overlay->PopClipRect();
+                }
+            }
+        }
         finish_child_scope();
         if (scan || !out.kept_last_good_frame)
             draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan, out.kept_last_good_frame);
         else
             caliper_host::ViewLoading::observe(out.source_gate, true);
-        if (scan && out.kept_last_good_frame) {
-            out.held_mark = true;
-            out.held_stage = *scan;
-            draw_ui_recompute_bar(content_min, content_max, *scan, look);
-            if (!input.held_mark_in_chrome && impl_->shown_step)
-                draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look);
-        } else if (!scan && out.kept_last_good_frame && impl_->shown_step &&
-                   (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
-            out.held_stage = caliper::source_load_stage(out.source_gate);
-            if (!input.held_mark_in_chrome)
-                draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look);
-        }
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||

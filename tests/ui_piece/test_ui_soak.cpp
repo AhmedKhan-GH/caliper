@@ -1523,11 +1523,11 @@ TEST_CASE("Decision Boundary v5 keeps the previous complete curve, filmstrip, an
     };
     replace_once("class_bars.draw(0, 0, cw, bars_h,", "observe_bars(0, 0, cw, bars_h,");
     replace_once("ui.progress_bar(rows / SCAN_ROWS_MAX,", "observe_progress(rows / SCAN_ROWS_MAX,");
-    replace_once("    scored_step = result.values[1]\n",
-                 "    scored_step = result.values[1]\n    state.set(\"test_scored_alpha\", alpha)\n");
-    replace_once("    curve_step = work_curve_step\n    curve_version += 1\n",
-                 "    curve_step = work_curve_step\n    curve_version += 1\n"
-                 "    state.set(\"test_samples\", #samples)\n    state.set(\"test_curve_step\", curve_step)\n");
+    replace_once("\tscored_step = result.values[1]\n",
+                 "\tscored_step = result.values[1]\n\tstate.set(\"test_scored_alpha\", alpha)\n");
+    replace_once("\tcurve_step = work_curve_step\n\tcurve_version += 1\n",
+                 "\tcurve_step = work_curve_step\n\tcurve_version += 1\n"
+                 "\tstate.set(\"test_samples\", #samples)\n\tstate.set(\"test_curve_step\", curve_step)\n");
     const std::string draw_hdr = "draw = function(ctx: UiContext): ()\n";
     const auto draw_at = source.find(draw_hdr);
     REQUIRE(draw_at != std::string::npos);
@@ -1614,10 +1614,25 @@ end
     CHECK(stages[2] == 39);
     CHECK(swapped);
 
-    // Also switch blend mode to "sharp" and verify the retained curve, filmstrip pixels, and bars stay intact until stage 3 swaps.
+    // Also switch blend mode to "sharp" while the post-scan 1-row live refresh is in flight,
+    // verify the old live request retires cleanly without blanking, and verify the retained curve,
+    // filmstrip pixels, and bars stay intact until stage 3 of the "sharp" scan swaps in one frame.
+    std::vector<double> trailing_live;
+    if (!run.sent.empty() && run.sent_rows() == 1) {
+        trailing_live = MorphRun::sent_values(run.sent[0]);
+    }
     const double pair_flip = run.in.states.at("flip_alpha").get<double>();
     const double pair_film_sum = run.in.states.at("film_mid_sum").get<double>();
     run.in.states["morph_mode"] = "sharp";
+    if (!trailing_live.empty()) {
+        const auto& hold_out = run.frame();
+        CHECK(hold_out.plot_points_drawn > 0u);
+        CHECK(run.in.states.value("film_images_frame", 0) == 9);
+        CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+        CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+        CHECK(run.sent.empty());
+        run.reply(trailing_live, 105, -1);
+    }
     std::vector<std::size_t> mode_stages;
     bool mode_swapped = false;
     for (int f = 0; f < 30; ++f) {

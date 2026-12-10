@@ -26,6 +26,7 @@ struct Backend final : caliper_ui::UiBackend {
     int rect_fills = 0;
     std::vector<float> bars;  // the fractions of the progress bars of this frame
     bool click_rescan = false;
+    float panel_width = 320.0f;
     float panel_height = 240.0f;
     float probabilities_height = 0.0f;
 
@@ -36,7 +37,7 @@ struct Backend final : caliper_ui::UiBackend {
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
     void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
     void plot_finish() override {}
-    std::pair<float, float> avail_size() override { return {320.0f, panel_height}; }
+    std::pair<float, float> avail_size() override { return {panel_width, panel_height}; }
     bool area_begin(std::string_view id, float, float, float, float height, const caliper_ui::UiAreaOptions&) override {
         if (id == "probabilities") probabilities_height = height * panel_height;
         return true;
@@ -713,6 +714,18 @@ TEST_CASE("probe scores v4: changing probe_digit and running a second grid pass 
     CHECK(p.backend.shows("Probe 9  /  True Class 7"));
     CHECK(p.backend.shows("Wrong grid points: 55 of 775"));
     CHECK(p.backend.shows("Predicted 4"));
+
+    // Narrow panels narrower than theme.space_3 (8 px and 0 px) during an active second chunk (eff_done = 7)
+    // clamp the thin recompute bar safely without throwing a Luau math.clamp error.
+    p.input.states["sr_digit"] = 9;
+    p.backend.panel_width = 8.0f;
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    p.backend.panel_width = 0.0f;
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    p.backend.panel_width = 320.0f;
+    p.input.states["sr_digit"] = 0;
 
     // Pause at a newer model step (16): starts both a shift rescan and a second grid pass while keeping prior Grid and Shift Measures visible.
     p.input.run_state = "paused";

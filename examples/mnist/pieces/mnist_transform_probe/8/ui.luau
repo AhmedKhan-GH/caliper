@@ -699,9 +699,8 @@ return {
             if completed < total and can_eval then
                 canvas.text(second + size, 0, prog_txt, theme.status_wait, prog_opts)
                 local bar_y = top - theme.space_1
-                local fill_w = if completed > 0 and total > 0
-                    then size * (completed / total)
-                    else math.min(size, theme.space_3)
+                local frac = if total > 0 then math.clamp(completed, 0, total) / total else 0
+                local fill_w = math.min(size, math.max(size * frac, theme.space_3))
                 canvas.rect_filled(second, bar_y, size, theme.space_1, theme.plate)
                 canvas.rect_filled(second, bar_y, fill_w, theme.space_1, theme.status_wait)
             end

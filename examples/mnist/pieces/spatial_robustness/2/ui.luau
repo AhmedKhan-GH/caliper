@@ -913,10 +913,9 @@ return {
 					canvas.text(right_edge - prog_w, top, prog_txt, theme.status_wait, true)
 				end
 				local bar_h = math.min(theme.rule_width * 2, map_y)
-				if bar_h > 0 then
-					local fill_w = if job_done > 0
-						then map_w * (job_done / SHIFT_COUNT)
-						else math.min(map_w, theme.space_3)
+				if bar_h > 0 and map_w > 0 then
+					local frac = clamp(job_done, 0, SHIFT_COUNT) / SHIFT_COUNT
+					local fill_w = math.min(map_w, math.max(map_w * frac, theme.space_3))
 					canvas.rect_filled(map_x, map_y - bar_h, map_w, bar_h, theme.plate)
 					canvas.rect_filled(map_x, map_y - bar_h, fill_w, bar_h, theme.status_wait)
 				end

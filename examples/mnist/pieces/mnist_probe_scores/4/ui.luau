@@ -512,14 +512,13 @@ return {
 			end
 			local w, h = ui.avail_size()
 			canvas.begin("scores", w, h)
-			if land_busy and h > theme.space_2 then
+			if land_busy and w > 0 and h > theme.space_2 then
 				local bar_h = theme.rule_width * 2
 				local eff_done = if not same_digit and land_done >= land_total
 					then 0
 					else math.clamp(land_done, 0, math.max(0, land_total))
-				local fill_w = if land_total > 0 and eff_done > 0
-					then math.clamp(w * (eff_done / land_total), theme.space_3, w)
-					else math.min(w, theme.space_3)
+				local frac = if land_total > 0 then eff_done / land_total else 0
+				local fill_w = math.min(w, math.max(w * frac, theme.space_3))
 				canvas.rect_filled(0, 0, w, bar_h, theme.plate)
 				canvas.rect_filled(0, 0, fill_w, bar_h, theme.status_wait)
 				local top_off = bar_h + theme.space_1
