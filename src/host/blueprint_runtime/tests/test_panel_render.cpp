@@ -493,9 +493,11 @@ TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Decision Boun
         if (std::string(c.name) == "class_separation") {
             const auto logits_served = live->read("live:probe.class_separation.logits", {});
             const auto accuracy = live->read("live:accuracy", {});
+            const auto loss = live->read("live:loss", {});
             for (int step = 10; step <= 40; step += 10) {
                 s.history().append("live:probe.class_separation.logits", step, logits_served.tensor);
                 s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
+                s.history().append_series("live:loss", step, loss.tensor.element(step / 10 - 1));
             }
             // Accuracy updates every optimizer step, including between the 1,024 kept projections.
             for (int step = 41; step <= 40 + 1024; ++step)
@@ -2150,6 +2152,92 @@ end}
         CHECK(check["runtime_errors"].empty() == (check["fixture"] != "oversized"));
     session.set_host(nullptr);
     session.close();
+}
+
+TEST_CASE("prepare_panel uses window step stamps on native series panels and multi-rank UI piece windows") {
+    const std::string ws = fresh_dir("window-step-stamps");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[[source]]
+id = "probe_logits"
+catalog = "live:probe.class_separation.logits"
+history = 64
+
+[[source]]
+id = "digit_trajectory"
+from = "probe_logits"
+  [[source.transform]]
+  op = "window"
+  [[source.transform]]
+  op = "slice"
+  axis = 1
+  index = 0
+
+[[source]]
+id = "loss"
+catalog = "live:loss"
+history = 64
+
+[[source]]
+id = "loss_history"
+from = "loss"
+  [[source.transform]]
+  op = "window"
+
+[[panel]]
+id = "loss_chart"
+primitive = "series"
+bind = { y = ["loss_history"] }
+
+[[panel]]
+id = "inspector"
+primitive = "ui"
+bind = { loss = "loss_history", trajectory = "digit_trajectory" }
+)toml";
+    const auto parsed = blueprint::parse_toml(toml);
+    REQUIRE(parsed.ok());
+    s.history().configure(parsed.blueprint);
+
+    // Dense batch steps 0..4 for loss alongside sparse probe steps {0, 2, 4}.
+    for (int step = 0; step <= 4; ++step) s.history().append_series("live:loss", step, 2.0 - 0.3 * step);
+    for (int step : {0, 2, 4})
+        s.history().append("live:probe.class_separation.logits", step, make_f32_tensor({2, 10}, std::vector<float>(20, float(step))));
+
+    auto check_at = [&](bool live_cursor, std::int64_t target_step, std::vector<double> expected_loss_x,
+                        std::vector<double> expected_traj_x) {
+        caliper_builder::CursorState want = s.history().cursor();
+        want.live = live_cursor;
+        want.step = target_step;
+        const auto cur = s.history().set_cursor(want);
+        const caliper_builder::ChainContext chain{&s.values(), &s.history(), cur.step, cur.live};
+
+        const auto series_data =
+            caliper_builder::resolve_panel(parsed.blueprint, "loss_chart", s.store(), {}, &s.data_sources(), &chain);
+        REQUIRE_MESSAGE(series_data.error.ok(), series_data.error.message);
+        const auto prepared_series = caliper_host::prepare_panel(parsed.blueprint, *parsed.blueprint.find_panel("loss_chart"), series_data);
+        REQUIRE(prepared_series.series.lines.size() == 1);
+        CHECK_FALSE(prepared_series.series.x_index);
+        CHECK(prepared_series.series.lines[0].x == expected_loss_x);
+
+        const auto ui_data =
+            caliper_builder::resolve_panel(parsed.blueprint, "inspector", s.store(), {}, &s.data_sources(), &chain);
+        REQUIRE_MESSAGE(ui_data.error.ok(), ui_data.error.message);
+        const auto prepared_ui = caliper_host::prepare_panel(parsed.blueprint, *parsed.blueprint.find_panel("inspector"), ui_data);
+        REQUIRE(prepared_ui.ui.series.count("loss"));
+        CHECK(prepared_ui.ui.series.at("loss").x == expected_loss_x);
+        REQUIRE(prepared_ui.ui.series.count("trajectory"));
+        CHECK(prepared_ui.ui.series.at("trajectory").x == expected_traj_x);
+    };
+
+    check_at(true, 4, {0, 1, 2, 3, 4}, {0, 2, 4});
+    check_at(false, 2, {0, 1, 2}, {0, 2});
+    check_at(false, 0, {0}, {0});
+    s.close();
 }
 
 }  // TEST_SUITE("gpu")
