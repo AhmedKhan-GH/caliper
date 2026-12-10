@@ -299,7 +299,9 @@ class WatchEvalService:
         self._waiter_count = 0
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
+        self._last_views_step: int | None = None
         self._last_replies: dict[str, tuple[str, Any, dict]] = {}   # by reply view
+        self._last_reply_steps: dict[str, int | None] = {}          # by reply view
         self._owned_publications: dict[str, int] = {}
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
@@ -354,7 +356,9 @@ class WatchEvalService:
             self._waiter_count = 0
             self._republish_views.clear()
             self._last_views.clear()
+            self._last_views_step = None
             self._last_replies.clear()
+            self._last_reply_steps.clear()
             if self._owned_publications:
                 from . import _publish
 
@@ -478,6 +482,42 @@ class WatchEvalService:
                     "of the instrument.",
                 )
 
+    def _cached_view_entry(self, name: str) -> tuple[tuple[str, Any, dict], int | None] | None:
+        """Return ``((name, tensor, kwargs), step_val)`` for ``name`` (under ``_lock``)."""
+        item = self._last_replies.get(name)
+        if item is not None:
+            return item, self._last_reply_steps.get(name)
+        for view_item in self._last_views:
+            if view_item[0] == name:
+                return view_item, self._last_views_step
+        return None
+
+    def _build_show_plan(self, name: str, tensor, kwargs: dict):
+        """Build ``(plan, args)`` for ``caliper.show(tensor, name, rate=0, **kwargs)`` under ``pkg.LOCK``."""
+        pkg = self._pkg
+        if kwargs:
+            try:
+                cm = pkg._cmap(kwargs.get("cmap", "viridis"))
+                vmin = kwargs.get("vmin", None)
+                vmax = kwargs.get("vmax", None)
+                if vmin is not None or vmax is not None:
+                    pkg.check_range(vmin, vmax)
+                raw = bool(kwargs.get("_raw", False))
+                dims = kwargs.get("dims", None)
+                data_view = kwargs.get("data_view", None)
+                if dims is not None or data_view is not None:
+                    args = (tensor, cm, vmin, vmax, (raw, name, dims, data_view))
+                    plan = pkg._dv_show_plan(*args)
+                else:
+                    args = (tensor, cm, vmin, vmax, raw)
+                    plan = pkg.plan_show(*args)
+                return plan, args
+            except Exception:
+                pass
+        cm = pkg._cmap("viridis")
+        args = (tensor, cm, None, None, False)
+        return pkg.plan_show(*args), args
+
     def on_subscriptions_changed(self, ring) -> None:
         """Schedule an immediate snapshot republish when a viewer subscribes to ``eval.*``."""
         with self._lock:
@@ -486,7 +526,7 @@ class WatchEvalService:
             names = self._last_view_names
         current = ring.snapshot_subscriptions(names)
         rid = id(ring)
-        notify = False
+        added_groups: dict[str, list] = {}
         with self._lock:
             if self._closed or self._last_view_names != names:
                 return
@@ -494,8 +534,46 @@ class WatchEvalService:
             added = current - prev_for_ring
             self._seen_subs.difference_update(prev_for_ring)
             self._seen_subs.update(current)
-            if added:
-                self._republish_views.update(entry[1] for entry in added)
+            if not added:
+                return
+            for _, view_name, group, _ in added:
+                groups = added_groups.setdefault(view_name, [])
+                if group not in groups:
+                    groups.append(group)
+
+        remaining: list[str] = []
+        republish_cpu = getattr(ring, "republish_cpu_groups", None)
+        if republish_cpu is not None:
+            with self._pkg.LOCK:
+                for view_name, groups in added_groups.items():
+                    with self._lock:
+                        if self._closed:
+                            return
+                        cached = self._cached_view_entry(view_name)
+                    if cached is None:
+                        continue
+                    (_name, tensor, kwargs), cached_step = cached
+                    if getattr(getattr(tensor, "device", None), "type", None) != "cpu":
+                        remaining.append(view_name)
+                        continue
+                    try:
+                        plan, args = self._build_show_plan(view_name, tensor, kwargs)
+                        staged = plan is not None and republish_cpu(
+                            view_name, plan, args, groups, step=cached_step
+                        )
+                    except Exception:
+                        staged = False
+                    if not staged:
+                        remaining.append(view_name)
+        else:
+            remaining = list(added_groups)
+
+        if not remaining:
+            return
+        notify = False
+        with self._lock:
+            if not self._closed:
+                self._republish_views.update(remaining)
                 self._has_pending = True
                 notify = True
         if notify and self.controls is not None:
@@ -621,7 +699,7 @@ class WatchEvalService:
         """Publish the tensors of the evaluations of one checkpoint, remember their views for later
         subscribers, and show them as one immediate batch with each ``cached`` snapshot that no evaluation shows.
 
-        ``publications`` holds one ``(show_items, pub_tensors, reply)`` for each evaluation. Returns the
+        ``publications`` holds one ``(show_items, pub_tensors, reply, step_val)`` for each evaluation. Returns the
         error of each publication that failed, by its ``id``; a publication whose tensors fail is not shown."""
         from . import _programs, _publish
         model = self._model
@@ -629,7 +707,7 @@ class WatchEvalService:
         failed: dict = {}
         published = []
         for publication in publications:
-            items, pub_tensors, _reply = publication
+            items, pub_tensors, _reply, _step_val = publication
             safe_pub = {
                 name: tensor
                 for name, tensor in pub_tensors.items()
@@ -649,7 +727,7 @@ class WatchEvalService:
                 continue
             published.append(publication)
         publications = published
-        show_items: list[tuple[str, Any, dict]] = [item for items, _, _ in publications for item in items]
+        show_items: list[tuple[str, Any, dict]] = [item for items, _, _, _ in publications for item in items]
         shown = {name for name, _, _ in show_items}
         cached = [item for item in cached if item[0] not in shown]
 
@@ -662,18 +740,20 @@ class WatchEvalService:
                     current_subs.update(ring.snapshot_subscriptions(view_names))
             with self._lock:
                 if not self._closed:
-                    for items, _pub_tensors, reply in publications:
+                    for items, _pub_tensors, reply, step_val in publications:
                         if reply:
                             for item in items:
                                 self._last_replies[item[0]] = item
+                                self._last_reply_steps[item[0]] = step_val
                         else:
                             self._last_views = list(items)
+                            self._last_views_step = step_val
                     self._last_view_names = tuple(name for name, _, _ in self._cached_views())
                     kept = set(self._last_view_names) - set(view_names)
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
         not_shown = self._show_views(show_items + list(cached))
-        self._mark_reply_views([name for items, _, reply in publications if reply for name, _, _ in items
+        self._mark_reply_views([name for items, _, reply, _ in publications if reply for name, _, _ in items
                                 if name not in not_shown])
         for publication in publications:
             for name, _, _ in publication[0]:
@@ -744,7 +824,7 @@ class WatchEvalService:
         }
         if "eval_id" in options:
             return self._owned_result(result, options, [("reply", reply)])
-        return result, ([(view, reply, _reply_budget())], {view: reply}, True)
+        return result, ([(view, reply, _reply_budget())], {view: reply}, True, step_val)
 
     def _owned_result(self, result, options, tensors, *, single=False):
         from ._eval_frame import pack_evaluation
@@ -760,7 +840,12 @@ class WatchEvalService:
         if single:
             views.append(f"{protocol.EVAL_OWNED_SINGLE_VIEW}.{options['key']}")
         result.update(eval_id=eval_id, sources=views)
-        return result, ([(name, frame, _reply_budget()) for name in views], dict.fromkeys(views, frame), True)
+        return result, (
+            [(name, frame, _reply_budget()) for name in views],
+            dict.fromkeys(views, frame),
+            True,
+            result["step"],
+        )
 
     def _evaluate_full(self, x, options, step_num) -> tuple[dict, tuple]:
         """The full reply: the input, output, scores and every picked module's activation."""
@@ -853,4 +938,4 @@ class WatchEvalService:
                     pub_tensors[single_name] = pub_tensors[name]
             show_items.extend(single_items)
 
-        return result, (show_items, pub_tensors, False)
+        return result, (show_items, pub_tensors, False, step_val)
