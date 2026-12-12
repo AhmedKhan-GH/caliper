@@ -1594,39 +1594,44 @@ end }
         piece = ImGui::GetCurrentContext();
     }
 
-    input.states["upload"] = true;
-    input.source_revision = 1;
-    input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
-    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
     const auto upload_frame = input.frame + 1;
-    const auto pending = draw(at_popup, false, false);
-    const int private_frame = piece->FrameCount;
-    REQUIRE(piece->OpenPopupStack.Size == 1);
-    const ImGuiWindow* popup = piece->OpenPopupStack.back().Window;
-    REQUIRE(popup != nullptr);
-    REQUIRE(popup->Active);
-    REQUIRE_FALSE(popup->Hidden);
     const ImTextureData* image = nullptr;
-    for (const auto* texture : ImGui::GetPlatformIO().Textures)
-        if (texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate)
-            image = texture;
-    REQUIRE(image != nullptr);
+    int private_frame = 0;
+    const auto start_upload = [&] {
+        input.states["upload"] = true;
+        input.source_revision = 1;
+        input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+        input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+        const auto pending = draw(at_popup, false, false);
+        private_frame = piece->FrameCount;
+        REQUIRE(piece->OpenPopupStack.Size == 1);
+        const ImGuiWindow* popup = piece->OpenPopupStack.back().Window;
+        REQUIRE(popup != nullptr);
+        REQUIRE(popup->Active);
+        REQUIRE_FALSE(popup->Hidden);
+        for (const auto* texture : ImGui::GetPlatformIO().Textures)
+            if (texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate)
+                image = texture;
+        REQUIRE(image != nullptr);
+        return pending;
+    };
+    const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
+        REQUIRE(frame.loading);
+        REQUIRE(frame.kept_last_good_frame);
+        CHECK(frame.source_gate.step == 1);
+        CHECK(frame.shown_step == visible[0].shown_step);
+        CHECK(frame.frames == visible[0].frames);
+        CHECK(frame.state_writes.empty());
+        CHECK(piece->FrameCount == private_frame);
+        CHECK(drew_color(old_body));
+    };
+    const auto check_dismissed = [&] {
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+    };
 
     SUBCASE("outside dismissal") {
-        const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
-            REQUIRE(frame.loading);
-            REQUIRE(frame.kept_last_good_frame);
-            CHECK(frame.source_gate.step == 1);
-            CHECK(frame.shown_step == visible[0].shown_step);
-            CHECK(frame.frames == visible[0].frames);
-            CHECK(frame.state_writes.empty());
-            CHECK(piece->FrameCount == private_frame);
-            CHECK(drew_color(old_body));
-        };
-        const auto check_dismissed = [&] {
-            CHECK(popup_clip().GetHeight() <= 0.0f);
-            CHECK(Input::popup_owner(destination) == nullptr);
-        };
+        const auto pending = start_upload();
         check_held(pending[0]);
         REQUIRE(Input::popup_owns_pointer(destination));
         const auto before_dismissal = draw(outside, false, false);
@@ -1683,7 +1688,67 @@ end }
         CHECK_FALSE(wrote(promoted[1], "clicked"));
     }
 
+    SUBCASE("Escape dismissal") {
+        destination.IO.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        check_held(start_upload()[0]);
+        REQUIRE(popup_clip().Contains(at_popup));
+        REQUIRE(Input::popup_owner(destination) == popup_owner);
+        REQUIRE(Input::popup_owns_pointer(destination));
+
+        const auto& opened = piece->OpenPopupStack.back();
+        const auto* restore_window = opened.RestoreNavWindow;
+        REQUIRE(restore_window != nullptr);
+        REQUIRE(restore_window == opened.Window->ParentWindow);
+        REQUIRE(restore_window->WasActive);
+        REQUIRE(piece->NavWindow == opened.Window);
+        REQUIRE(piece->NavLayer == ImGuiNavLayer_Main);
+        REQUIRE(piece->ActiveId == 0);
+        REQUIRE((opened.Window->Flags & ImGuiWindowFlags_Modal) == 0);
+        REQUIRE((piece->IO.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) != 0);
+        {
+            caliper_ui::UiPieceContextScope current(opener);
+            REQUIRE(ImGui::TestKeyOwner(ImGuiKey_Escape, ImGuiKeyOwner_NoOwner));
+        }
+
+        const auto check_closed = [&] {
+            check_dismissed();
+            CHECK_FALSE(Input::popup_owns_pointer(destination));
+            CHECK(piece->OpenPopupStack.empty());
+            CHECK(piece->NavWindow == restore_window);
+        };
+
+        destination.IO.AddKeyEvent(ImGuiKey_Escape, true);
+        const auto dismissed = draw(at_popup, false, false);
+        REQUIRE(std::any_of(destination.InputEventsTrail.begin(), destination.InputEventsTrail.end(),
+            [](const ImGuiInputEvent& event) {
+                return event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_Escape && event.Key.Down;
+            }));
+        check_held(dismissed[0]);
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+        check_closed();
+        CHECK_FALSE(wrote(dismissed[1], "clicked"));
+
+        destination.IO.AddKeyEvent(ImGuiKey_Escape, false);
+        const auto ack = draw(at_popup, false);
+        check_held(ack[0]);
+        CHECK_FALSE(ImGui::GetKeyData(&destination, ImGuiKey_Escape)->Down);
+        REQUIRE(image->Status == ImTextureStatus_OK);
+
+        const auto promoted = draw(at_popup, false);
+        REQUIRE_FALSE(promoted[0].loading);
+        CHECK(promoted[0].frames == visible[0].frames + 1);
+        CHECK(promoted[0].shown_step == 1);
+        CHECK(piece->FrameCount == private_frame);
+        REQUIRE(promoted[0].state_writes.size() == 1);
+        CHECK(promoted[0].state_writes.front().id == "frame");
+        CHECK(promoted[0].state_writes.front().value == upload_frame);
+        CHECK(drew_color(new_body));
+        CHECK_FALSE(drew_color(old_body));
+        check_closed();
+    }
+
     SUBCASE("dismissal when the anchor clips before promotion") {
+        const auto pending = start_upload();
         REQUIRE(pending[0].loading);
         REQUIRE(popup_clip().Contains(at_popup));
         REQUIRE(drew_color(old_body));
@@ -1727,6 +1792,7 @@ end }
 
     caliper_ui::UiFrameInput input;
     ImVec2 pointer{3, 3};
+    ImVec2 displacement{0, 0};
     const auto draw = [&](bool down = false, bool upload = true, unsigned int character = 0) {
         if (character)
             ImGui::GetIO().AddInputCharacter(character);
@@ -1737,7 +1803,8 @@ end }
         }
         ++input.frame;
         CAPTURE(input.frame);
-        const auto out = host.draw({12, 12}, {480, 300}, input, {});
+        const auto out = host.draw({12 + displacement.x, 12 + displacement.y},
+                                   {480 + displacement.x, 300 + displacement.y}, input, {});
         CAPTURE(out.partial_frame);
         CAPTURE(out.source_gate.missing);
         surface.end(upload);
@@ -1789,6 +1856,22 @@ end }
     check_focus();
     const int private_frame = piece->FrameCount;
 
+    bool move_editor = false;
+    SUBCASE("keeps committed text in its display frame") {}
+    SUBCASE("moves the reported caret with held and promoted output") { move_editor = true; }
+    const auto original_caret = surface.ime_requests.back().InputPos;
+    const auto check_caret = [&] {
+        const auto& ime = surface.ime_requests.back();
+        CHECK(ime.WantTextInput);
+        CHECK(ime.WantVisible);
+        CHECK(ime.InputPos.x == original_caret.x + displacement.x);
+        CHECK(ime.InputPos.y == original_caret.y + displacement.y);
+    };
+    if (move_editor) {
+        REQUIRE(surface.ime_requests.back().WantVisible);
+        displacement = {24, 12};
+    }
+
     // The destination acknowledges the image only after this held frame ends.
     const auto held = draw(false, true, 0x00f1);
     REQUIRE(held.loading);
@@ -1799,6 +1882,10 @@ end }
     CHECK(held.state_writes.empty());
     CHECK(piece->FrameCount == private_frame);
     check_focus();
+    if (move_editor) {
+        check_caret();
+        displacement = {32, 16};
+    }
 
     const auto promoted = draw();
     REQUIRE_FALSE(promoted.loading);
@@ -1807,6 +1894,7 @@ end }
     CHECK(promoted.state_writes.empty());
     CHECK(piece->FrameCount == private_frame);
     check_focus();
+    if (move_editor) check_caret();
 
     const auto next = draw();
     REQUIRE_FALSE(next.loading);

@@ -2438,7 +2438,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGuiWindow* const host_child = ImGui::GetCurrentWindow();
     ImDrawList* const host_dl = host_child->DrawList;
     const ImRect body_clip = host_child->OuterRectClipped;
-    impl_->input.observe(*parent.imgui, *host_child);
+    impl_->input.observe(*parent.imgui, *host_child, content_min);
 
     auto finish_child_scope = [&] {
         ImGui::EndChild();

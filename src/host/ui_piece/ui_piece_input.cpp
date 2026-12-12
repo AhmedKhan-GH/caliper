@@ -131,6 +131,7 @@ struct UiPieceInput::State {
     ImGuiID child_id = 0;
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
+    ImVec2 display_origin;
     ImRect body;
     std::vector<HitRect> popups;
     std::uint64_t popup_order = 0;
@@ -147,6 +148,7 @@ struct UiPieceInput::State {
     Axes active_wheel_axes = 0;
     Axes locked_scroll_axes = 0;
     double private_frame_time = 0.0;
+    ImVec2 private_frame_origin;
     double scroll_lock_deadline = 0.0;
     ImVec2 scroll_lock_pointer;
     bool dismiss_popup = false;
@@ -1282,6 +1284,10 @@ void UiPieceInput::Host::publish() {
         if (!context.PlatformImeData.WantTextInput && !context.PlatformImeData.WantVisible &&
             (owner->ime.WantTextInput || owner->ime.WantVisible)) {
             context.PlatformImeData = owner->ime;
+            if (owner->ime.WantVisible) {
+                context.PlatformImeData.InputPos.x += owner->display_origin.x;
+                context.PlatformImeData.InputPos.y += owner->display_origin.y;
+            }
             context.PlatformImeData.ViewportId = owner->viewport_id;
         }
         io.WantCaptureKeyboard |= owner->capture_keyboard || owner->active_text;
@@ -1324,7 +1330,7 @@ void UiPieceInput::Host::forget(State& state) {
 UiPieceInput::UiPieceInput() : state_(std::make_unique<State>(*this)) {}
 UiPieceInput::~UiPieceInput() { reset(); }
 
-void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
+void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child, ImVec2 content_origin) {
     auto& router = Host::get(host);
     auto& state = *state_;
     if (state.host != &router) {
@@ -1344,6 +1350,7 @@ void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
     state.child_id = child.ID;
     state.viewport_id = child.Viewport ? child.Viewport->ID : 0;
     state.body_origin = child.Pos;
+    state.display_origin = content_origin;
     state.body = child.OuterRectClipped;
     state.apply_nav(child);
     router.enter_navigation(state, child);
@@ -1356,8 +1363,23 @@ bool UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) 
         Host::get(host).collect();
 
     bool dismiss_popup = std::exchange(state.dismiss_popup, false);
-    for (auto& batch : state.batches)
+    bool escape_pressed = false;
+    for (auto& batch : state.batches) {
         dismiss_popup |= std::exchange(batch.dismiss_popup, false);
+        if (batch.frame == host.FrameCount) {
+            escape_pressed |= std::any_of(batch.events.begin(), batch.events.end(), [](const ImGuiInputEvent& event) {
+                return event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_Escape && event.Key.Down;
+            });
+        }
+    }
+    // A held combo has no NewFrame to process NavCancel. Keep active item and menu priority.
+    const auto* popup = piece.OpenPopupStack.Size == 1 ? piece.OpenPopupStack.back().Window : nullptr;
+    if (escape_pressed && state.popup_order && popup && piece.NavWindow == popup &&
+        !(popup->Flags & ImGuiWindowFlags_Modal) && (host.IO.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) &&
+        !host.IO.AppFocusLost && piece.ActiveId == 0 && piece.NavLayer == ImGuiNavLayer_Main) {
+        const CurrentContext current(piece);
+        dismiss_popup |= ImGui::TestKeyOwner(ImGuiKey_Escape, ImGuiKeyOwner_NoOwner);
+    }
     if (dismiss_popup && !piece.OpenPopupStack.empty()) {
         const CurrentContext current(piece);
         ImGui::ClosePopupToLevel(0, true);
@@ -1423,6 +1445,7 @@ bool UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& router = Host::get(host);
     state.upload_hold_piece = nullptr;
     state.private_frame_time = host.Time;
+    state.private_frame_origin = state.display_origin;
     if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
         state.body.Contains(router.pointer)) {
         router.collect();
@@ -1602,6 +1625,10 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     }
     state.cursor = piece.MouseCursor;
     state.ime = piece.PlatformImeData;
+    if (state.ime.WantVisible) {
+        state.ime.InputPos.x -= state.private_frame_origin.x;
+        state.ime.InputPos.y -= state.private_frame_origin.y;
+    }
     state.capture_keyboard = piece.IO.WantCaptureKeyboard;
     state.active_text = piece.ActiveId != 0 && piece.ActiveId == piece.InputTextState.ID;
     if (router) {

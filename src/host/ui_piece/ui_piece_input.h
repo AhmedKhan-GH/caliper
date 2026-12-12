@@ -23,9 +23,9 @@ public:
     UiPieceInput& operator=(const UiPieceInput&) = delete;
 
     // Register the host placeholder even when the script does not draw.
-    void observe(ImGuiContext& host, ImGuiWindow& child);
+    void observe(ImGuiContext& host, ImGuiWindow& child, ImVec2 content_origin);
 
-    // Mark a no-script upload frame and report an outside popup dismissal.
+    // Mark a no-script upload frame and report popup dismissal.
     bool collect_upload_hold(ImGuiContext& host, ImGuiContext& piece);
 
     // Report a popup dismissal before private NewFrame.
