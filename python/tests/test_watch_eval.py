@@ -2415,3 +2415,40 @@ def test_republish_cpu_groups_falls_back_when_stage_full_or_non_cpu(eval_env):
     finally:
         handle.remove()
         server.close()
+
+
+def test_cpu_republish_releases_staged_groups_on_exception():
+    from caliper import _net_ring as NR
+
+    class Group:
+        def __init__(self):
+            self.stages = []
+            self.resolved = {}
+            self.last = 0
+
+    first, second = Group(), Group()
+    view = types.SimpleNamespace(kind=1, groups={1: first, 2: second}, last=0)
+    reduced = types.SimpleNamespace(data=torch.zeros(1), aux=None, stats=None)
+    staged = types.SimpleNamespace(stage=types.SimpleNamespace(busy=True))
+    calls = []
+
+    def stage(group, *_args):
+        calls.append(group)
+        if group is second:
+            raise RuntimeError("stage failed")
+        return staged
+
+    ring = types.SimpleNamespace(
+        closed=False, views={"reply": view}, lock=threading.Lock(),
+        engine=types.SimpleNamespace(apply=lambda *_args: reduced),
+        counters={"ring_full": 0, "taken": 0}, _stage=stage, pending=[],
+        _wake=lambda: None,
+    )
+    plan = types.SimpleNamespace(kind=1)
+    with pytest.raises(RuntimeError, match="stage failed"):
+        NR.NetRing.republish_cpu_groups(ring, "reply", plan, None, [first, second], step=1)
+    assert calls == [first, second]
+    assert not staged.stage.busy
+    assert first.last == second.last == view.last == 0
+    assert ring.pending == []
+    assert ring.counters["taken"] == 0

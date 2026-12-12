@@ -732,15 +732,19 @@ class NetRing:
         if not prepared:
             return False
         staged: list[Pending] = []
-        for g, red in prepared:
-            p = self._stage(g, v, red, stamp, steps)
-            if p is None:
+        try:
+            for g, red in prepared:
+                p = self._stage(g, v, red, stamp, steps)
+                if p is None:
+                    self.counters["ring_full"] += 1
+                    return False
+                staged.append(p)
+        finally:
+            if len(staged) != len(prepared):
                 for prev in staged:
                     prev.stage.busy = False
-                self.counters["ring_full"] += 1
-                return False
+        for g, _red in prepared:
             g.last = now
-            staged.append(p)
         v.last = now
         self.counters["taken"] += len(staged)
         with self.lock:
