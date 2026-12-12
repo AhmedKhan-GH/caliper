@@ -1064,9 +1064,10 @@ std::map<std::string, StepHistory::RetainedView> StepHistory::latest_views() con
 }
 
 std::size_t StepHistory::series_refill_steps(const std::string& catalog_id, std::size_t available_steps,
-                                             std::int64_t last_step) const {
+                                             std::int64_t last_step, bool open_instrument_only) const {
     if (available_steps == 0) return 0;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (open_instrument_only && !impl_->instrument_depths.count(catalog_id)) return 0;
     const auto seen = impl_->newest.find(catalog_id);
     if (seen != impl_->newest.end() && last_step > seen->second) return 0;
     const auto raw = impl_->rings.find(catalog_id);

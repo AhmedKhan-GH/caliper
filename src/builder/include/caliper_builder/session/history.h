@@ -222,9 +222,10 @@ public:
     std::map<std::string, RetainedView> latest_views() const;
     // How many recent distinct current-epoch steps `catalog_id` needs refilled
     // (0 when every target ring already holds them or when `last_step` belongs
-    // to an epoch before a run rewind).
+    // to an epoch before a run rewind). A frame with no new samples can
+    // limit refill to views used by the open instrument.
     std::size_t series_refill_steps(const std::string& catalog_id, std::size_t available_steps,
-                                    std::int64_t last_step) const;
+                                    std::int64_t last_step, bool open_instrument_only = false) const;
     // Clear the active wire session without discarding other managed runs.
     void clear_active();
     // Clear the active run and all inactive runs.

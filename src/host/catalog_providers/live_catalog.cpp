@@ -601,7 +601,7 @@ bool LiveCatalog::refill_probe_history(bool will_clear_history) {
         history.active = true;
         history.dirty = false;
     } else if (history.ready.empty() || (!will_clear_history &&
-        options_.history->series_refill_steps(id, history.ready.size(), history.ready.rbegin()->first) == 0)) {
+        options_.history->series_refill_steps(id, history.ready.size(), history.ready.rbegin()->first, true) == 0)) {
         return false;
     }
     const CursorState before = options_.history->cursor();
@@ -688,7 +688,7 @@ bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32
     const std::string id = make_catalog_id(CatalogKind::live, sname);
     const std::size_t need =
         will_clear_history ? tail.distinct_steps
-                           : options_.history->series_refill_steps(id, tail.distinct_steps, *tail.last_step);
+                           : options_.history->series_refill_steps(id, tail.distinct_steps, *tail.last_step, true);
     if (need == 0) return false;
     const std::size_t bstart = backfill_start_of(r.steps, n, tail.epoch_offset, need);
     if (bstart >= n) return false;
