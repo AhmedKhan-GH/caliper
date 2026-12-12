@@ -2667,7 +2667,28 @@ UiPanelDrawOutput UiPanelHost::draw(
     const DrawListMark child_dl_mark = mark_draw_list(child_win->DrawList);
     const SavedWindowLayout saved_layout = save_window_layout(child_win);
     const caliper_host::UiCheckpoint inner_cp = caliper_host::UiCheckpoint::store();
-    const ImVector<ImGuiPopupData> open_popups = impl_->context.imgui->OpenPopupStack;
+    auto& piece_context = *impl_->context.imgui;
+    const ImVector<ImGuiPopupData> open_popups = piece_context.OpenPopupStack;
+    const int tooltip_count = piece_context.TooltipOverrideCount;
+    ImGuiWindow* const previous_tooltip = piece_context.TooltipPreviousWindow;
+    ImGuiWindow* const nav_window = piece_context.NavWindow;
+    constexpr ImGuiWindowFlags overlay_flags = ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip;
+    struct OverlayState {
+        ImGuiWindow* window;
+        int last_frame_active;
+        ImS8 hidden_skip;
+        ImS8 hidden_measure;
+        ImS8 hidden_render;
+        bool hidden;
+    };
+    ImVector<OverlayState> overlays;
+    for (auto* window : piece_context.Windows) {
+        if (window->Flags & overlay_flags) {
+            overlays.push_back({window, window->LastFrameActive, window->HiddenFramesCanSkipItems,
+                                window->HiddenFramesCannotSkipItems, window->HiddenFramesForRenderOnly,
+                                window->Hidden});
+        }
+    }
 
     auto unwind_attempt = [&](ImGuiUiBackend& b) {
         b.scene_abort();
@@ -2675,19 +2696,32 @@ UiPanelDrawOutput UiPanelHost::draw(
         b.plot_finish();
         inner_cp.recover();
         restore_draw_list(child_dl_mark);
-        restore_window_layout(child_win, saved_layout);
-        auto& attempt_popups = impl_->context.imgui->OpenPopupStack;
-        for (int i = 0; i < attempt_popups.Size; ++i) {
-            ImGuiWindow* window = attempt_popups[i].Window;
-            if (!window || (i < open_popups.Size && open_popups[i].Window == window))
+        // The private frame starts with no active overlay windows. Tooltips
+        // are independent windows and do not appear in OpenPopupStack.
+        for (auto* window : piece_context.Windows) {
+            if (!window->Active || !(window->Flags & overlay_flags))
                 continue;
             unwind_sub_children(window, 0);
             clear_draw_list_output(window->DrawList);
             window->Active = false;
+            window->WriteAccessed = false;
             window->LastFrameActive = -1;
             window->BeginCount = 0;
         }
-        attempt_popups = open_popups;
+        restore_window_layout(child_win, saved_layout);
+        for (const auto& overlay : overlays) {
+            auto& window = *overlay.window;
+            window.LastFrameActive = overlay.last_frame_active;
+            window.HiddenFramesCanSkipItems = overlay.hidden_skip;
+            window.HiddenFramesCannotSkipItems = overlay.hidden_measure;
+            window.HiddenFramesForRenderOnly = overlay.hidden_render;
+            window.Hidden = overlay.hidden;
+        }
+        piece_context.OpenPopupStack = open_popups;
+        piece_context.TooltipOverrideCount = tooltip_count;
+        piece_context.TooltipPreviousWindow = previous_tooltip;
+        if (piece_context.NavWindow && !piece_context.NavWindow->Active && piece_context.NavWindow != nav_window)
+            ImGui::FocusWindow(nav_window);
         impl_->image_pool.begin_frame();
         out.widgets.clear();
     };

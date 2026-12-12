@@ -269,6 +269,65 @@ end }
     CHECK(failed.error_card);
 }
 
+TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_steps = 5000;
+    host.set_piece("retry", "retry", R"luau(
+local attempts = 0
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 4 then
+        attempts += 1
+        if attempts == 2 then
+            canvas.begin("recovered", 100, 60)
+            canvas.rect_filled(0, 0, 48, 48, 0xFF228844)
+            canvas.finish()
+            return
+        end
+    end
+    ui.button("Target", 100, 40)
+    ui.tooltip("Discard this tooltip")
+    if ctx.frame == 4 then
+        if plot.begin("Checkpoint", { width = 120, height = 80 }) then plot.finish() end
+        while true do end
+    end
+end }
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    bool failed_attempt_painted_tooltip = false;
+    input.plot_overlay_hook = [&] {
+        const auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
+        failed_attempt_painted_tooltip = tooltip && tooltip->Active && !tooltip->Hidden &&
+            !tooltip->DrawList->IdxBuffer.empty();
+    };
+    const auto draw = [&](ImVec2 pointer) {
+        surface.begin(pointer, false);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {310, 285}, input, {});
+        surface.end();
+        return out;
+    };
+    const auto initial = draw({3, 3});
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& button = initial.widgets.front().rect;
+    const ImVec2 at_button(button[0] + button[2] / 2, button[1] + button[3] / 2);
+    draw(at_button);
+    draw(at_button);
+    host.reset_frames();
+
+    const auto recovered = draw(at_button);
+    CHECK(failed_attempt_painted_tooltip);
+    CHECK(recovered.retried_after_gc);
+    CHECK(recovered.recovered_after_gc);
+    CHECK(drew_color(0xFF228844u));
+    for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+        if (list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00")
+            CHECK(list->IdxBuffer.empty());
+    }
+}
+
 TEST_CASE("ui_piece: a pending image frame rebuilds when its destination closes") {
     caliper_ui::UiPanelHost host;
     caliper_ui::UiFrameInput input;
