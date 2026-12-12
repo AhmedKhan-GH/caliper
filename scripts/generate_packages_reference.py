@@ -1012,7 +1012,7 @@ def render_markdown(parsed: dict) -> str:
         % md_code(emsdk_ver),
         "**Caliper C++** ships the `Caliper` CMake package (%s, `--component cpp`) with the `Caliper::Caliper` sending library."
         % md_code(cpp_ver),
-        "On macOS and Windows, that package can also include `Caliper::Embed`. The `caliper-embed` C view library (`include/caliper/embed.h`) is also available as a standalone component.",
+        "On macOS and Windows, that package can also include `Caliper::Embed`. Both platforms also offer the standalone `caliper-embed` C view library (`include/caliper/embed.h`).",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
         "See [Caliper JS Elements](../web/browser-elements.md), [Caliper C++](../cpp/index.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
@@ -1027,7 +1027,7 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
         "| Caliper JS | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
-        "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`) | %s (`Caliper`), ABI v2 (`caliper-embed`) | `Caliper::Caliper`, optional `Caliper::Embed` (macOS and Windows), `caliper::embed` (`include/caliper/embed.h`) |"
+        "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`, macOS and Windows) | %s (`Caliper`), ABI v2 (`caliper-embed`) | `Caliper::Caliper`, optional `Caliper::Embed` (macOS and Windows), `caliper::embed` (`include/caliper/embed.h`) |"
         % md_code(cpp_ver),
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
         "",

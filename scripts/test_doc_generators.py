@@ -373,7 +373,7 @@ value = "0.1.0"
         self.assertIn("| Caliper App | `caliper`, `caliper-mcp`", rendered)
         self.assertIn("| Caliper JS |", rendered)
         self.assertIn(
-            "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`) | `0.1.0` (`Caliper`), ABI v2 (`caliper-embed`) |",
+            "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`, macOS and Windows) | `0.1.0` (`Caliper`), ABI v2 (`caliper-embed`) |",
             rendered,
         )
         self.assertIn(
