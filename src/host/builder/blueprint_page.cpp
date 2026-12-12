@@ -1643,9 +1643,14 @@ std::string BlueprintPage::source_frame_json() const {
                 if (value.contains("evaluation_sources") && input->states.contains("draw_evaluation"))
                     value["evaluation_state"] = input->states["draw_evaluation"];
             }
-            for (const auto& write : frame->state_writes)
-                if (write.id == "draw_evaluation")
+            const std::string presentation_state = "draw_presented_" + panel.id;
+            for (const auto& write : frame->state_writes) {
+                if (write.id == "draw_evaluation") {
                     value["evaluation_write"] = write.value;
+                } else if (write.id == presentation_state) {
+                    value["presented_evaluation"] = write.value;
+                }
+            }
             for (const auto& command : frame->commands)
                 if (!command.evaluation_id.empty())
                     value["evaluation_requests"].push_back(command.evaluation_id);

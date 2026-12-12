@@ -68,6 +68,7 @@ def stroke_evidence_complete(s: Session) -> bool:
         "dense_layers": ["eval_conv1", "eval_conv2", "eval_fc1_pre", "eval_fc1", "eval_fc2", "eval_probs"],
     }
     evaluation_id = None
+    evaluation_step = None
     for panel, names in required.items():
         data = s.call("panel_data", {"panel": panel}).get("data") or {}
         tensors = data.get("tensors", {})
@@ -78,17 +79,25 @@ def stroke_evidence_complete(s: Session) -> bool:
             return False
         if evaluation_id is None:
             evaluation_id = sources["eval_result"].get("evaluation_id")
+            shape, classification = tensor_value(data, "eval_result")
+            if shape != (1, 1 + 28 * 28 + 10) or not np.isfinite(classification).all():
+                return False
+            evaluation_step = classification[0]
         if not evaluation_id or any(sources[name].get("evaluation_id") != evaluation_id for name in names):
             return False
     evidence = s.call("panel_data", {"panel": "evidence"}).get("data") or {}
     scores = next((source for source in evidence.get("bound_sources", ()) if source["slot"] == "eval_reply"), {})
-    if scores.get("parent_evaluation") != evaluation_id or not scores.get("evaluation_id"):
+    if scores.get("evaluation_id") != evaluation_id or scores.get("parent_evaluation"):
+        return False
+    if "eval_reply" not in evidence.get("tensors", {}):
         return False
     shape, flat = tensor_value(evidence, "eval_reply")
     if shape != (1 + 23 * 23, 12):
         return False
     rows = flat.reshape(shape)
     if not np.isfinite(rows).all() or not np.all(rows[:, :2] == rows[0, :2]):
+        return False
+    if not np.all(rows[:, 1] == evaluation_step):
         return False
     if not np.allclose(np.exp(rows[:, 2:]).sum(axis=1), 1.0, atol=1e-5):
         return False
