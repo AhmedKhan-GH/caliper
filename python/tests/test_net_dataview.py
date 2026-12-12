@@ -306,7 +306,9 @@ def test_named_points_reject_foreign_labels(server, point_device, label_device):
     async def go():
         async with Client(server) as c:
             points(cpu_labels)
-            await c.subscribe(1, "emb")
+            reply = await c.subscribe(1, "emb")
+            assert reply.error is None, reply.error
+            assert (reply.sub, reply.view) == (1, "emb")
             # The first eligible write must reject the labels before it can send a snapshot.
             with pytest.raises(ValueError, match=f"labels on {label_device} but points on {point_device}"):
                 await c.expect(w.Snapshot, pump=lambda: points(y))
