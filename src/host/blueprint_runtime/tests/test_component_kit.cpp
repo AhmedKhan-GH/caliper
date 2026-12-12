@@ -4,6 +4,7 @@
 #include "ui_piece/ui_imgui_internal.h"
 
 #include "blueprint_test_canvas.h"
+#include "../../../../tests/ui_piece/test_tooltip_output.h"
 
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/blueprint/validate.h>
@@ -356,10 +357,7 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
             tooltip = tooltip_state();
         });
         const auto& lists = ImGui::GetDrawData()->CmdLists;
-        const bool replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
-            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
-                !list->IdxBuffer.empty();
-        });
+        const bool replayed = std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
         CHECK(replayed == tooltip.second);
         CHECK(replayed);
         return tooltip.first;
@@ -385,10 +383,7 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
             tooltip = tooltip_state();
         });
         const auto& lists = ImGui::GetDrawData()->CmdLists;
-        const bool replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
-            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
-                !list->IdxBuffer.empty();
-        });
+        const bool replayed = std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
         CHECK(replayed == tooltip.second);
         CHECK_FALSE(replayed);
         return tooltip.first;
@@ -601,10 +596,7 @@ TEST_CASE("component kit: heatmap and image child windows keep cell tooltips") {
             CHECK(tooltip->Active);
         }
         const auto& lists = ImGui::GetDrawData()->CmdLists;
-        CHECK(std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
-            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
-                !list->IdxBuffer.empty();
-        }));
+        CHECK(std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints));
     }
 }
 
