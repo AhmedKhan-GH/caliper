@@ -746,9 +746,12 @@ TEST_CASE("opening an instrument mid-run or after the run backfills stamped seri
     REQUIRE(f.history.at("act", 238));
     CHECK(f.history.at("act", 238)->second.element(0) == doctest::Approx(42.0f));
 
-    // After memory-pressure shrink, the next catalog frame refills the retained stamped series from step 0.
+    // A frame during pressure leaves the cache shrunk. Recovery refills every retained step.
     f.history.shrink_for_pressure();
     CHECK(f.history.window("robust_natural", 0, 1000).size() == 1);
+    f.catalog->apply(true, "s1", {s120, probe});
+    CHECK(f.history.window("robust_natural", 0, 1000).size() == 1);
+    f.history.resume_after_pressure();
     f.catalog->apply(true, "s1", {s120, probe});
     CHECK(f.catalog->generation("live:robust.natural") > gen_after_open);
     full = f.history.window("robust_natural", 0, 1000);
@@ -768,7 +771,7 @@ TEST_CASE("opening an instrument mid-run or after the run backfills stamped seri
     CHECK(full.back().first == 248);
 }
 
-TEST_CASE("retain_series preserves stamped history past the 4096 display ring and restores full series across runs") {
+TEST_CASE("retain_series preserves stamped history across wire chunks and restores full series across runs") {
     StepHistory history;
     LiveCatalog::Options options;
     options.history = &history;
@@ -954,10 +957,13 @@ TEST_CASE("pending stream attach, hub session switch, and detached ended-run ref
     CHECK(kept_a.back().first == 149);
     CHECK(kept_a.front().second.element(0) == doctest::Approx(0.1f));
 
-    // Pressure shrink on a detached/restored run refills from retained_series_ on the next detached update.
+    // A detached run can refill from the archive when pressure passes.
     const std::uint64_t gen_before_shrink = catalog.generation("live:accuracy");
     history.shrink_for_pressure();
     CHECK(history.window("accuracy", 0, 1000).size() == 1);
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(history.window("accuracy", 0, 1000).size() == 1);
+    history.resume_after_pressure();
     catalog.update(nullptr, {}, {false, true, {}});
     CHECK(catalog.generation("live:accuracy") > gen_before_shrink);
     CHECK(history.window("accuracy", 0, 1000).size() == 150);
@@ -1073,6 +1079,9 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
     history.shrink_for_pressure();
     CHECK(history.window("probe", 0, 4).size() == 1);
     catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(history.window("probe", 0, 4).size() == 1);
+    history.resume_after_pressure();
+    catalog.update(nullptr, {}, {false, true, {}});
     const auto refilled = history.window("probe", 0, 4);
     REQUIRE(refilled.size() == 3);
     CHECK(refilled.front().first == 0);
@@ -1128,6 +1137,34 @@ TEST_CASE("retained vector samples preserve the first step past 65536 samples") 
     CHECK(kept.back().second.element(0) == static_cast<float>(count - 1));
 }
 
+TEST_CASE("series replay allocations share the step history budget") {
+    const auto blueprint = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'first'\ncatalog = 'live:first'\nhistory = 64\n"
+        "[[source]]\nid = 'second'\ncatalog = 'live:second'\nhistory = 64\n");
+    REQUIRE(blueprint.ok());
+    // A small budget simulates a full archive without allocating production-size data.
+    StepHistory history(256);
+    history.configure(blueprint.blueprint);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    const std::vector<float> samples{0, 1, 2, 3};
+    const std::vector<std::int64_t> steps{0, 1, 2, 3};
+    catalog.retain_series("stream", "first", 0, samples, steps, steps.size());
+    catalog.retain_series("stream", "second", 0, samples, steps, steps.size());
+    CHECK(history.retained_bytes() >= 2 * samples.size() * (sizeof(float) + sizeof(std::int64_t)));
+    const auto kept = history.retained_bytes();
+    CHECK(kept <= history.budget_bytes());
+    catalog.retain_series("stream", "oversized", 0, std::vector<float>(32, 1),
+                          std::vector<std::int64_t>(32, 0), 32);
+    CHECK(history.retained_bytes() == kept);
+    CHECK(history.window("first", 0, 3).size() == steps.size());
+    CHECK(history.window("second", 0, 3).size() == steps.size());
+    catalog.reset_retained_series();
+    CHECK(history.retained_bytes() < kept);
+}
+
 TEST_CASE("subscription and pressure refill keep the shared prefix of a fork") {
     Fixture f("history = 64\n");
     const std::vector<float> values{10, 11, 12, 21, 22, 23};
@@ -1145,6 +1182,9 @@ TEST_CASE("subscription and pressure refill keep the shared prefix of a fork") {
     };
     check();
     f.history.shrink_for_pressure();
+    f.catalog->apply(true, "stream", {display});
+    CHECK(f.history.window("act", 0, 3).size() == 1);
+    f.history.resume_after_pressure();
     f.catalog->apply(true, "stream", {display});
     check();
 }

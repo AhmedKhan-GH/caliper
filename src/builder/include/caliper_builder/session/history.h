@@ -181,11 +181,16 @@ public:
     // The total byte budget this history shares across sources and published
     // resources.
     std::uint64_t budget_bytes() const;
+    // The active run's compact live replay shares this budget with the rings.
+    // Returns false if the archive and current published resources do not fit.
+    bool set_replay_archive_bytes(std::uint64_t bytes);
 
     // Drops older kept steps and resource versions when OS memory pressure
     // reaches warning or critical, keeping the cursor step (when held) and
     // the latest step per ring.
     void shrink_for_pressure();
+    void resume_after_pressure();
+    bool refills_suspended() const;
 
     // Sets each source's depth and history point from the blueprint, keeps what
     // still fits and clears what changed. A saved instrument's evaluation rings survive

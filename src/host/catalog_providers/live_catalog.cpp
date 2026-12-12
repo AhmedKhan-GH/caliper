@@ -360,6 +360,7 @@ void LiveCatalog::merge_retained_series(RetainedSeries& r, std::uint64_t start, 
                                         SeriesCorrections* corrections, std::size_t* new_tail_offset) {
     if (new_tail_offset) *new_tail_offset = r.values.size();
     if (count == 0 || !vals || !stps) return;
+    r.distinct_steps.reset();
     if (full_window && start + count < r.total) {
         r.first = 0;
         r.total = 0;
@@ -452,8 +453,21 @@ void LiveCatalog::reset_retained_series() {
     std::lock_guard<std::mutex> lock(mutex_);
     retained_series_.clear();
     probe_history_ = {};
+    account_replay_archive();
     retained_session_.clear();
     fresh_retention_ = true;
+}
+
+bool LiveCatalog::account_replay_archive() const {
+    if (!options_.history) return true;
+    std::uint64_t bytes = 0;
+    for (const auto& [_, series] : retained_series_) {
+        bytes += series.values.capacity() * sizeof(float) + series.steps.capacity() * sizeof(std::int64_t);
+    }
+    // Ready matrices share the allocation of their received frames.
+    if (!probe_history_.frames.empty())
+        bytes += probe_history_.frames.size() * probe_history_.frames.begin()->second.logits.nbytes();
+    return options_.history->set_replay_archive_bytes(bytes);
 }
 
 void LiveCatalog::set_retained_session(const std::string& wire_session) {
@@ -469,6 +483,7 @@ void LiveCatalog::select_retained_session(const std::string& wire_session) {
     if (changed || (retained_session_.empty() && !fresh_retention_)) {
         retained_series_.clear();
         probe_history_ = {};
+        account_replay_archive();
     }
     if (changed && options_.history) options_.history->clear_active();
     retained_session_ = wire_session;
@@ -497,6 +512,10 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
         std::size_t rows = 0, column = 0;
         if (probe_history_column(name, &rows, &column)) {
             receive_probe_series(rows, column, start, total, values, steps);
+            if (!account_replay_archive()) {
+                probe_history_ = {};
+                account_replay_archive();
+            }
             return;
         }
         RetainedSeries& r = retained_series_[name];
@@ -504,6 +523,11 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
         r.from_retention = true;
         std::size_t slice_start = 0;
         merge_retained_series(r, start, values.data(), steps.data(), count, false, &corrections, &slice_start);
+        if (!account_replay_archive()) {
+            retained_series_.erase(name);
+            account_replay_archive();
+            return;
+        }
         if (r.replay_total != 0) {
             if (r.total < r.replay_total) return;
             const auto end = static_cast<std::size_t>(r.replay_total > r.first ? r.replay_total - r.first : 0);
@@ -589,6 +613,7 @@ void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std
             history.dirty = true;
         const auto newest = history.frames.rbegin()->first;
         while (!history.frames.empty() && newest - history.frames.begin()->first >= depth) {
+            history.ready.clear();
             history.frames.erase(history.frames.begin());
             history.dirty = true;
         }
@@ -597,7 +622,7 @@ void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std
 
 bool LiveCatalog::refill_probe_history(bool will_clear_history) {
     auto& history = probe_history_;
-    if (!options_.history || history.rows == 0) return false;
+    if (!options_.history || history.rows == 0 || options_.history->refills_suspended()) return false;
     const std::string id = make_catalog_id(CatalogKind::live, kProbeLogitsView);
     if (history.dirty) {
         const auto first_total = *std::min_element(history.first_totals.begin(), history.first_totals.end());
@@ -705,13 +730,19 @@ void LiveCatalog::update(const caliper_live::Attachment& attachment, bool starti
             attachment.attached() && !status.alive && !status.pending, std::move(stopped_programs)});
 }
 
-bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32_t skind, const RetainedSeries& r,
+bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32_t skind, RetainedSeries& r,
                                            bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const {
-    if (!options_.history || !series_work || r.replay_total != 0 || r.values.empty() || r.steps.empty()) return false;
+    if (!options_.history || !series_work || r.replay_total != 0 || r.values.empty() || r.steps.empty() ||
+        options_.history->refills_suspended()) return false;
     const std::size_t n = std::min(r.values.size(), r.steps.size());
-    const auto indices = current_series_indices(r.steps, n);
-    if (indices.empty()) return false;
     const std::string id = make_catalog_id(CatalogKind::live, sname);
+    const auto last = std::find_if(r.steps.rbegin(), r.steps.rend(), [](std::int64_t s) { return s != INT64_MIN; });
+    if (last == r.steps.rend() ||
+        (!will_clear_history && options_.history->series_refill_steps(id, r.distinct_steps.value_or(n), *last, true) == 0))
+        return false;
+    const auto indices = current_series_indices(r.steps, n);
+    r.distinct_steps = indices.size();
+    if (indices.empty()) return false;
     const std::size_t need =
         will_clear_history ? indices.size()
                            : options_.history->series_refill_steps(id, indices.size(), r.steps[indices.back()], true);
@@ -744,7 +775,7 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
                 std::lock_guard<std::mutex> lock(mutex_);
                 state.ended = !state.announcing;
                 set_publication(std::move(state));
-                for (const auto& [sname, r] : retained_series_) {
+                for (auto& [sname, r] : retained_series_) {
                     schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, false, &series_work);
                 }
             }
@@ -838,6 +869,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             views_.clear();
             retained_series_.clear();
             probe_history_ = {};
+            account_replay_archive();
             retained_session_.clear();
             fresh_retention_ = false;
             attached_ = false;
@@ -851,6 +883,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                 session_ != session) {
                 retained_series_.clear();
                 probe_history_ = {};
+                account_replay_archive();
                 retained_session_.clear();
             }
             views_.clear();
@@ -865,7 +898,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         for (const ViewFrame& f : views) names.insert(f.name);
         for (auto it = views_.begin(); it != views_.end();) {
             if (!names.count(it->first) && !(publication_.ended && it->second.copy.valid())) {
-                retained_series_.erase(it->first);
+                if (retained_series_.erase(it->first)) account_replay_archive();
                 it = views_.erase(it);
                 ++revision_;
                 ++served_version_;
@@ -945,6 +978,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                         std::size_t tail_offset = 0;
                         merge_retained_series(r, first, reinterpret_cast<const float*>(f.data), f.series_steps.data(),
                                               count, true, &corrections, &tail_offset);
+                        if (!account_replay_archive()) {
+                            retained_series_.erase(f.name);
+                            account_replay_archive();
+                            continue;
+                        }
                         if (options_.history && !f.retained) {
                             const std::size_t n = std::min(r.values.size(), r.steps.size());
                             std::optional<std::size_t> backfill_from;
@@ -988,6 +1026,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                             std::min<std::size_t>(count, static_cast<std::size_t>(r.first - first));
                         merge_retained_series(r, first, reinterpret_cast<const float*>(f.data), f.series_steps.data(),
                                               prefix_count, false, nullptr, nullptr);
+                        if (!account_replay_archive()) {
+                            retained_series_.erase(f.name);
+                            account_replay_archive();
+                            continue;
+                        }
                     }
                     if (!f.retained) schedule_retained_refill(f.name, f.kind, r, will_clear_history, &series_work);
                 }
@@ -1020,7 +1063,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (v.copy_too_large) continue;
             to_copy.push_back(&f);
         }
-        for (const auto& [sname, r] : retained_series_) {
+        for (auto& [sname, r] : retained_series_) {
             if (!checked_retained.count(sname))
                 schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, will_clear_history, &series_work);
         }

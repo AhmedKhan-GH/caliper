@@ -699,7 +699,6 @@ struct AppSession::Impl {
     };
 
     void on_memory_pressure(MemoryPressureLevel level) {
-        if (level == MemoryPressureLevel::kNormal) return;
         cb::Session* s = nullptr;
         {
             std::lock_guard<std::mutex> lock(m);
@@ -709,6 +708,10 @@ struct AppSession::Impl {
         }
         InFlightGuard guard{this};
 
+        if (level == MemoryPressureLevel::kNormal) {
+            if (s) s->history().resume_after_pressure();
+            return;
+        }
         if (s) s->history().shrink_for_pressure();
 #if defined(__APPLE__) && defined(CALIPER_HAVE_METAL)
         caliper_gfx::metal_shrink_caches();

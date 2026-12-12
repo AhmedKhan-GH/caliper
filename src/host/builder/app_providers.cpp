@@ -101,7 +101,10 @@ void AppProviders::close(AppSession& session) {
     Impl& im = *impl_;
     if (im.retention) im.retention->close();
     im.retention.reset();
-    if (im.session && im.session == session.session()) unregister_catalog_providers(*im.session);
+    if (im.session && im.session == session.session()) {
+        if (im.providers.live) im.providers.live->reset_retained_series();
+        unregister_catalog_providers(*im.session);
+    }
     im.providers = {};   // joins the metrics summary's thread
     im.session = nullptr;
 }

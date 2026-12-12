@@ -279,6 +279,7 @@ private:
         std::uint64_t replay_total = 0;
         std::vector<float> values;
         std::vector<std::int64_t> steps;
+        std::optional<std::size_t> distinct_steps;
         bool from_retention = false;
     };
     struct SeriesKeepWork {
@@ -290,11 +291,12 @@ private:
         std::optional<std::size_t> backfill_from;
         caliper_builder::SeriesCorrections corrections;
     };
+    bool account_replay_archive() const;
     void select_retained_session(const std::string& wire_session);
     static void merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
                                       const std::int64_t* stps, std::size_t count, bool full_window,
                                       caliper_builder::SeriesCorrections* corrections, std::size_t* new_tail_offset);
-    bool schedule_retained_refill(const std::string& sname, std::uint32_t skind, const RetainedSeries& r,
+    bool schedule_retained_refill(const std::string& sname, std::uint32_t skind, RetainedSeries& r,
                                   bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const;
     void push_clamped_cursor_event(const caliper_builder::CursorState& before,
                                    const caliper_builder::CursorState& after);

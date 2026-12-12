@@ -418,6 +418,8 @@ struct StepHistory::Impl {
 
     mutable std::mutex mutex;
     std::uint64_t budget_bytes = kHistoryBudgetFloorBytes;
+    std::uint64_t replay_archive_bytes = 0;
+    bool under_pressure = false;
     std::map<std::string, Ring> rings;        // by source id
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
     std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
@@ -449,6 +451,8 @@ struct StepHistory::Impl {
         for (const auto& [_, ring] : rings) total += ring.bytes;
         return total;
     }
+
+    std::uint64_t ring_budget() const { return budget_bytes - replay_archive_bytes; }
 
     // What the raw ring of `catalog` requests: 1 for an evaluation view, which
     // keeps only its newest reply (append_to), else 64, or more when an instrument
@@ -496,12 +500,12 @@ struct StepHistory::Impl {
             total += saved->bytes();
             published += saved->resource_bytes;
         }
-        while (!saved_instruments.empty() && total > budget_bytes) {
+        while (!saved_instruments.empty() && total > ring_budget()) {
             const auto& oldest = saved_instruments.front().second;
             for (const auto& [id, ring] : oldest) total -= ring.bytes;
             saved_instruments.pop_front();
         }
-        while (!inactive.empty() && (total > budget_bytes || published > kHistoryResourceBytes || inactive.size() > 16)) {
+        while (!inactive.empty() && (total > ring_budget() || published > kHistoryResourceBytes || inactive.size() > 16)) {
             total -= inactive.front().second->bytes();
             published -= inactive.front().second->resource_bytes;
             inactive.pop_front();
@@ -536,9 +540,9 @@ struct StepHistory::Impl {
             requested.push_back(want);
             step_bytes.push_back(r.step_bytes);
         }
-        const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, budget_bytes);
+        const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, ring_budget());
         const std::uint64_t used_resources = std::min(resource_bytes, resource_limit);
-        const std::uint64_t budget = budget_bytes > used_resources ? budget_bytes - used_resources : 0;
+        const std::uint64_t budget = ring_budget() - used_resources;
         const std::vector<std::int64_t> depth = budget_depths(requested, step_bytes, budget);
         std::size_t i = 0;
         for (auto& [id, r] : rings) {
@@ -693,7 +697,7 @@ struct StepHistory::Impl {
     // oldest, and when every ring keeps one version, the version at `step` is
     // not kept.
     void fit_budget(ResourceRing& r, std::int64_t step) {
-        const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, budget_bytes);
+        const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, ring_budget());
         while (resource_bytes > resource_limit) {
             ResourceRing* largest = nullptr;
             for (auto& [key, other] : resources)
@@ -826,8 +830,20 @@ std::uint64_t StepHistory::budget_bytes() const {
     return impl_->budget_bytes;
 }
 
+bool StepHistory::set_replay_archive_bytes(std::uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (bytes == impl_->replay_archive_bytes) return true;
+    if (bytes > impl_->budget_bytes || impl_->resource_bytes > impl_->budget_bytes - bytes) return false;
+    impl_->replay_archive_bytes = bytes;
+    impl_->apply_budget();
+    impl_->fit_inactive();
+    impl_->bounds();
+    return true;
+}
+
 void StepHistory::shrink_for_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->under_pressure = true;
     impl_->refresh_cursor_scope();
     impl_->inactive.clear();
     impl_->saved_instruments.clear();
@@ -875,6 +891,16 @@ void StepHistory::shrink_for_pressure() {
     }
 
     impl_->bounds();
+}
+
+void StepHistory::resume_after_pressure() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->under_pressure = false;
+}
+
+bool StepHistory::refills_suspended() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->under_pressure;
 }
 
 void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id,
@@ -1031,7 +1057,7 @@ std::string StepHistory::run() const {
 
 std::uint64_t StepHistory::retained_bytes() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    auto total = impl_->bytes() + impl_->saved_instrument_bytes();
+    auto total = impl_->replay_archive_bytes + impl_->bytes() + impl_->saved_instrument_bytes();
     for (const auto& [_, saved] : impl_->inactive) total += saved->bytes();
     return total;
 }
@@ -1067,6 +1093,7 @@ std::size_t StepHistory::series_refill_steps(const std::string& catalog_id, std:
                                              std::int64_t last_step, bool open_instrument_only) const {
     if (available_steps == 0) return 0;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->under_pressure) return 0;
     if (open_instrument_only && !impl_->instrument_depths.count(catalog_id)) return 0;
     const auto seen = impl_->newest.find(catalog_id);
     if (seen != impl_->newest.end() && last_step > seen->second) return 0;
@@ -1084,11 +1111,11 @@ std::size_t StepHistory::series_refill_steps(const std::string& catalog_id, std:
             max_needed = std::max(max_needed, want);
     }
     if (any_target) return max_needed;
-    if (catalog_id.rfind("live:", 0) != 0 || impl_->budget_bytes < sizeof(float)) return 0;
+    if (catalog_id.rfind("live:", 0) != 0 || impl_->ring_budget() < sizeof(float)) return 0;
     const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
                                          [](const auto& entry) { return entry.second.raw_view; });
     if (raw_count >= 256) return 0;
-    const std::int64_t budget_cap = static_cast<std::int64_t>(impl_->budget_bytes / sizeof(float));
+    const std::int64_t budget_cap = static_cast<std::int64_t>(impl_->ring_budget() / sizeof(float));
     const std::int64_t want = std::min<std::int64_t>(impl_->raw_request(catalog_id), budget_cap);
     return want > 0 ? std::min<std::size_t>(available_steps, static_cast<std::size_t>(want)) : 0;
 }
@@ -1234,6 +1261,7 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& [step, scalar] = entries[i];
         if (i >= first_backfill && i < first_new) {
+            if (impl_->under_pressure) continue;
             const auto seen = impl_->newest.find(catalog_id);
             if (!replay && had_newest_before_backfill && seen != impl_->newest.end() && step > seen->second) continue;
             max_backfilled = max_backfilled ? std::max(*max_backfilled, step) : step;
@@ -1285,6 +1313,7 @@ bool StepHistory::refill_view(const std::string& catalog_id, const std::map<std:
                               std::uint32_t kind, const std::vector<std::string>& dims) {
     if (frames.empty()) return false;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->under_pressure) return false;
     if (std::none_of(frames.begin(), frames.end(), [](const auto& entry) { return entry.second.valid(); }))
         return false;
 
@@ -1485,7 +1514,7 @@ void StepHistory::append_resource(const std::string& program, const std::string&
     impl_->keep_version(r, std::move(version));
     std::uint64_t source_bytes = 0;
     for (const auto& [id, ring] : impl_->rings) source_bytes += ring.bytes;
-    if (source_bytes + impl_->resource_bytes > impl_->budget_bytes) impl_->apply_budget();
+    if (source_bytes + impl_->resource_bytes > impl_->ring_budget()) impl_->apply_budget();
     impl_->fit_inactive();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     impl_->bounds();
