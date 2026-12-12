@@ -484,8 +484,10 @@ return { draw = function(ctx: UiContext)
     canvas.begin("mark", 60, 40)
     canvas.rect_filled(0, 0, 50, 30, 0xFF228844)
     canvas.finish()
-    local image = sources.tensor("image")
-    if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    if state.get("upload") then
+        local image = sources.tensor("image")
+        if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    end
     state.set("frame", ctx.frame)
 end }
 )luau");
@@ -538,6 +540,7 @@ end }
     };
     SUBCASE("immediate frame") { check_clipped(input.frame + 1); }
     SUBCASE("ready pending frame") {
+        input.states["upload"] = true;
         input.bound_sources = {{"input", "image", caliper::SourceState::ready, 1}};
         input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
         const auto waiting = draw(at_field, false);
