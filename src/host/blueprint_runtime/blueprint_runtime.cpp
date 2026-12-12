@@ -3409,6 +3409,11 @@ const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) con
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
 }
 
+const caliper_ui::UiPanelHost* BlueprintRuntime::ui_panel_host(const std::string& panel_id) const {
+    const auto it = ui_states_->hosts.find(panel_id);
+    return it == ui_states_->hosts.end() ? nullptr : it->second.get();
+}
+
 void BlueprintRuntime::collect_loading_sources() const {
     for (const auto& panel : layout_.panels) {
         const auto entry = entries_.find(panel.id);
@@ -3431,11 +3436,6 @@ std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(c
     auto it = ui_states_->outputs.find(panel_id);
     if (it == ui_states_->outputs.end()) return std::nullopt;
     return it->second;
-}
-
-const caliper_ui::UiPanelHost* BlueprintRuntime::ui_panel_host(const std::string& panel_id) const {
-    const auto it = ui_states_->hosts.find(panel_id);
-    return it == ui_states_->hosts.end() ? nullptr : it->second.get();
 }
 
 std::size_t BlueprintRuntime::collect_ui_panel_garbage(const std::string& panel_id) {
