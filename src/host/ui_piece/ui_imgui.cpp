@@ -2500,7 +2500,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (out.source_gate.unavailable) {
             impl_->scan_writes.clear();
             impl_->last_good_frame.clear();
-            impl_->input.release();
             impl_->shown_input.reset();
             impl_->shown_scene_sources.reset();
             impl_->shown_step.reset();
@@ -2508,7 +2507,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (out.kept_last_good_frame)
             accept_hits(impl_->last_good_frame);
         else
-            impl_->input.discard_hits();
+            impl_->input.release();
         out.widgets.clear();
         out.state_writes.clear();
         out.pick_write.reset();

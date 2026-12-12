@@ -262,6 +262,68 @@ end }
     SUBCASE("host fallback") { verify(false); }
 }
 
+TEST_CASE("ui_piece: the wheel lock follows motion across the panel boundary") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost piece;
+    piece.set_piece("scroll edge", "scroll edge", R"luau(
+return { draw = function(_ctx: UiContext)
+    for i = 1, 36 do ui.text("Line " .. tostring(i)) end
+end }
+)luau");
+    REQUIRE_MESSAGE(piece.diagnostic().ok(), piece.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const ImVec2 inside{210, 100};
+    const ImVec2 near_chrome{206, 100};
+    const ImVec2 far_chrome{100, 100};
+    const float drag_threshold = ImGui::GetIO().MouseDragThreshold;
+    REQUIRE(inside.x - near_chrome.x <= drag_threshold);
+    REQUIRE(inside.x - far_chrome.x > drag_threshold);
+
+    const auto draw = [&](ImVec2 pointer) {
+        surface.begin(pointer, false);
+        ImGui::SetCursorScreenPos({8, 8});
+        ImGui::SetNextWindowContentSize({0, 700});
+        ImGui::BeginChild("Host scroll", {200, 250});
+        const float host_scroll = ImGui::GetScrollY();
+        ImGui::EndChild();
+        ++input.frame;
+        const auto out = piece.draw({208, 8}, {470, 258}, input, {});
+        float piece_scroll = 0;
+        {
+            const caliper_ui::UiPieceContextScope scope(piece);
+            for (const auto* window : ImGui::GetCurrentContext()->Windows)
+                if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
+                    piece_scroll = window->Scroll.y;
+        }
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return std::array{host_scroll, piece_scroll};
+    };
+    const auto wheel = [&](ImVec2 pointer) {
+        ImGui::GetIO().AddMouseWheelEvent(0, -1);
+        return draw(pointer);
+    };
+
+    draw(inside);
+    const auto initial = draw(inside);
+    CHECK(initial[0] == 0);
+    CHECK(initial[1] == 0);
+    const auto locked = wheel(inside);
+    REQUIRE(locked[1] > 0);
+    CHECK(locked[0] == 0);
+
+    draw(near_chrome);
+    CHECK(caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext()) == nullptr);
+    const auto crossed = wheel(near_chrome);
+    CHECK(crossed[0] == 0);
+    CHECK(crossed[1] > locked[1]);
+
+    draw(far_chrome);
+    const auto unlocked = wheel(far_chrome);
+    CHECK(unlocked[0] > 0);
+    CHECK(unlocked[1] == crossed[1]);
+}
+
 TEST_CASE("ui_piece: empty and failed private frames preserve neighboring output") {
     PanelSurface surface;
     auto* const host_imgui = ImGui::GetCurrentContext();
@@ -548,6 +610,44 @@ end }
         CHECK(waiting.state_writes.empty());
         check_clipped(input.frame);
     }
+}
+
+TEST_CASE("ui_piece: a loading placeholder cannot capture a press for its first frame") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("loading", "loading", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Press", w, h) then state.set("pressed", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"slot", "input", caliper::SourceState::pending, 1}};
+    const auto draw = [&](bool down) {
+        surface.begin({140, 85}, down);
+        ++input.frame;
+        const auto result = host.draw({12, 12}, {340, 255}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(result.error.ok(), result.error.message);
+        return result;
+    };
+
+    const auto waiting = draw(false);
+    REQUIRE(waiting.loading);
+    CHECK_FALSE(waiting.kept_last_good_frame);
+    const auto pressed = draw(true);
+    REQUIRE(pressed.loading);
+    CHECK(caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext()) == nullptr);
+
+    input.bound_sources.front().state = caliper::SourceState::ready;
+    const auto first = draw(true);
+    REQUIRE_FALSE(first.loading);
+    REQUIRE_FALSE(first.widgets.empty());
+    CHECK_FALSE(wrote(first, "pressed"));
+    CHECK_FALSE(wrote(draw(false), "pressed"));
+    draw(true);
+    CHECK(wrote(draw(false), "pressed"));
 }
 
 TEST_CASE("ui_piece: keyboard navigation enters and leaves the piece body") {
