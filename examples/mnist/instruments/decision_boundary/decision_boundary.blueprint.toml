@@ -297,7 +297,7 @@ panel = "digit_selector"
 [[program]]
 id = "morph_stage_ui"
 title = "Decision Boundary"
-piece = { from = "workspace", hash = "sha256:023ed9d5eca77685c4637ff6f30ba2404905197bc931b456d5bf089597f245a9", name = "morph_boundary_stage", version = 4 }
+piece = { from = "workspace", hash = "sha256:f1341203651f97c702833134d1937748598257d6747859ba386a997eea71519d", name = "morph_boundary_stage", version = 5 }
 panel = "morph_stage"
 
 [layout]

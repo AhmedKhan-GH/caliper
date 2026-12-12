@@ -1657,6 +1657,27 @@ void draw_ui_held_mark(ImVec2 rect_min, ImVec2 rect_max, std::int64_t shown_step
     dl->PopClipRect();
 }
 
+void draw_ui_recompute_bar(ImVec2 rect_min, ImVec2 rect_max,
+                           const caliper::LoadStage& stage, const UiLookColors& look,
+                           ImDrawList* dl = nullptr) {
+    if (!dl) dl = ImGui::GetWindowDrawList();
+    if (!dl || rect_max.x - rect_min.x < 8.0f || rect_max.y - rect_min.y < 8.0f) return;
+    const float s = look.text_scale > 0.0f ? look.text_scale : 1.0f;
+    const float h = std::max(2.0f, std::round(3.0f * s));
+    const ImVec2 start = rect_min;
+    const ImVec2 end(rect_max.x, std::min(rect_max.y, rect_min.y + h));
+    dl->PushClipRect(rect_min, rect_max, true);
+    dl->AddRectFilled(start, end, look.plate ? look.plate : sternbild::col::plate);
+    const auto frac = stage.fraction();
+    if (frac && *frac > 0.0) {
+        const float filled = start.x + (end.x - start.x) * static_cast<float>(std::clamp(*frac, 0.0, 1.0));
+        if (filled > start.x) dl->AddRectFilled(start, ImVec2(filled, end.y), sternbild::col::status_wait);
+    } else {
+        draw_activity_mark(dl, start, end, sternbild::col::status_wait, s);
+    }
+    dl->PopClipRect();
+}
+
 void draw_ui_error_card(
     ImVec2 rect_min,
     ImVec2 rect_max,
@@ -2661,17 +2682,36 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.cursor_writes.clear();
         out.commands.clear();
         out.commands_queued = 0;
+        if (out.kept_last_good_frame) {
+            ImDrawList* overlay = child_win ? panel_overlay_draw_list(child_win) : child_dl;
+            if (!overlay) overlay = child_dl;
+            const ImVec2 mark_clip_min = child_win ? child_win->OuterRectClipped.Min : content_min;
+            const ImVec2 mark_clip_max = child_win ? child_win->OuterRectClipped.Max : content_max;
+            if (scan) {
+                out.held_mark = true;
+                out.held_stage = *scan;
+                if (overlay) {
+                    overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
+                    draw_ui_recompute_bar(content_min, content_max, *scan, look, overlay);
+                    if (!input.held_mark_in_chrome && impl_->shown_step)
+                        draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look, overlay);
+                    overlay->PopClipRect();
+                }
+            } else if (impl_->shown_step &&
+                       (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
+                out.held_stage = caliper::source_load_stage(out.source_gate);
+                if (!input.held_mark_in_chrome && overlay) {
+                    overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
+                    draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look, overlay);
+                    overlay->PopClipRect();
+                }
+            }
+        }
         finish_child_scope();
         if (scan || !out.kept_last_good_frame)
             draw_ui_loading_state(content_min, content_max, out.source_gate, look, scan, out.kept_last_good_frame);
         else
             caliper_host::ViewLoading::observe(out.source_gate, true);
-        if (!scan && out.kept_last_good_frame && impl_->shown_step &&
-            (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
-            out.held_stage = caliper::source_load_stage(out.source_gate);
-            if (!input.held_mark_in_chrome)
-                draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look);
-        }
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     if (impl_->pending_frame.valid && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||

@@ -293,7 +293,6 @@ struct BlueprintPage::Impl {
     bool no_instruments = false;            // the project has no saved instrument (its tabs are empty)
     std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
     std::shared_future<cb::CommandResult> tab_navigation;
-    bool group_panel_loading = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
     // it was never saved: what ⌘O Open in browser shows.
@@ -835,7 +834,6 @@ struct BlueprintPage::Impl {
         live_sources = std::any_of(blueprint.sources.begin(), blueprint.sources.end(), [](const auto& source) {
             return source.catalog && source.catalog->rfind("live:", 0) == 0;
         });
-        if (!open_id || *open_id != instrument_id) group_panel_loading = false;
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
             // Instruments can use identical panel IDs for different data and GPU resources.
             // Drop the old view before a new panel can reuse its last complete frame.
@@ -845,7 +843,6 @@ struct BlueprintPage::Impl {
             focused.clear();
             command_open = false;
             tab_target.clear();
-            group_panel_loading = true;
         }
         runtime->set_blueprint(blueprint);
         has_blueprint = true;
@@ -1173,7 +1170,7 @@ struct BlueprintPage::Impl {
             }
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
             // The draw may open the page (no visible data panel is Loading) or start a new scope.
-            const bool opening_project = page_cover && recovering && app->worker_busy();
+            const bool opening_project = recovering && app->worker_busy();
             if (!building() && (runtime->page_covered() || opening_project)) {
                 const auto& blueprint = runtime->blueprint();
                 const auto stage = loading.stage().value_or(
@@ -1228,16 +1225,8 @@ struct BlueprintPage::Impl {
                     }
                 }
             }
-            if (const auto* gate = (recovering || (group_panel_loading && !building())) ? loading.gate() : nullptr) {
-                ImGui::SetCursorScreenPos(area.Min);
-                ImGui::BeginChild("##view_status", area.GetSize(), ImGuiChildFlags_None,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                caliper_ui::draw_ui_loading_state(area.Min, area.Max, *gate, caliper_ui::sternbild_ui_look());
-                ImGui::EndChild();
-            } else {
-                panel_menu();
-                take_remove();
-            }
+            panel_menu();
+            take_remove();
         }
         ImGui::End();
     }
@@ -1766,7 +1755,6 @@ void BlueprintPage::finish_tab_input(AppSession& session, SavePrompt& prompt) {
 void BlueprintPage::leave() {
     impl_->tab_choice.reset();
     impl_->tab_target.clear();
-    impl_->group_panel_loading = false;
     // An open prompt closes with the page: its preview is discarded. The page
     // opens again out of build mode.
     if (impl_->widget) impl_->widget->surface().close();
