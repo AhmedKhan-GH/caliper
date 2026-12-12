@@ -563,6 +563,50 @@ end }
     }
 }
 
+TEST_CASE("ui_piece: the first piece does not receive a press that began in host chrome") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost piece;
+    piece.set_piece("first", "first", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Press", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(piece.diagnostic().ok(), piece.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    const auto chrome = [] {
+        ImGui::SetCursorScreenPos({12, 12});
+        ImGui::InvisibleButton("Host drag", {160, 140});
+    };
+    const ImVec2 chrome_point{52, 72};
+    const ImVec2 piece_point{320, 72};
+    surface.begin(chrome_point, false);
+    chrome();
+    surface.end();
+    surface.begin(chrome_point, true);
+    chrome();
+    CHECK(ImGui::IsItemActive());
+    surface.end();
+
+    const auto draw = [&](bool down) {
+        surface.begin(piece_point, down);
+        chrome();
+        ++input.frame;
+        const auto result = piece.draw({250, 12}, {500, 220}, input, {});
+        surface.end();
+        CHECK(result.error.ok());
+        return result;
+    };
+    const auto held = draw(true);
+    CHECK_FALSE(wrote(held, "clicked"));
+    const auto released = draw(false);
+    CHECK_FALSE(wrote(released, "clicked"));
+    const auto pressed = draw(true);
+    CHECK_FALSE(wrote(pressed, "clicked"));
+    CHECK(wrote(draw(false), "clicked"));
+}
+
 TEST_CASE("ui_piece: keyboard activation follows a piece button click") {
     PanelSurface surface;
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;

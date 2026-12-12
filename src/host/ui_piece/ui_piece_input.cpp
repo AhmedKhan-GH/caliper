@@ -326,6 +326,12 @@ struct UiPieceInput::Host {
         if (auto* existing = find(context))
             return *existing;
         auto* host = new Host(context);
+        // A press from before the router existed belongs to the surface.
+        // Current-frame edges still go through the normal hit test.
+        for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+            if (context.IO.MouseDownDurationPrev[button] >= 0.0f)
+                host->buttons[button] = {{nullptr, Region::host}, ++host->sequence};
+        }
         ImGuiContextHook hook;
         hook.UserData = host;
         hook.Type = ImGuiContextHookType_Shutdown;
