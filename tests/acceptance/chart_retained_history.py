@@ -122,7 +122,18 @@ def assert_starts_at_zero(label: str, x: np.ndarray, y: np.ndarray, *, min_point
         raise Fail(f"{label}: last step {int(x[-1])} < expected {min_last_step}")
     if exact_last_step is not None and int(x[-1]) != exact_last_step:
         raise Fail(f"{label}: last step {int(x[-1])} != expected {exact_last_step}")
-    return {"points": int(x.size), "first": int(x[0]), "last": int(x[-1])}
+    return {
+        "points": int(x.size), "first": int(x[0]), "last": int(x[-1]),
+        "steps": x.tolist(), "values": y.tolist(),
+    }
+
+
+def assert_preserved_prefix(label: str, initial: dict, later: dict) -> None:
+    for slot, before in initial.items():
+        after = later[slot]
+        for key in ("steps", "values"):
+            if before[key] != after[key][:before["points"]]:
+                raise Fail(f"{label}/{slot}: retained {key} changed")
 
 
 def check_spatial_charts(s: Session, phase: str, *, min_points: int, min_last_step: int,
@@ -510,6 +521,10 @@ def drive(args: argparse.Namespace) -> dict:
             min_batch_points=10, min_batch_last=10,
             min_probe_points=4, min_probe_last=10,
         )
+        assert_preserved_prefix(
+            "initial class continuation", step0_summary["class_separation"],
+            step0_summary["class_separation_live_continuation"],
+        )
         stop_run_cleanly(s, rid1a)
 
         # Repeat with Spatial Robustness open before a fresh run.
@@ -529,6 +544,7 @@ def drive(args: argparse.Namespace) -> dict:
         s.call("cursor_set", {"live": True})
         s.call("run_pause", {"op": "resume", "run": rid1b})
         step0_live = check_spatial_charts(s, "step0_live_continuation", min_points=4, min_last_step=10)
+        assert_preserved_prefix("initial spatial continuation", step0_summary["spatial_robustness"], step0_live)
         step0_summary["live_continuation"] = step0_live
         hold_step(s, 0)
         for inst in STOCK_INSTRUMENTS:
@@ -611,6 +627,8 @@ def drive(args: argparse.Namespace) -> dict:
         )
         wait_class_separation_page_ready(s, "midrun")
         s.capture("midrun-class_separation")
+        assert_preserved_prefix("late mid-run spatial", late_initial, spatial_opened)
+        assert_preserved_prefix("late mid-run class", late_class, class_opened)
 
         # Resume run2 and verify live continuation from step 0 in both the late subscriber and the main app.
         s.call("run_pause", {"op": "resume", "run": rid2})
@@ -620,10 +638,23 @@ def drive(args: argparse.Namespace) -> dict:
             min_points=late_initial["natural"]["points"] + 1,
             min_last_step=late_initial["natural"]["last"] + 2,
         )
+        assert_preserved_prefix("late spatial continuation", late_initial, late_continued)
+        s_late.call("instrument_open", {"id": "class_separation"})
+        late_class_continued = check_class_separation_charts(
+            s_late,
+            "late_midrun_class_continued",
+            min_batch_points=late_class["accuracy"]["points"] + 2,
+            min_batch_last=late_class["accuracy"]["last"] + 2,
+            min_probe_points=1,
+            min_probe_last=0,
+            require_trajectory=False,
+        )
+        assert_preserved_prefix("late class continuation", late_class, late_class_continued)
         report["late_subscriber"]["midrun"] = {
             "spatial_initial": late_initial,
             "spatial_continued": late_continued,
-            "class_separation": late_class,
+            "class_initial": late_class,
+            "class_continued": late_class_continued,
         }
         late_mid_app.close()
         late_mid_app = None
@@ -643,6 +674,8 @@ def drive(args: argparse.Namespace) -> dict:
             min_points=spatial_opened["natural"]["points"] + 1,
             min_last_step=spatial_opened["natural"]["last"] + 2,
         )
+        assert_preserved_prefix("mid-run spatial continuation", spatial_opened, spatial_continued)
+        assert_preserved_prefix("mid-run class continuation", class_opened, class_continued)
         midrun_summary["spatial_robustness"] = {"opened": spatial_opened, "continued": spatial_continued}
         midrun_summary["class_separation"] = {"opened": class_opened, "continued": class_continued}
 
@@ -708,6 +741,7 @@ def drive(args: argparse.Namespace) -> dict:
                     min_last_step=POSTRUN_TOTAL_STEPS,
                     exact_last_step=POSTRUN_TOTAL_STEPS,
                 )
+                assert_preserved_prefix("late post-run spatial", report["late_subscriber"]["postrun_spatial"], live_res)
                 wait_spatial_page_ready(s, "postrun")
                 s.capture("postrun-spatial_robustness")
                 hold_step(s, held_target)
@@ -718,6 +752,7 @@ def drive(args: argparse.Namespace) -> dict:
                     min_last_step=held_target,
                     exact_last_step=held_target,
                 )
+                assert_preserved_prefix("held spatial", held_res, live_res)
                 s.capture("postrun-spatial_robustness-held")
                 s.call("cursor_set", {"live": True})
                 postrun_summary[inst] = {"live": live_res, "held": held_res}
@@ -733,6 +768,9 @@ def drive(args: argparse.Namespace) -> dict:
                     exact_batch_last=POSTRUN_TOTAL_STEPS - 1,
                     exact_probe_last=POSTRUN_TOTAL_STEPS,
                 )
+                assert_preserved_prefix(
+                    "late post-run class", report["late_subscriber"]["postrun_class_separation"], live_res
+                )
                 wait_class_separation_page_ready(s, "postrun_live")
                 s.capture("postrun-class_separation")
                 hold_step(s, held_target)
@@ -746,6 +784,7 @@ def drive(args: argparse.Namespace) -> dict:
                     exact_batch_last=held_target,
                     exact_probe_last=held_target,
                 )
+                assert_preserved_prefix("held class", held_res, live_res)
                 wait_class_separation_page_ready(s, "postrun_held")
                 s.capture("postrun-class_separation-held")
                 s.call("cursor_set", {"live": True})
@@ -819,8 +858,7 @@ def main() -> int:
 
     t0 = time.monotonic()
     try:
-        summary = drive(args)
-        summary["elapsed_s"] = round(time.monotonic() - t0, 2)
+        drive(args)
     except Skip as exc:
         print(f"caliper_chart_retained_history_acceptance skipped: {exc}", flush=True)
         return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (SKIP_CODE if args.ctest else 2)
@@ -828,8 +866,8 @@ def main() -> int:
         print(f"caliper_chart_retained_history_acceptance FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
 
-    print(json.dumps(summary, indent=2), flush=True)
-    print("caliper_chart_retained_history_acceptance passed", flush=True)
+    print(f"Chart evidence: {Path(args.capture_dir) / 'chart-retained-history-report.json'}", flush=True)
+    print(f"caliper_chart_retained_history_acceptance passed in {time.monotonic() - t0:.2f} s", flush=True)
     return 0
 
 
