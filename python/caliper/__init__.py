@@ -960,13 +960,17 @@ def _dv_show_plan(t, cm, vmin, vmax, extra):
 
 
 def _dv_points_plan(z, labels, classes, cm, extra):
+    import numpy as np
     import torch
 
     vmin, vmax, name, dims, dv = extra
     e, x = _dataview.REGISTRY.for_call(name, "points", dims, dv, z)
     source_device = None
     if labels is not None:
-        source_device = z.device if isinstance(z, torch.Tensor) else x.device
+        if isinstance(z, torch.Tensor):
+            source_device = z.device
+        elif isinstance(z, np.ndarray):
+            source_device = torch.device("cpu")
     return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
                                                           "cmap": cm, "vmin": vmin, "vmax": vmax,
                                                           "source_device": source_device}))
