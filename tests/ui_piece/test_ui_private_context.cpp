@@ -1318,7 +1318,7 @@ return { draw = function(_ctx: UiContext)
     if changed then state.set("name", text) end
     if state.get("upload") then
         local image = sources.tensor("image")
-        if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+        if image then ui.image("Image", image, { width = 256, height = 128, min = 0, max = 1 }) end
     end
 end }
 )luau");
@@ -1337,6 +1337,8 @@ end }
         ++input.frame;
         CAPTURE(input.frame);
         const auto out = host.draw({12, 12}, {480, 300}, input, {});
+        CAPTURE(out.partial_frame);
+        CAPTURE(out.source_gate.missing);
         surface.end(upload);
         REQUIRE_MESSAGE(out.error.ok(), out.error.message);
         CHECK_FALSE(out.retried_after_gc);
