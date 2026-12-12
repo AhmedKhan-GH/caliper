@@ -31,7 +31,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M29, UI Pieces Off the UI Thread | UI piece scripts run off the UI thread of Caliper App, and a person can stop and restart a runaway piece. It has four parts, and the beta takes in all four | Planned | |
 | M23, Training Debugger | Checkpoint policies and pins, restart, rewind, and fork from any recorded step, a tree of all runs and their variants, a parent and its fork side by side, the Runs panel with run start, stop, and fork in both windows, training debugging as parts of the MNIST demo, checkpoint browser (`RUN-10`), import of other trackers' logs (`RUN-12`), and hyperparameter sweep views (`RUN-13`) | Planned | |
 | M26, Code Cleanup | In two parts. Part one removes causes of faults: an audit of check scripts and test code (`HYG-13`) and host modules with one direction of dependency. Part two is mechanical: large file splits (`HYG-10`), top-level layout cleanup (`HYG-05`), and fewer overlapping concepts (`HYG-14`) | Planned | |
-| M31, GPU Continuous Integration | The full GPU and real-model gate runs in CI on a self-hosted Apple-silicon runner. Later, the DGX Spark runs the CUDA suites. Until then, the local gate runs the full set. Hosted runners issue a notice when they skip a test for lack of GPU support | Planned | |
+| M31, GPU Continuous Integration | The full GPU and real-model gate runs in CI on a self-hosted Apple-silicon runner. Later, the DGX Spark runs the CUDA suites. Until then, the local gate runs the full set. Hosted Build jobs report CTest skips for unavailable GPU support with a notice | Planned | |
 | M18, Time Axis | Recordings and timelines for any logged data and model tensors: save and reopen a recording, several timelines, and scrubbing across all streams | Planned | |
 | M19, Node Editor | A node editor for building and wiring instruments | Planned | |
 | M20, Compiled WebAssembly Modules | Sandboxed Rust, C, or C++ modules compiled to WebAssembly for irregular CPU-heavy work (graph layout, live t-SNE or UMAP, clustering, nearest-neighbour search, computational geometry) in Caliper App and Caliper Web, with a managed `caliper setup` toolchain and cached builds (`SPC-21`) | Planned | |
@@ -48,7 +48,7 @@ The Beta is the current target. It gathers the work in progress into one result 
 
 M23 (Training Debugger) comes next, right after the Beta. The fault-causing part of M26 (Code Cleanup) and M31 (GPU Continuous Integration) follow the Beta closely. M26 audits the check scripts and test code and gives the modules of Caliper App one direction of dependency.
 
-M31 moves the full GPU and real-model gate into CI on a self-hosted Apple-silicon runner. Later, the DGX Spark runs the CUDA suites. Until then, the local gate runs the full set. Hosted runners issue a notice when they skip a test for lack of GPU support. The rest of M27 then follows, before M18.
+M31 moves the full GPU and real-model gate into CI on a self-hosted Apple-silicon runner. Later, the DGX Spark runs the CUDA suites. Until then, the local gate runs the full set. Hosted Build jobs can skip CTest suites when the runner lacks the required GPU support. The CTest summary reports these skips with a notice. The rest of M27 then follows, before M18.
 
 M18 through M21 then run in numerical order. M30 (Browser Producer) follows M20, because it builds on the browser runtime of M28 and the compiled modules of M20. They complete recordings and timelines, the node editor, compiled WebAssembly modules, and the world-model playground ([Direction](direction.md)). The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. The rest of M22, M24, and M25 then follow.
 
@@ -184,7 +184,7 @@ Part two also reduces the overlapping terms panel, view, piece, program, entity,
 
 M31 (GPU Continuous Integration) moves the full GPU and [real-model gate](../development/testing.md#local-real-model-gate) into [CI](../development/ci.md). A self-hosted Apple-silicon runner runs the suites first. Later, the DGX Spark runs the CUDA suites. Until M31 lands, the local gate runs the full set.
 
-Hosted macOS runners run native Metal suites. They skip real-model tests that need PyTorch MPS. Hosted runners issue a notice in the CI log for each GPU skip and list the reason in the job summary.
+Hosted macOS can run native Metal suites when the runner exposes a Metal device. The hosted Build workflow can skip CTest suites that need GPU support the runner lacks, such as PyTorch MPS. Its CTest summary emits a notice in the CI log and lists the skips and their reasons in the job summary.
 
 No items remain deferred outside the numbered sequence. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
 
