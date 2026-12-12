@@ -272,6 +272,40 @@ def drive(args):
                             raise Fail(f"{phase}: {panel} lost its complete frame: {state}")
                     if not shown:
                         raise Fail(f"{phase}: {panel} never showed a complete frame during the stroke")
+                # The pad emits one ID for each request. The panel pieces retain their
+                # last complete set until every required source matches the state ID.
+                issued = []
+                displayed = {panel: "" for panel in PANELS}
+                observed = {panel: set() for panel in PANELS}
+                required = {"conv_layers": ("eval_conv1", "eval_conv2", "eval_probs"),
+                            "pool_inspector": ("eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"),
+                            "dense_layers": ("eval_conv1", "eval_conv2", "eval_pool1", "eval_fc1",
+                                             "eval_fc1_pre", "eval_fc2", "eval_probs"),
+                            "evidence": ("eval_result", "eval_reply")}
+                for frame in frames:
+                    pad = frame.get("draw_pad") or {}
+                    for request in pad.get("evaluation_requests", []):
+                        if request and request not in issued:
+                            issued.append(request)
+                    candidate = pad.get("evaluation_write") or pad.get("evaluation_state") or ""
+                    if candidate:
+                        displayed["draw_pad"] = candidate
+                    for panel, slots in required.items():
+                        value = frame.get(panel) or {}
+                        state = value.get("evaluation_state") or ""
+                        sources = value.get("evaluation_sources") or {}
+                        if state and all(sources.get(slot) == state for slot in slots):
+                            displayed[panel] = state
+                    for panel, evaluation in displayed.items():
+                        if not evaluation:
+                            continue
+                        if evaluation not in issued:
+                            raise Fail(f"{phase}: {panel} showed an unknown evaluation {evaluation}")
+                        observed[panel].add(evaluation)
+                        if len(issued) - issued.index(evaluation) - 1 > 1:
+                            raise Fail(f"{phase}: {panel} fell more than one request behind")
+                if any(len(ids) < 2 for ids in observed.values()):
+                    raise Fail(f"{phase}: the rendered panels did not follow multiple evaluations: {observed}")
         finally:
             pids.update(pids_of(demo / "mnist.py"))
             if mcp is not None:
