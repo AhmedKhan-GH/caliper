@@ -164,7 +164,7 @@ M28 (Browser Session Control, `COR-55`) covers the browser window that a person 
 
 M29 (UI Pieces Off the UI Thread, `COR-56`) runs UI piece scripts off the UI thread of Caliper App. Thus a slow or runaway piece never freezes the app. A person can stop a runaway piece and restart it. In Caliper Web, the script runs in slices on the main thread of the page, with the same **Stop** control. M29 also removes the time limit for each frame of UI pieces. That removal lands together with the **Stop** control. Caliper Web has one known limit. Only the unresponsive-page prompt of the browser stops a script that loops forever inside a C callback. Approved by the founder on 6 December 2026.
 
-M32 (Remote Sessions) lets a person watch and steer a training run on another machine. The person uses Caliper App or Caliper Web on their own computer. The current local server accepts connections only from the producer's machine. M32 has two parts.
+M32 (Remote Sessions) lets a person watch and steer a training run on another machine. The person uses Caliper App or Caliper Web on their own computer. The current local server listens on loopback and accepts connections only from local processes. M32 has two parts:
 
 - Part one runs the producer on Linux with CUDA. It connects the producer to Caliper App or Caliper Web over an SSH tunnel. The connection passes the same guards as a local connection.
 - Part two adds a relay service with sign-in. The relay lets a person connect without an SSH tunnel. Share links open the same live session for a second person.
