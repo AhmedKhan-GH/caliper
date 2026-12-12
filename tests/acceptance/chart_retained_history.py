@@ -53,6 +53,7 @@ from caliper._env_gen import (  # noqa: E402
     CALIPER_MNIST_DATA_DIR,
     CALIPER_RUN_PYTHON,
     CALIPER_TEST_APPROVALS,
+    CALIPER_TEST_BLUEPRINT_UI,
     CALIPER_TEST_NO_WINDOW,
     CALIPER_TEST_RUN,
     CALIPER_USER_INSTRUMENTS_DIR,
@@ -292,7 +293,8 @@ def check_non_chart_instrument_clean(s: Session, instrument: str, phase: str) ->
 
 class AppHarness:
     def __init__(self, app_exe: str, mcp_exe: str, base_env: dict[str, str], root: Path,
-                 workspace: Path, captures: Path, *, stream_url: str | None = None):
+                 workspace: Path, captures: Path, *, stream_url: str | None = None,
+                 capture_chart_tabs: bool = False):
         self.root = root
         self.workspace = workspace
         self.captures = captures
@@ -315,6 +317,16 @@ class AppHarness:
             CALIPER_WINDOW_SIZE: "1440x900",
             CALIPER_TEST_APPROVALS: str(self.approvals),
         })
+        if capture_chart_tabs:
+            # Fractions of the tab strip in the recorded 1440 x 900 Class Separation layout.
+            tabs = "ui:digit_inspector:train_tabs"
+            self.env[CALIPER_TEST_BLUEPRINT_UI] = "; ".join((
+                f"patience {SUITE_LIMIT_S:g}", f"wait-file {root / 'capture-loss'}",
+                "page blueprint", f"click {tabs} .48 .5", "leave",
+                "item ui:digit_inspector:Training_Loss present", f"touch {root / 'loss-ready'}",
+                f"wait-file {root / 'capture-trace'}", f"click {tabs} .80 .5", "leave",
+                "item ui:digit_inspector:Digit_#259_Probability present", f"touch {root / 'trace-ready'}",
+            ))
         cmd = [app_exe, "--hidden", "--api", "--api-port", "0", "--workspace", str(workspace)]
         if stream_url:
             cmd += ["--url", stream_url]
@@ -706,7 +718,7 @@ def drive(args: argparse.Namespace) -> dict:
         copy_mnist_workspace(ws_late_post)
         late_post_app = AppHarness(
             str(app_exe), str(mcp_exe), base_env, work / "app-late-post", ws_late_post, captures,
-            stream_url=stream_link3,
+            stream_url=stream_link3, capture_chart_tabs=True,
         )
         s_post_late = late_post_app.connect(str(mcp_exe), deadline)
         s_post_late.call("instrument_open", {"id": "spatial_robustness"})
@@ -730,6 +742,10 @@ def drive(args: argparse.Namespace) -> dict:
         )
         wait_class_separation_page_ready(s_post_late, "late_postrun")
         s_post_late.capture("late-postrun-class_separation")
+        for tab in ("loss", "trace"):
+            (late_post_app.root / f"capture-{tab}").touch()
+            s_post_late.until(f"late post-run {tab} plot", (late_post_app.root / f"{tab}-ready").exists, 45)
+            s_post_late.capture(f"late-postrun-class_separation-{tab}")
         late_post_app.close()
         late_post_app = None
 
@@ -808,6 +824,8 @@ def drive(args: argparse.Namespace) -> dict:
             "late-midrun-spatial_robustness",
             "late-midrun-class_separation",
             "late-postrun-class_separation",
+            "late-postrun-class_separation-loss",
+            "late-postrun-class_separation-trace",
             "midrun-spatial_robustness",
             "midrun-class_separation",
             "postrun-spatial_robustness",
