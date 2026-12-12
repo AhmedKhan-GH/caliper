@@ -23,7 +23,7 @@ public:
     UiPieceInput& operator=(const UiPieceInput&) = delete;
 
     // Register the host placeholder even when the script does not draw.
-    void observe(ImGuiContext& host, const ImGuiWindow& child);
+    void observe(ImGuiContext& host, ImGuiWindow& child);
 
     // Call before private NewFrame, then after private Render with the host current.
     // Pass publish=false when the result is not ready for display.

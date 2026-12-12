@@ -191,6 +191,57 @@ end }
     }
 }
 
+TEST_CASE("ui_piece: a body wheel event selects one scrolling window") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("scroll", "scroll", R"luau(
+return { draw = function(_ctx: UiContext)
+    local count = if state.get("scrollable") then 24 else 1
+    for i = 1, count do ui.text("Line " .. tostring(i)) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const auto verify = [&](bool private_scrollable) {
+        input.states["scrollable"] = private_scrollable;
+        const auto draw = [&] {
+            surface.begin({140, 100}, false);
+            ImGui::SetCursorScreenPos({8, 8});
+            ImGui::SetNextWindowContentSize({0, 500});
+            ImGui::BeginChild("Scrollable host", {330, 235});
+            const float host_scroll = ImGui::GetScrollY();
+            ++input.frame;
+            const auto out = host.draw({12, 12}, {310, 190}, input, {});
+            float piece_scroll = 0.0f;
+            float piece_scroll_max = 0.0f;
+            {
+                caliper_ui::UiPieceContextScope piece(host);
+                for (const auto* window : ImGui::GetCurrentContext()->Windows) {
+                    if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos) {
+                        piece_scroll = window->Scroll.y;
+                        piece_scroll_max = window->ScrollMax.y;
+                    }
+                }
+            }
+            ImGui::EndChild();
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return std::array{host_scroll, piece_scroll, piece_scroll_max};
+        };
+        draw();
+        const auto initial = draw();
+        CHECK(initial[0] == 0.0f);
+        CHECK(initial[1] == 0.0f);
+        CHECK((initial[2] > 0.0f) == private_scrollable);
+        ImGui::GetIO().AddMouseWheelEvent(0, -1);
+        const auto scrolled = draw();
+        CHECK((scrolled[0] > 0.0f) == !private_scrollable);
+        CHECK((scrolled[1] > 0.0f) == private_scrollable);
+    };
+    SUBCASE("scrollable private body") { verify(true); }
+    SUBCASE("host fallback") { verify(false); }
+}
+
 TEST_CASE("ui_piece: empty and failed private frames preserve neighboring output") {
     PanelSurface surface;
     auto* const host_imgui = ImGui::GetCurrentContext();
@@ -402,6 +453,63 @@ end }
     CHECK_FALSE(ImGui::GetIO().WantTextInput);
     CHECK_FALSE(surface.ime_requests.back().WantTextInput);
     CHECK_FALSE(surface.ime_requests.back().WantVisible);
+}
+
+TEST_CASE("ui_piece: keyboard navigation enters and leaves the piece body") {
+    PanelSurface surface;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("keyboard", "keyboard", R"luau(
+return { draw = function(_ctx: UiContext)
+    local text, changed = ui.input_text("Name", "")
+    if changed then state.set("name", text) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    ImGuiID before = 0, body = 0, after = 0;
+    const auto draw = [&](bool focus_before = false) {
+        surface.begin({-FLT_MAX, -FLT_MAX}, false);
+        if (focus_before)
+            ImGui::SetKeyboardFocusHere();
+        ImGui::Button("Before");
+        before = ImGui::GetItemID();
+        ++input.frame;
+        const auto out = host.draw({12, 50}, {350, 230}, input, {});
+        body = ImGui::GetItemID();
+        ImGui::SetCursorScreenPos({12, 242});
+        ImGui::Button("After");
+        after = ImGui::GetItemID();
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto press = [&](ImGuiKey key) {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        draw();
+        ImGui::GetIO().AddKeyEvent(key, false);
+        draw();
+    };
+    draw(true);
+    draw();
+    REQUIRE(ImGui::GetCurrentContext()->NavId == before);
+    ImGui::SetNavCursorVisible(true);
+    press(ImGuiKey_Tab);
+    REQUIRE(ImGui::GetCurrentContext()->NavId == body);
+    press(ImGuiKey_Enter);
+    press(ImGuiKey_Enter);
+
+    ImGui::GetIO().AddInputCharacter(0x00e9);
+    const auto typed = draw();
+    REQUIRE(typed.state_writes.size() == 1);
+    CHECK(typed.state_writes.front().id == "name");
+    CHECK(typed.state_writes.front().value == u8"é");
+
+    press(ImGuiKey_Escape);
+    press(ImGuiKey_Escape);
+    CHECK(ImGui::GetCurrentContext()->NavId == body);
+    press(ImGuiKey_Tab);
+    CHECK(ImGui::GetCurrentContext()->NavId == after);
 }
 
 TEST_CASE("ui_piece: the first press reaches a new body or its covering host item") {
