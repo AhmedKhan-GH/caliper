@@ -5,6 +5,7 @@
 
 #include "catalog_providers/live_catalog.h"
 #include "live/live_source.h"
+#include "net/hub.h"
 
 #include <caliper/live_views.h>
 #include <caliper_builder/loaders/store.h>
@@ -14,6 +15,7 @@
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/source_gate.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <random>
@@ -1152,36 +1154,42 @@ TEST_CASE("retained vector samples preserve the first step past 65536 samples") 
     CHECK(kept.back().second.element(0) == static_cast<float>(count - 1));
 }
 
-TEST_CASE("probe replay retains complete frames past the old 1024-step depth") {
+TEST_CASE("default-size probe replay keeps the complete wire window across rollover") {
     Fixture f("history = 65536\n[[source]]\nid = 'probe'\n"
               "catalog = 'live:probe.class_separation.logits'\nhistory = 65536\n");
-    constexpr std::size_t frames = 1026;   // Initial probe, first batch, and 1,024 even steps.
-    constexpr std::size_t rows = 512;      // The default MNIST probe size.
+    constexpr std::size_t rows = 512;  // The default MNIST probe size.
+    const std::size_t frames = caliper_net::HubOptions{}.series_retain / rows;
+    std::size_t first_frame = 0;
+    SUBCASE("the initial probe still fits") { first_frame = 0; }
+    SUBCASE("the producer evicted the initial probe before attachment") { first_frame = 1; }
+    const auto stamp = [](std::size_t frame) -> std::int64_t { return frame < 2 ? frame : 2 * (frame - 1); };
     std::vector<std::int64_t> steps(frames * rows);
-    for (std::size_t i = 0; i < frames; ++i) {
-        const std::int64_t step = i < 2 ? i : 2 * (i - 1);
-        std::fill_n(steps.begin() + i * rows, rows, step);
-    }
-    for (int col = 0; col < 10; ++col) {
+    for (std::size_t i = 0; i < frames; ++i)
+        std::fill_n(steps.begin() + i * rows, rows, stamp(first_frame + i));
+    const auto first = first_frame * rows;
+    const auto total = first + steps.size();
+    for (std::size_t col = 0; col < caliper_live::kProbeClasses; ++col) {
         const std::string name = "probe.class_separation.logits_history." + std::to_string(rows) + "." +
                                  std::to_string(col);
-        for (std::size_t start = 0; start < steps.size(); start += CALIPER_NET_SERIES_MAX_VALUES) {
-            const auto count = std::min<std::size_t>(CALIPER_NET_SERIES_MAX_VALUES, steps.size() - start);
+        for (std::size_t offset = 0; offset < steps.size(); offset += CALIPER_NET_SERIES_MAX_VALUES) {
+            const auto count = std::min<std::size_t>(CALIPER_NET_SERIES_MAX_VALUES, steps.size() - offset);
             std::vector<float> samples(count);
-            for (std::size_t i = 0; i < count; ++i) samples[i] = static_cast<float>(col + steps[start + i]);
-            f.catalog->retain_series("stream", name, start, samples,
-                                     {steps.begin() + start, steps.begin() + start + count}, steps.size());
+            for (std::size_t i = 0; i < count; ++i) samples[i] = static_cast<float>(col + steps[offset + i]);
+            f.catalog->retain_series("stream", name, first + offset, samples,
+                                     {steps.begin() + offset, steps.begin() + offset + count}, total);
         }
     }
     LiveCatalog::ViewFrame announced;
     announced.name = "probe.class_separation.logits";
     announced.kind = CALIPER_LIVE_KIND_HEATMAP;
     f.catalog->apply(true, "stream", {announced});
-    const auto kept = f.history.window("probe", 0, 2048);
+    const auto kept = f.history.window("probe", 0, steps.back());
     REQUIRE(kept.size() == frames);
     for (std::size_t i = 0; i < frames; ++i) CHECK(kept[i].first == steps[rows * i]);
-    CHECK(kept.front().second.element(rows * 10 - 1) == 9);
-    CHECK(kept.back().second.element(rows * 10 - 1) == 2057);
+    const auto last_class = caliper_live::kProbeClasses - 1;
+    const auto last_value = rows * caliper_live::kProbeClasses - 1;
+    CHECK(kept.front().second.element(last_value) == static_cast<double>(steps.front() + last_class));
+    CHECK(kept.back().second.element(last_value) == static_cast<double>(steps.back() + last_class));
 }
 
 TEST_CASE("same-session replay replaces a fork without discarding matching history") {

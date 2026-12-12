@@ -588,7 +588,11 @@ return {
 					cached_trace_ys_pred = ys_pred
 				end
 
-				if plot.begin(string.format("Digit #%d Probability###trace_plot", sel_idx), {
+				local title = string.format("Digit #%d Probability", sel_idx)
+				if #cached_traj_xs > 0 and cached_traj_xs[1] > 0 then
+					title ..= string.format(" (Retained From Step %d)", cached_traj_xs[1])
+				end
+				if plot.begin(title .. "###trace_plot", {
 					height = plot_h,
 					x_label = "Step",
 					y_label = "Prob",

@@ -525,17 +525,19 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
+            # The stock run uses --steps 400 and --probe-every 2 in examples/mnist/demo.toml.
+            batch_steps = np.arange(400)
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[0]) != 0 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
+            if not np.array_equal(steps, batch_steps) or not np.isfinite(accuracy).all():
                 raise Fail(f"Class Separation final accuracy is incomplete: {steps[:5]}..{steps[-5:]}, {accuracy[-5:]}")
             loss_steps = final_values["loss_x"][1]
             loss_vals = final_values["loss_y"][1]
-            if loss_steps.size < 2 or int(loss_steps[0]) != 0 or int(loss_steps[-1]) != 399 or not np.isfinite(loss_vals).all():
+            if not np.array_equal(loss_steps, batch_steps) or not np.isfinite(loss_vals).all():
                 raise Fail(f"Class Separation final loss is incomplete: {loss_steps[:5]}..{loss_steps[-5:]}, {loss_vals[-5:]}")
             traj_steps = final_values["trajectory_x"][1]
-            if traj_steps.size < 2 or int(traj_steps[0]) != 0 or int(traj_steps[-1]) != 400:
-                raise Fail(f"Class Separation final digit trace does not span 0..400: {traj_steps[:5]}..{traj_steps[-5:]}")
+            if not np.array_equal(traj_steps, [0, 1, *range(2, 401, 2)]):
+                raise Fail(f"Class Separation final digit trace is incomplete: {traj_steps[:5]}..{traj_steps[-5:]}")
         elif spatial is not None:
             landscape = s.call("panel_data", {"panel": "landscape"})["data"]
             final_replies = spatial_replies(s, landscape, 400)

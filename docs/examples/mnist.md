@@ -64,6 +64,8 @@ The `digit_trajectory` source reads the retained `probe_logits` window. It selec
 
 The `cursor.*` controls read `StepHistory`. When you move the cursor between two probe steps, both panels show the newest retained probe at or before the cursor. The `class_axes_ui` piece indexes the metrics by the probe step.
 
+A late viewer receives up to 2,048 complete probe frames at the default 512-digit probe size. The 400-step stock demo records 202 probe frames. The default 14-epoch command records 1,315 probe frames. If the producer evicts earlier frames, the Digit Trace title shows the first retained step.
+
 ### Interactive Views
 
 Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist/pieces/` render the instrument beside a step transport bar and a pause control. Both pieces read the shared `selected_digit` and `projection_space` states and stay synchronized when you click a digit or move the step cursor.
