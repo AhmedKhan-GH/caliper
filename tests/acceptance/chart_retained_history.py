@@ -23,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import numpy as np
@@ -34,7 +35,6 @@ from class_separation_instrument import (
     alive,
     find_built,
     inspect_png_rgba,
-    pids_of,
     stop_proc,
 )
 from mnist_exemplars import decode_values
@@ -448,6 +448,25 @@ def hold_step(s: Session, step: int) -> None:
         raise Fail(f"expected held cursor at step {step}, got {cursor}")
 
 
+def app_descendants(app_pids: set[int]) -> set[int]:
+    processes = subprocess.run(
+        ["ps", "-axo", "pid=,ppid="], check=False, capture_output=True, text=True
+    )
+    if processes.returncode:
+        return set()
+    children: dict[int, list[int]] = {}
+    for line in processes.stdout.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    found: set[int] = set()
+    pending = list(app_pids)
+    while pending:
+        for pid in children.get(pending.pop(), ()):
+            found.add(pid)
+            pending.append(pid)
+    return found
+
+
 def drive(args: argparse.Namespace) -> dict:
     app_exe = args.app or find_built("caliper")
     mcp_exe = args.mcp or find_built("caliper-mcp")
@@ -484,17 +503,15 @@ def drive(args: argparse.Namespace) -> dict:
     base_env[CALIPER_RUN_PYTHON] = args.python
     base_env[CALIPER_MNIST_DATA_DIR] = str(data_dir)
 
-    work = Path(args.work).resolve()
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
+    work_base = Path(args.work).resolve()
+    work_base.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="run-", dir=work_base))
     captures = Path(args.capture_dir).resolve()
     captures.mkdir(parents=True, exist_ok=True)
 
     ws_main = work / "ws-main"
     copy_mnist_workspace(ws_main)
     deadline = time.monotonic() + args.limit_s
-    pids: set[int] = set()
     report: dict[str, object] = {"step0": {}, "midrun": {}, "late_subscriber": {}, "postrun": {}}
 
     main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-main", ws_main, captures)
@@ -511,7 +528,6 @@ def drive(args: argparse.Namespace) -> dict:
         # Open Class Separation before training and keep it open through the live check.
         s.call("instrument_open", {"id": "class_separation"})
         rid1a = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=PROBE_PACE)
-        pids.update(pids_of(ws_main / "mnist.py"))
         s.until(
             "run1a initial probe and batch step",
             lambda: (
@@ -544,9 +560,11 @@ def drive(args: argparse.Namespace) -> dict:
         stop_run_cleanly(s, rid1a)
 
         # Repeat with Spatial Robustness open before a fresh run.
+        main_app.close()
+        main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-initial-spatial", ws_main, captures)
+        s = main_app.connect(str(mcp_exe), deadline)
         s.call("instrument_open", {"id": "spatial_robustness"})
         rid1b = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=PROBE_PACE)
-        pids.update(pids_of(ws_main / "mnist.py"))
         s.until("run1b reaches step 1 pre-step hold", lambda: (s.runs().get(rid1b, {}).get("step") or 0) >= 1, 90)
         s.call("run_pause", {"op": "pause", "run": rid1b})
         s.until("run1b paused", lambda: s.runs().get(rid1b, {}).get("state") == "paused", 45)
@@ -574,9 +592,11 @@ def drive(args: argparse.Namespace) -> dict:
         # ------------------------------------------------------------------
         # Phase 2: Open each instrument mid-run (past 64 steps) & late subscriber
         # ------------------------------------------------------------------
+        main_app.close()
+        main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-midrun", ws_main, captures)
+        s = main_app.connect(str(mcp_exe), deadline)
         s.call("instrument_open", {"id": "decision_boundary"})
         rid2 = start_mnist_run(s, data_dir, steps=MIDRUN_TOTAL_STEPS, pace=PROBE_PACE)
-        pids.update(pids_of(ws_main / "mnist.py"))
         stream_link2 = wait_stream_link(ws_main, rid2, deadline)
         s.until(
             f"run2 reaches step {MIDRUN_TARGET_STEP}",
@@ -701,9 +721,11 @@ def drive(args: argparse.Namespace) -> dict:
         # ------------------------------------------------------------------
         # Phase 3: Open each instrument after the run finishes (never opened during run)
         # ------------------------------------------------------------------
+        main_app.close()
+        main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-postrun", ws_main, captures)
+        s = main_app.connect(str(mcp_exe), deadline)
         s.call("instrument_open", {"id": "digit_occlusion"})
         rid3 = start_mnist_run(s, data_dir, steps=POSTRUN_TOTAL_STEPS)
-        pids.update(pids_of(ws_main / "mnist.py"))
         stream_link3 = wait_stream_link(ws_main, rid3, deadline)
         s.until(
             f"run3 finished at step {POSTRUN_TOTAL_STEPS}",
@@ -848,10 +870,8 @@ def drive(args: argparse.Namespace) -> dict:
         return report
     finally:
         primary_exc = sys.exc_info()[0]
-        try:
-            pids.update(pids_of(ws_main / "mnist.py"))
-        except Exception:
-            pass
+        apps = (main_app, late_mid_app, late_post_app)
+        pids = app_descendants({app.app.pid for app in apps if app is not None and app.app.poll() is None})
         if late_mid_app is not None:
             late_mid_app.close()
         if late_post_app is not None:
