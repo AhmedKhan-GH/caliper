@@ -173,8 +173,8 @@ return {
 		end
 
 		-- Another digit replaces the input: the image and trace of the old digit go in this frame.
+		local returned_to_kept = false
 		if sel_idx ~= last_img_sel then
-			local returned_to_kept = false
 			last_img_sel = sel_idx
 			-- The kept image stays in cached_img_vals, and shows again only for the digit that it belongs to.
 			has_stitched_img = sel_idx == img_digit
@@ -222,11 +222,13 @@ return {
 		-- The trajectory of the selected digit follows each new frame and each new selection.
 		local sel_changed = sel_idx ~= last_traj_sel
 		local traj_s_now = sources.series("trajectory")
+		-- A refill can add earlier rows while the latest probe step stays the same.
 		local traj_xs_mismatch = traj_s_now ~= nil
-			and cached_traj_steps > 0
-			and #traj_s_now.x == cached_traj_steps
-			and (#cached_traj_xs ~= cached_traj_steps or cached_traj_xs[1] ~= traj_s_now.x[1] or cached_traj_xs[cached_traj_steps] ~= traj_s_now.x[cached_traj_steps])
-		if frame_loaded or sel_changed or awaiting_traj or traj_xs_mismatch then
+			and (#traj_s_now.x ~= cached_traj_steps
+				or #cached_traj_xs ~= cached_traj_steps
+				or cached_traj_xs[1] ~= traj_s_now.x[1]
+				or cached_traj_xs[cached_traj_steps] ~= traj_s_now.x[cached_traj_steps])
+		if not returned_to_kept and (frame_loaded or sel_changed or awaiting_traj or traj_xs_mismatch) then
 			last_traj_sel = sel_idx
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
