@@ -3039,10 +3039,6 @@ void UiPanelHost::reset_frames() {
     impl_->scan_writes = nlohmann::json::object();
 }
 
-const UiPieceInput& UiPanelHost::piece_input() const {
-    return impl_->input;
-}
-
 const UiDiagnostic& UiPanelHost::diagnostic() const {
     return impl_->refused ? impl_->refusal : impl_->vm.diagnostic();
 }
@@ -3061,6 +3057,10 @@ std::size_t UiPanelHost::current_memory_bytes() const {
 
 std::size_t UiPanelHost::peak_memory_bytes() const {
     return impl_->vm.peak_memory_bytes();
+}
+
+const UiPieceInput& UiPanelHost::piece_input() const {
+    return impl_->input;
 }
 
 }  // namespace caliper_ui
