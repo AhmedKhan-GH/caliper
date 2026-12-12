@@ -305,6 +305,7 @@ struct UiPieceInput::Host {
         int released_frame = -1;
         int pressed_frame = -1;
         bool cancelled = false;
+        bool captured_on_release = false;
     };
 
     struct Key {
@@ -657,6 +658,8 @@ struct UiPieceInput::Host {
             return true;
         if (button.cancelled)
             return false;
+        if (button.released_frame == context.FrameCount && button.captured_on_release)
+            return true;
         const auto* state = button.hit.state;
         const auto* piece = state && state->private_body ? state->private_body->Ctx :
             button.hit.region == Region::host ? &context : nullptr;
@@ -781,6 +784,8 @@ struct UiPieceInput::Host {
                     set_keyboard(target.state);
                 }
             } else {
+                // The widget may clear its capture before the host finishes this display frame.
+                button.captured_on_release = captures_pointer(button);
                 button.released_frame = context.FrameCount;
             }
             if (auto* owner = button.hit.state) {
