@@ -27,9 +27,13 @@ public:
     bool cacheable() const;
     // Include popups that are open but hidden while ImGui measures them.
     bool popup_open() const;
+    void dismiss_popups() { popups_dismissed_ = true; }
     // Check whether this frame's destination atlas textures are ready.
     bool uploads_ready() const;
-    void clear() { data_.reset(); }
+    void clear() {
+        data_.reset();
+        popups_dismissed_ = false;
+    }
 
     // Submit at the body anchor while the destination frame is open.
     bool replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImRect& body_clip, const ImRect& surface_clip) const;
@@ -39,6 +43,7 @@ public:
 
 private:
     std::shared_ptr<const UiPieceReplayData> data_;
+    bool popups_dismissed_ = false;
 };
 
 }  // namespace caliper_ui

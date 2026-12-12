@@ -394,11 +394,12 @@ TEST_CASE("blueprint controls: drawn button text excludes binding identifiers") 
                     expected_glyphs.push_back({glyph->U0, glyph->V0, glyph->U1, glyph->V1});
             }
         });
+        std::vector<GlyphUvRect> control_glyphs;
         std::vector<GlyphUvRect> rendered_glyphs;
         const auto& lists = ImGui::GetDrawData()->CmdLists;
         for (const ImDrawList* list : lists) {
-            if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##ui_piece_body") == std::string_view::npos)
-                continue;
+            const bool body = list->_OwnerName &&
+                std::string_view(list->_OwnerName).find("##ui_piece_body") != std::string_view::npos;
             for (const ImDrawCmd& command : list->CmdBuffer) {
                 const ImDrawVert* vertices = list->VtxBuffer.Data + command.VtxOffset;
                 const unsigned int end = command.IdxOffset + command.ElemCount;
@@ -415,16 +416,19 @@ TEST_CASE("blueprint controls: drawn button text excludes binding identifiers") 
                         top_left.uv.y != top_right.uv.y || bottom_left.uv.y != bottom_right.uv.y ||
                         top_left.uv.x >= bottom_right.uv.x || top_left.uv.y >= bottom_right.uv.y)
                         continue;
-                    if (!button_rect.Contains(top_left.pos) || !button_rect.Contains(top_right.pos) ||
-                        !button_rect.Contains(bottom_right.pos) || !button_rect.Contains(bottom_left.pos))
-                        continue;
-                    rendered_glyphs.push_back({top_left.uv.x, top_left.uv.y, bottom_right.uv.x, bottom_right.uv.y});
+                    const GlyphUvRect glyph{top_left.uv.x, top_left.uv.y, bottom_right.uv.x, bottom_right.uv.y};
+                    control_glyphs.push_back(glyph);
+                    if (body && button_rect.Contains(top_left.pos) && button_rect.Contains(top_right.pos) &&
+                        button_rect.Contains(bottom_right.pos) && button_rect.Contains(bottom_left.pos)) {
+                        rendered_glyphs.push_back(glyph);
+                    }
                     i += 3;
                 }
             }
         }
         REQUIRE_FALSE(expected_glyphs.empty());
         CHECK(rendered_glyphs == expected_glyphs);
+        CHECK(control_glyphs == expected_glyphs);
         CHECK(text.find("Apply Clamp") != std::string::npos);
         CHECK(text.find("action:") == std::string::npos);
         CHECK(text.find("apply_clamp") == std::string::npos);

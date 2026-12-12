@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "caliper_codes.gen.h"
+#include "test_tooltip_output.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_piece_input.h"
@@ -10,6 +11,7 @@
 #include <implot.h>
 #include <implot3d.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -124,6 +126,7 @@ return { draw = function(_ctx: UiContext)
     local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
         "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
     if changed then state.set("mode", mode) end
+    if state.get("scan") then ui.scan_progress(1, 2) end
 end }
 )luau");
     sibling.set_piece("sibling", "sibling", R"luau(
@@ -139,10 +142,13 @@ end }
     caliper_ui::UiFrameInput input;
     float host_scroll = 0.0f;
     float popup_scroll = 0.0f;
+    bool scanning = false;
     auto draw = [&](ImVec2 pointer, bool down, bool with_scroll = false, bool hold_clipped = false) {
         surface.begin(pointer, down);
         ++input.frame;
         auto opener_input = input;
+        if (scanning)
+            opener_input.states["scan"] = true;
         if (hold_clipped) {
             opener_input.bound_sources = {{"slot", "input", caliper::SourceState::pending, {}}};
             ImGui::PushClipRect({0, boundary}, ImGui::GetIO().DisplaySize, true);
@@ -201,6 +207,32 @@ end }
         CHECK(host_scroll == 0.0f);
         CHECK(popup_scroll > 0.0f);
     }
+    SUBCASE("a passive middle press keeps the popup open") {
+        auto& destination = *ImGui::GetCurrentContext();
+        using Input = caliper_ui::UiPieceInput;
+        const auto* owner = Input::popup_owner(destination);
+        REQUIRE(owner != nullptr);
+        const ImVec2 outside(430, 180);
+        REQUIRE_FALSE(clip.Contains(outside));
+        draw(outside, false);
+        destination.IO.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+        draw(outside, false);
+        CHECK(destination.IO.MouseClicked[ImGuiMouseButton_Middle]);
+        CHECK(popup_clip().Contains(at_option));
+        CHECK(Input::popup_owner(destination) == owner);
+
+        destination.IO.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+        draw(outside, false);
+        CHECK(destination.IO.MouseReleased[ImGuiMouseButton_Middle]);
+        CHECK(popup_clip().Contains(at_option));
+        CHECK(Input::popup_owner(destination) == owner);
+
+        destination.IO.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        draw(outside, false);
+        CHECK(destination.IO.MouseClicked[ImGuiMouseButton_Right]);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+    }
     SUBCASE("a held popup gives up input when its replay anchor is clipped") {
         const auto held = draw(at_option, false, false, true);
         CHECK(held[0].loading);
@@ -213,6 +245,159 @@ end }
         CHECK_FALSE(wrote(released[0], "mode"));
         CHECK(wrote(released[1], "clicked"));
     }
+    SUBCASE("a scan retires an outside-dismissed popup while the body stays held") {
+        REQUIRE_FALSE(initial[1].widgets.empty());
+        const auto& rect = initial[1].widgets.front().rect;
+        const ImRect sibling_button({rect[0], rect[1]}, {rect[0] + rect[2], rect[1] + rect[3]});
+        const ImVec2 outside((clip.Max.x + sibling_button.Max.x) / 2.0f, at_option.y);
+        REQUIRE(sibling_button.Contains(outside));
+        REQUIRE_FALSE(clip.Contains(outside));
+        REQUIRE(sibling_button.Contains(at_option));
+
+        auto& destination = *ImGui::GetCurrentContext();
+        using Input = caliper_ui::UiPieceInput;
+        const auto* popup_owner = Input::popup_owner(destination);
+        REQUIRE(popup_owner != nullptr);
+        const auto check_scan = [](const caliper_ui::UiPanelDrawOutput& out) {
+            REQUIRE(out.loading);
+            REQUIRE(out.kept_last_good_frame);
+            CHECK(out.held_mark);
+        };
+
+        scanning = true;
+        check_scan(draw(outside, false)[0]);
+        REQUIRE(popup_clip().Contains(at_option));
+        REQUIRE(Input::popup_owner(destination) == popup_owner);
+
+        const auto dismissed = draw(outside, true);
+        check_scan(dismissed[0]);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(dismissed[1], "clicked"));
+
+        const auto released = draw(outside, false);
+        check_scan(released[0]);
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(released[1], "clicked"));
+
+        check_scan(draw(at_option, false)[0]);
+        const auto next_press = draw(at_option, true);
+        check_scan(next_press[0]);
+        CHECK_FALSE(wrote(next_press[1], "clicked"));
+        const auto next_release = draw(at_option, false);
+        check_scan(next_release[0]);
+        CHECK(wrote(next_release[1], "clicked"));
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+    }
+}
+
+TEST_CASE("ui_piece: a passive middle press preserves text and the next left click") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost editor, passive;
+    editor.set_piece("middle editor", "middle editor", R"luau(
+return { draw = function(_ctx: UiContext)
+    local name, changed = ui.input_text("Name", "")
+    if changed then state.set("name", name) end
+    if ui.button("Action", 120, 36) then state.set("clicked", true) end
+    if state.get("show_slider") then
+        ui.slider("Gain", 0.5, 0.0, 1.0)
+        ui.tooltip("Adjust gain")
+    end
+end }
+)luau");
+    passive.set_piece("middle passive", "middle passive", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Passive content") end }
+)luau");
+    REQUIRE_MESSAGE(editor.diagnostic().ok(), editor.diagnostic().message);
+    REQUIRE_MESSAGE(passive.diagnostic().ok(), passive.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    const auto draw = [&](ImVec2 pointer, bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        const auto shown = editor.draw({12, 12}, {260, 190}, input, {});
+        const auto other = passive.draw({280, 12}, {510, 190}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(shown.error.ok(), shown.error.message);
+        REQUIRE_MESSAGE(other.error.ok(), other.error.message);
+        return shown;
+    };
+    const auto initial = draw({3, 3});
+    REQUIRE(initial.widgets.size() == 2);
+    const auto center = [](const auto& widget) {
+        const auto& r = widget.rect;
+        return ImVec2(r[0] + r[2] / 2.0f, r[1] + r[3] / 2.0f);
+    };
+    const auto field = center(initial.widgets[0]);
+    const auto button = center(initial.widgets[1]);
+    const ImVec2 passive_point(350, 120);
+    draw(field);
+    draw(field, true);
+    draw(field);
+
+    auto& io = ImGui::GetIO();
+    io.AddInputCharacter(0x00e9);
+    const auto before = draw(field);
+    REQUIRE(before.state_writes.size() == 1);
+    CHECK(before.state_writes.front().value == u8"\u00e9");
+    draw(passive_point);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+    draw(passive_point);
+    CHECK(io.MouseClicked[ImGuiMouseButton_Middle]);
+    CHECK(io.WantTextInput);
+    {
+        const caliper_ui::UiPieceContextScope scope(passive);
+        CHECK(ImGui::GetIO().MouseDown[ImGuiMouseButton_Middle]);
+        CHECK(ImGui::GetCurrentContext()->ActiveId == 0);
+    }
+    io.AddInputCharacter(0x00f6);
+    const auto after = draw(passive_point);
+    REQUIRE(after.state_writes.size() == 1);
+    CHECK(after.state_writes.front().id == "name");
+    CHECK(after.state_writes.front().value == u8"\u00e9\u00f6");
+
+    draw(button);
+    const auto press = draw(button, true);
+    CHECK_FALSE(wrote(press, "clicked"));
+    {
+        const caliper_ui::UiPieceContextScope scope(editor);
+        CHECK(ImGui::GetIO().MouseDown[ImGuiMouseButton_Left]);
+        CHECK_FALSE(ImGui::GetIO().MouseDown[ImGuiMouseButton_Middle]);
+    }
+    CHECK(wrote(draw(button), "clicked"));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+    CHECK_FALSE(wrote(draw(button), "clicked"));
+    {
+        const caliper_ui::UiPieceContextScope scope(passive);
+        CHECK(ImGui::GetIO().MouseReleased[ImGuiMouseButton_Middle]);
+    }
+
+    SUBCASE("a sibling slider shows its tooltip during a passive hold") {
+        const auto tooltip_paints = [] {
+            const auto& lists = ImGui::GetDrawData()->CmdLists;
+            return std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+        };
+        input.states["show_slider"] = true;
+        const auto with_slider = draw(passive_point);
+        REQUIRE(with_slider.widgets.size() == 3);
+        const ImVec2 slider = center(with_slider.widgets.back());
+
+        // Dear ImGui measures a new tooltip for one frame before it paints it.
+        draw(slider);
+        draw(slider);
+        REQUIRE(tooltip_paints());
+
+        draw(passive_point);
+        REQUIRE_FALSE(tooltip_paints());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+        draw(passive_point);
+        REQUIRE(io.MouseClicked[ImGuiMouseButton_Middle]);
+        draw(slider);
+        draw(slider);
+        REQUIRE(io.MouseDown[ImGuiMouseButton_Middle]);
+        CHECK(tooltip_paints());
+    }
 }
 
 TEST_CASE("ui_piece: a body wheel event selects one scrolling window") {
@@ -220,22 +405,57 @@ TEST_CASE("ui_piece: a body wheel event selects one scrolling window") {
     caliper_ui::UiPanelHost host;
     host.set_piece("scroll", "scroll", R"luau(
 return { draw = function(_ctx: UiContext)
+    if state.get("hover_probe") then
+        ui.slider("Gain", 0.5, 0.0, 1.0)
+        ui.tooltip("Adjust gain")
+    end
     local count = if state.get("scrollable") then 24 else 1
     for i = 1, count do ui.text("Line " .. tostring(i)) end
 end }
 )luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
-    const auto verify = [&](bool private_scrollable) {
+    enum class PassivePress { none, inside_host, outside };
+    const auto verify = [&](bool private_scrollable, bool hold_neighbor = false,
+                            PassivePress passive = PassivePress::none) {
+        caliper_ui::UiPanelHost neighbor;
+        if (hold_neighbor) {
+            neighbor.set_piece("wheel neighbor", "wheel neighbor", R"luau(
+return { draw = function(_ctx: UiContext)
+    if ui.button("Hold", 120, 36) then state.set("clicked", true) end
+end }
+)luau");
+            REQUIRE_MESSAGE(neighbor.diagnostic().ok(), neighbor.diagnostic().message);
+        }
         input.states["scrollable"] = private_scrollable;
+        input.states["hover_probe"] = passive != PassivePress::none;
+        ImVec2 pointer{140, 100};
+        ImVec2 slider;
+        bool down = false;
+        bool neighbor_clicked = false;
+        bool host_claimed_wheel = false;
+        bool over_host_window = false;
+        bool outside_all_windows = false;
         const auto draw = [&] {
-            surface.begin({140, 100}, false);
+            surface.begin(pointer, down);
+            const auto& destination = *ImGui::GetCurrentContext();
+            over_host_window = destination.HoveredWindow == ImGui::GetCurrentWindow();
+            outside_all_windows = destination.HoveredWindow == nullptr;
+            host_claimed_wheel = destination.IO.MouseWheel == 0.0f &&
+                std::any_of(destination.InputEventsTrail.begin(), destination.InputEventsTrail.end(),
+                    [](const ImGuiInputEvent& event) { return event.Type == ImGuiInputEventType_MouseWheel; });
             ImGui::SetCursorScreenPos({8, 8});
             ImGui::SetNextWindowContentSize({0, 500});
             ImGui::BeginChild("Scrollable host", {330, 235});
             const float host_scroll = ImGui::GetScrollY();
             ++input.frame;
             const auto out = host.draw({12, 12}, {310, 190}, input, {});
+            if (passive != PassivePress::none) {
+                REQUIRE_FALSE(out.widgets.empty());
+                REQUIRE(out.widgets.front().kind == "slider");
+                const auto& rect = out.widgets.front().rect;
+                slider = {rect[0] + rect[2] / 2.0f, rect[1] + rect[3] / 2.0f};
+            }
             float piece_scroll = 0.0f;
             float piece_scroll_max = 0.0f;
             {
@@ -248,6 +468,13 @@ end }
                 }
             }
             ImGui::EndChild();
+            if (hold_neighbor) {
+                caliper_ui::UiFrameInput neighbor_input;
+                neighbor_input.frame = input.frame;
+                const auto right = neighbor.draw({350, 12}, {505, 190}, neighbor_input, {});
+                REQUIRE_MESSAGE(right.error.ok(), right.error.message);
+                neighbor_clicked = wrote(right, "clicked");
+            }
             surface.end();
             REQUIRE_MESSAGE(out.error.ok(), out.error.message);
             return std::array{host_scroll, piece_scroll, piece_scroll_max};
@@ -257,13 +484,95 @@ end }
         CHECK(initial[0] == 0.0f);
         CHECK(initial[1] == 0.0f);
         CHECK((initial[2] > 0.0f) == private_scrollable);
+        if (passive != PassivePress::none) {
+            const auto tooltip_paints = [] {
+                const auto& lists = ImGui::GetDrawData()->CmdLists;
+                return std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+            };
+            auto& io = ImGui::GetIO();
+            const bool inside = passive == PassivePress::inside_host;
+            const ImVec2 at_slider = slider;
+            pointer = at_slider;
+            draw();
+            draw();
+            REQUIRE(tooltip_paints());
+
+            pointer = {inside ? 405.0f : io.DisplaySize.x + 1.0f, 100.0f};
+            draw();
+            REQUIRE(over_host_window == inside);
+            REQUIRE(outside_all_windows == !inside);
+            REQUIRE_FALSE(tooltip_paints());
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+            draw();
+            REQUIRE(io.MouseClicked[ImGuiMouseButton_Middle]);
+            pointer = at_slider;
+            draw();
+            draw();
+            REQUIRE(io.MouseDown[ImGuiMouseButton_Middle]);
+            CHECK(tooltip_paints() == inside);
+
+            io.AddMouseWheelEvent(0, -1);
+            const auto scrolled = draw();
+            CHECK(host_claimed_wheel == inside);
+            CHECK(scrolled[0] == 0.0f);
+            CHECK((scrolled[1] > 0.0f) == inside);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+            draw();
+            return;
+        }
+        using Input = caliper_ui::UiPieceInput;
+        auto& destination = *ImGui::GetCurrentContext();
+        const Input* owner = nullptr;
+        if (hold_neighbor) {
+            pointer = {405, 38};
+            draw();
+            down = true;
+            draw();
+            owner = Input::pointer_owner(destination);
+            REQUIRE(owner != nullptr);
+            {
+                const caliper_ui::UiPieceContextScope scope(neighbor);
+                REQUIRE_NE(ImGui::GetCurrentContext()->ActiveId, 0);
+            }
+            pointer = {140, 100};
+            draw();
+            REQUIRE(Input::pointer_owner(destination) == owner);
+            REQUIRE(destination.WheelingWindow == nullptr);
+            {
+                const caliper_ui::UiPieceContextScope scope(host);
+                REQUIRE(ImGui::GetCurrentContext()->WheelingWindow == nullptr);
+            }
+        }
         ImGui::GetIO().AddMouseWheelEvent(0, -1);
         const auto scrolled = draw();
+        CAPTURE(scrolled[0]);
+        CAPTURE(scrolled[1]);
         CHECK((scrolled[0] > 0.0f) == !private_scrollable);
         CHECK((scrolled[1] > 0.0f) == private_scrollable);
+        if (hold_neighbor) {
+            CHECK(host_claimed_wheel);
+            CHECK(Input::pointer_owner(destination) == owner);
+            CHECK_FALSE(neighbor_clicked);
+            {
+                const caliper_ui::UiPieceContextScope scope(host);
+                CHECK_FALSE(ImGui::IsMousePosValid());
+                CHECK(ImGui::GetCurrentContext()->InputEventsQueue.empty());
+            }
+            down = false;
+            draw();
+            CHECK(Input::pointer_owner(destination) == owner);
+            CHECK_FALSE(neighbor_clicked);
+        }
     };
     SUBCASE("scrollable private body") { verify(true); }
     SUBCASE("host fallback") { verify(false); }
+    SUBCASE("a neighboring ordinary button keeps its release while the hovered body scrolls") { verify(true, true); }
+    SUBCASE("a passive press in blank host space keeps piece hover and wheel") {
+        verify(true, false, PassivePress::inside_host);
+    }
+    SUBCASE("a press outside all windows blocks piece hover and wheel") {
+        verify(true, false, PassivePress::outside);
+    }
 }
 
 TEST_CASE("ui_piece: the wheel lock follows motion across the panel boundary") {
@@ -271,11 +580,15 @@ TEST_CASE("ui_piece: the wheel lock follows motion across the panel boundary") {
     caliper_ui::UiPanelHost piece;
     piece.set_piece("scroll edge", "scroll edge", R"luau(
 return { draw = function(_ctx: UiContext)
-    for i = 1, 36 do ui.text("Line " .. tostring(i)) end
+    local w, h = ui.avail_size()
+    ui.scroll("WheelScroll", w, h, function()
+        for i = 1, 36 do ui.text("Line " .. tostring(i)) end
+    end)
 end }
 )luau");
     REQUIRE_MESSAGE(piece.diagnostic().ok(), piece.diagnostic().message);
     caliper_ui::UiFrameInput input;
+    input.flush_padding = true;
     const ImVec2 inside{210, 100};
     const ImVec2 near_chrome{206, 100};
     const ImVec2 far_chrome{100, 100};
@@ -297,7 +610,7 @@ end }
         {
             const caliper_ui::UiPieceContextScope scope(piece);
             for (const auto* window : ImGui::GetCurrentContext()->Windows)
-                if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
+                if (window->Active && std::string_view(window->Name).find("WheelScroll") != std::string_view::npos)
                     piece_scroll = window->Scroll.y;
         }
         surface.end();
@@ -327,13 +640,7 @@ end }
     CHECK(crossed[0] == 0);
     CHECK(crossed[1] > locked[1]);
 
-    SUBCASE("motion beyond the original drag threshold") {
-        draw(far_chrome);
-        const auto unlocked = wheel(far_chrome);
-        CHECK(unlocked[0] > 0);
-        CHECK(unlocked[1] == crossed[1]);
-    }
-    SUBCASE("original wheel duration elapses while the frame is held") {
+    const auto begin_hold = [&] {
         float remaining = 0.0f;
         {
             const caliper_ui::UiPieceContextScope scope(piece);
@@ -342,9 +649,28 @@ end }
         REQUIRE(remaining > 0.0f);
         check_hold = true;
         input.bound_sources = {{"slot", "input", caliper::SourceState::pending, 1}};
+        return remaining;
+    };
+    SUBCASE("motion beyond the original drag threshold") {
+        draw(far_chrome);
+        const auto unlocked = wheel(far_chrome);
+        CHECK(unlocked[0] > 0);
+        CHECK(unlocked[1] == crossed[1]);
+    }
+    SUBCASE("original wheel duration elapses while the frame is held") {
+        const float remaining = begin_hold();
         const int frames = static_cast<int>(std::ceil(remaining / ImGui::GetIO().DeltaTime));
         for (int i = 0; i < frames; ++i)
             draw(near_chrome);
+        const auto unlocked = wheel(near_chrome);
+        CHECK(unlocked[0] > 0);
+        CHECK(unlocked[1] == crossed[1]);
+    }
+    SUBCASE("motion ends the held wheel lock before its original duration") {
+        const double expires = ImGui::GetTime() + begin_hold();
+        draw(far_chrome);
+        draw(near_chrome);
+        REQUIRE(ImGui::GetTime() + ImGui::GetIO().DeltaTime < expires);
         const auto unlocked = wheel(near_chrome);
         CHECK(unlocked[0] > 0);
         CHECK(unlocked[1] == crossed[1]);
@@ -425,6 +751,48 @@ end }
     CHECK(failed.retried_after_gc);
     CHECK_FALSE(failed.kept_last_good_frame);
     CHECK(failed.error_card);
+}
+
+TEST_CASE("ui_piece: a scrollbar cannot retain an empty frame for a new bound source") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("scroll source", "scroll source", R"luau(
+return { draw = function(_ctx: UiContext)
+    if state.get("empty") then return end
+    ui.button("Visible Content")
+    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        const auto result = host.draw({12, 12}, {280, 162}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(result.error.ok(), result.error.message);
+        return result;
+    };
+    const auto scrollbar_draws = [&] {
+        const caliper_ui::UiPieceContextScope scope(host);
+        for (const auto* window : ImGui::GetCurrentContext()->Windows) {
+            if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
+                return window->ScrollbarY && !window->DrawList->IdxBuffer.empty();
+        }
+        return false;
+    };
+
+    draw();
+    const auto shown = draw();
+    REQUIRE_FALSE(shown.widgets.empty());
+    REQUIRE(scrollbar_draws());
+    input.states["empty"] = true;
+    input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
+    const auto empty = draw();
+    REQUIRE(scrollbar_draws());
+    CHECK(empty.partial_frame);
+    CHECK(empty.source_gate.unavailable);
+    CHECK(empty.source_gate.missing == "View Frame Cache Unavailable");
 }
 
 TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {
@@ -543,18 +911,19 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     constexpr auto index_max = std::numeric_limits<ImDrawIdx>::max();
     constexpr int rects_per_list = index_max / 8 + 1;
     constexpr ImU32 color = 0xFF228844u;
-    const auto draw_list = [=](const char* name) {
+    constexpr ImU32 second_color = 0xFF884422u;
+    const auto draw_list = [=](const char* name, ImU32 fill) {
         ImGui::BeginChild(name, {180, 160});
         ImDrawList* list = ImGui::GetWindowDrawList();
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         for (int i = 0; i < rects_per_list; ++i)
-            list->AddRectFilled(pos, {pos.x + 24, pos.y + 24}, color);
+            list->AddRectFilled(pos, {pos.x + 24, pos.y + 24}, fill);
         CHECK(list->VtxBuffer.Size <= index_max);
         ImGui::EndChild();
     };
-    draw_list("Left");
+    draw_list("Left", color);
     ImGui::SameLine();
-    draw_list("Right");
+    draw_list("Right", second_color);
     ImGui::EndChild();
     ImGui::End();
     ImGui::Render();
@@ -572,6 +941,66 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     ImGui::EndChild();
     destination.end(false);
     CHECK(drew_color(color));
+    CHECK(drew_color(second_color));
+
+    destination_context->IO.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    constexpr int retained_body_cap = 524288;
+    constexpr int vertices_per_rect = 4;
+    constexpr int indices_per_rect = 6;
+    const auto capture_at_budget = [&](int body_vertices, bool show_tooltip) {
+        ImGui::SetCurrentContext(source.get());
+        ImGui::NewFrame();
+        ImGui::Begin("Source", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::BeginChild("Body", {410, 260}, ImGuiChildFlags_None,
+            ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        ImDrawList* list = ImGui::GetWindowDrawList();
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const int rects = body_vertices / vertices_per_rect;
+        for (int i = 0; i < rects; ++i)
+            list->AddRectFilled(pos, {pos.x + 24, pos.y + 24}, color);
+        if (show_tooltip) {
+            ImGui::SetNextWindowPos({432, 24});
+            ImGui::SetNextWindowSize({72, 44});
+            if (ImGui::BeginTooltip()) {
+                ImGui::TextUnformatted("Overlay");
+                ImGui::EndTooltip();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        REQUIRE(std::find(lists.begin(), lists.end(), list) != lists.end());
+        REQUIRE(list->VtxBuffer.Size == body_vertices);
+        REQUIRE(list->IdxBuffer.Size == rects * indices_per_rect);
+        REQUIRE(caliper_test::has_visible_indices(list));
+        REQUIRE(std::any_of(list->CmdBuffer.begin(), list->CmdBuffer.end(), [](const ImDrawCmd& command) {
+            return command.ElemCount != 0 && command.VtxOffset != 0;
+        }));
+        const auto tooltip = std::find_if(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+        const int tooltip_vertices = tooltip == lists.end() ? 0 : (*tooltip)->VtxBuffer.Size;
+        const bool captured = frame.capture(body, body->Pos, destination_context);
+        ImGui::SetCurrentContext(destination_context);
+        REQUIRE(captured);
+        return tooltip_vertices;
+    };
+
+    constexpr int inside_cap = retained_body_cap - vertices_per_rect;
+    // ImGui measures a new tooltip for one frame before it paints it.
+    REQUIRE(capture_at_budget(inside_cap, true) == 0);
+    CHECK(frame.cacheable());
+    const int tooltip_vertices = capture_at_budget(inside_cap, true);
+    REQUIRE(inside_cap + tooltip_vertices > retained_body_cap);
+    std::vector<caliper_ui::UiPieceOverlay> overlays;
+    frame.collect_overlays(body->Pos, ImRect({0, 0}, io.DisplaySize), overlays);
+    REQUIRE(overlays.size() == 1);
+    CHECK((overlays.front().flags & ImGuiWindowFlags_Tooltip) != 0);
+    CHECK(frame.cacheable());
+
+    REQUIRE(capture_at_budget(retained_body_cap + vertices_per_rect, false) == 0);
+    CHECK_FALSE(frame.cacheable());
 }
 
 TEST_CASE("ui_piece: a first image upload preserves the host press") {
@@ -1072,4 +1501,480 @@ return { draw = function(_ctx: UiContext) ui.text("Private atlas") end }
     CHECK(atlas->Status == ImTextureStatus_OK);
     CHECK(atlas->GetTexID() != ImTextureID_Invalid);
     CHECK(atlas->Pixels != nullptr);
+}
+
+TEST_CASE("ui_piece: a held upload dismisses a popup without clicking its sibling") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost opener, sibling;
+    opener.set_piece("held_popup", "held_popup", R"luau(
+return { draw = function(ctx: UiContext)
+    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
+        "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
+    if changed then state.set("mode", mode) end
+    local upload = state.get("upload")
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, if upload then 0xFF884422 else 0xFF228844)
+    canvas.finish()
+    if upload then
+        local image = sources.tensor("image")
+        if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    end
+    state.set("frame", ctx.frame)
+end }
+)luau");
+    sibling.set_piece("held_sibling", "held_sibling", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Mode", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(opener.diagnostic().ok(), opener.diagnostic().message);
+    REQUIRE_MESSAGE(sibling.diagnostic().ok(), sibling.diagnostic().message);
+
+    constexpr ImU32 old_body = 0xFF228844u;
+    constexpr ImU32 new_body = 0xFF884422u;
+    constexpr float boundary = 110;
+    caliper_ui::UiFrameInput input, sibling_input;
+    const auto draw = [&](ImVec2 pointer, bool down, bool upload = true, bool clip_anchor = false) {
+        surface.begin(pointer, down);
+        sibling_input.frame = ++input.frame;
+        CAPTURE(input.frame);
+        if (clip_anchor)
+            ImGui::PushClipRect({0, boundary}, ImGui::GetIO().DisplaySize, true);
+        const auto first = opener.draw({12, 12}, {260, boundary}, input, {});
+        if (clip_anchor)
+            ImGui::PopClipRect();
+        const auto second = sibling.draw({12, boundary}, {500, 280}, sibling_input, {});
+        surface.end(upload);
+        REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        REQUIRE_MESSAGE(second.error.ok(), second.error.message);
+        CHECK_FALSE(first.retried_after_gc);
+        CHECK_FALSE(second.retried_after_gc);
+        CHECK_FALSE(second.loading);
+        CHECK(second.frames == input.frame);
+        return std::array{first, second};
+    };
+    const auto initial = draw({3, 3}, false);
+    REQUIRE_FALSE(initial[0].loading);
+    REQUIRE(initial[0].widgets.size() == 2);
+    REQUIRE(initial[1].widgets.size() == 1);
+    const auto& combo = initial[0].widgets.front().rect;
+    const ImVec2 at_combo(combo[0] + combo[2] / 4, combo[1] + combo[3] / 2);
+    draw(at_combo, false);
+    draw(at_combo, true);
+    draw(at_combo, false);
+    const auto visible = draw(at_combo, false);
+    REQUIRE_FALSE(visible[0].loading);
+    REQUIRE(visible[0].frames == input.frame);
+    REQUIRE(drew_color(old_body));
+
+    const ImRect clip = popup_clip();
+    const auto& rect = initial[1].widgets.front().rect;
+    const ImRect button({rect[0], rect[1]}, {rect[0] + rect[2], rect[1] + rect[3]});
+    ImRect overlap = clip;
+    overlap.ClipWith(button);
+    REQUIRE(overlap.GetWidth() > 0.0f);
+    REQUIRE(overlap.GetHeight() > 0.0f);
+    const ImVec2 at_popup = overlap.GetCenter();
+    const ImVec2 outside{(clip.Max.x + button.Max.x) / 2, at_popup.y};
+    REQUIRE(button.Contains(outside));
+    REQUIRE_FALSE(clip.Contains(outside));
+
+    using Input = caliper_ui::UiPieceInput;
+    ImGuiContext& destination = *ImGui::GetCurrentContext();
+    const auto* popup_owner = Input::popup_owner(destination);
+    REQUIRE(popup_owner != nullptr);
+    ImGuiContext* piece = nullptr;
+    {
+        caliper_ui::UiPieceContextScope current(opener);
+        piece = ImGui::GetCurrentContext();
+    }
+
+    input.states["upload"] = true;
+    input.source_revision = 1;
+    input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+    const auto upload_frame = input.frame + 1;
+    const auto pending = draw(at_popup, false, false);
+    const int private_frame = piece->FrameCount;
+    REQUIRE(piece->OpenPopupStack.Size == 1);
+    const ImGuiWindow* popup = piece->OpenPopupStack.back().Window;
+    REQUIRE(popup != nullptr);
+    REQUIRE(popup->Active);
+    REQUIRE_FALSE(popup->Hidden);
+    const ImTextureData* image = nullptr;
+    for (const auto* texture : ImGui::GetPlatformIO().Textures)
+        if (texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate)
+            image = texture;
+    REQUIRE(image != nullptr);
+
+    SUBCASE("outside dismissal") {
+        const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
+            REQUIRE(frame.loading);
+            REQUIRE(frame.kept_last_good_frame);
+            CHECK(frame.source_gate.step == 1);
+            CHECK(frame.shown_step == visible[0].shown_step);
+            CHECK(frame.frames == visible[0].frames);
+            CHECK(frame.state_writes.empty());
+            CHECK(piece->FrameCount == private_frame);
+            CHECK(drew_color(old_body));
+        };
+        const auto check_dismissed = [&] {
+            CHECK(popup_clip().GetHeight() <= 0.0f);
+            CHECK(Input::popup_owner(destination) == nullptr);
+        };
+        check_held(pending[0]);
+        REQUIRE(Input::popup_owns_pointer(destination));
+        const auto before_dismissal = draw(outside, false, false);
+        check_held(before_dismissal[0]);
+        REQUIRE(popup_clip().Contains(at_popup));
+        REQUIRE(Input::popup_owner(destination) == popup_owner);
+
+        const auto dismissed = draw(outside, true, false);
+        check_held(dismissed[0]);
+        check_dismissed();
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(dismissed[1], "clicked"));
+
+        const auto released = draw(outside, false, false);
+        check_held(released[0]);
+        check_dismissed();
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(released[1], "clicked"));
+
+        // The next click lands where the popup previously covered the sibling.
+        const auto hovered = draw(at_popup, false, false);
+        check_held(hovered[0]);
+        const auto* sibling_owner = Input::pointer_owner(destination);
+        REQUIRE(sibling_owner != nullptr);
+        REQUIRE(sibling_owner != popup_owner);
+        CHECK_FALSE(Input::popup_owns_pointer(destination));
+        CHECK_FALSE(wrote(hovered[1], "clicked"));
+
+        const auto fresh_press = draw(at_popup, true, false);
+        check_held(fresh_press[0]);
+        CHECK(Input::pointer_owner(destination) == sibling_owner);
+        CHECK_FALSE(wrote(fresh_press[1], "clicked"));
+        const auto fresh_release = draw(at_popup, false, false);
+        check_held(fresh_release[0]);
+        CHECK(wrote(fresh_release[1], "clicked"));
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+
+        const auto ack = draw(at_popup, false);
+        check_held(ack[0]);
+        CHECK_FALSE(wrote(ack[1], "clicked"));
+        REQUIRE(image->Status == ImTextureStatus_OK);
+        const auto promoted = draw(at_popup, false);
+        REQUIRE_FALSE(promoted[0].loading);
+        CHECK(promoted[0].frames == visible[0].frames + 1);
+        CHECK(promoted[0].shown_step == 1);
+        CHECK(piece->FrameCount == private_frame);
+        REQUIRE(promoted[0].state_writes.size() == 1);
+        CHECK(promoted[0].state_writes.front().id == "frame");
+        CHECK(promoted[0].state_writes.front().value == upload_frame);
+        CHECK(drew_color(new_body));
+        CHECK_FALSE(drew_color(old_body));
+        check_dismissed();
+        CHECK(Input::pointer_owner(destination) == sibling_owner);
+        CHECK_FALSE(wrote(promoted[1], "clicked"));
+    }
+
+    SUBCASE("dismissal when the anchor clips before promotion") {
+        REQUIRE(pending[0].loading);
+        REQUIRE(popup_clip().Contains(at_popup));
+        REQUIRE(drew_color(old_body));
+
+        const auto clipped = draw(at_popup, false, false, true);
+        REQUIRE(clipped[0].loading);
+        REQUIRE_FALSE(drew_color(old_body));
+        REQUIRE(popup_clip().GetHeight() <= 0.0f);
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+
+        const auto ack = draw(at_popup, false);
+        REQUIRE(ack[0].loading);
+        REQUIRE(drew_color(old_body));
+        REQUIRE(image->Status == ImTextureStatus_OK);
+
+        const auto promoted = draw(at_popup, false);
+        REQUIRE_FALSE(promoted[0].loading);
+        REQUIRE(drew_color(new_body));
+        REQUIRE(promoted[0].state_writes.size() == 1);
+        REQUIRE(promoted[0].state_writes.front().id == "frame");
+        REQUIRE(promoted[0].state_writes.front().value == upload_frame);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+    }
+}
+
+TEST_CASE("ui_piece: a held upload drops committed text before the next script frame") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("held_editor", "held_editor", R"luau(
+return { draw = function(_ctx: UiContext)
+    local value = state.get("name")
+    local text, changed = ui.input_text("Name", if type(value) == "string" then value else "")
+    if changed then state.set("name", text) end
+    if state.get("upload") then
+        local image = sources.tensor("image")
+        if image then ui.image("Image", image, { width = 256, height = 128, min = 0, max = 1 }) end
+    end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false, bool upload = true, unsigned int character = 0) {
+        if (character)
+            ImGui::GetIO().AddInputCharacter(character);
+        surface.begin(pointer, down);
+        if (character) {
+            const auto& characters = ImGui::GetIO().InputQueueCharacters;
+            CHECK((characters.Size == 1 && characters.front() == character));
+        }
+        ++input.frame;
+        CAPTURE(input.frame);
+        const auto out = host.draw({12, 12}, {480, 300}, input, {});
+        CAPTURE(out.partial_frame);
+        CAPTURE(out.source_gate.missing);
+        surface.end(upload);
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK_FALSE(out.retried_after_gc);
+        return out;
+    };
+
+    const auto initial = draw();
+    REQUIRE_FALSE(initial.loading);
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& field = initial.widgets.front().rect;
+    pointer = {field[0] + field[2] / 4, field[1] + field[3] / 2};
+    draw();
+    draw(true);
+    const auto typed = draw(false, true, 0x00e9);
+    REQUIRE_FALSE(typed.loading);
+    REQUIRE(typed.frames == input.frame);
+    REQUIRE(typed.state_writes.size() == 1);
+    CHECK(typed.state_writes.front().id == "name");
+    REQUIRE(typed.state_writes.front().value == u8"\u00e9");
+    input.states["name"] = typed.state_writes.front().value;
+
+    ImGuiContext* piece = nullptr;
+    {
+        caliper_ui::UiPieceContextScope current(host);
+        piece = ImGui::GetCurrentContext();
+    }
+    const ImGuiID editor = piece->InputTextState.ID;
+    REQUIRE(editor != 0);
+    const auto check_focus = [&] {
+        CHECK(piece->ActiveId == editor);
+        CHECK(ImGui::GetIO().WantTextInput);
+        CHECK(caliper_ui::UiPieceInput::keyboard_captured(*ImGui::GetCurrentContext()));
+    };
+    check_focus();
+    REQUIRE_FALSE(surface.ime_requests.empty());
+    CHECK(surface.ime_requests.back().WantTextInput);
+
+    input.states["upload"] = true;
+    input.source_revision = 1;
+    input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+    const auto pending = draw(false, false);
+    REQUIRE(pending.loading);
+    REQUIRE(pending.kept_last_good_frame);
+    CHECK(pending.frames == typed.frames);
+    CHECK(pending.state_writes.empty());
+    check_focus();
+    const int private_frame = piece->FrameCount;
+
+    // The destination acknowledges the image only after this held frame ends.
+    const auto held = draw(false, true, 0x00f1);
+    REQUIRE(held.loading);
+    REQUIRE(held.kept_last_good_frame);
+    CHECK(held.source_gate.complete());
+    CHECK(held.source_gate.step == 1);
+    CHECK(held.frames == typed.frames);
+    CHECK(held.state_writes.empty());
+    CHECK(piece->FrameCount == private_frame);
+    check_focus();
+
+    const auto promoted = draw();
+    REQUIRE_FALSE(promoted.loading);
+    CHECK(promoted.shown_step == 1);
+    CHECK(promoted.frames == typed.frames + 1);
+    CHECK(promoted.state_writes.empty());
+    CHECK(piece->FrameCount == private_frame);
+    check_focus();
+
+    const auto next = draw();
+    REQUIRE_FALSE(next.loading);
+    CHECK(next.frames == promoted.frames + 1);
+    CHECK(next.state_writes.empty());
+    CHECK(piece->FrameCount == private_frame + 1);
+    check_focus();
+
+    const auto fresh = draw(false, true, 0x00f6);
+    REQUIRE_FALSE(fresh.loading);
+    CHECK(fresh.frames == next.frames + 1);
+    REQUIRE(fresh.state_writes.size() == 1);
+    CHECK(fresh.state_writes.front().id == "name");
+    CHECK(fresh.state_writes.front().value == u8"\u00e9\u00f6");
+}
+
+TEST_CASE("ui_piece: a held upload expires actions and cancels an old capture") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host, sibling;
+    host.set_piece("held_actions", "held_actions", R"luau(
+return { draw = function(_ctx: UiContext)
+    if ui.button("Action", 120, 36) then state.set("clicked", true) end
+    ui.scroll("Wheel", 180, 65, function()
+        for i = 1, 20 do ui.text(tostring(i)) end
+    end)
+    if state.get("upload") then
+        local image = sources.tensor("image")
+        if image then ui.image("Image", image, { width = 128, height = 128, min = 0, max = 1 }) end
+    end
+end }
+)luau");
+    sibling.set_piece("held_neighbor", "held_neighbor", R"luau(
+return { draw = function(_ctx: UiContext)
+    if ui.button("Sibling", 110, 50) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    REQUIRE_MESSAGE(sibling.diagnostic().ok(), sibling.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    bool sibling_clicked = false;
+    bool host_claimed_wheel = false;
+    const auto draw = [&](bool down = false, bool acknowledge = false) {
+        surface.begin(pointer, down);
+        const auto& destination = *ImGui::GetCurrentContext();
+        host_claimed_wheel = destination.IO.MouseWheel == 0.0f &&
+            std::any_of(destination.InputEventsTrail.begin(), destination.InputEventsTrail.end(),
+                [](const ImGuiInputEvent& event) { return event.Type == ImGuiInputEventType_MouseWheel; });
+        ++input.frame;
+        caliper_ui::UiFrameInput sibling_input;
+        sibling_input.frame = input.frame;
+        // The sibling can collect this frame's input before the upload path runs.
+        const auto next = sibling.draw({350, 70}, {480, 150}, sibling_input, {});
+        sibling_clicked = wrote(next, "clicked");
+        const auto out = host.draw({12, 12}, {320, 300}, input, {});
+        surface.end(acknowledge);
+        REQUIRE_MESSAGE(next.error.ok(), next.error.message);
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto initial = draw(false, true);
+    REQUIRE_FALSE(initial.widgets.empty());
+    const auto& rect = initial.widgets.front().rect;
+    const ImVec2 button{rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    pointer = button;
+    draw(false, true);
+    ImGuiContext* piece = nullptr;
+    const ImGuiWindow* scroll = nullptr;
+    {
+        const caliper_ui::UiPieceContextScope scope(host);
+        piece = ImGui::GetCurrentContext();
+        for (const auto* window : piece->Windows)
+            if (window->Active && std::string_view(window->Name).find("Wheel") != std::string_view::npos)
+                scroll = window;
+    }
+    REQUIRE(scroll != nullptr);
+    REQUIRE(scroll->ScrollMax.y > 0.0f);
+    const ImVec2 scroll_center = ImFloor(scroll->InnerRect.GetCenter());
+    const auto check_held = [](const caliper_ui::UiPanelDrawOutput& out) {
+        REQUIRE(out.loading);
+        REQUIRE(out.kept_last_good_frame);
+        CHECK(out.state_writes.empty());
+    };
+    const auto start_upload = [&](bool down) {
+        input.states["upload"] = true;
+        input.source_revision = 1;
+        input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+        input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+        check_held(draw(down));
+        const auto& textures = ImGui::GetPlatformIO().Textures;
+        REQUIRE(std::any_of(textures.begin(), textures.end(), [](const ImTextureData* texture) {
+            return texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate;
+        }));
+    };
+
+    bool shift_held = false;
+    SUBCASE("a new inside click and the other transient actions expire") {
+        start_upload(false);
+        const int frame = piece->FrameCount;
+        check_held(draw(true));
+        check_held(draw(false));
+        CHECK(piece->FrameCount == frame);
+        CHECK(piece->InputEventsQueue.empty());
+        CHECK_FALSE(piece->IO.MouseDown[ImGuiMouseButton_Left]);
+
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        io.AddKeyEvent(ImGuiKey_A, true);
+        check_held(draw());
+        shift_held = true;
+        CHECK(piece->IO.KeyShift);
+        CHECK_FALSE(piece->IO.KeysData[ImGuiKey_A - ImGuiKey_NamedKey_BEGIN].Down);
+        io.AddKeyEvent(ImGuiKey_A, false);
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        check_held(draw());
+        pointer = scroll_center;
+        check_held(draw());
+        CHECK(piece->IO.MousePos.x == scroll_center.x);
+        CHECK(piece->IO.MousePos.y == scroll_center.y);
+        io.AddMouseWheelEvent(0.0f, -1.0f);
+        check_held(draw());
+        CHECK(host_claimed_wheel);
+        CHECK(piece->IO.MouseWheel == 0.0f);
+        CHECK(scroll->Scroll.y == 0.0f);
+        io.AddFocusEvent(false);
+        check_held(draw());
+        CHECK(piece->IO.AppFocusLost);
+        CHECK_FALSE(piece->IO.KeyShift);
+        io.AddFocusEvent(true);
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        pointer = button;
+        check_held(draw(false, true));
+        CHECK_FALSE(piece->IO.AppFocusLost);
+        CHECK(piece->IO.KeyShift);
+        CHECK(piece->FrameCount == frame);
+    }
+    SUBCASE("an old private press keeps its owner until cancellation and release") {
+        const auto pressed = draw(true, true);
+        REQUIRE_FALSE(pressed.loading);
+        REQUIRE_NE(piece->ActiveId, 0);
+        auto& destination = *ImGui::GetCurrentContext();
+        const auto* owner = caliper_ui::UiPieceInput::pointer_owner(destination);
+        REQUIRE(owner != nullptr);
+        start_upload(true);
+        pointer = {405, 95};
+        check_held(draw(true));
+        CHECK(piece->ActiveId == 0);
+        CHECK(caliper_ui::UiPieceInput::pointer_owner(destination) == owner);
+        check_held(draw(false, true));
+        CHECK(caliper_ui::UiPieceInput::pointer_owner(destination) == owner);
+        CHECK_FALSE(sibling_clicked);
+        pointer = button;
+    }
+
+    const int pending_frame = piece->FrameCount;
+    const auto promoted = draw(false, true);
+    REQUIRE_FALSE(promoted.loading);
+    REQUIRE(promoted.shown_step == 1);
+    CHECK(promoted.state_writes.empty());
+    CHECK(piece->FrameCount == pending_frame);
+    const auto resumed = draw(false, true);
+    REQUIRE(resumed.frames == promoted.frames + 1);
+    CHECK(resumed.state_writes.empty());
+    CHECK(piece->InputEventsQueue.empty());
+    CHECK(piece->IO.KeyShift == shift_held);
+    CHECK(std::none_of(piece->InputEventsTrail.begin(), piece->InputEventsTrail.end(),
+        [](const ImGuiInputEvent& event) {
+            return event.Type == ImGuiInputEventType_MouseButton || event.Type == ImGuiInputEventType_MouseWheel ||
+                (event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_A);
+        }));
+    CHECK(scroll->Scroll.y == 0.0f);
+    CHECK_FALSE(wrote(draw(true, true), "clicked"));
+    CHECK(wrote(draw(false, true), "clicked"));
 }

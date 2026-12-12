@@ -31,6 +31,7 @@ struct CapturedList {
     ImRect bounds;
     ImGuiWindowFlags flags = ImGuiWindowFlags_None;
     ImDrawListFlags list_flags = ImDrawListFlags_None;
+    bool popup_owned = false;
 };
 
 struct Destination;
@@ -59,6 +60,13 @@ Layer overlay_layer(const ImGuiWindow* window) {
     if (flags & ImGuiWindowFlags_Popup)
         return Layer::Popup;
     return Layer::Body;
+}
+
+bool belongs_to_popup(const ImGuiWindow* window) {
+    for (; window; window = window->ParentWindowInBeginStack)
+        if (window->Flags & ImGuiWindowFlags_Popup)
+            return true;
+    return false;
 }
 
 const FrameTextures* find_frame_textures(const ImGuiContext& context) {
@@ -121,6 +129,7 @@ struct Placement {
     ImVec2 origin;
     ImRect body_clip;
     ImRect surface_clip;
+    bool popups_dismissed;
 };
 
 struct ColorRefresh {
@@ -281,6 +290,8 @@ void compose_anchor(Destination& destination, ImDrawList& anchor, ImVector<ImDra
         const auto& placement = *static_cast<const Placement*>(cmd.UserCallbackData);
         ImDrawList* last_body = nullptr;
         for (const CapturedList& captured : placement.frame->lists) {
+            if (placement.popups_dismissed && captured.popup_owned)
+                continue;
             ImDrawList* list = materialize(destination, placement, captured);
             if (list->CmdBuffer.empty())
                 continue;
@@ -520,6 +531,7 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
             colors.emplace_back(captured->lists.size(), draw_list);
         auto& list = captured->lists.emplace_back();
         list.layer = layer;
+        list.popup_owned = layer == Layer::Popup || (layer == Layer::Tooltip && belongs_to_popup(window));
         list.bounds = window->OuterRectClipped;
         list.bounds.Translate(relative);
         list.flags = window->Flags;
@@ -609,7 +621,7 @@ bool UiPieceReplay::belongs_to(const ImGuiContext* context) const {
 }
 
 bool UiPieceReplay::popup_open() const {
-    return data_ && data_->popup_open;
+    return data_ && data_->popup_open && !popups_dismissed_;
 }
 
 bool UiPieceReplay::uploads_ready() const {
@@ -639,7 +651,8 @@ bool UiPieceReplay::replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImR
 
     if (!data_->textures.empty())
         frame_textures().insert(data_->textures.begin(), data_->textures.end());
-    destination->placements.push_back(std::make_unique<Placement>(Placement{data_, content_origin, body_clip, surface_clip}));
+    destination->placements.push_back(std::make_unique<Placement>(
+        Placement{data_, content_origin, body_clip, surface_clip, popups_dismissed_}));
     anchor->DrawList->AddCallback(draw_anchor, destination->placements.back().get());
     return true;
 }
@@ -649,7 +662,7 @@ void UiPieceReplay::collect_overlays(ImVec2 content_origin, const ImRect& surfac
     if (!data_ || data_->destination.expired())
         return;
     for (const CapturedList& list : data_->lists) {
-        if (list.layer == Layer::Body)
+        if (list.layer == Layer::Body || (popups_dismissed_ && list.popup_owned))
             continue;
         const ImRect bounds = translate_clip(list.bounds, content_origin, surface_clip);
         if (bounds.Min.x < bounds.Max.x && bounds.Min.y < bounds.Max.y)

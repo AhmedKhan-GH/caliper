@@ -2450,7 +2450,8 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImVec2 content_min,
     ImVec2 content_max,
     const UiFrameInput& input,
-    const UiLookColors& look) {
+    const UiLookColors& look,
+    bool stock_plot_selection) {
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
 
@@ -2644,6 +2645,10 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->uploads_done = {};
     }
     if (impl_->pending_frame.valid()) {
+        if (impl_->input.collect_upload_hold(*parent.imgui, *impl_->context.imgui)) {
+            impl_->last_good_frame.dismiss_popups();
+            impl_->pending_frame.dismiss_popups();
+        }
         if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready() &&
             impl_->pending_frame.uploads_ready()) {
             if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
@@ -2735,7 +2740,25 @@ UiPanelDrawOutput UiPanelHost::draw(
     piece_look.ui_font = impl_->context.fonts.remap(look.ui_font);
     piece_look.mono_font = impl_->context.fonts.remap(look.mono_font);
     ImFont* const table_font = impl_->context.fonts.remap(sternbild::fonts().ui);
-    impl_->input.begin(*parent.imgui, *impl_->context.imgui);
+    if (impl_->input.begin(*parent.imgui, *impl_->context.imgui))
+        impl_->last_good_frame.dismiss_popups();
+    if (stock_plot_selection) {
+        // The router has observed the current clipped body and collected this frame's input.
+        auto& host = *parent.imgui;
+        const auto& io = host.IO;
+        const bool popup_press = UiPieceInput::popup_owns_pointer(host);
+        const bool owns_left = !popup_press && impl_->input.owns_body_button(host, ImGuiMouseButton_Left);
+        const bool hovered = !popup_press && impl_->input.body_hovered(host);
+        const bool clicked = owns_left && io.MouseClicked[ImGuiMouseButton_Left];
+        // Stock selection disables ImPlot input and owns its left drag explicitly.
+        if (io.KeyShift && hovered && clicked)
+            impl_->input.capture_body_button(host, ImGuiMouseButton_Left);
+        auto& props = adjusted_input->props;
+        props["shift_down"] = io.KeyShift;
+        props["hover_content"] = hovered;
+        props["mouse_left_clicked"] = clicked;
+        props["mouse_left_down"] = owns_left && io.MouseDown[ImGuiMouseButton_Left];
+    }
     impl_->context.imgui->IO.DisplaySize = viewport.Size;
     if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
         impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;
@@ -3086,8 +3109,9 @@ UiPanelDrawOutput UiPanelHost::draw(
     UiPieceReplay candidate;
     backend.reset();
     finish_piece_frame(&candidate);
+    const bool cacheable = child_dl_mark.vtx_size == 0 && child_dl_mark.idx_size == 0 && candidate.cacheable();
 
-    if (!candidate.valid() || (new_source && !candidate.cacheable())) {
+    if (!candidate.valid() || (new_source && !cacheable)) {
         impl_->image_pool.end_frame(true, false);
         out.partial_frame = true;
         out.source_gate.unavailable = true;
@@ -3126,7 +3150,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
     present(candidate);
-    const bool cacheable = candidate.cacheable();
     if (cacheable)
         impl_->last_good_frame = std::move(candidate);
     else

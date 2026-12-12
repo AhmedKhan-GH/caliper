@@ -25,11 +25,14 @@ public:
     // Register the host placeholder even when the script does not draw.
     void observe(ImGuiContext& host, ImGuiWindow& child);
 
-    // Call before private NewFrame, then after private Render with the host current.
-    // Pass publish=false when the result is not ready for display.
-    void begin(ImGuiContext& host, ImGuiContext& piece);
+    // Mark a no-script upload frame and report an outside popup dismissal.
+    bool collect_upload_hold(ImGuiContext& host, ImGuiContext& piece);
+
+    // Report a popup dismissal before private NewFrame.
+    bool begin(ImGuiContext& host, ImGuiContext& piece);
     // Call with the private context current, after BeginChild and before its widgets.
     void prepare_body(ImGuiContext& piece, ImGuiWindow& child);
+    // Call after private Render with the host current. Pass publish=false for an undisplayed result.
     void finish(ImGuiContext& host, ImGuiContext& piece, bool publish = true);
 
     // Publish only the popup rectangles from the accepted replay. Tooltips pass input through.
@@ -39,13 +42,12 @@ public:
     void reset();
 
     // These queries can run before observe. They use the last visible placeholder.
-    bool has_body(ImGuiContext& host) const;
     bool body_hovered(ImGuiContext& host) const;
     bool owns_body_button(ImGuiContext& host, ImGuiMouseButton button) const;
+    void capture_body_button(ImGuiContext& host, ImGuiMouseButton button);
     // Observe a recorded body press or release inside a host window after the draw.
     static bool owns_body_button_in(ImGuiContext& host, ImGuiMouseButton button, ImGuiWindow& ancestor);
     static const UiPieceInput* pointer_owner(ImGuiContext& host);
-    static bool host_owns_pointer(ImGuiContext& host);
     static const UiPieceInput* popup_owner(ImGuiContext& host);
     static bool popup_owns_pointer(ImGuiContext& host);
     static bool keyboard_captured(ImGuiContext& host);
