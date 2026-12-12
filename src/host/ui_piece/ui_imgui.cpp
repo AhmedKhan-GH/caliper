@@ -2579,6 +2579,10 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->context.create();
     impl_->context.prepare(parent);
     if (!impl_->context.fonts.prepare(*parent.imgui, *impl_->context.imgui)) {
+        impl_->input.release();
+        impl_->last_good_frame.clear();
+        impl_->shown_input.reset();
+        impl_->shown_scene_sources.reset();
         finish_child_scope();
         out.error.code = caliper_codes::kProgramUiError;
         out.error.message = "The piece could not load the panel fonts.";
@@ -2840,7 +2844,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 
         finish_child_scope();
         impl_->last_good_frame.clear();
-        impl_->input.discard_hits();
+        impl_->input.release();
         impl_->shown_input.reset();
         impl_->shown_scene_sources.reset();
         impl_->image_pool.end_frame(/*keep_existing_pins=*/false, /*pin_used=*/false);

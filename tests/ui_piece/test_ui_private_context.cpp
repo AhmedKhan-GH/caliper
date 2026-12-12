@@ -8,10 +8,13 @@
 
 #include <array>
 #include <string_view>
+#include <vector>
 
 namespace {
 
 struct PanelSurface {
+    std::vector<ImGuiPlatformImeData> ime_requests;
+
     PanelSurface() {
         ImGui::CreateContext();
         ImPlot::CreateContext();
@@ -21,6 +24,12 @@ struct PanelSurface {
         io.DisplaySize = {520, 320};
         io.DeltaTime = 1.0f / 60.0f;
         io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+        ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+        platform.Platform_ImeUserData = this;
+        platform.Platform_SetImeDataFn = [](ImGuiContext* context, ImGuiViewport*, ImGuiPlatformImeData* data) {
+            auto* surface = static_cast<PanelSurface*>(context->PlatformIO.Platform_ImeUserData);
+            surface->ime_requests.push_back(*data);
+        };
     }
 
     ~PanelSurface() {
@@ -129,6 +138,8 @@ end }
     draw(at_combo, false);
     draw(at_combo, true);
     draw(at_combo, false);
+    // Dear ImGui measures a new combo popup for one frame before it paints it.
+    draw(at_combo, false);
     const ImRect clip = popup_clip();
     REQUIRE(clip.Max.y > boundary);
     CHECK(clip.Max.y <= ImGui::GetMainViewport()->Size.y);
@@ -183,4 +194,47 @@ end }
         CHECK(drew_color(0xFF228844u) == (input.frame == 1 || input.frame == 4));
         CHECK(drew_color(0xFF4455AAu));
     }
+}
+
+
+TEST_CASE("ui_piece: an error card releases text and IME capture") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("editor", "editor", R"luau(
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 5 then error("private editor failed") end
+    local text, changed = ui.input_text("Name", "")
+    if changed then state.set("name", text) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    auto draw = [&](ImVec2 pointer, bool down) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {480, 260}, input, {});
+        surface.end();
+        return out;
+    };
+
+    const auto initial = draw({3, 3}, false);
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& field = initial.widgets.front().rect;
+    const ImVec2 at_field(field[0] + field[2] / 4, field[1] + field[3] / 2);
+    draw(at_field, false);
+    draw(at_field, true);
+    ImGui::GetIO().AddInputCharacter(0x00e9);
+    const auto typed = draw(at_field, false);
+    REQUIRE(typed.state_writes.size() == 1);
+    CHECK(typed.state_writes[0].id == "name");
+    CHECK(typed.state_writes[0].value == u8"é");
+    REQUIRE_FALSE(surface.ime_requests.empty());
+    CHECK(surface.ime_requests.back().WantTextInput);
+
+    const auto failed = draw(at_field, false);
+    REQUIRE(failed.error_card);
+    CHECK_FALSE(ImGui::GetIO().WantTextInput);
+    CHECK_FALSE(surface.ime_requests.back().WantTextInput);
+    CHECK_FALSE(surface.ime_requests.back().WantVisible);
 }

@@ -1301,17 +1301,13 @@ end}
     const auto& destination_textures = ImGui::GetCurrentContext()->UserTextures;
     caliper_ui::UiPanelDrawOutput out;
     // One frame: the piece, when there is one and it draws, then the backend's texture requests.
-    auto frame = [&](std::uint64_t n, ImTextureData** grow_from = nullptr, bool draw_piece = true) {
-        if (grow_from) {
-            *grow_from = sampled_texture();
-            REQUIRE(*grow_from != nullptr);
-        }
+    auto frame = [&](std::uint64_t n, ImTextureData* grow_from = nullptr, bool draw_piece = true) {
         ui.new_frame();
         if (grow_from) {
             caliper_ui::UiPieceContextScope piece(*host);
             ImFontAtlas* atlas = ImGui::GetIO().Fonts;
             ImTextureData* old_atlas = atlas->TexData;
-            CHECK((*grow_from)->UniqueID == old_atlas->UniqueID);
+            CHECK(grow_from->UniqueID == old_atlas->UniqueID);
             ImFontAtlasTextureGrow(atlas);
             REQUIRE(atlas->TexData != old_atlas);
         }
@@ -1346,8 +1342,9 @@ end}
     frame(1);
     // The atlas grows while the piece keeps frame 1's cached draw list; frames 3 and 4 pass the frame at which the
     // backend would destroy and NewFrame would free the replaced texture without the hold.
-    ImTextureData* first = nullptr;
-    frame(2, &first, /*draw_piece=*/false);
+    ImTextureData* first = sampled_texture();
+    REQUIRE(first != nullptr);
+    frame(2, first, /*draw_piece=*/false);
     frame(3, nullptr, /*draw_piece=*/false);
     frame(4, nullptr, /*draw_piece=*/false);
     // Frame 5 trips the step guard and replays the kept frame after the free frame: every drawn command must still
@@ -1368,14 +1365,15 @@ end}
     frame(6);
     CHECK_FALSE(out.kept_last_good_frame);
     for (std::uint64_t n = 7; n <= 8; ++n) frame(n);
+    ImTextureData* second = sampled_texture();
+    REQUIRE(second != nullptr);
     ui.new_frame();
     CHECK_FALSE(destination_textures.contains(first));
     ImGui::EndFrame();
 
     // A piece that is removed while its kept frame holds a replaced texture lets that texture go too. The atlas
     // grows in a frame where the piece does not draw, so its kept frame (of frame 8) still samples the old texture.
-    ImTextureData* second = nullptr;
-    frame(9, &second, /*draw_piece=*/false);
+    frame(9, second, /*draw_piece=*/false);
     frame(10, nullptr, /*draw_piece=*/false);
     CHECK(destination_textures.contains(second));
     if (destination_textures.contains(second)) CHECK(second->Status == ImTextureStatus_OK);

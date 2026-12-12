@@ -967,7 +967,6 @@ end }`;
       if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
         appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
       }
-      test.setTimeout(120_000);
 
       const script = `
 return { draw = function(_ctx: UiContext)
