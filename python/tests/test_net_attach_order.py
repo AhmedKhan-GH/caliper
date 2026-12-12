@@ -298,11 +298,13 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     """A late subscriber that sends SUBSCRIBE while pre-subscribe series samples sit in st.q
     (because unwatched float taps do not wake the idle pump) receives the retained backfill
     from sample 0 first, then continues live."""
+    # Keep the pump idle until the subscription, as in the registration test.
     if sender == "native":
         monkeypatch.setattr(_net_native, "IDLE_MS", int(HANG_S * 100 * 1000))
     else:
         monkeypatch.setattr(_net, "IDLE_S", HANG_S * 100)
     s = serve(monkeypatch, sender)
+    initial_step = caliper._CTL.n
     for step in range(5):
         caliper.step()
         caliper.series(float(step) * 0.25, "acc")
@@ -317,7 +319,7 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
         while loop.time() < end:
             if not s.ring.series["acc"].q and pump_is_idle():
                 return
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(_net.POLL_S)
         raise AssertionError("pump did not drain initial series and return to idle")
 
     async def go_stamped():
@@ -337,30 +339,36 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                 caliper.step()
                 caliper.series(float(step) * 0.25, "acc")
             assert len(s.ring.series["acc"].q) == 5
-            await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
-                                               data_view={"budget": {"max_backfill": 100}})))
-            got = []
-            while sum(len(x) for x in got) < 10:
-                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
-                if isinstance(m, w.Ping):
-                    await ws.send(w.encode(w.Pong(m.nonce)))
-                elif isinstance(m, w.Series) and m.sub == 1:
-                    import numpy as np
+            async def receive(sub, first, end):
+                import numpy as np
+
+                samples = []
+                while first + len(samples) < end:
+                    m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
+                    if isinstance(m, w.Ping):
+                        await ws.send(w.encode(w.Pong(m.nonce)))
+                    if not isinstance(m, w.Series) or m.sub != sub:
+                        continue
+                    assert m.start == first + len(samples)
                     vals = np.frombuffer(m.values.data, dtype="<f4").tolist()
-                    if not got:
-                        assert m.start == 0
-                    got.append(vals)
+                    assert m.stamps is not None
+                    stamp = np.frombuffer(m.stamps.data, dtype="<i8").reshape(m.stamps.shape)[:, 0]
+                    assert stamp.tolist() == list(range(initial_step + m.start + 1,
+                                                        initial_step + m.start + 1 + len(vals)))
+                    samples.extend(vals)
+                return samples
+
+            # The cutoff is calculated after the pending samples enter history.
+            await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
+                                               data_view={"budget": {"max_backfill": 5}})))
+            assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
+            await ws.send(w.encode(w.Subscribe(2, "acc", request_id=2)))
+            retained = await receive(2, 0, 10)
+
             caliper.step()
             caliper.series(10 * 0.25, "acc")
             caliper.flush()
-            while sum(len(x) for x in got) < 11:
-                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
-                if isinstance(m, w.Ping):
-                    await ws.send(w.encode(w.Pong(m.nonce)))
-                elif isinstance(m, w.Series) and m.sub == 1:
-                    import numpy as np
-                    got.append(np.frombuffer(m.values.data, dtype="<f4").tolist())
-            return [v for chunk in got for v in chunk]
+            return retained + await receive(2, 10, 11)
 
     try:
         values = asyncio.run(go_stamped())

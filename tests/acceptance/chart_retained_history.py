@@ -60,10 +60,11 @@ from caliper._env_gen import (  # noqa: E402
     CALIPER_WINDOW_SIZE,
 )
 
-# Named bounds from existing acceptance suites and registry/limits.toml (kDefaultLiveDepth = 64).
+# The Class Separation CTest entry uses the 300-second guard. This driver
+# uses the same budget for startup and stream links, and the hidden UI driver.
 SKIP_CODE = 77
 SUITE_LIMIT_S = 300.0
-CHILD_EXIT_WAIT_S = 10.0
+CHILD_EXIT_WAIT_S = 10.0  # The same child shutdown guard as demo_run_again.py.
 STEP0_RUN_STEPS = 40
 MIDRUN_TOTAL_STEPS = 240
 POSTRUN_TOTAL_STEPS = 140  # > 2 * kDefaultLiveDepth (64)
@@ -859,7 +860,8 @@ def drive(args: argparse.Namespace) -> dict:
             if not shot_path.is_file():
                 raise Fail(f"missing capture {shot_path}")
             w, h, ctype, distinct = inspect_png_rgba(shot_path.read_bytes())
-            if w <= 0 or h <= 0 or distinct <= 4:
+            # Apply the same PNG check as class_separation_instrument.py.
+            if w < 1280 or h < 720 or distinct < 16:
                 raise Fail(f"capture {shot_path} looks blank or malformed: {w}x{h} distinct={distinct}")
             captures_checked[shot_name] = {"path": str(shot_path), "width": w, "height": h,
                                            "color_type": ctype, "distinct": distinct}
