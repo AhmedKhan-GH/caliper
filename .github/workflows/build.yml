@@ -205,7 +205,7 @@ jobs:
             exit
           fi
           ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
-            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
+            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|stroke_evidence_live_pen|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
         uses: actions/upload-artifact@v7
@@ -737,6 +737,27 @@ jobs:
             exit 1
           else
             echo "::error::Finished Stock early acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
+      # Stroke Evidence live pen acceptance test (TIMEOUT 300 in tests/CMakeLists.txt).
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+        name: Stroke Evidence live pen acceptance test
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/stroke-evidence-live-pen-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_stroke_evidence_live_pen_acceptance.xml" -R '^caliper_stroke_evidence_live_pen_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
+          if grep -q "caliper_stroke_evidence_live_pen_acceptance passed" "$log"; then
+            echo "Stroke Evidence live pen acceptance: RAN and passed"
+          elif grep -qE "caliper_stroke_evidence_live_pen_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_stroke_evidence_live_pen_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_stroke_evidence_live_pen_acceptance skipped" "$log"; then
+            echo "::error::Stroke Evidence live pen acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Stroke Evidence live pen acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       - timeout-minutes: 45
