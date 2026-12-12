@@ -1,0 +1,186 @@
+#include <doctest/doctest.h>
+
+#include "ui_piece/ui_imgui.h"
+
+#include <imgui_internal.h>
+#include <implot.h>
+#include <implot3d.h>
+
+#include <array>
+#include <string_view>
+
+namespace {
+
+struct PanelSurface {
+    PanelSurface() {
+        ImGui::CreateContext();
+        ImPlot::CreateContext();
+        ImPlot3D::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {520, 320};
+        io.DeltaTime = 1.0f / 60.0f;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+    }
+
+    ~PanelSurface() {
+        ImPlot3D::DestroyContext();
+        ImPlot::DestroyContext();
+        ImGui::DestroyContext();
+    }
+
+    void begin(ImVec2 pointer, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(pointer.x, pointer.y);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        ImGui::Begin("##piece_test_surface", nullptr,
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    }
+
+    void end() {
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+};
+
+bool wrote(const caliper_ui::UiPanelDrawOutput& out, std::string_view id) {
+    for (const auto& write : out.state_writes)
+        if (write.id == id) return true;
+    return false;
+}
+
+bool drew_color(ImU32 color) {
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+        for (const auto& vertex : list->VtxBuffer)
+            if (vertex.col == color) return true;
+    return false;
+}
+
+ImRect popup_clip() {
+    ImRect clip;
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists) {
+        if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##Combo_") == std::string_view::npos)
+            continue;
+        for (const auto& command : list->CmdBuffer) {
+            if (command.ElemCount == 0) continue;
+            ImRect region(command.ClipRect);
+            if (region.Min.x == viewport->Pos.x && region.Min.y == viewport->Pos.y &&
+                region.GetWidth() == viewport->Size.x && region.GetHeight() == viewport->Size.y)
+                continue;
+            if (region.GetHeight() > clip.GetHeight()) clip = region;
+        }
+    }
+    return clip;
+}
+
+} // namespace
+
+TEST_CASE("ui_piece: popup replay takes input above a neighboring piece") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost opener, sibling;
+    opener.set_piece("popup", "popup", R"luau(
+return { draw = function(_ctx: UiContext)
+    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six"})
+    if changed then state.set("mode", mode) end
+end }
+)luau");
+    sibling.set_piece("sibling", "sibling", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Mode", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(opener.diagnostic().ok(), opener.diagnostic().message);
+    REQUIRE_MESSAGE(sibling.diagnostic().ok(), sibling.diagnostic().message);
+
+    constexpr float boundary = 66;
+    caliper_ui::UiFrameInput input;
+    auto draw = [&](ImVec2 pointer, bool down) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        auto first = opener.draw({12, 12}, {260, boundary}, input, {});
+        auto second = sibling.draw({12, boundary}, {300, 280}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        REQUIRE_MESSAGE(second.error.ok(), second.error.message);
+        return std::array{first, second};
+    };
+
+    const auto initial = draw({3, 3}, false);
+    REQUIRE(initial[0].widgets.size() == 1);
+    const auto& combo = initial[0].widgets.front().rect;
+    const ImVec2 at_combo(combo[0] + combo[2] * 0.25f, combo[1] + combo[3] * 0.5f);
+    draw(at_combo, false);
+    draw(at_combo, true);
+    draw(at_combo, false);
+    const ImRect clip = popup_clip();
+    REQUIRE(clip.Max.y > boundary);
+    CHECK(clip.Max.y <= ImGui::GetMainViewport()->Size.y);
+    const ImVec2 at_option(clip.GetCenter().x, clip.GetCenter().y);
+    REQUIRE(at_option.y > boundary);
+    draw(at_option, false);
+    const auto pressed = draw(at_option, true);
+    const auto released = draw(at_option, false);
+    CHECK((wrote(pressed[0], "mode") || wrote(released[0], "mode")));
+    CHECK_FALSE(wrote(pressed[1], "clicked"));
+    CHECK_FALSE(wrote(released[1], "clicked"));
+}
+
+TEST_CASE("ui_piece: empty and failed private frames preserve neighboring output") {
+    PanelSurface surface;
+    auto* const host_imgui = ImGui::GetCurrentContext();
+    auto* const host_plot = ImPlot::GetCurrentContext();
+    auto* const host_plot3d = ImPlot3D::GetCurrentContext();
+    caliper_ui::UiPanelHost first, second;
+    first.set_piece("first", "first", R"luau(
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 2 then return end
+    ui.area("part", 0, 0, 1, 1, function()
+        canvas.begin("ink", 90, 90)
+        canvas.rect_filled(0, 0, 60, 60, 0xFF228844)
+        if ctx.frame == 3 then error("private draw failed") end
+        canvas.finish()
+    end)
+end }
+)luau");
+    second.set_piece("second", "second", R"luau(
+return { draw = function(_ctx: UiContext)
+    canvas.begin("ink", 90, 90)
+    canvas.rect_filled(0, 0, 60, 60, 0xFF4455AA)
+    canvas.finish()
+end }
+)luau");
+    REQUIRE_MESSAGE(first.diagnostic().ok(), first.diagnostic().message);
+    REQUIRE_MESSAGE(second.diagnostic().ok(), second.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    for (input.frame = 1; input.frame <= 4; ++input.frame) {
+        surface.begin({3, 3}, false);
+        const auto left = first.draw({12, 12}, {220, 220}, input, {});
+        CHECK(ImGui::GetCurrentContext() == host_imgui);
+        CHECK(ImPlot::GetCurrentContext() == host_plot);
+        CHECK(ImPlot3D::GetCurrentContext() == host_plot3d);
+        const auto right = second.draw({240, 12}, {480, 220}, input, {});
+        surface.end();
+        CHECK(right.error.ok());
+        CHECK(left.error_card == (input.frame == 3));
+        CHECK(drew_color(0xFF228844u) == (input.frame == 1 || input.frame == 4));
+        CHECK(drew_color(0xFF4455AAu));
+    }
+}

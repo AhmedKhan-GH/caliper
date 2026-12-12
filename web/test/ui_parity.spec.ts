@@ -959,6 +959,70 @@ end }`;
     expect(pageErrors).toEqual([]);
   });
 
+  test.describe('piece text input on a scaled canvas', () => {
+    test.use({ deviceScaleFactor: 2 });
+
+    test('focus and local clipboard survive a canvas resize', async ({ page }, info) => {
+      test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+      if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+        appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+      }
+      test.setTimeout(120_000);
+
+      const script = `
+return { draw = function(_ctx: UiContext)
+    local saved = state.get("filter")
+    local filter = if type(saved) == "string" then saved else ""
+    local edited, changed = ui.input_text("Filter", filter)
+    if changed then state.set("filter", edited) end
+end }
+`;
+      const consoleLines: string[] = [];
+      const pageErrors: string[] = [];
+      page.on('console', (message) => consoleLines.push(message.text()));
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+
+      const panel = 'editor';
+      const mock = standaloneUiMock('ui_text_resize', panel, 'Text Editor', script);
+      await mockApp(page, mock, WASM);
+      await page.setViewportSize({ width: 800, height: 600 });
+      await openBlueprint(page, 'ui_text_resize');
+      const before = await waitUiStats(page, panel, { minFrames: 3, expectErrorCard: false }, consoleLines);
+      const input = before.widgets.find((widget) => widget.kind === 'input_text' && widget.label === 'Filter');
+      expect(input).toBeDefined();
+
+      const canvasSize = () => page.evaluate((id) => {
+        const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf(id) as HTMLCanvasElement;
+        const rect = canvas.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, width: rect.width, pixels: canvas.width };
+      }, panel);
+      const size = await canvasSize();
+      expect(size.pixels).toBeGreaterThan(size.width);
+      await page.mouse.click(size.left + input!.rect[0] + input!.rect[2] / 4,
+        size.top + input!.rect[1] + input!.rect[3] / 2);
+      await page.keyboard.type('ab');
+      const typed = await waitUiStats(page, panel, {
+        minFrames: before.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'ab' },
+      }, consoleLines);
+
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Control+C');
+      await page.setViewportSize({ width: 1024, height: 720 });
+      await expect.poll(async () => (await canvasSize()).width).toBeGreaterThan(size.width);
+      await page.keyboard.press('End');
+      await page.keyboard.press('Control+V');
+      const pasted = await waitUiStats(page, panel, {
+        minFrames: typed.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'abab' },
+      }, consoleLines);
+      expect(pasted.stateValues.filter).toBe('abab');
+      expect(pageErrors).toEqual([]);
+    });
+  });
+
   test('sandbox and static check refusals render Sternbild statusError cards cleanly', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
