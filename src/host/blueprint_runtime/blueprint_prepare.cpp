@@ -212,11 +212,14 @@ void decimate(SeriesLine& l, size_t buckets) {
     const size_t n = l.y.size();
     if (buckets == 0 || n <= 2 * buckets) return;
     std::vector<double> xs, ys;
-    xs.reserve(2 * buckets + 2);
-    ys.reserve(2 * buckets + 2);
-    const size_t per = (n + buckets - 1) / buckets;
-    for (size_t b0 = 0; b0 < n; b0 += per) {
-        const size_t b1 = std::min(n, b0 + per);
+    xs.reserve(2 * buckets);
+    ys.reserve(2 * buckets);
+    xs.push_back(l.x.front());
+    ys.push_back(l.y.front());
+    const size_t interior_buckets = buckets - 1;
+    const size_t per = interior_buckets ? (n - 2 + interior_buckets - 1) / interior_buckets : n;
+    for (size_t b0 = 1; interior_buckets && b0 < n - 1; b0 += per) {
+        const size_t b1 = std::min(n - 1, b0 + per);
         size_t imin = b0, imax = b0;
         for (size_t i = b0; i < b1; ++i) {
             if (l.y[i] < l.y[imin]) imin = i;
@@ -230,6 +233,8 @@ void decimate(SeriesLine& l, size_t buckets) {
             ys.push_back(l.y[b]);
         }
     }
+    xs.push_back(l.x.back());
+    ys.push_back(l.y.back());
     l.x.swap(xs);
     l.y.swap(ys);
 }
@@ -247,24 +252,12 @@ void prepare_series(PreparedPanel& p, const PanelData& d, const PrepareLimits& l
         S.x_name = slot_name(*xslot);
     } else {
         S.x_name = "step";
-        const SlotData* window_x = nullptr;
-        for (const SlotData* ys : slots(d, "y")) {
-            if (ys->kind == SlotData::Kind::tensor && ys->steps.valid() && ys->tensor.valid() &&
-                ys->tensor.rank() == 1) {
-                window_x = ys;
-                break;
-            }
-        }
-        if (window_x) {
-            xs.reserve(static_cast<size_t>(window_x->steps.numel()));
-            for (uint64_t i = 0; i < window_x->steps.numel(); ++i) xs.push_back(window_x->steps.element(i));
-            S.x_index = false;
-        }
     }
     // Every y binding: one line, or one per row of a rank-2 tensor.
     struct Raw {
         std::string name;
         std::vector<double> y;
+        const SlotData* window = nullptr;
     };
     std::vector<Raw> raw;
     for (const SlotData* ys : slots(d, "y")) {
@@ -285,6 +278,11 @@ void prepare_series(PreparedPanel& p, const PanelData& d, const PrepareLimits& l
             p.state = mismatch(ys->binding);
             return;
         }
+        if (!xslot && ys->kind == SlotData::Kind::tensor && ys->steps.valid() && ys->tensor.valid() &&
+            ys->tensor.rank() == 1) {
+            line.window = ys;
+            S.x_index = false;
+        }
         raw.push_back(std::move(line));
     }
     if (raw.empty()) {
@@ -295,13 +293,16 @@ void prepare_series(PreparedPanel& p, const PanelData& d, const PrepareLimits& l
     for (Raw& r : raw) {
         SeriesLine l;
         l.name = r.name;
-        const size_t n = S.x_index ? r.y.size() : std::min(r.y.size(), xs.size());
+        const size_t n = xslot ? std::min(r.y.size(), xs.size())
+                               : r.window ? std::min(r.y.size(), static_cast<size_t>(r.window->steps.numel()))
+                                          : r.y.size();
         l.count = n;
         steps = std::max(steps, n);
         l.x.reserve(n);
         l.y.reserve(n);
         for (size_t i = 0; i < n; ++i) {
-            const double x = S.x_index ? (double)i : xs[i], y = r.y[i];
+            const double x = xslot ? xs[i] : r.window ? r.window->steps.element(i) : (double)i;
+            const double y = r.y[i];
             if (!std::isfinite(x) || !std::isfinite(y)) continue;
             l.last = y;
             l.has_last = true;

@@ -15,6 +15,7 @@
 #include "../../../../tests/ui_piece/test_clock.h"
 
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
@@ -2239,6 +2240,71 @@ bind = { loss = "loss_history", trajectory = "digit_trajectory" }
     check_at(false, 2, {0, 1, 2}, {0, 2});
     check_at(false, 0, {0}, {0});
     s.close();
+}
+
+
+TEST_CASE("series lines keep their own window stamps and decimation endpoints") {
+    const auto parsed = caliper_builder::blueprint::parse_toml(R"toml(
+caliper_blueprint = 4
+[[source]]
+id = "values"
+catalog = "live:values"
+[[panel]]
+id = "chart"
+primitive = "series"
+bind = { y = ["values"] }
+)toml");
+    REQUIRE(parsed.ok());
+    const auto& panel = *parsed.blueprint.find_panel("chart");
+    caliper_builder::PanelData data;
+    data.panel = "chart";
+    auto line = [](std::size_t index, const std::vector<float>& values, const std::vector<float>& stamps) {
+        caliper_builder::SlotData slot;
+        slot.slot = "y";
+        slot.index = index;
+        slot.binding = "values";
+        slot.source = "values";
+        slot.tensor = make_f32_tensor({static_cast<int64_t>(values.size())}, values);
+        if (!stamps.empty()) slot.steps = make_f32_tensor({static_cast<int64_t>(stamps.size())}, stamps);
+        return slot;
+    };
+    auto check = [&](const std::vector<std::vector<double>>& expected, std::size_t buckets = 2048) {
+        PrepareLimits native_limits;
+        native_limits.series_raw_max = buckets == 2048 ? 8192 : 1;
+        native_limits.series_buckets = buckets;
+        caliper_builder::PanelDataLimits api_limits;
+        api_limits.series_raw_max = native_limits.series_raw_max;
+        api_limits.series_buckets = buckets;
+        const auto native = prepare_panel(parsed.blueprint, panel, data, native_limits);
+        const auto encoded = caliper_builder::panel_data_result(parsed.blueprint, data, 1, api_limits);
+        REQUIRE(native.series.lines.size() == expected.size());
+        REQUIRE(encoded["data"]["lines"].size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            CHECK(native.series.lines[i].x == expected[i]);
+            const auto& x = encoded["data"]["lines"][i]["x"];
+            CHECK(x["shape"][0] == expected[i].size());
+            const std::string bytes = base64_decode(x["base64"].get<std::string>());
+            REQUIRE(bytes.size() == expected[i].size() * sizeof(double));
+            std::vector<double> actual(expected[i].size());
+            if (!bytes.empty()) std::memcpy(actual.data(), bytes.data(), bytes.size());
+            CHECK(actual == expected[i]);
+        }
+    };
+    data.slots = {line(0, {4, 3, 2, 1, 0}, {0, 1, 2, 3, 4}),
+                  line(1, {5, 6, 7}, {0, 2, 4}), line(2, {8, 9, 10, 11}, {})};
+    check({{0, 1, 2, 3, 4}, {0, 2, 4}, {0, 1, 2, 3}});
+    std::swap(data.slots[0].index, data.slots[1].index);
+    check({{0, 2, 4}, {0, 1, 2, 3, 4}, {0, 1, 2, 3}});
+    auto x = line(0, {10, 20, 30}, {});
+    x.slot = "x";
+    data.slots.push_back(x);
+    check({{10, 20, 30}, {10, 20, 30}, {10, 20, 30}});
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    data.slots = {line(0, {nan, 5, 1, 9, 2, 8, 3, 7, 4, 6, nan},
+                       {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})};
+    check({{1, 2, 3, 6, 7, 9}}, 3);
+    check({{1, 9}}, 1);
 }
 
 }  // TEST_SUITE("gpu")

@@ -169,11 +169,14 @@ void decimate(Line& l, std::size_t buckets) {
     const std::size_t n = l.y.size();
     if (buckets == 0 || n <= 2 * buckets) return;
     std::vector<double> xs, ys;
-    xs.reserve(2 * buckets + 2);
-    ys.reserve(2 * buckets + 2);
-    const std::size_t per = (n + buckets - 1) / buckets;
-    for (std::size_t b0 = 0; b0 < n; b0 += per) {
-        const std::size_t b1 = std::min(n, b0 + per);
+    xs.reserve(2 * buckets);
+    ys.reserve(2 * buckets);
+    xs.push_back(l.x.front());
+    ys.push_back(l.y.front());
+    const std::size_t interior_buckets = buckets - 1;
+    const std::size_t per = interior_buckets ? (n - 2 + interior_buckets - 1) / interior_buckets : n;
+    for (std::size_t b0 = 1; interior_buckets && b0 < n - 1; b0 += per) {
+        const std::size_t b1 = std::min(n - 1, b0 + per);
         std::size_t imin = b0, imax = b0;
         for (std::size_t i = b0; i < b1; ++i) {
             if (l.y[i] < l.y[imin]) imin = i;
@@ -187,6 +190,8 @@ void decimate(Line& l, std::size_t buckets) {
             ys.push_back(l.y[b]);
         }
     }
+    xs.push_back(l.x.back());
+    ys.push_back(l.y.back());
     l.x.swap(xs);
     l.y.swap(ys);
 }
@@ -236,23 +241,13 @@ void encode_series(Encoded& e, const blueprint::Blueprint& blueprint, const blue
     std::vector<double> xs;
     const SlotData* xslot = slot(d, "x");
     if (xslot && !vector_of(*xslot, &xs)) return mismatch(e, xslot->binding);
-    // A y over a window of kept steps takes the steps of its rows as x
-    // (design/instrument-interface.md, Window Step).
-    const SlotData* window_x = nullptr;
-    if (!xslot)
-        for (const SlotData* ys : slots(d, "y"))
-            if (ys->kind == SlotData::Kind::tensor && ys->steps.valid() && ys->tensor.valid() && ys->tensor.rank() == 1) {
-                window_x = ys;
-                break;
-            }
-    if (window_x)
-        for (std::uint64_t i = 0; i < window_x->steps.numel(); ++i) xs.push_back(window_x->steps.element(i));
-    const bool has_x = xslot != nullptr || window_x != nullptr;
+    bool has_x = xslot != nullptr;
     struct Raw {
         std::string binding;
         json row = nullptr;
         std::vector<double> y;
         std::string name;
+        const SlotData* window = nullptr;
     };
     std::vector<Raw> raw;
     for (const SlotData* ys : slots(d, "y")) {
@@ -271,6 +266,11 @@ void encode_series(Encoded& e, const blueprint::Blueprint& blueprint, const blue
         }
         Raw line{ys->binding, nullptr, {}, slot_name(blueprint, *ys)};
         if (!vector_of(*ys, &line.y)) return mismatch(e, ys->binding);
+        if (!xslot && ys->kind == SlotData::Kind::tensor && ys->steps.valid() && ys->tensor.valid() &&
+            ys->tensor.rank() == 1) {
+            line.window = ys;
+            has_x = true;
+        }
         raw.push_back(std::move(line));
     }
     if (raw.empty()) return empty(e, panel.id);
@@ -281,13 +281,16 @@ void encode_series(Encoded& e, const blueprint::Blueprint& blueprint, const blue
         Line l;
         l.binding = r.binding;
         l.row = r.row;
-        const std::size_t n = has_x ? std::min(r.y.size(), xs.size()) : r.y.size();
+        const std::size_t n = xslot ? std::min(r.y.size(), xs.size())
+                                    : r.window ? std::min(r.y.size(), static_cast<std::size_t>(r.window->steps.numel()))
+                                               : r.y.size();
         l.count = n;
         steps = std::max(steps, n);
         l.x.reserve(n);
         l.y.reserve(n);
         for (std::size_t i = 0; i < n; ++i) {
-            const double x = has_x ? xs[i] : static_cast<double>(i), y = r.y[i];
+            const double x = xslot ? xs[i] : r.window ? r.window->steps.element(i) : static_cast<double>(i);
+            const double y = r.y[i];
             if (!std::isfinite(x) || !std::isfinite(y)) continue;
             l.last = y;
             l.has_last = true;
