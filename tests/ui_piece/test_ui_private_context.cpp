@@ -452,6 +452,7 @@ TEST_CASE("ui_piece: a scrollbar cannot retain an empty frame for a new bound so
     host.set_piece("scroll source", "scroll source", R"luau(
 return { draw = function(_ctx: UiContext)
     if state.get("empty") then return end
+    ui.button("Visible Content")
     for i = 1, 40 do ui.text("Line " .. tostring(i)) end
 end }
 )luau");
