@@ -1092,6 +1092,11 @@ std::size_t StepHistory::series_refill_steps(const std::string& catalog_id, std:
     return want > 0 ? std::min<std::size_t>(available_steps, static_cast<std::size_t>(want)) : 0;
 }
 
+void StepHistory::clear_active() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->reset();
+}
+
 void StepHistory::clear() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->reset();
@@ -1151,7 +1156,7 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
 void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                               const TensorData& value, std::size_t offset, std::uint32_t kind,
                               const SeriesCorrections& corrections,
-                              std::optional<std::size_t> backfill_from) {
+                              std::optional<std::size_t> backfill_from, bool replay) {
     if (!value.valid()) return;
     const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
     offset = std::min(offset, count);
@@ -1219,15 +1224,20 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
 
     const bool had_newest_before_backfill = impl_->newest.count(catalog_id) != 0;
     std::optional<std::int64_t> max_backfilled;
+    const auto seed_newest = [&] {
+        if (!max_backfilled || (had_newest_before_backfill && !replay)) return;
+        const auto seen = impl_->newest.find(catalog_id);
+        if (seen == impl_->newest.end() || seen->second < *max_backfilled)
+            impl_->newest[catalog_id] = *max_backfilled;
+    };
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& [step, scalar] = entries[i];
         if (i >= first_backfill && i < first_new) {
             const auto seen = impl_->newest.find(catalog_id);
-            if (had_newest_before_backfill && seen != impl_->newest.end() && step > seen->second) continue;
+            if (!replay && had_newest_before_backfill && seen != impl_->newest.end() && step > seen->second) continue;
             max_backfilled = max_backfilled ? std::max(*max_backfilled, step) : step;
         } else if (i >= first_new) {
-            if (i == first_new && !had_newest_before_backfill && max_backfilled)
-                impl_->newest[catalog_id] = *max_backfilled;
+            if (i == first_new) seed_newest();
             const auto seen = impl_->newest.find(catalog_id);
             if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
             impl_->newest[catalog_id] = step;
@@ -1265,8 +1275,7 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         }
         impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     }
-    if (!had_newest_before_backfill && first_new == entries.size() && max_backfilled)
-        impl_->newest[catalog_id] = *max_backfilled;
+    if (first_new == entries.size()) seed_newest();
     impl_->fit_inactive();
     impl_->bounds();
 }

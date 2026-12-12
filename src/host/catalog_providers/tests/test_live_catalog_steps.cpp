@@ -1078,3 +1078,29 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
     CHECK(refilled.front().first == 0);
     CHECK(refilled.back().second.element(19) == 59.0);
 }
+
+TEST_CASE("subscription replay refills the same run without rewinding and isolates a new wire session") {
+    Fixture f("history = 64\n[[source]]\nid = 'probe'\ncatalog = 'live:probe'\nhistory = 64\n");
+    f.history.select_run("managed");
+    const std::vector<float> prior_values{0.0f, 1.0f}, probe_values{9.0f};
+    const auto prior = stamped_series("act", 1, prior_values, {0, 1});
+    const auto probe = frame("probe", 1, probe_values, 2);
+    f.catalog->apply(true, "wire-a", {prior, probe});
+    REQUIRE(f.history.at("probe", 2));
+
+    f.catalog->reset_retained_series();
+    f.catalog->set_retained_session("wire-a");
+    f.catalog->retain_series("wire-a", "act", 0, {0.0f}, {0}, 3);
+    f.catalog->retain_series("wire-a", "act", 1, {1.0f, 2.0f}, {1, 2}, 3);
+    const auto replayed = f.history.window("act", 0, 2);
+    REQUIRE(replayed.size() == 3);
+    CHECK(replayed.back().first == 2);
+    CHECK(f.history.at("probe", 2));
+
+    f.catalog->set_retained_session("wire-b");
+    f.catalog->retain_series("wire-b", "act", 0, {4.0f}, {4}, 1);
+    const auto switched = f.history.window("act", 0, 4);
+    REQUIRE(switched.size() == 1);
+    CHECK(switched.front().first == 4);
+    CHECK(f.history.window("probe", 0, 4).empty());
+}

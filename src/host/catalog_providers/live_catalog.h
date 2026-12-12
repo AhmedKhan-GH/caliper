@@ -276,6 +276,7 @@ private:
         std::uint64_t first = 0;
         std::uint64_t total = 0;
         std::uint64_t applied_updates = 0;
+        std::uint64_t replay_total = 0;
         std::vector<float> values;
         std::vector<std::int64_t> steps;
         bool from_retention = false;
@@ -289,6 +290,7 @@ private:
         std::optional<std::size_t> backfill_from;
         caliper_builder::SeriesCorrections corrections;
     };
+    void select_retained_session(const std::string& wire_session);
     static void merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
                                       const std::int64_t* stps, std::size_t count, bool full_window,
                                       caliper_builder::SeriesCorrections* corrections, std::size_t* new_tail_offset);

@@ -447,11 +447,17 @@ void LiveCatalog::set_retained_session(const std::string& wire_session) {
     if (wire_session.empty()) return;
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
-    if ((!retained_session_.empty() && retained_session_ != wire_session) ||
-        (retained_session_.empty() && !fresh_retention_)) {
+    select_retained_session(wire_session);
+}
+
+void LiveCatalog::select_retained_session(const std::string& wire_session) {
+    if (wire_session.empty()) return;
+    const bool changed = !retained_session_.empty() && retained_session_ != wire_session;
+    if (changed || (retained_session_.empty() && !fresh_retention_)) {
         retained_series_.clear();
         probe_history_ = {};
     }
+    if (changed && options_.history) options_.history->clear_active();
     retained_session_ = wire_session;
     fresh_retention_ = false;
 }
@@ -470,41 +476,46 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
     SeriesCorrections corrections;
     TensorData tail_tensor;
     std::vector<std::int64_t> tail_steps;
+    std::size_t tail_offset = 0;
+    bool replay = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!wire_session.empty()) {
-            if ((!retained_session_.empty() && retained_session_ != wire_session) ||
-                (retained_session_.empty() && !fresh_retention_)) {
-                retained_series_.clear();
-                probe_history_ = {};
-            }
-            retained_session_ = wire_session;
-            fresh_retention_ = false;
-        }
+        select_retained_session(wire_session);
         std::size_t rows = 0, column = 0;
         if (probe_history_column(name, &rows, &column)) {
             receive_probe_series(rows, column, start, total, values, steps);
             return;
         }
         RetainedSeries& r = retained_series_[name];
+        if (!r.from_retention) r.replay_total = total;
         r.from_retention = true;
-        std::size_t tail_offset = 0;
-        merge_retained_series(r, start, values.data(), steps.data(), count, false, &corrections, &tail_offset);
+        std::size_t slice_start = 0;
+        merge_retained_series(r, start, values.data(), steps.data(), count, false, &corrections, &slice_start);
+        if (r.replay_total != 0) {
+            if (r.total < r.replay_total) return;
+            const auto end = static_cast<std::size_t>(r.replay_total > r.first ? r.replay_total - r.first : 0);
+            r.replay_total = 0;
+            const EpochTail prefix = epoch_tail_of(r.steps, end);
+            slice_start = prefix.epoch_offset;
+            tail_offset = end - slice_start;
+            replay = true;
+        }
         if (options_.history) {
-            const std::size_t tail_count = r.values.size() - std::min(tail_offset, r.values.size());
+            const std::size_t tail_count = r.values.size() - std::min(slice_start, r.values.size());
             if (tail_count > 0 || !corrections.values.empty()) {
-                TensorResult sliced = make_f32_slice(r.values.data() + tail_offset, tail_count);
+                TensorResult sliced = make_f32_slice(r.values.data() + slice_start, tail_count);
                 if (!sliced.error) {
                     tail_tensor = std::move(sliced.tensor);
-                    tail_steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(tail_offset), r.steps.end());
+                    tail_steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(slice_start), r.steps.end());
                 }
             }
         }
     }
     if (!options_.history || (!tail_tensor.valid() && corrections.values.empty())) return;
     const CursorState before = options_.history->cursor();
-    options_.history->append_view(make_catalog_id(CatalogKind::live, name), tail_steps, tail_tensor, 0,
-                                  CALIPER_LIVE_KIND_SERIES, corrections);
+    options_.history->append_view(make_catalog_id(CatalogKind::live, name), tail_steps, tail_tensor, tail_offset,
+                                  CALIPER_LIVE_KIND_SERIES, corrections,
+                                  replay ? std::optional<std::size_t>(0) : std::nullopt, replay);
     push_clamped_cursor_event(before, options_.history->cursor());
 }
 
@@ -670,7 +681,7 @@ void LiveCatalog::update(const caliper_live::Attachment& attachment, bool starti
 
 bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32_t skind, const RetainedSeries& r,
                                            bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const {
-    if (!options_.history || !series_work || r.values.empty() || r.steps.empty()) return false;
+    if (!options_.history || !series_work || r.replay_total != 0 || r.values.empty() || r.steps.empty()) return false;
     const std::size_t n = std::min(r.values.size(), r.steps.size());
     const EpochTail tail = epoch_tail_of(r.steps, n);
     if (!tail.last_step || tail.distinct_steps == 0) return false;

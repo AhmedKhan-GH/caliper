@@ -225,6 +225,8 @@ public:
     // to an epoch before a run rewind).
     std::size_t series_refill_steps(const std::string& catalog_id, std::size_t available_steps,
                                     std::int64_t last_step) const;
+    // Clear the active wire session without discarding other managed runs.
+    void clear_active();
     // Clear the active run and all inactive runs.
     void clear();
 
@@ -251,12 +253,14 @@ public:
     // Appends the new tail [offset, value.numel()) of a stamped live series.
     // Samples in [backfill_from, offset) refill missing steps of the current
     // epoch without starting a new epoch. Corrections to earlier samples
-    // replace or erase a kept step without rewinding the run. INT64_MIN tail
-    // entries are skipped.
+    // replace or erase a kept step without rewinding the run. With replay,
+    // the initial subscription prefix can also extend the previous attachment.
+    // INT64_MIN tail entries are skipped.
     void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                      const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
                      const SeriesCorrections& corrections = {},
-                     std::optional<std::size_t> backfill_from = std::nullopt);
+                     std::optional<std::size_t> backfill_from = std::nullopt,
+                     bool replay = false);
 
     // Refill complete tensor frames from the current wire epoch in one update.
     // Older stamps do not start a new epoch. Returns true when history changes.
