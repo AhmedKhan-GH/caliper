@@ -2098,11 +2098,33 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
     win->DC.IsSetPos = s.is_set_pos;
 }
 
+using PlotHistoryOwner = std::shared_ptr<UiPlotAppearanceHistory>;
+
+void release_plot_history(ImGuiContext*, ImGuiContextHook* hook) {
+    delete static_cast<PlotHistoryOwner*>(hook->UserData);
+}
+
+PlotHistoryOwner destination_plot_history(ImGuiContext& destination) {
+    for (const ImGuiContextHook& hook : destination.Hooks)
+        if (hook.Callback == release_plot_history)
+            return *static_cast<PlotHistoryOwner*>(hook.UserData);
+
+    auto* owner = new PlotHistoryOwner(std::make_shared<UiPlotAppearanceHistory>());
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_Shutdown;
+    hook.Callback = release_plot_history;
+    hook.UserData = owner;
+    ImGui::AddContextHook(&destination, &hook);
+    return *owner;
+}
+
 struct PieceContext {
     ImGuiContext* imgui = nullptr;
     ImPlotContext* implot = nullptr;
     UiPlot3DStore plots3d;
     UiPieceFonts fonts;
+    std::weak_ptr<UiPlotAppearanceHistory> plot_history;
+    ImGuiID plot_body_id = 0;
 
     ~PieceContext() {
         if (!imgui) return;
@@ -2129,6 +2151,15 @@ struct PieceContext {
         ImGui::SetCurrentContext(imgui);
         ImPlot::SetCurrentContext(implot);
         ImPlot3D::SetCurrentContext(plots3d.context);
+    }
+
+    void bind_plot_history(const PlotHistoryOwner& history, ImGuiID body) {
+        if (plot_history.lock() == history && plot_body_id == body)
+            return;
+        // A different destination or body has its own plot identities.
+        ImPlot::BustPlotCache();
+        plot_history = history;
+        plot_body_id = body;
     }
 
     void prepare(const UiPieceContextScope& parent) {
@@ -2621,7 +2652,9 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->context.imgui->IO.DisplaySize = viewport.Size;
     if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
         impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;
+    auto plot_history = destination_plot_history(*parent.imgui);
     parent.select(*this);
+    impl_->context.bind_plot_history(plot_history, host_child->ID);
     caliper_host::UiCheckpoint::SceneScope scene_scope;
     ImGui::NewFrame();
 
@@ -2769,6 +2802,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             vlim);
         backend_out->defer_key_mask_commit = true;
         backend_out->set_control_chrome(active_input->control_chrome);
+        backend_out->set_plot_appearance_history(*plot_history, host_child->ID);
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)

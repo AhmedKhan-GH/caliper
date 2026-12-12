@@ -97,6 +97,21 @@ struct UiPlot3DStore {
     ~UiPlot3DStore() { if (context) ImPlot3D::DestroyContext(context); }
 };
 
+struct UiPlotItemAppearance {
+    ImGuiID id;
+    ImU32 color;
+    ImPlotMarker marker;
+    bool show;
+};
+
+struct UiPlotAppearance {
+    int colormap_index = 0;
+    int marker_index = 0;
+    std::vector<UiPlotItemAppearance> items;
+};
+
+using UiPlotAppearanceHistory = std::map<std::pair<ImGuiID, ImGuiID>, UiPlotAppearance>;
+
 class ImGuiUiBackend final : public UiBackend {
 public:
     ImGuiUiBackend(
@@ -128,6 +143,10 @@ public:
         return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
     }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
+    void set_plot_appearance_history(UiPlotAppearanceHistory& history, ImGuiID body) {
+        plot_appearance_history_ = &history;
+        plot_body_id_ = body;
+    }
     void set_scene_delegate_hook(const std::function<bool(float, float, float, float)>* hook) {
         scene_delegate_hook_ = hook;
     }
@@ -910,6 +929,8 @@ public:
 
     std::string active_plot_title_;
     bool plot_style_active_ = false;
+    UiPlotAppearanceHistory* plot_appearance_history_ = nullptr;
+    ImGuiID plot_body_id_ = 0;
     bool plot_no_inputs_ = false;
     bool plot_pushed_font_ = false;
     bool plot_pushed_colormap_ = false;
