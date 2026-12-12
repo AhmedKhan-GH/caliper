@@ -103,7 +103,8 @@ jobs:
               first(.[][] | select(.pull_request == null and ((.body // "") | startswith($marker)))) // empty')
           label=$(gh api --paginate "$repo/labels?per_page=100" --jq '.[] | select(.name == "nightly") | .name')
           if [[ -z "$label" ]]; then
-            gh api --method POST "$repo/labels" -f name=nightly --silent
+            gh api --method POST "$repo/labels" -f name=nightly -f color=d73a4a --silent ||
+              gh api "$repo/labels/nightly" --silent
           fi
 
           if [[ -n "$issue" ]]; then
