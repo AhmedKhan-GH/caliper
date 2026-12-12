@@ -390,6 +390,7 @@ struct StepHistory::Impl {
     struct Ring {
         bool raw_view = false;
         bool series = false;
+        bool replayable = false;
         std::uint32_t kind = 0;
         std::vector<std::string> dims;
         RingPlan plan;
@@ -1228,6 +1229,7 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         }
         if (raw != impl_->rings.end()) {
             raw->second.series = true;
+            raw->second.replayable = true;
             raw->second.kind = kind;
             raw->second.dims.clear();
             const std::int64_t want = impl_->raw_request(catalog_id);
@@ -1336,6 +1338,7 @@ bool StepHistory::refill_view(const std::string& catalog_id, const std::map<std:
             auto& ring = raw->second;
             changed = !ring.values.empty() && (ring.series || ring.kind != kind || ring.dims != dims);
             ring.series = false;
+            ring.replayable = true;
             ring.kind = kind;
             ring.dims = dims;
             const auto want = impl_->raw_request(catalog_id);
@@ -1428,6 +1431,7 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
         }
         if (raw != impl_->rings.end()) {
             raw->second.series = declared_only;
+            raw->second.replayable = false;
             raw->second.kind = kind;
             raw->second.dims = std::move(dims);
             for (const auto& [id, ring] : impl_->rings)
@@ -1597,6 +1601,12 @@ std::vector<std::pair<std::int64_t, TensorData>> StepHistory::window(const std::
     const bool scoped = projection != impl_->evaluation_sources.end();
     const auto it = impl_->rings.find(scoped ? projection->second.catalog : source);
     if (it == impl_->rings.end() || it->second.values.empty() || lo > hi) return out;
+    // A replayable chart waits for its window while individual snapshots can
+    // still answer at() with the latest or held step.
+    if (impl_->under_pressure) {
+        const auto raw = impl_->rings.find(it->second.plan.catalog);
+        if (raw != impl_->rings.end() && raw->second.replayable) return out;
+    }
     const auto& values = it->second.values;
     const auto first = scoped ? Impl::first_of(it->second, projection->second.requested) : values.begin();
     auto v = values.upper_bound(hi);

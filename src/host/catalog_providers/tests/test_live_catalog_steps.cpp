@@ -748,9 +748,10 @@ TEST_CASE("opening an instrument mid-run or after the run backfills stamped seri
 
     // A frame during pressure leaves the cache shrunk. Recovery refills every retained step.
     f.history.shrink_for_pressure();
-    CHECK(f.history.window("robust_natural", 0, 1000).size() == 1);
+    CHECK(f.history.window("robust_natural", 0, 1000).empty());
     f.catalog->apply(true, "s1", {s120, probe});
-    CHECK(f.history.window("robust_natural", 0, 1000).size() == 1);
+    CHECK(f.history.window("robust_natural", 0, 1000).empty());
+    CHECK(f.history.at("robust_natural", 238));
     f.history.resume_after_pressure();
     f.catalog->apply(true, "s1", {s120, probe});
     CHECK(f.catalog->generation("live:robust.natural") > gen_after_open);
@@ -960,9 +961,10 @@ TEST_CASE("pending stream attach, hub session switch, and detached ended-run ref
     // A detached run can refill from the archive when pressure passes.
     const std::uint64_t gen_before_shrink = catalog.generation("live:accuracy");
     history.shrink_for_pressure();
-    CHECK(history.window("accuracy", 0, 1000).size() == 1);
+    CHECK(history.window("accuracy", 0, 1000).empty());
     catalog.update(nullptr, {}, {false, true, {}});
-    CHECK(history.window("accuracy", 0, 1000).size() == 1);
+    CHECK(history.window("accuracy", 0, 1000).empty());
+    CHECK(history.at("accuracy", 149));
     history.resume_after_pressure();
     catalog.update(nullptr, {}, {false, true, {}});
     CHECK(catalog.generation("live:accuracy") > gen_before_shrink);
@@ -1077,9 +1079,10 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
     CHECK(catalog.read(key, {}).step == 4);
 
     history.shrink_for_pressure();
-    CHECK(history.window("probe", 0, 4).size() == 1);
+    CHECK(history.window("probe", 0, 4).empty());
     catalog.update(nullptr, {}, {false, true, {}});
-    CHECK(history.window("probe", 0, 4).size() == 1);
+    CHECK(history.window("probe", 0, 4).empty());
+    CHECK(history.at("probe", 4));
     history.resume_after_pressure();
     catalog.update(nullptr, {}, {false, true, {}});
     const auto refilled = history.window("probe", 0, 4);
@@ -1183,7 +1186,8 @@ TEST_CASE("subscription and pressure refill keep the shared prefix of a fork") {
     check();
     f.history.shrink_for_pressure();
     f.catalog->apply(true, "stream", {display});
-    CHECK(f.history.window("act", 0, 3).size() == 1);
+    CHECK(f.history.window("act", 0, 3).empty());
+    CHECK(f.history.at("act", 3));
     f.history.resume_after_pressure();
     f.catalog->apply(true, "stream", {display});
     check();
