@@ -1017,7 +1017,7 @@ void end_table() {
                col::faint);
 }
 
-void table_header_row(bool top_rule) {
+void table_header_row(bool top_rule, ImFont* ui_font) {
     ImGuiTable* table = ImGui::GetCurrentTable();
     IM_ASSERT(table != nullptr && "table_header_row() outside begin_table()");
     if (!table)
@@ -1045,7 +1045,7 @@ void table_header_row(bool top_rule) {
     const bool sortable = (table->Flags & ImGuiTableFlags_Sortable) != 0;
     const bool clickable =
         (table->Flags & (ImGuiTableFlags_Sortable | ImGuiTableFlags_Reorderable)) != 0;
-    ImGui::PushFont(fonts().ui, font_size::ui_small);
+    ImGui::PushFont(ui_font ? ui_font : fonts().ui, font_size::ui_small);
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
     const float tracking = metric::tracking * size;

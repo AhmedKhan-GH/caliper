@@ -224,7 +224,7 @@ void end_table();
 // right-aligned like its figures, and the marker is not drawn. `top_rule`
 // false leaves the toprule out, for a table that sits right under a heading
 // whose own rule stands in for it.
-void table_header_row(bool top_rule = true);
+void table_header_row(bool top_rule = true, ImFont* ui_font = nullptr);
 
 // Whole-row hit target for the current row (call first, in column 0, then
 // ImGui::SameLine() and draw the cell). Hover = plate_hover fill, selected =
