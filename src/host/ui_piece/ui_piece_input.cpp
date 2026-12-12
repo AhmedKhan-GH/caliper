@@ -125,6 +125,7 @@ struct UiPieceInput::State {
     Host* host = nullptr;
     int observed_frame = -1;
     int presented_frame = -1;
+    int upload_hold_frame = -1;
     ImGuiID child_id = 0;
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
@@ -661,7 +662,8 @@ struct UiPieceInput::Host {
     }
 
     void send(State& state, const ImGuiInputEvent& event) const {
-        batch(state).events.push_back(event);
+        if (state.upload_hold_frame != context.FrameCount || event.Type != ImGuiInputEventType_Text)
+            batch(state).events.push_back(event);
     }
 
     void send_pointer(State& state, ImVec2 pos) const {
@@ -1270,9 +1272,36 @@ void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
     router.enter_navigation(state, child);
 }
 
+bool UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) {
+    auto& state = *state_;
+    state.upload_hold_frame = host.FrameCount;
+    if (state.popup_order)
+        state.host->collect();
+    if (state.batches.empty() || state.batches.back().frame != host.FrameCount)
+        return false;
+
+    auto& batch = state.batches.back();
+    const bool dismiss_popup = batch.dismiss_popup;
+    batch.dismiss_popup = false;
+    // Another piece may have collected the display input before this hold was known.
+    auto& events = batch.events;
+    events.erase(std::remove_if(events.begin(), events.end(), [](const ImGuiInputEvent& event) {
+        return event.Type == ImGuiInputEventType_Text;
+    }), events.end());
+    if (events.empty() && !batch.blur)
+        state.batches.pop_back();
+
+    if (dismiss_popup && !piece.OpenPopupStack.empty()) {
+        const CurrentContext current(piece);
+        ImGui::ClosePopupToLevel(0, true);
+    }
+    return dismiss_popup;
+}
+
 void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
     auto& router = Host::get(host);
+    state.upload_hold_frame = -1;
     state.private_frame_time = host.Time;
     if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
         state.body.Contains(router.pointer)) {
@@ -1487,6 +1516,7 @@ void UiPieceInput::release() {
     if (state.host)
         state.host->forget(state);
     state.observed_frame = -1;
+    state.upload_hold_frame = -1;
     state.private_body = nullptr;
     state.activate_body = false;
     state.batches.clear();

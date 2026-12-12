@@ -2560,6 +2560,10 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->uploads_done = {};
     }
     if (impl_->pending_frame.valid()) {
+        if (impl_->input.collect_upload_hold(*parent.imgui, *impl_->context.imgui)) {
+            impl_->last_good_frame.dismiss_popups();
+            impl_->pending_frame.dismiss_popups();
+        }
         if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready() &&
             impl_->pending_frame.uploads_ready()) {
             if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
