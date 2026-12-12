@@ -970,7 +970,7 @@ def _dv_points_plan(z, labels, classes, cm, extra):
         if isinstance(z, torch.Tensor):
             source_device = z.device
         elif isinstance(z, np.ndarray):
-            source_device = torch.device("cpu")
+            source_device = x.device
     return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
                                                           "cmap": cm, "vmin": vmin, "vmax": vmax,
                                                           "source_device": source_device}))
