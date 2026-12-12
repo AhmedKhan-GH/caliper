@@ -2366,7 +2366,8 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImVec2 content_min,
     ImVec2 content_max,
     const UiFrameInput& input,
-    const UiLookColors& look) {
+    const UiLookColors& look,
+    bool stock_plot_selection) {
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
 
@@ -2657,6 +2658,23 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImFont* const table_font = impl_->context.fonts.remap(sternbild::fonts().ui);
     if (impl_->input.begin(*parent.imgui, *impl_->context.imgui))
         impl_->last_good_frame.dismiss_popups();
+    if (stock_plot_selection) {
+        // The router has observed the current clipped body and collected this frame's input.
+        auto& host = *parent.imgui;
+        const auto& io = host.IO;
+        const bool popup_press = UiPieceInput::popup_owns_pointer(host);
+        const bool owns_left = !popup_press && impl_->input.owns_body_button(host, ImGuiMouseButton_Left);
+        const bool hovered = !popup_press && impl_->input.body_hovered(host);
+        const bool clicked = owns_left && io.MouseClicked[ImGuiMouseButton_Left];
+        // Stock selection disables ImPlot input and owns its left drag explicitly.
+        if (io.KeyShift && hovered && clicked)
+            impl_->input.capture_body_button(host, ImGuiMouseButton_Left);
+        auto& props = adjusted_input->props;
+        props["shift_down"] = io.KeyShift;
+        props["hover_content"] = hovered;
+        props["mouse_left_clicked"] = clicked;
+        props["mouse_left_down"] = owns_left && io.MouseDown[ImGuiMouseButton_Left];
+    }
     impl_->context.imgui->IO.DisplaySize = viewport.Size;
     if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
         impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;

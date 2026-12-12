@@ -287,7 +287,8 @@ public:
         ImVec2 content_min,
         ImVec2 content_max,
         const UiFrameInput& input,
-        const UiLookColors& look);
+        const UiLookColors& look,
+        bool stock_plot_selection = false);
 
     // Forgets every kept and candidate frame: the input of the panel was replaced, for example by
     // another run. The next frame starts from the loading surface.

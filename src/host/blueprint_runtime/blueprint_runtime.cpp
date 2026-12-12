@@ -1179,23 +1179,6 @@ void draw_panel_component(
     caliper_ui::UiPanelHost* host = acquire_component_host(host_id, *comp, p.id, view.scene_provider);
     if (!host) return;
 
-    auto set_selection_input = [&](nlohmann::json& props) {
-        ImGuiContext& context = *ImGui::GetCurrentContext();
-        const auto* owner = caliper_ui::UiPieceInput::pointer_owner(context);
-        const bool hit = ImGui::IsMouseHoveringRect(content.Min, content.Max, false);
-        const bool popup_press = caliper_ui::UiPieceInput::popup_owns_pointer(context);
-        const auto& router = host->piece_input();
-        const bool first_body = !router.has_body(context) && !owner &&
-            !caliper_ui::UiPieceInput::host_owns_pointer(context) &&
-            context.OpenPopupStack.empty() && !caliper_ui::UiPieceInput::popup_owner(context);
-        const bool hovered = hit && (first_body || router.body_hovered(context));
-        const bool pressed = first_body ? hovered : router.owns_body_button(context, ImGuiMouseButton_Left);
-        props["shift_down"] = context.IO.KeyShift;
-        props["hover_content"] = hovered && !popup_press;
-        props["mouse_left_clicked"] = pressed && !popup_press && context.IO.MouseClicked[ImGuiMouseButton_Left];
-        props["mouse_left_down"] = pressed && !popup_press && context.IO.MouseDown[ImGuiMouseButton_Left];
-    };
-
     caliper_ui::UiFrameInput input;
     input.panel_id = p.id;
     input.width = content.GetWidth();
@@ -1207,6 +1190,7 @@ void draw_panel_component(
     if (view.key_spaces) input.key_spaces = *view.key_spaces;
 
     nlohmann::json props = nlohmann::json::object();
+    bool stock_plot_selection = false;
 
     switch (p.primitive) {
         case blueprint::Primitive::series: {
@@ -1226,7 +1210,7 @@ void draw_panel_component(
             const bool allow_sel = view.selection != nullptr;
             props["allow_select"] = allow_sel;
             if (allow_sel) {
-                set_selection_input(props);
+                stock_plot_selection = true;
                 const bool sel_active = !view.selection->empty() && view.selection->panel == p.id;
                 props["sel_active"] = sel_active;
                 if (sel_active) {
@@ -1414,7 +1398,7 @@ void draw_panel_component(
                 const bool allow_sel = view.selection != nullptr;
                 props["allow_select"] = allow_sel;
                 if (allow_sel) {
-                    set_selection_input(props);
+                    stock_plot_selection = true;
                     const bool sel_active = !view.selection->empty() && view.selection->panel == p.id &&
                                             view.selection->kind == BlueprintSelection::Kind::points;
                     props["sel_active"] = sel_active;
@@ -1522,7 +1506,8 @@ void draw_panel_component(
     }
 
     input.props = std::move(props);
-    const caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, component_ui_look(L));
+    const caliper_ui::UiPanelDrawOutput out =
+        host->draw(content.Min, content.Max, input, component_ui_look(L), stock_plot_selection);
     record_component_draw_output(host_id, out);
     if (!out.plots3d.empty()) view.points_view = out.plots3d.back();
 

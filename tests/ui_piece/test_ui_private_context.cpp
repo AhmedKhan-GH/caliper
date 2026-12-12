@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "caliper_codes.gen.h"
+#include "test_tooltip_output.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_piece_input.h"
@@ -299,6 +300,10 @@ return { draw = function(_ctx: UiContext)
     local name, changed = ui.input_text("Name", "")
     if changed then state.set("name", name) end
     if ui.button("Action", 120, 36) then state.set("clicked", true) end
+    if state.get("show_slider") then
+        ui.slider("Gain", 0.5, 0.0, 1.0)
+        ui.tooltip("Adjust gain")
+    end
 end }
 )luau");
     passive.set_piece("middle passive", "middle passive", R"luau(
@@ -366,6 +371,32 @@ return { draw = function(_ctx: UiContext) ui.text("Passive content") end }
     {
         const caliper_ui::UiPieceContextScope scope(passive);
         CHECK(ImGui::GetIO().MouseReleased[ImGuiMouseButton_Middle]);
+    }
+
+    SUBCASE("a sibling slider shows its tooltip during a passive hold") {
+        const auto tooltip_paints = [] {
+            const auto& lists = ImGui::GetDrawData()->CmdLists;
+            return std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+        };
+        input.states["show_slider"] = true;
+        const auto with_slider = draw(passive_point);
+        REQUIRE(with_slider.widgets.size() == 3);
+        const ImVec2 slider = center(with_slider.widgets.back());
+
+        // Dear ImGui measures a new tooltip for one frame before it paints it.
+        draw(slider);
+        draw(slider);
+        REQUIRE(tooltip_paints());
+
+        draw(passive_point);
+        REQUIRE_FALSE(tooltip_paints());
+        io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+        draw(passive_point);
+        REQUIRE(io.MouseClicked[ImGuiMouseButton_Middle]);
+        draw(slider);
+        draw(slider);
+        REQUIRE(io.MouseDown[ImGuiMouseButton_Middle]);
+        CHECK(tooltip_paints());
     }
 }
 
@@ -1389,11 +1420,15 @@ end }
     constexpr ImU32 new_body = 0xFF884422u;
     constexpr float boundary = 110;
     caliper_ui::UiFrameInput input, sibling_input;
-    const auto draw = [&](ImVec2 pointer, bool down, bool upload = true) {
+    const auto draw = [&](ImVec2 pointer, bool down, bool upload = true, bool clip_anchor = false) {
         surface.begin(pointer, down);
         sibling_input.frame = ++input.frame;
         CAPTURE(input.frame);
+        if (clip_anchor)
+            ImGui::PushClipRect({0, boundary}, ImGui::GetIO().DisplaySize, true);
         const auto first = opener.draw({12, 12}, {260, boundary}, input, {});
+        if (clip_anchor)
+            ImGui::PopClipRect();
         const auto second = sibling.draw({12, boundary}, {500, 280}, sibling_input, {});
         surface.end(upload);
         REQUIRE_MESSAGE(first.error.ok(), first.error.message);
@@ -1458,74 +1493,101 @@ end }
             image = texture;
     REQUIRE(image != nullptr);
 
-    const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
-        REQUIRE(frame.loading);
-        REQUIRE(frame.kept_last_good_frame);
-        CHECK(frame.source_gate.step == 1);
-        CHECK(frame.shown_step == visible[0].shown_step);
-        CHECK(frame.frames == visible[0].frames);
-        CHECK(frame.state_writes.empty());
+    SUBCASE("outside dismissal") {
+        const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
+            REQUIRE(frame.loading);
+            REQUIRE(frame.kept_last_good_frame);
+            CHECK(frame.source_gate.step == 1);
+            CHECK(frame.shown_step == visible[0].shown_step);
+            CHECK(frame.frames == visible[0].frames);
+            CHECK(frame.state_writes.empty());
+            CHECK(piece->FrameCount == private_frame);
+            CHECK(drew_color(old_body));
+        };
+        const auto check_dismissed = [&] {
+            CHECK(popup_clip().GetHeight() <= 0.0f);
+            CHECK(Input::popup_owner(destination) == nullptr);
+        };
+        check_held(pending[0]);
+        REQUIRE(Input::popup_owns_pointer(destination));
+        const auto before_dismissal = draw(outside, false, false);
+        check_held(before_dismissal[0]);
+        REQUIRE(popup_clip().Contains(at_popup));
+        REQUIRE(Input::popup_owner(destination) == popup_owner);
+
+        const auto dismissed = draw(outside, true, false);
+        check_held(dismissed[0]);
+        check_dismissed();
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(dismissed[1], "clicked"));
+
+        const auto released = draw(outside, false, false);
+        check_held(released[0]);
+        check_dismissed();
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(released[1], "clicked"));
+
+        // The next click lands where the popup previously covered the sibling.
+        const auto hovered = draw(at_popup, false, false);
+        check_held(hovered[0]);
+        const auto* sibling_owner = Input::pointer_owner(destination);
+        REQUIRE(sibling_owner != nullptr);
+        REQUIRE(sibling_owner != popup_owner);
+        CHECK_FALSE(Input::popup_owns_pointer(destination));
+        CHECK_FALSE(wrote(hovered[1], "clicked"));
+
+        const auto fresh_press = draw(at_popup, true, false);
+        check_held(fresh_press[0]);
+        CHECK(Input::pointer_owner(destination) == sibling_owner);
+        CHECK_FALSE(wrote(fresh_press[1], "clicked"));
+        const auto fresh_release = draw(at_popup, false, false);
+        check_held(fresh_release[0]);
+        CHECK(wrote(fresh_release[1], "clicked"));
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+
+        const auto ack = draw(at_popup, false);
+        check_held(ack[0]);
+        CHECK_FALSE(wrote(ack[1], "clicked"));
+        REQUIRE(image->Status == ImTextureStatus_OK);
+        const auto promoted = draw(at_popup, false);
+        REQUIRE_FALSE(promoted[0].loading);
+        CHECK(promoted[0].frames == visible[0].frames + 1);
+        CHECK(promoted[0].shown_step == 1);
         CHECK(piece->FrameCount == private_frame);
-        CHECK(drew_color(old_body));
-    };
-    const auto check_dismissed = [&] {
+        REQUIRE(promoted[0].state_writes.size() == 1);
+        CHECK(promoted[0].state_writes.front().id == "frame");
+        CHECK(promoted[0].state_writes.front().value == upload_frame);
+        CHECK(drew_color(new_body));
+        CHECK_FALSE(drew_color(old_body));
+        check_dismissed();
+        CHECK(Input::pointer_owner(destination) == sibling_owner);
+        CHECK_FALSE(wrote(promoted[1], "clicked"));
+    }
+
+    SUBCASE("dismissal when the anchor clips before promotion") {
+        REQUIRE(pending[0].loading);
+        REQUIRE(popup_clip().Contains(at_popup));
+        REQUIRE(drew_color(old_body));
+
+        const auto clipped = draw(at_popup, false, false, true);
+        REQUIRE(clipped[0].loading);
+        REQUIRE_FALSE(drew_color(old_body));
+        REQUIRE(popup_clip().GetHeight() <= 0.0f);
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+
+        const auto ack = draw(at_popup, false);
+        REQUIRE(ack[0].loading);
+        REQUIRE(drew_color(old_body));
+        REQUIRE(image->Status == ImTextureStatus_OK);
+
+        const auto promoted = draw(at_popup, false);
+        REQUIRE_FALSE(promoted[0].loading);
+        REQUIRE(drew_color(new_body));
+        REQUIRE(promoted[0].state_writes.size() == 1);
+        REQUIRE(promoted[0].state_writes.front().id == "frame");
+        REQUIRE(promoted[0].state_writes.front().value == upload_frame);
         CHECK(popup_clip().GetHeight() <= 0.0f);
-        CHECK(Input::popup_owner(destination) == nullptr);
-    };
-    check_held(pending[0]);
-    REQUIRE(Input::popup_owns_pointer(destination));
-    const auto before_dismissal = draw(outside, false, false);
-    check_held(before_dismissal[0]);
-    REQUIRE(popup_clip().Contains(at_popup));
-    REQUIRE(Input::popup_owner(destination) == popup_owner);
-
-    const auto dismissed = draw(outside, true, false);
-    check_held(dismissed[0]);
-    check_dismissed();
-    CHECK(Input::pointer_owner(destination) == popup_owner);
-    CHECK_FALSE(wrote(dismissed[1], "clicked"));
-
-    const auto released = draw(outside, false, false);
-    check_held(released[0]);
-    check_dismissed();
-    CHECK(Input::pointer_owner(destination) == popup_owner);
-    CHECK_FALSE(wrote(released[1], "clicked"));
-
-    // The next click lands where the popup previously covered the sibling.
-    const auto hovered = draw(at_popup, false, false);
-    check_held(hovered[0]);
-    const auto* sibling_owner = Input::pointer_owner(destination);
-    REQUIRE(sibling_owner != nullptr);
-    REQUIRE(sibling_owner != popup_owner);
-    CHECK_FALSE(Input::popup_owns_pointer(destination));
-    CHECK_FALSE(wrote(hovered[1], "clicked"));
-
-    const auto fresh_press = draw(at_popup, true, false);
-    check_held(fresh_press[0]);
-    CHECK(Input::pointer_owner(destination) == sibling_owner);
-    CHECK_FALSE(wrote(fresh_press[1], "clicked"));
-    const auto fresh_release = draw(at_popup, false, false);
-    check_held(fresh_release[0]);
-    CHECK(wrote(fresh_release[1], "clicked"));
-    REQUIRE(image->Status == ImTextureStatus_WantCreate);
-
-    const auto ack = draw(at_popup, false);
-    check_held(ack[0]);
-    CHECK_FALSE(wrote(ack[1], "clicked"));
-    REQUIRE(image->Status == ImTextureStatus_OK);
-    const auto promoted = draw(at_popup, false);
-    REQUIRE_FALSE(promoted[0].loading);
-    CHECK(promoted[0].frames == visible[0].frames + 1);
-    CHECK(promoted[0].shown_step == 1);
-    CHECK(piece->FrameCount == private_frame);
-    REQUIRE(promoted[0].state_writes.size() == 1);
-    CHECK(promoted[0].state_writes.front().id == "frame");
-    CHECK(promoted[0].state_writes.front().value == upload_frame);
-    CHECK(drew_color(new_body));
-    CHECK_FALSE(drew_color(old_body));
-    check_dismissed();
-    CHECK(Input::pointer_owner(destination) == sibling_owner);
-    CHECK_FALSE(wrote(promoted[1], "clicked"));
+    }
 }
 
 TEST_CASE("ui_piece: a held upload drops committed text before the next script frame") {

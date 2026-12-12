@@ -42,13 +42,12 @@ public:
     void reset();
 
     // These queries can run before observe. They use the last visible placeholder.
-    bool has_body(ImGuiContext& host) const;
     bool body_hovered(ImGuiContext& host) const;
     bool owns_body_button(ImGuiContext& host, ImGuiMouseButton button) const;
+    void capture_body_button(ImGuiContext& host, ImGuiMouseButton button);
     // Observe a recorded body press or release inside a host window after the draw.
     static bool owns_body_button_in(ImGuiContext& host, ImGuiMouseButton button, ImGuiWindow& ancestor);
     static const UiPieceInput* pointer_owner(ImGuiContext& host);
-    static bool host_owns_pointer(ImGuiContext& host);
     static const UiPieceInput* popup_owner(ImGuiContext& host);
     static bool popup_owns_pointer(ImGuiContext& host);
     static bool keyboard_captured(ImGuiContext& host);

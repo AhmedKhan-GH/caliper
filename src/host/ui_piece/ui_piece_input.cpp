@@ -305,6 +305,7 @@ struct UiPieceInput::Host {
         int released_frame = -1;
         int pressed_frame = -1;
         bool cancelled = false;
+        bool captures_body = false;
         bool captured_on_release = false;
     };
 
@@ -658,7 +659,7 @@ struct UiPieceInput::Host {
             return true;
         if (button.cancelled)
             return false;
-        if (button.released_frame == context.FrameCount && button.captured_on_release)
+        if (button.captures_body || (button.released_frame == context.FrameCount && button.captured_on_release))
             return true;
         const auto* state = button.hit.state;
         const auto* piece = state && state->private_body ? state->private_body->Ctx :
@@ -692,16 +693,24 @@ struct UiPieceInput::Host {
         return first;
     }
 
-    Hit pointer_hit(bool include_release, Visibility visibility = Visibility::recent) const {
+    Hit pointer_hit() const {
         if (context.IO.AppFocusLost)
             return {};
-        if (const auto* press = first_press(include_release))
+        if (const auto* press = first_press(true))
             return press->hit;
         const auto& io = context.IO;
         const bool new_press =
             std::any_of(io.MouseDown, io.MouseDown + ImGuiMouseButton_COUNT,
                         [](bool down) { return down; });
-        return hit_at(io.MousePos, new_press, visibility);
+        return hit_at(io.MousePos, new_press);
+    }
+
+    Hit motion_hit(ImVec2 pos, Visibility visibility = Visibility::recent) const {
+        if (context.IO.AppFocusLost)
+            return {};
+        if (const auto* capture = first_press(true, true))
+            return capture->hit;
+        return hit_at(pos, false, visibility);
     }
 
     InputBatch& batch(State& state) const {
@@ -767,10 +776,7 @@ struct UiPieceInput::Host {
         case ImGuiInputEventType_MousePos:
             pointer = {event.MousePos.PosX, event.MousePos.PosY};
             mouse_source = event.MousePos.MouseSource;
-            if (const auto* press = first_press(true))
-                move_pointer(press->hit);
-            else
-                move_pointer(hit_at(pointer));
+            move_pointer(motion_hit(pointer));
             break;
         case ImGuiInputEventType_MouseButton: {
             mouse_source = event.MouseButton.MouseSource;
@@ -789,7 +795,8 @@ struct UiPieceInput::Host {
                 button.released_frame = context.FrameCount;
             }
             if (auto* owner = button.hit.state) {
-                move_pointer(button.hit);
+                if (event.MouseButton.Down || button.captured_on_release)
+                    move_pointer(button.hit);
                 if (button.hit.region != Region::outside_popup && !button.cancelled)
                     send(*owner, event);
                 else if (button.hit.region == Region::outside_popup && event.MouseButton.Down &&
@@ -1199,10 +1206,7 @@ void UiPieceInput::Host::collect(bool final) {
     }
 
     // Geometry or an overlay can move under a stationary pointer.
-    if (const auto* held = first_press(true))
-        move_pointer(held->hit);
-    else
-        move_pointer(hit_at(pointer, false, final ? Visibility::current : Visibility::recent));
+    move_pointer(motion_hit(pointer, final ? Visibility::current : Visibility::recent));
 
     const auto& io = context.IO;
     if (scroll_lock && ImGui::IsMousePosValid(&io.MousePos) && scroll_lock->moves_past_scroll_lock(io.MousePos, io)) {
@@ -1260,14 +1264,12 @@ void UiPieceInput::Host::publish() {
                                ImGuiInputFlags_LockThisFrame);
         }
     }
-    const auto hit = pointer_hit(true, Visibility::current);
+    const auto hit = motion_hit(io.MousePos, Visibility::current);
     if (hit.state || hit.popup_press()) {
         io.WantCaptureMouse = true;
         io.WantCaptureMouseUnlessPopupClose |= hit.region != Region::outside_popup;
-        const auto* press = first_press(true);
-        const bool owns_press = press && press->hit.state == hit.state;
         if (hit.state && hit.region != Region::outside_popup &&
-            (owns_press || context.MouseCursor == ImGuiMouseCursor_Arrow)) {
+            (first_press(true, true) || context.MouseCursor == ImGuiMouseCursor_Arrow)) {
             context.MouseCursor = hit.state->cursor;
         }
     }
@@ -1304,9 +1306,13 @@ void UiPieceInput::Host::forget(State& state) {
         wheel_target = {};
     if (scroll_lock == &state)
         scroll_lock = nullptr;
-    for (auto& button : buttons)
-        if (button.hit.state == &state)
+    for (auto& button : buttons) {
+        if (button.hit.state == &state) {
             button.hit.state = nullptr;
+            button.captures_body = false;
+            button.captured_on_release = false;
+        }
+    }
     for (auto& key : keys)
         if (key.owner == &state)
             key.owner = nullptr;
@@ -1346,7 +1352,7 @@ bool UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) 
     if (state.popup_order)
         Host::get(host).collect();
 
-    bool dismiss_popup = false;
+    bool dismiss_popup = std::exchange(state.dismiss_popup, false);
     for (auto& batch : state.batches)
         dismiss_popup |= std::exchange(batch.dismiss_popup, false);
     if (dismiss_popup && !piece.OpenPopupStack.empty()) {
@@ -1670,13 +1676,9 @@ bool UiPieceInput::body_hovered(ImGuiContext& host) const {
     if (!router || host.IO.AppFocusLost)
         return false;
     const auto hit = router->hit_at(host.IO.MousePos);
-    const auto* press = router->first_press(true);
+    const auto* press = router->first_press(true, true);
     return hit.region == Host::Region::body && hit.state == state_.get() &&
         (!press || press->hit.state == state_.get());
-}
-
-bool UiPieceInput::has_body(ImGuiContext& host) const {
-    return state_->host && &state_->host->context == &host && state_->host->visible(*state_);
 }
 
 bool UiPieceInput::owns_body_button(ImGuiContext& host, ImGuiMouseButton button) const {
@@ -1688,10 +1690,20 @@ bool UiPieceInput::owns_body_button(ImGuiContext& host, ImGuiMouseButton button)
     if (press.order == 0 || (press.released_frame >= 0 && press.released_frame != host.FrameCount)) {
         if (!host.IO.MouseDown[button])
             return false;
-        const auto* existing = router->first_press();
+        const auto* existing = router->first_press(false, true);
         hit = existing ? existing->hit : router->hit_at(host.IO.MousePos, true);
     }
     return hit.region == Host::Region::body && hit.state == state_.get();
+}
+
+void UiPieceInput::capture_body_button(ImGuiContext& host, ImGuiMouseButton button) {
+    if (auto* router = Host::find(host)) {
+        auto& press = router->buttons[button];
+        if (press.pressed_frame == host.FrameCount && press.hit.region == Host::Region::body &&
+            press.hit.state == state_.get()) {
+            press.captures_body = true;
+        }
+    }
 }
 
 bool UiPieceInput::owns_body_button_in(ImGuiContext& host, ImGuiMouseButton button, ImGuiWindow& ancestor) {
@@ -1710,18 +1722,10 @@ bool UiPieceInput::owns_body_button_in(ImGuiContext& host, ImGuiMouseButton butt
 
 const UiPieceInput* UiPieceInput::pointer_owner(ImGuiContext& host) {
     if (const auto* router = Host::find(host)) {
-        if (const auto hit = router->pointer_hit(true); hit.state)
+        if (const auto hit = router->pointer_hit(); hit.state)
             return &hit.state->input;
     }
     return nullptr;
-}
-
-bool UiPieceInput::host_owns_pointer(ImGuiContext& host) {
-    if (const auto* router = Host::find(host)) {
-        const auto hit = router->pointer_hit(true);
-        return hit.region == Host::Region::host || (!hit.state && router->first_press(true));
-    }
-    return !host.OpenPopupStack.empty() || Host::host_item_hovered(host);
 }
 
 const UiPieceInput* UiPieceInput::popup_owner(ImGuiContext& host) {
@@ -1733,7 +1737,7 @@ const UiPieceInput* UiPieceInput::popup_owner(ImGuiContext& host) {
 
 bool UiPieceInput::popup_owns_pointer(ImGuiContext& host) {
     if (const auto* router = Host::find(host)) {
-        const auto hit = router->pointer_hit(true);
+        const auto hit = router->pointer_hit();
         return hit.popup_press();
     }
     return false;
