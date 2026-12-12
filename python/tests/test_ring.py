@@ -270,6 +270,15 @@ def test_cuda_points_with_cpu_labels_and_device_mismatch(fake):
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_numpy_points_reject_cuda_labels_with_cuda_default():
+    coords = np.zeros((3, 2), dtype=np.float32)
+    labels = torch.tensor([2, 1, 0], device="cuda:0")
+    with torch.device("cuda:0"), pytest.raises(ValueError, match="labels on cuda:0 but points on cpu"):
+        plan_points(coords, labels)
+
+
+@pytest.mark.gpu
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="requires two CUDA devices",

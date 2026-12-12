@@ -255,10 +255,10 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
     are colormapped over their range (stats[0:2], autoscaled unless vmin/vmax).
     stats[2:8] = per-axis (min, max), one aminmax on the device."""
     import torch
-    if not isinstance(z, torch.Tensor):
-        z = torch.as_tensor(z)
-    source_device = z.device
+    source_device = z.device if isinstance(z, torch.Tensor) else None
     z = _as_tensor(z)
+    if source_device is None:
+        source_device = z.device
     if z.ndim != 2 or z.shape[1] not in (2, 3):
         raise ValueError(f"points: expected an (N, 2) or (N, 3) tensor, got shape {tuple(z.shape)}")
     if z.dtype != torch.float32:

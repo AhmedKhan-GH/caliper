@@ -321,6 +321,26 @@ def test_named_points_list_labels_with_cuda_default():
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_named_numpy_points_reject_cuda_labels_with_cuda_default():
+    from caliper._net_dataview import Call, DataViewEngine
+
+    name = "cuda_default_numpy_points"
+    coords = np.zeros((3, 2), dtype=np.float32)
+    labels = torch.tensor([2, 0, 1], device="cuda:0")
+    engine = DataViewEngine()
+    try:
+        with torch.device("cuda:0"):
+            plan = caliper._dv_points_plan(coords, labels, 3, 0, (None, None, name, ("point",), None))
+            call = Call(plan.kind, name, plan)
+            offer = engine.offer(call)
+            with pytest.raises(ValueError, match="labels on cuda:0 but points on cpu"):
+                engine.apply(call, offer["default"])
+    finally:
+        dv.REGISTRY.remove(name)
+
+
+@pytest.mark.gpu
 @pytest.mark.parametrize(("point_device", "label_device"), [
     pytest.param("cpu", "mps", marks=pytest.mark.skipif(not MPS, reason="no MPS device")),
     pytest.param("cpu", "cuda:0", marks=pytest.mark.skipif(

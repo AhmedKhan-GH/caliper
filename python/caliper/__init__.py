@@ -963,12 +963,10 @@ def _dv_points_plan(z, labels, classes, cm, extra):
     import torch
 
     vmin, vmax, name, dims, dv = extra
+    e, x = _dataview.REGISTRY.for_call(name, "points", dims, dv, z)
     source_device = None
     if labels is not None:
-        if not isinstance(z, torch.Tensor):
-            z = torch.as_tensor(z)
-        source_device = z.device
-    e, x = _dataview.REGISTRY.for_call(name, "points", dims, dv, z)
+        source_device = z.device if isinstance(z, torch.Tensor) else x.device
     return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
                                                           "cmap": cm, "vmin": vmin, "vmax": vmax,
                                                           "source_device": source_device}))
