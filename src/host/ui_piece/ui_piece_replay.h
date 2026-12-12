@@ -24,7 +24,9 @@ public:
     bool capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiContext* destination);
     bool valid() const { return bool(data_); }
     bool cacheable() const;
-    // Query the destination renderer's acknowledgement for this frame's atlas textures.
+    // Include popups that are open but hidden while ImGui measures them.
+    bool popup_open() const;
+    // Check whether this frame's destination atlas textures are ready.
     bool uploads_ready() const;
     void clear() { data_.reset(); }
 

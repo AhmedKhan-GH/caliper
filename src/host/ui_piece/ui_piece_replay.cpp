@@ -112,6 +112,7 @@ struct UiPieceReplayData {
     std::vector<Texture> atlas_textures;
     FrameTextures textures;
     std::size_t vertices = 0;
+    bool popup_open = false;
 };
 
 namespace {
@@ -431,38 +432,46 @@ Source& source_state(ImGuiContext* context) {
     return *source;
 }
 
-Texture transfer_atlas(Source& source, ImTextureData& texture, Destination& destination) {
+Texture transfer_atlas(Source& source, ImTextureData& texture, Destination& destination, bool renderer_has_textures) {
     auto& generation = source.generations[&texture];
     const bool create = !generation.shadow || generation.id != texture.UniqueID;
     if (create) {
         generation.id = texture.UniqueID;
         generation.shadow = std::make_shared<ImTextureData>();
         generation.shadow->UniqueID = texture.UniqueID;
-
-        ImGuiContext* private_context = ImGui::GetCurrentContext();
-        ImGui::SetCurrentContext(destination.context);
         generation.shadow->Create(texture.Format, texture.Width, texture.Height);
-        ImGui::RegisterUserTexture(generation.shadow.get());
-        ImGui::SetCurrentContext(private_context);
-        destination.atlas_textures.push_back(generation.shadow);
+        if (renderer_has_textures) {
+            ImGuiContext* private_context = ImGui::GetCurrentContext();
+            ImGui::SetCurrentContext(destination.context);
+            ImGui::RegisterUserTexture(generation.shadow.get());
+            ImGui::SetCurrentContext(private_context);
+            destination.atlas_textures.push_back(generation.shadow);
+        } else {
+            // Headless callers inspect draw commands with a CPU texture ID.
+            generation.shadow->SetTexID(reinterpret_cast<ImTextureID>(generation.shadow.get()));
+        }
     }
 
     ImTextureData& shadow = *generation.shadow;
     if (create || texture.Status == ImTextureStatus_WantCreate) {
         std::memcpy(shadow.Pixels, texture.Pixels, static_cast<std::size_t>(texture.GetSizeInBytes()));
         shadow.UsedRect = texture.UsedRect;
-        if (shadow.Status != ImTextureStatus_WantCreate)
+        if (renderer_has_textures && shadow.Status != ImTextureStatus_WantCreate)
             ImTextureDataQueueUpload(&shadow, 0, 0, texture.Width, texture.Height);
     } else if (texture.Status == ImTextureStatus_WantUpdates) {
         for (const ImTextureRect& rect : texture.Updates) {
             ImFontAtlasTextureBlockCopy(&texture, rect.x, rect.y, &shadow, rect.x, rect.y, rect.w, rect.h);
-            ImTextureDataQueueUpload(&shadow, rect.x, rect.y, rect.w, rect.h);
+            if (renderer_has_textures)
+                ImTextureDataQueueUpload(&shadow, rect.x, rect.y, rect.w, rect.h);
         }
     }
     shadow.UseColors = texture.UseColors;
+    if (!renderer_has_textures) {
+        shadow.UsedRect = texture.UsedRect;
+        shadow.SetStatus(ImTextureStatus_OK);
+    }
 
-    // The private atlas sees a CPU upload acknowledgement. The destination
-    // backend assigns its own texture ID before it draws.
+    // The CPU copy completes the upload for the private atlas.
     texture.SetTexID(static_cast<ImTextureID>(1));
     texture.SetStatus(ImTextureStatus_OK);
     return generation.shadow;
@@ -482,11 +491,17 @@ std::weak_ptr<const void> UiPieceReplay::track_color_updates(ImDrawList* list) {
 bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiContext* destination) {
     clear();
     const ImDrawData* draw_data = ImGui::GetDrawData();
-    if (!body || !draw_data || !draw_data->Valid)
+    if (!body || !draw_data || !draw_data->Valid || !destination)
+        return false;
+
+    const ImGuiIO& io = destination->IO;
+    const bool renderer_has_textures = (io.BackendFlags & ImGuiBackendFlags_RendererHasTextures) != 0;
+    if (!renderer_has_textures && (io.BackendRendererName || io.BackendRendererUserData))
         return false;
 
     auto* context = ImGui::GetCurrentContext();
     auto captured = std::make_shared<UiPieceReplayData>();
+    captured->popup_open = !context->OpenPopupStack.empty();
     Source& source = source_state(context);
     std::vector<std::pair<std::size_t, const ImDrawList*>> colors;
     const auto owners = draw_list_owners(*context);
@@ -556,7 +571,7 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
             if (ref._TexData && !destination->UserTextures.contains(ref._TexData)) {
                 auto [it, inserted] = shadows.try_emplace(ref._TexData, nullptr);
                 if (inserted) {
-                    Texture texture = transfer_atlas(source, *ref._TexData, *owner);
+                    Texture texture = transfer_atlas(source, *ref._TexData, *owner, renderer_has_textures);
                     it->second = texture.get();
                     captured->atlas_textures.push_back(std::move(texture));
                 }
@@ -584,14 +599,13 @@ bool UiPieceReplay::cacheable() const {
     return data_ && data_->vertices <= kCachedDrawListMaxVertices;
 }
 
+bool UiPieceReplay::popup_open() const {
+    return data_ && data_->popup_open;
+}
+
 bool UiPieceReplay::uploads_ready() const {
-    if (!data_)
+    if (!data_ || data_->destination.expired())
         return false;
-    const auto destination = data_->destination.lock();
-    if (!destination)
-        return false;
-    if (!(destination->context->IO.BackendFlags & ImGuiBackendFlags_RendererHasTextures))
-        return true;
     return std::all_of(data_->atlas_textures.begin(), data_->atlas_textures.end(), [](const Texture& texture) {
         return texture->Status == ImTextureStatus_OK && texture->GetTexID() != ImTextureID_Invalid;
     });
