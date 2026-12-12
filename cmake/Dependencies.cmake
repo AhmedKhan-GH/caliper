@@ -427,6 +427,14 @@ set(CALIPER_DUCKDB_LIBS
 if(CALIPER_WITH_BUILDER)
     list(APPEND CALIPER_DUCKDB_LIBS json_extension)
 endif()
+# The loader and the extensions refer back to DuckDB. Keep the archives in
+# one rescan group on Linux so their order on the link line cannot hide symbols.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.24"
+   AND (CMAKE_CXX_LINK_GROUP_USING_RESCAN_SUPPORTED OR CMAKE_LINK_GROUP_USING_RESCAN_SUPPORTED))
+    list(JOIN CALIPER_DUCKDB_LIBS "," _caliper_duckdb_archives)
+    set(CALIPER_DUCKDB_LIBS "$<LINK_GROUP:RESCAN,${_caliper_duckdb_archives}>")
+    unset(_caliper_duckdb_archives)
+endif()
 list(APPEND CALIPER_DEPENDENCY_LIBS ${CALIPER_DUCKDB_LIBS})
 message(STATUS "    ✓ DuckDB configured (target: duckdb_static)")
 
@@ -792,8 +800,8 @@ else()
         if(_caliper_linux_arch MATCHES "^(aarch64|arm64)$")
             message(FATAL_ERROR
                 "PyTorch ${PYTORCH_VERSION} publishes no prebuilt LibTorch zip for Linux aarch64.\n"
-                "Install the matching PyTorch wheel in Python and pass its CMake prefix through CALIPER_TORCH_DIR:\n"
-                "  pip install torch==${PYTORCH_VERSION}\n"
+                "Install a PyTorch wheel for your device and pass its CMake prefix through CALIPER_TORCH_DIR:\n"
+                "  On DGX Spark, use torch==2.15.0 from https://download.pytorch.org/whl/cu132.\n"
                 "  cmake ... -DCALIPER_TORCH_DIR=\"$(python3 -c 'import torch; print(torch.utils.cmake_prefix_path)')\"\n"
                 "You can also set CALIPER_TORCH_DIR in your environment to a conda or source-built LibTorch ${PYTORCH_VERSION} prefix, "
                 "or pass -DCALIPER_WITH_TORCH=OFF to build without LibTorch.")
