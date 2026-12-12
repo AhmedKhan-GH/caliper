@@ -126,11 +126,12 @@ jobs:
     name: Report nightly failure
     needs: [guard, native, browser, windows]
     if: >-
-      ${{ !cancelled() && contains(needs.*.result, 'failure') &&
+      ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
     concurrency:
       group: nightly-failure-issue
+      queue: max
     permissions:
       actions: read
       issues: write
@@ -145,31 +146,40 @@ jobs:
           night=$(gh api "$run" --jq '.created_at[0:10]')
           title="Nightly Tests Failure for $night"
           marker="<!-- nightly-tests:$night -->"
+          attempt_marker="<!-- nightly-attempt:$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT -->"
           link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
 
           # Keep the latest result for each job, including jobs retained from a partial rerun.
-          jobs=$(gh api --paginate --slurp "$run/jobs?filter=all&per_page=100" | jq -r '
-            [.[].jobs[] | select(.name != "Report nightly failure")]
-            | group_by(.name)[] | max_by(.run_attempt)
-            | select(.conclusion == "failure" or .conclusion == "timed_out")
-            | "- <code>\(.name | @html)</code> (\(.conclusion))"')
-          body=$(printf '%s\n\n[Workflow run](%s)\n\n%s\n' "$marker" "$link" \
+          jobs=$(
+            for ((attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++)); do
+              gh api --paginate "$run/attempts/$attempt/jobs?per_page=100" || exit 1
+            done | jq -rs '
+              reduce .[].jobs[] as $job ({}; .[$job.name] = $job.conclusion)
+              | to_entries[] | select(.key != "Report nightly failure")
+              | select(.value == "failure" or .value == "timed_out" or .value == "cancelled")
+              | "- <code>\(.key | @html)</code> (\(.value))"'
+          )
+          entry=$(printf '%s\n\n[Workflow run, attempt %s](%s)\n\n%s\n' "$attempt_marker" "$GITHUB_RUN_ATTEMPT" "$link" \
             "${jobs:-GitHub did not list any failed jobs. See the workflow run for details.}")
 
           # Use the original run date and include closed issues so a rerun updates the same report.
           issue=$(gh api --paginate --slurp --method GET "$repo/issues" -f state=all \
             -f 'creator=github-actions[bot]' -f "since=${night}T00:00:00Z" -F per_page=100 | \
-            jq -r --arg marker "$marker" '
-              first(.[][] | select(.pull_request == null and ((.body // "") | startswith($marker))) | .number) // empty')
+            jq -c --arg marker "$marker" '
+              first(.[][] | select(.pull_request == null and ((.body // "") | startswith($marker)))) // empty')
           label=$(gh api --paginate "$repo/labels?per_page=100" --jq '.[] | select(.name == "nightly") | .name')
           if [[ -z "$label" ]]; then
             gh api --method POST "$repo/labels" -f name=nightly --silent
           fi
 
           if [[ -n "$issue" ]]; then
-            gh api --method PATCH "$repo/issues/$issue" -f "body=$body" --jq '.html_url'
-            gh api --method POST "$repo/issues/$issue/labels" -f 'labels[]=nightly' --silent
+            number=$(jq -r '.number' <<< "$issue")
+            body=$(jq -r --arg marker "$attempt_marker" --arg entry "$entry" '
+              .body | if contains($marker) then . else . + "\n\n" + $entry end' <<< "$issue")
+            gh api --method PATCH "$repo/issues/$number" -f "body=$body" --jq '.html_url'
+            gh api --method POST "$repo/issues/$number/labels" -f 'labels[]=nightly' --silent
           else
+            body=$(printf '%s\n\n%s' "$marker" "$entry")
             gh api --method POST "$repo/issues" -f "title=$title" -f "body=$body" \
               -f 'labels[]=nightly' --jq '.html_url'
           fi
