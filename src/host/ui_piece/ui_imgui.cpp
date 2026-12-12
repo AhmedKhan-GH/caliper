@@ -3115,6 +3115,10 @@ void UiPanelHost::reset_frames() {
     impl_->scan_writes = nlohmann::json::object();
 }
 
+const UiFrameInput* UiPanelHost::presented_input() const {
+    return impl_->shown_input.get();
+}
+
 const UiDiagnostic& UiPanelHost::diagnostic() const {
     return impl_->refused ? impl_->refusal : impl_->vm.diagnostic();
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -1803,6 +1804,118 @@ def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_
         handle.remove()
 
 
+def test_owned_full_reply_pairs_ink_activations_and_occlusion(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        ink = torch.tensor([[[[0.25, -0.5], [0.75, 1.0]]]])
+        identity = "a" * 32
+        expand = {"occlude": {"size": 1, "stride": 1, "fill": 0.0}}
+        request = _scores_request(ink, key="stroke", eval_id=identity, expand=expand)
+        result = _serve(eval_env.eval_service, request, 20)
+        assert result["eval_id"] == identity
+        assert result["sources"] == ["eval.owned.stroke", "eval.own1.stroke"]
+        frame = _publish._TENSORS["eval.own1.stroke"].flatten()
+        length = int(frame[0])
+        header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+        assert (header["id"], header["step"]) == (identity, 20)
+        assert "parent" not in header
+        views = {}
+        offset = length + 1
+        for name, shape in header["views"]:
+            end = offset + math.prod(shape)
+            views[name] = frame[offset:end].reshape(shape)
+            offset = end
+        assert torch.equal(views["classification"][0, 1:5], ink.flatten())
+        assert torch.equal(views["head.act"], views["output"])
+        occluded = ink.expand(ink.numel(), -1, -1, -1).clone()
+        occluded.flatten(1).diagonal().zero_()
+        images = torch.cat((ink, occluded))
+        assert len(model.batches) == 2
+        assert torch.equal(model.batches[0], ink)
+        assert torch.equal(model.batches[1], images)
+        assert torch.all(views["occlusion"][:, :2] == torch.tensor([0.0, 20.0]))
+        with torch.no_grad():
+            expected = torch.log_softmax(model.head(images.flatten(1)), dim=1)
+        torch.testing.assert_close(views["occlusion"][:, 2:], expected)
+    finally:
+        handle.remove()
+
+
+def test_owned_full_reply_refuses_invalid_occlusion(eval_env, monkeypatch):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        monkeypatch.setattr(svc, "_score_batch", lambda *_: (None, None, torch.full((5, 5), float("nan"))))
+        request = _scores_request(torch.zeros(1, 1, 2, 2), key="stroke", eval_id="a" * 32,
+                                  expand={"occlude": {"size": 1, "stride": 1, "fill": 0.0}})
+        replies = []
+        svc.submit(request, lambda *args: replies.append(args))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BAD_REQUEST)
+        assert "eval.own1.stroke" not in _publish._TENSORS
+    finally:
+        handle.remove()
+
+
+def test_subscribed_owned_reply_reports_a_missed_stage(eval_env, monkeypatch):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        ink = torch.zeros(1, 4)
+        request = _scores_request(ink, key="stroke", eval_id="a" * 32)
+        pinned = "eval.own1.stroke"
+        ring = types.SimpleNamespace(snapshot_subscriptions=lambda names: {pinned} if pinned in names else set())
+        monkeypatch.setattr(caliper, "_routes", [types.SimpleNamespace(ring=ring)])
+        monkeypatch.setattr(caliper, "show", lambda *_args, **_kwargs: False)
+        replies = []
+        svc = eval_env.eval_service
+        svc.submit(request, lambda *args: replies.append(args))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BUSY)
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize("stage_result", [False, True])
+def test_paired_wire_reply_waits_for_late_stage(eval_env, monkeypatch, stage_result):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        view = "eval.own1.stroke"
+        ready = False
+        group, subscriber = object(), object()
+        ring = types.SimpleNamespace(views={}, lock=threading.Lock(), immediate_publish=nullcontext)
+        ring.snapshot_subscriptions = lambda names: {(id(ring), view, group, subscriber)} if ready and view in names else set()
+        ring.republish_cpu_groups = lambda *_args, **_kwargs: False
+        monkeypatch.setattr(caliper, "_routes", [types.SimpleNamespace(ring=ring)])
+        monkeypatch.setattr(caliper, "show", lambda _tensor, name, **_kwargs: ready and name == view and stage_result)
+        request = _scores_request(torch.zeros(1, 1, 2, 2), key="stroke", eval_id="a" * 32,
+                                  expand={"occlude": {"size": 1, "stride": 1, "fill": 0.0}})
+        replies = []
+        svc = eval_env.eval_service
+        svc.submit(request, lambda *args: replies.append(args), acknowledge=lambda: None)
+        assert svc.step(20) == 1
+        assert replies == []
+        ready = True
+        svc.on_subscriptions_changed(ring)
+        assert svc.pending
+        assert replies == []
+        assert svc.step(21) == 0
+        (status, result, error), = replies
+        if stage_result:
+            assert (status, result["eval_id"], error) == ("ok", "a" * 32, None)
+        else:
+            assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BUSY)
+    finally:
+        handle.remove()
+
+
 def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
     from caliper import _programs
 
@@ -2271,3 +2384,184 @@ def test_a_keyed_request_on_a_route_without_wire_views_is_served(eval_env):
     finally:
         handle.remove()
         route.close()
+
+
+def _decode_packed_header(snapshot: w.Snapshot) -> dict:
+    flat = snapshot.data.array().reshape(-1)
+    length = int(flat[0])
+    return json.loads(bytes(int(v) for v in flat[1:1 + length]))
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        "python",
+        pytest.param("native", marks=pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")),
+    ],
+)
+def test_owned_eval_late_subscribe_republishes_cpu_snapshot_without_step(eval_env, monkeypatch, sender):
+    monkeypatch.setenv(CALIPER_NETIO, "1" if sender == "native" else "0")
+    model = _RecordingClassifier(4, 3)
+    server = caliper.serve(port=0)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+            eval_env.n = 14
+        svc = eval_env.eval_service
+        assert svc is not None
+        ink = torch.tensor([[0.25, -0.5, 1.0, 0.75]], dtype=torch.float32)
+        full_id = "1" * 32
+        scores_id = "2" * 32
+
+        async def go():
+            async with Viewer(server, EVAL_CAPS + [w.CAP_TIMELINES]) as v:
+                ring = caliper._routes[0].ring
+                taken_before = ring.counters["taken"]
+
+                # First owned full + scores replies register views with no subscribers yet.
+                full_res = _serve(svc, _scores_request(ink, reply="full", key="lane", eval_id=full_id), 14)
+                scores_res = _serve(
+                    svc,
+                    _scores_request(ink, reply="scores", key="evlane", tag=9,
+                                    eval_id=scores_id, parent_eval_id=full_id),
+                    14,
+                )
+                assert full_res["sources"] == ["eval.owned.lane", "eval.own1.lane"]
+                assert scores_res["sources"] == ["eval.owned.evlane"]
+                assert ring.counters["taken"] == taken_before
+
+                # Advance the run step before the viewer subscribes to prove the cached step travels.
+                with eval_env.lock:
+                    eval_env.n = 21
+
+                wanted = ["eval.owned.lane", "eval.own1.lane", "eval.owned.evlane"]
+                await v.expect(w.Views, lambda m: set(wanted) <= {e["name"] for e in m.views})
+
+                sub_ids = {name: i + 1 for i, name in enumerate(wanted)}
+                for name, sid in sub_ids.items():
+                    await v.send(w.Subscribe(sid, name, 300 + sid, max_rate=1000.0))
+                    vr = await v.expect(w.ViewReply, lambda m, s=sid: m.sub == s)
+                    assert vr.error is None, vr.error
+
+                # Snapshots arrive immediately from CPU republish with no second WatchEvalService.step().
+                snaps = {}
+                for name, sid in sub_ids.items():
+                    snaps[name] = await v.expect(w.Snapshot, lambda m, s=sid: m.sub == s, timeout=2.0)
+
+                assert svc.pending is False
+                assert not svc._republish_views
+                assert _decode_packed_header(snaps["eval.owned.lane"])["id"] == full_id
+                assert _decode_packed_header(snaps["eval.own1.lane"])["id"] == full_id
+                ev_header = _decode_packed_header(snaps["eval.owned.evlane"])
+                assert (ev_header["id"], ev_header["parent"], ev_header["step"]) == (scores_id, full_id, 14)
+                for snap in snaps.values():
+                    assert snap.stamp is not None
+                    assert int(snap.stamp.array()[0]) == 14
+
+        run(go())
+    finally:
+        handle.remove()
+        server.close()
+
+
+def test_republish_cpu_groups_falls_back_when_stage_full_or_non_cpu(eval_env):
+    from caliper import _net_ring as NR
+
+    model = _RecordingClassifier(4, 3)
+    server = caliper.serve(port=0)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+            eval_env.n = 5
+        svc = eval_env.eval_service
+        assert svc is not None
+        ink = torch.tensor([[0.1, 0.2, 0.3, 0.4]], dtype=torch.float32)
+        eval_id = "3" * 32
+
+        async def go():
+            async with Viewer(server, EVAL_CAPS) as v:
+                ring = caliper._routes[0].ring
+                _serve(svc, _scores_request(ink, reply="full", key="busy", eval_id=eval_id), 5)
+                await v.expect(w.Views, lambda m: "eval.owned.busy" in {e["name"] for e in m.views})
+
+                # Fill all stages on a dummy group and verify republish_cpu_groups returns False cleanly.
+                with caliper.LOCK:
+                    view_state = ring.views["eval.owned.busy"]
+                    assert not ring.republish_cpu_groups("eval.owned.busy", None, None, [])
+
+                await v.send(w.Subscribe(1, "eval.owned.busy", 401, max_rate=1000.0))
+                await v.expect(w.ViewReply, lambda m: m.sub == 1)
+                await v.expect(w.Snapshot, lambda m: m.sub == 1, timeout=2.0)
+
+                # Simulate a full stage ring on an existing group: republish_cpu_groups must return False.
+                with caliper.LOCK:
+                    group = next(iter(view_state.groups.values()))
+                    saved_stages = list(group.stages)
+                    group.stages = [
+                        NR.Stage(((), torch.float32, None), torch.empty(1), None, torch.zeros(8), busy=True)
+                        for _ in range(NR.STAGE_SETS)
+                    ]
+                    try:
+                        cached_item, cached_step = svc._cached_view_entry("eval.owned.busy")
+                        plan, args = svc._build_show_plan(cached_item[0], cached_item[1], cached_item[2])
+                        assert ring.republish_cpu_groups("eval.owned.busy", plan, args, [group], step=cached_step) is False
+                    finally:
+                        group.stages = saved_stages
+
+                # Non-CPU cached tensor falls back to _republish_views on late subscription.
+                class _DeviceStub:
+                    type = "mps"
+
+                class _FakeGpuTensor:
+                    device = _DeviceStub()
+
+                with svc._lock:
+                    svc._last_replies["eval.owned.busy"] = ("eval.owned.busy", _FakeGpuTensor(), {})
+                    svc._seen_subs.clear()
+                svc.on_subscriptions_changed(ring)
+                assert svc.pending is True
+                assert "eval.owned.busy" in svc._republish_views
+
+        run(go())
+    finally:
+        handle.remove()
+        server.close()
+
+
+def test_cpu_republish_releases_staged_groups_on_exception():
+    from caliper import _net_ring as NR
+
+    class Group:
+        def __init__(self):
+            self.stages = []
+            self.resolved = {}
+            self.last = 0
+
+    first, second = Group(), Group()
+    view = types.SimpleNamespace(kind=1, groups={1: first, 2: second}, last=0)
+    reduced = types.SimpleNamespace(data=torch.zeros(1), aux=None, stats=None)
+    staged = types.SimpleNamespace(stage=types.SimpleNamespace(busy=True))
+    calls = []
+
+    def stage(group, *_args):
+        calls.append(group)
+        if group is second:
+            raise RuntimeError("stage failed")
+        return staged
+
+    ring = types.SimpleNamespace(
+        closed=False, views={"reply": view}, lock=threading.Lock(),
+        engine=types.SimpleNamespace(apply=lambda *_args: reduced),
+        counters={"ring_full": 0, "taken": 0}, _stage=stage, pending=[],
+        _wake=lambda: None,
+    )
+    plan = types.SimpleNamespace(kind=1)
+    with pytest.raises(RuntimeError, match="stage failed"):
+        NR.NetRing.republish_cpu_groups(ring, "reply", plan, None, [first, second], step=1)
+    assert calls == [first, second]
+    assert not staged.stage.busy
+    assert first.last == second.last == view.last == 0
+    assert ring.pending == []
+    assert ring.counters["taken"] == 0

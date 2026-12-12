@@ -689,6 +689,69 @@ class NetRing:
             self.gate_cost += time.perf_counter() - now
         return bool(taken)
 
+    def republish_cpu_groups(self, name: str, plan, args, groups, step=None) -> bool:
+        """Stage a host-resident snapshot at once for specific subscription groups.
+
+        The caller holds ``caliper.LOCK``, preserving the ``caliper.LOCK -> ring.lock``
+        order of ``caliper._dispatch``. This path never touches ``self.tick`` and never
+        queues device work.
+        """
+        if self.closed or not groups:
+            return False
+        v = self.views.get(name)
+        if v is None or v.kind != plan.kind:
+            return False
+        if getattr(getattr(plan, "device", None), "type", None) not in (None, "cpu"):
+            return False
+        with self.lock:
+            live = set(v.groups.values())
+        targets = [g for g in dict.fromkeys(groups) if g in live]
+        if not targets:
+            return False
+        call = Call(plan.kind, name, plan, args)
+        now = time.perf_counter()
+        stamp = time.monotonic_ns()
+        steps = (_run_step() if step is None else step, time.time_ns())
+        serves = getattr(self.engine, "serves", None)
+        prepared = []
+        for g in targets:
+            if serves is not None and not serves(call, g.resolved):
+                continue
+            stage_free = any(not s.busy for s in g.stages) or len(g.stages) < STAGE_SETS
+            if not stage_free:
+                self.counters["ring_full"] += 1
+                return False
+            red = self.engine.apply(call, g.resolved)
+            if red.data.device.type != "cpu":
+                return False
+            if red.aux is not None and red.aux.device.type != "cpu":
+                return False
+            if red.stats is not None and red.stats.device.type != "cpu":
+                return False
+            prepared.append((g, red))
+        if not prepared:
+            return False
+        staged: list[Pending] = []
+        try:
+            for g, red in prepared:
+                p = self._stage(g, v, red, stamp, steps)
+                if p is None:
+                    self.counters["ring_full"] += 1
+                    return False
+                staged.append(p)
+        finally:
+            if len(staged) != len(prepared):
+                for prev in staged:
+                    prev.stage.busy = False
+        for g, _red in prepared:
+            g.last = now
+        v.last = now
+        self.counters["taken"] += len(staged)
+        with self.lock:
+            self.pending.extend(staged)
+        self._wake()
+        return True
+
     def _stage(self, g: Group, v: ViewState, red: Reduced, stamp: int,
                steps: tuple | None = None) -> Pending | None:
         import torch

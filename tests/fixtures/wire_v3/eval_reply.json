@@ -148,6 +148,74 @@
     }
   },
   {
+    "name": "owned full with occlusion",
+    "accepted": true,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "full",
+        "key": "stroke",
+        "eval_id": "11111111111111111111111111111111",
+        "expand": {
+          "occlude": {
+            "size": 1,
+            "stride": 1,
+            "fill": -0.4242
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "owned full with affine",
+    "accepted": false,
+    "request": {
+      "version": 1,
+      "method": "run.eval",
+      "params": {
+        "shape": [
+          1,
+          1,
+          2,
+          2
+        ],
+        "data_b64": [
+          "AAAAAAAAAAAAAAAAAAAAAA=="
+        ],
+        "reply": "full",
+        "key": "stroke",
+        "eval_id": "11111111111111111111111111111111",
+        "expand": {
+          "affine": {
+            "dx": [
+              -1.5,
+              0,
+              1.5
+            ],
+            "dy": [
+              0
+            ],
+            "angles": [
+              -90,
+              90
+            ],
+            "fill": 0
+          }
+        }
+      }
+    }
+  },
+  {
     "name": "occlude whole side and long stride",
     "accepted": true,
     "request": {

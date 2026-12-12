@@ -213,7 +213,7 @@ def eval_options(params):
     if "parent_eval_id" in params and (not owned or reply != EVAL_REPLY_SCORES
                                        or type(parent) is not str or re.fullmatch(r"[0-9a-f]{32}", parent) is None):
         return None
-    if reply != EVAL_REPLY_SCORES and ("tag" in params or "expand" in params or ("key" in params and not owned)):
+    if reply != EVAL_REPLY_SCORES and ("tag" in params or (not owned and ("expand" in params or "key" in params))):
         return None
     tag = params.get("tag", 0)
     if not integer(tag, 0, EVAL_REPLY_TAG_MAX):
@@ -231,6 +231,8 @@ def eval_options(params):
             return None
         ((kind, spec),) = expand.items()
         if kind not in EVAL_EXPANSIONS or type(spec) is not dict or set(spec) != EVAL_EXPANSIONS[kind]:
+            return None
+        if reply == EVAL_REPLY_FULL and kind != "occlude":
             return None
         if len(shape) != 4 or shape[0] != 1 or not _finite_number(spec["fill"]):
             return None
@@ -252,7 +254,7 @@ def eval_options(params):
         if rows * channels * height * width > EVAL_INPUT_ELEMENTS_MAX:
             return None
         expand = (kind, spec)
-    if reply == EVAL_REPLY_SCORES and rows > EVAL_REPLY_ROWS_MAX:
+    if (reply == EVAL_REPLY_SCORES or expand is not None) and rows > EVAL_REPLY_ROWS_MAX:
         return None
     options = {"reply": reply, "tag": tag, "expand": expand, "rows": rows, "key": requester}
     if owned:

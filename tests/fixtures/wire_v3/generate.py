@@ -376,6 +376,10 @@ def eval_reply_cases():
         {"name": "largest tag", "accepted": True, "request": req(reply="scores", tag=16777215)},
         {"name": "tag zero", "accepted": True, "request": req(reply="scores", tag=0)},
         {"name": "occlude", "accepted": True, "request": req(reply="scores", tag=1, expand={"occlude": occlude})},
+        {"name": "owned full with occlusion", "accepted": True, "request": req(
+            reply="full", key="stroke", eval_id="1" * 32, expand={"occlude": occlude})},
+        {"name": "owned full with affine", "accepted": False, "request": req(
+            reply="full", key="stroke", eval_id="1" * 32, expand={"affine": affine})},
         {"name": "occlude whole side and long stride", "accepted": True, "request": req(
             reply="scores", expand={"occlude": {"size": 2, "stride": 2, "fill": 0}})},
         {"name": "affine", "accepted": True, "request": req(reply="scores", expand={"affine": affine})},

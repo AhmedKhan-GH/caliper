@@ -14,6 +14,7 @@ export type UiContext = {
     step: number?,
     viewer_only: boolean,
     can_evaluate: boolean,
+    failed_evaluation: string?,
     run_state: string?,
     run: string?,
     props: { [string]: any }?,

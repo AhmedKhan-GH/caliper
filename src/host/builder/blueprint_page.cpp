@@ -240,6 +240,7 @@ struct BlueprintPage::Impl {
         std::uint64_t generation = 0;
         std::future<cb::CommandResult> result;
         std::string evaluation_lane;
+        std::string evaluation_id;
         cb::CommandInvocation poll;
     };
     std::vector<PieceCommand> piece_commands;
@@ -262,7 +263,7 @@ struct BlueprintPage::Impl {
                 ++it;
                 continue;
             }
-            runtime->note_command_result(it->panel, it->name, result, it->generation);
+            runtime->note_command_result(it->panel, it->name, result, it->generation, it->evaluation_id);
             it = piece_commands.erase(it);
         }
     }
@@ -1135,6 +1136,7 @@ struct BlueprintPage::Impl {
                             bp && !bp->evaluation_owner.empty() && !uc.command.evaluation_id.empty()) {
                             inv.evaluation_owner = bp->evaluation_owner;
                             inv.evaluation_id = std::move(uc.command.evaluation_id);
+                            pending.evaluation_id = inv.evaluation_id;
                             inv.parent_evaluation = std::move(uc.command.parent_evaluation);
                             inv.evaluation_run = std::move(uc.command.evaluation_run);
                             if (const auto* control = ses->run_control())
@@ -1634,6 +1636,24 @@ std::string BlueprintPage::source_frame_json() const {
             value["partial"] = frame->partial_frame;
             value["held"] = frame->kept_last_good_frame;
             value["error_card"] = frame->error_card;
+            if (const auto* input = impl_->runtime->ui_panel_presented_input(panel.id)) {
+                for (const auto& source : input->bound_sources)
+                    if (!source.evaluation_id.empty())
+                        value["evaluation_sources"][source.slot] = source.evaluation_id;
+                if (value.contains("evaluation_sources") && input->states.contains("draw_evaluation"))
+                    value["evaluation_state"] = input->states["draw_evaluation"];
+            }
+            const std::string presentation_state = "draw_presented_" + panel.id;
+            for (const auto& write : frame->state_writes) {
+                if (write.id == "draw_evaluation") {
+                    value["evaluation_write"] = write.value;
+                } else if (write.id == presentation_state) {
+                    value["presented_evaluation"] = write.value;
+                }
+            }
+            for (const auto& command : frame->commands)
+                if (!command.evaluation_id.empty())
+                    value["evaluation_requests"].push_back(command.evaluation_id);
             for (const auto& widget : frame->widgets) {
                 if (widget.kind != "scene") continue;
                 if (const auto* scene = impl_->runtime->ui_viewport_scene(panel.id, widget.label))

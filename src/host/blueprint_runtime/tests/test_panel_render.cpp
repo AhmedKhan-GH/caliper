@@ -199,7 +199,9 @@ std::shared_ptr<SyntheticLiveSource> make_mnist_live_source(bool include_eval) {
                 for (int c = 0; c < 10; ++c)
                     reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
             }
-            live->set_tensor("live:eval.reply.evidence", make_f32_tensor({1 + 23 * 23, 12}, reply));
+            const auto scores = make_f32_tensor({1 + 23 * 23, 12}, reply);
+            live->set_tensor("live:eval.reply.evidence", scores);
+            live->set_tensor("live:eval.single.occlusion", scores);
         }
     }
     return live;

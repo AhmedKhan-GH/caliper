@@ -272,12 +272,13 @@ def _error_of(exc) -> dict:
 class _Waiting:
     """The newest request of one key and every caller that waits for its reply."""
 
-    __slots__ = ("params", "section", "waiters")
+    __slots__ = ("params", "section", "waiters", "on_wire")
 
-    def __init__(self, params, section, waiters):
+    def __init__(self, params, section, waiters, on_wire=False):
         self.params = params
         self.section = section
         self.waiters = waiters
+        self.on_wire = on_wire
 
 
 class WatchEvalService:
@@ -299,7 +300,10 @@ class WatchEvalService:
         self._waiter_count = 0
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
+        self._last_views_step: int | None = None
         self._last_replies: dict[str, tuple[str, Any, dict]] = {}   # by reply view
+        self._last_reply_steps: dict[str, int | None] = {}          # by reply view
+        self._awaiting_delivery: dict[str, tuple[Any, dict, list]] = {}
         self._owned_publications: dict[str, int] = {}
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
@@ -350,11 +354,15 @@ class WatchEvalService:
                 return
             self._closed = True
             waiters = [reply for waiting in self._waiting.values() for reply in waiting.waiters]
+            waiters.extend(reply for _, _, callbacks in self._awaiting_delivery.values() for reply in callbacks)
             self._waiting = {}
+            self._awaiting_delivery.clear()
             self._waiter_count = 0
             self._republish_views.clear()
             self._last_views.clear()
+            self._last_views_step = None
             self._last_replies.clear()
+            self._last_reply_steps.clear()
             if self._owned_publications:
                 from . import _publish
 
@@ -392,7 +400,8 @@ class WatchEvalService:
         with self._lock:
             if self._closed:
                 raise Refused(INTERPRET_CLOSED, "The model evaluation service is closed.")
-            if self._waiter_count >= EVAL_WAITERS_MAX:
+            waiting_on_delivery = sum(len(callbacks) for _, _, callbacks in self._awaiting_delivery.values())
+            if self._waiter_count + waiting_on_delivery >= EVAL_WAITERS_MAX:
                 raise Refused(
                     INTERPRET_BUSY,
                     f"At most {EVAL_WAITERS_MAX} model evaluation requests can wait for a step.",
@@ -412,13 +421,16 @@ class WatchEvalService:
                 self._check_view_room(views[0], coming + list(views[1:]))
             if acknowledge is not None:
                 acknowledge()
+            previous = self._awaiting_delivery.pop(f"{protocol.EVAL_OWNED_SINGLE_VIEW}.{key}", None) if scoped else None
+            if previous is not None:
+                superseded = previous[2]
             waiting = self._waiting.get(lane)
             if waiting is None:
-                self._waiting[lane] = _Waiting(params, owned_section, [reply])
+                self._waiting[lane] = _Waiting(params, owned_section, [reply], acknowledge is not None)
             elif scoped:
-                superseded = waiting.waiters
-                self._waiter_count -= len(superseded)
-                self._waiting[lane] = _Waiting(params, owned_section, [reply])
+                superseded = [*superseded, *waiting.waiters]
+                self._waiter_count -= len(waiting.waiters)
+                self._waiting[lane] = _Waiting(params, owned_section, [reply], acknowledge is not None)
             else:
                 waiting.params, waiting.section = params, owned_section
                 waiting.waiters.append(reply)
@@ -478,6 +490,58 @@ class WatchEvalService:
                     "of the instrument.",
                 )
 
+    def _cached_view_entry(self, name: str) -> tuple[tuple[str, Any, dict], int | None] | None:
+        """Return ``((name, tensor, kwargs), step_val)`` for ``name`` (under ``_lock``)."""
+        item = self._last_replies.get(name)
+        if item is not None:
+            return item, self._last_reply_steps.get(name)
+        for view_item in self._last_views:
+            if view_item[0] == name:
+                return view_item, self._last_views_step
+        return None
+
+    def _finish_delivery(self, name, tensor, error=None) -> None:
+        """Settle a paired reply when its subscribed route stages it or reports a refusal."""
+        with self._lock:
+            delivery = self._awaiting_delivery.get(name)
+            if delivery is None or delivery[0] is not tensor:
+                return
+            _, result, waiters = self._awaiting_delivery.pop(name)
+        for reply in waiters:
+            try:
+                if error is None:
+                    reply("ok", result, None)
+                else:
+                    reply("error", None, _error_of(error))
+            except Exception:
+                pass
+
+    def _build_show_plan(self, name: str, tensor, kwargs: dict):
+        """Build ``(plan, args)`` for ``caliper.show(tensor, name, rate=0, **kwargs)`` under ``pkg.LOCK``."""
+        pkg = self._pkg
+        if kwargs:
+            try:
+                cm = pkg._cmap(kwargs.get("cmap", "viridis"))
+                vmin = kwargs.get("vmin", None)
+                vmax = kwargs.get("vmax", None)
+                if vmin is not None or vmax is not None:
+                    pkg.check_range(vmin, vmax)
+                raw = bool(kwargs.get("_raw", False))
+                dims = kwargs.get("dims", None)
+                data_view = kwargs.get("data_view", None)
+                if dims is not None or data_view is not None:
+                    args = (tensor, cm, vmin, vmax, (raw, name, dims, data_view))
+                    plan = pkg._dv_show_plan(*args)
+                else:
+                    args = (tensor, cm, vmin, vmax, raw)
+                    plan = pkg.plan_show(*args)
+                return plan, args
+            except Exception:
+                pass
+        cm = pkg._cmap("viridis")
+        args = (tensor, cm, None, None, False)
+        return pkg.plan_show(*args), args
+
     def on_subscriptions_changed(self, ring) -> None:
         """Schedule an immediate snapshot republish when a viewer subscribes to ``eval.*``."""
         with self._lock:
@@ -486,7 +550,7 @@ class WatchEvalService:
             names = self._last_view_names
         current = ring.snapshot_subscriptions(names)
         rid = id(ring)
-        notify = False
+        added_groups: dict[str, list] = {}
         with self._lock:
             if self._closed or self._last_view_names != names:
                 return
@@ -494,8 +558,48 @@ class WatchEvalService:
             added = current - prev_for_ring
             self._seen_subs.difference_update(prev_for_ring)
             self._seen_subs.update(current)
-            if added:
-                self._republish_views.update(entry[1] for entry in added)
+            if not added:
+                return
+            for _, view_name, group, _ in added:
+                groups = added_groups.setdefault(view_name, [])
+                if group not in groups:
+                    groups.append(group)
+
+        remaining: list[str] = []
+        republish_cpu = getattr(ring, "republish_cpu_groups", None)
+        for view_name, groups in added_groups.items():
+            if republish_cpu is None or not view_name.startswith(_OWNED_REPLY_PREFIXES):
+                remaining.append(view_name)
+                continue
+            with self._pkg.LOCK:
+                with self._lock:
+                    if self._closed:
+                        return
+                    cached = self._cached_view_entry(view_name)
+                if cached is None:
+                    continue
+                (_name, tensor, kwargs), cached_step = cached
+                if getattr(getattr(tensor, "device", None), "type", None) != "cpu":
+                    remaining.append(view_name)
+                    continue
+                try:
+                    plan, args = self._build_show_plan(view_name, tensor, kwargs)
+                    staged = plan is not None and republish_cpu(
+                        view_name, plan, args, groups, step=cached_step
+                    )
+                except Exception:
+                    staged = False
+            if staged:
+                self._finish_delivery(view_name, tensor)
+            else:
+                    remaining.append(view_name)
+
+        if not remaining:
+            return
+        notify = False
+        with self._lock:
+            if not self._closed:
+                self._republish_views.update(remaining)
                 self._has_pending = True
                 notify = True
         if notify and self.controls is not None:
@@ -520,15 +624,24 @@ class WatchEvalService:
                     stack.enter_context(imm())
             for name, tensor, kwargs in items:
                 try:
+                    subscribed = name.startswith(_OWNED_REPLY_PREFIXES) and any(
+                        route.ring.snapshot_subscriptions((name,)) for route in routes
+                        if hasattr(route.ring, "snapshot_subscriptions")
+                    )
                     if kwargs:
                         try:
-                            pkg.show(tensor, name, rate=0, **kwargs)
+                            taken = pkg.show(tensor, name, rate=0, **kwargs)
                         except Exception:
-                            pkg.show(tensor, name, rate=0)
+                            taken = pkg.show(tensor, name, rate=0)
                     else:
-                        pkg.show(tensor, name, rate=0)
+                        taken = pkg.show(tensor, name, rate=0)
+                    if subscribed and not taken:
+                        failed[name] = Refused(INTERPRET_BUSY, "The subscribed evaluation reply could not be staged.")
+                    if subscribed:
+                        self._finish_delivery(name, tensor, failed.get(name))
                 except Exception as exc:
                     failed.setdefault(name, exc)
+                    self._finish_delivery(name, tensor, exc)
         return failed
 
     def step(self, step_num=None) -> int:
@@ -551,6 +664,7 @@ class WatchEvalService:
 
         publications = []
         outcomes = []
+        paired_deliveries = []
         coming: list[str] = []
         owned = {name: tensor for name, tensor, _ in cached_views if name.startswith(_OWNED_REPLY_PREFIXES)}
         for item in waiting:
@@ -576,6 +690,11 @@ class WatchEvalService:
                     owned = proposed
                 publications.append(publication)
                 status, payload, err = "ok", result, None
+                if item.on_wire and "occlude" in (item.params.get("expand") or {}) and result.get("eval_id"):
+                    view = result["sources"][-1]
+                    if view.startswith(f"{protocol.EVAL_OWNED_SINGLE_VIEW}.") and any(self._wire_rings()):
+                        paired_deliveries.append((view, publication[1][view], result, item.waiters, publication))
+                        item.waiters = []
             except BaseException as exc:
                 if not isinstance(exc, Exception):
                     raise
@@ -586,6 +705,18 @@ class WatchEvalService:
         # of each view that a viewer subscribed to while these requests waited and that no evaluation showed.
         # A publication that fails is the error reply of its own request, as when each request published alone,
         # and a failure of the publication step itself is the error reply of every request that has none.
+        superseded = []
+        with self._lock:
+            for view, tensor, result, waiters, _ in paired_deliveries:
+                previous = self._awaiting_delivery.get(view)
+                if previous is not None:
+                    superseded.extend(previous[2])
+                self._awaiting_delivery[view] = tensor, result, waiters
+        for reply in superseded:
+            try:
+                reply("error", None, {"code": INTERPRET_REFUSED, "message": "A newer evaluation replaced this request."})
+            except Exception:
+                pass
         try:
             failed = self._publish_and_show(publications, [item for item in cached_views if item[0] in republish])
         except Exception as exc:
@@ -594,6 +725,10 @@ class WatchEvalService:
             exc = failed.get(id(outcome[4])) if outcome[4] is not None else None
             if exc is not None:
                 outcome[1:4] = "error", None, _error_of(exc)
+        for view, tensor, _, _, publication in paired_deliveries:
+            exc = failed.get(id(publication))
+            if exc is not None:
+                self._finish_delivery(view, tensor, exc)
 
         for waiters, status, payload, err, _publication in outcomes:
             for reply in waiters:
@@ -621,7 +756,7 @@ class WatchEvalService:
         """Publish the tensors of the evaluations of one checkpoint, remember their views for later
         subscribers, and show them as one immediate batch with each ``cached`` snapshot that no evaluation shows.
 
-        ``publications`` holds one ``(show_items, pub_tensors, reply)`` for each evaluation. Returns the
+        ``publications`` holds one ``(show_items, pub_tensors, reply, step_val)`` for each evaluation. Returns the
         error of each publication that failed, by its ``id``; a publication whose tensors fail is not shown."""
         from . import _programs, _publish
         model = self._model
@@ -629,7 +764,7 @@ class WatchEvalService:
         failed: dict = {}
         published = []
         for publication in publications:
-            items, pub_tensors, _reply = publication
+            items, pub_tensors, _reply, _step_val = publication
             safe_pub = {
                 name: tensor
                 for name, tensor in pub_tensors.items()
@@ -649,7 +784,7 @@ class WatchEvalService:
                 continue
             published.append(publication)
         publications = published
-        show_items: list[tuple[str, Any, dict]] = [item for items, _, _ in publications for item in items]
+        show_items: list[tuple[str, Any, dict]] = [item for items, _, _, _ in publications for item in items]
         shown = {name for name, _, _ in show_items}
         cached = [item for item in cached if item[0] not in shown]
 
@@ -662,18 +797,20 @@ class WatchEvalService:
                     current_subs.update(ring.snapshot_subscriptions(view_names))
             with self._lock:
                 if not self._closed:
-                    for items, _pub_tensors, reply in publications:
+                    for items, _pub_tensors, reply, step_val in publications:
                         if reply:
                             for item in items:
                                 self._last_replies[item[0]] = item
+                                self._last_reply_steps[item[0]] = step_val
                         else:
                             self._last_views = list(items)
+                            self._last_views_step = step_val
                     self._last_view_names = tuple(name for name, _, _ in self._cached_views())
                     kept = set(self._last_view_names) - set(view_names)
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
         not_shown = self._show_views(show_items + list(cached))
-        self._mark_reply_views([name for items, _, reply in publications if reply for name, _, _ in items
+        self._mark_reply_views([name for items, _, reply, _ in publications if reply for name, _, _ in items
                                 if name not in not_shown])
         for publication in publications:
             for name, _, _ in publication[0]:
@@ -707,10 +844,8 @@ class WatchEvalService:
             return self._evaluate_scores(x, options, step_num)
         return self._evaluate_full(x, options, step_num)
 
-    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
-        """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
-        log-probabilities, with no hooks and no other publication. The view is ``eval.reply``, or
-        ``eval.reply.<key>`` for a request with a key."""
+    def _score_batch(self, x, options: dict, step_val):
+        """Return the input and output shapes and rows of tag, step and log-probabilities."""
         import torch
         from . import _eval_expand
 
@@ -726,25 +861,33 @@ class WatchEvalService:
                 )
             scores = _log_probabilities(out.detach().float())
 
-        step_val = self._step_value(step_num)
         reply = torch.cat((
             scores.new_full((rows, 1), float(options["tag"])),
             scores.new_full((rows, 1), float(-1 if step_val is None else step_val)),
             scores,
         ), dim=1).contiguous()
-        prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
+        return batch.shape, out.shape, reply
+
+    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
+        """Publish a scores-only reply with no activation views."""
+        import torch
+
+        step_val = self._step_value(step_num)
+        input_shape, output_shape, reply = self._score_batch(x, options, step_val)
+        first = reply[0, 2:]
+        prediction = int(first.argmax().item()) if bool(torch.isfinite(first).all()) else None
         view = protocol.reply_view(options["key"])
         result = {
             "step": step_val,
-            "input_shape": list(batch.shape),
-            "output_shape": list(out.shape),
+            "input_shape": list(input_shape),
+            "output_shape": list(output_shape),
             "prediction": prediction,
             "sources": [view],
             "tag": options["tag"],
         }
         if "eval_id" in options:
             return self._owned_result(result, options, [("reply", reply)])
-        return result, ([(view, reply, _reply_budget())], {view: reply}, True)
+        return result, ([(view, reply, _reply_budget())], {view: reply}, True, step_val)
 
     def _owned_result(self, result, options, tensors, *, single=False):
         from ._eval_frame import pack_evaluation
@@ -760,7 +903,12 @@ class WatchEvalService:
         if single:
             views.append(f"{protocol.EVAL_OWNED_SINGLE_VIEW}.{options['key']}")
         result.update(eval_id=eval_id, sources=views)
-        return result, ([(name, frame, _reply_budget()) for name in views], dict.fromkeys(views, frame), True)
+        return result, (
+            [(name, frame, _reply_budget()) for name in views],
+            dict.fromkeys(views, frame),
+            True,
+            result["step"],
+        )
 
     def _evaluate_full(self, x, options, step_num) -> tuple[dict, tuple]:
         """The full reply: the input, output, scores and every picked module's activation."""
@@ -841,6 +989,14 @@ class WatchEvalService:
         }
         if "eval_id" in options:
             roles = [(name[5:], tensor) for name, tensor, _ in show_items]
+            if options["expand"] is not None:
+                if classification is None or prediction is None:
+                    raise Refused(INTERPRET_BAD_REQUEST, "Stroke evidence needs finite classification scores.")
+                _, _, occlusion = self._score_batch(x, options, step_val)
+                occlusion = occlusion.cpu()
+                if not bool(occlusion.isfinite().all()):
+                    raise Refused(INTERPRET_BAD_REQUEST, "Stroke evidence needs finite occlusion scores.")
+                roles.append(("occlusion", occlusion))
             return self._owned_result(result, options, roles, single=x_f32.ndim >= 2 and x_f32.shape[0] == 1)
 
         if x_f32.ndim >= 2 and x_f32.shape[0] == 1:
@@ -853,4 +1009,4 @@ class WatchEvalService:
                     pub_tensors[single_name] = pub_tensors[name]
             show_items.extend(single_items)
 
-        return result, (show_items, pub_tensors, False)
+        return result, (show_items, pub_tensors, False, step_val)
