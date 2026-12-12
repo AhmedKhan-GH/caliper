@@ -1,0 +1,472 @@
+// The live session protocol through the real client and reader, without an app.
+#define DOCTEST_CONFIG_IMPLEMENT
+#include "gpu_skip.h"
+
+#include "live/live_metal.h"
+#include "live/live_shm.h"
+#include "live/live_source.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <memory>
+#include <utility>
+
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <crt_externs.h>
+#else
+#include <sys/prctl.h>
+#endif
+
+using namespace caliper_live;
+
+#ifdef __linux__
+static bool fail_reservation = false;
+extern "C" int __real_posix_fallocate(int, off_t, off_t);
+extern "C" int __wrap_posix_fallocate(int fd, off_t offset, off_t len) {
+    if (std::exchange(fail_reservation, false)) return ENOSPC;
+    return __real_posix_fallocate(fd, offset, len);
+}
+#endif
+
+namespace {
+
+const char* test_program = nullptr;
+using Client = std::unique_ptr<CaliperLiveClient, decltype(&caliper_live_client_close)>;
+
+struct Session {
+    std::string root;
+    std::string token;
+
+    Session() {
+        std::string path = (std::filesystem::temp_directory_path() / "caliper-live-posix-XXXXXX").string();
+        REQUIRE(mkdtemp(path.data()) != nullptr);
+        root = path;
+        token = "a2-" + std::to_string(getpid()) + "-" + path.substr(path.size() - 6);
+    }
+
+    ~Session() {
+        caliper_live_list_sessions_in(root.c_str(), nullptr, 0);
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+};
+
+Client open_client(const char* root, const char* token) {
+    CaliperLiveClientDesc desc{};
+    desc.struct_size = sizeof desc;
+    desc.data_dir = root;
+    desc.session = token;
+    return Client(caliper_live_client_open(&desc), caliper_live_client_close);
+}
+
+CaliperLiveViewDesc points(int64_t count) {
+    CaliperLiveViewDesc d{};
+    d.struct_size = sizeof d;
+    d.name = "points";
+    d.kind = CALIPER_LIVE_KIND_POINTS;
+    d.dtype = CALIPER_DT_F32;
+    d.ndim = 2;
+    d.shape[0] = count;
+    d.shape[1] = 3;
+    d.aux_count = count;
+    return d;
+}
+
+CaliperLiveSegmentInfo info(CaliperLiveSegment* segment) {
+    CaliperLiveSegmentInfo i{};
+    i.struct_size = sizeof i;
+    caliper_live_segment_info(segment, &i);
+    return i;
+}
+
+float* region(void* base, uint64_t offset) {
+    return reinterpret_cast<float*>(static_cast<char*>(base) + offset);
+}
+
+bool publish(CaliperLiveSegment* segment, float value, uint64_t series_total = 0) {
+    const int slot = caliper_live_segment_acquire(segment, nullptr);
+    if (slot < 0) return false;
+    const auto i = info(segment);
+    if (i.viewer_reading_slot == (uint32_t)slot || i.viewer_prev_slot == (uint32_t)slot) return false;
+    std::fill_n(region(i.host_ptr, i.slot_offset[slot]), i.payload_bytes / sizeof(float), value);
+    if (i.aux_bytes)
+        std::fill_n(region(i.host_ptr, i.aux_offset[slot]), i.aux_bytes / sizeof(float), value + 1);
+    auto* stats = region(i.host_ptr, i.stats_offset[slot]);
+    stats[0] = stats[1] = value;
+    CaliperLivePublish p{};
+    p.struct_size = sizeof p;
+    p.stamp_ns = caliper_live_now_ns();
+    p.series_total = series_total;
+    return caliper_live_segment_publish(segment, slot, &p) == 1;
+}
+
+bool transfer(int fd, char* byte, bool send) {
+    ssize_t n;
+    do { n = send ? write(fd, byte, 1) : read(fd, byte, 1); } while (n < 0 && errno == EINTR);
+    return n == 1;
+}
+
+int producer(const char* root, const char* token) {
+#ifdef __linux__
+    if (prctl(PR_SET_NAME, "train ) ( test", 0, 0, 0)) return 1;
+#endif
+    auto client = open_client(root, token);
+    if (!client) return 1;
+    auto d = points(2);
+    auto* view = caliper_live_client_add_view(client.get(), &d);
+    d.name = "series";
+    d.kind = CALIPER_LIVE_KIND_SERIES;
+    d.ndim = 1;
+    d.shape[0] = 4;
+    d.aux_count = 0;
+    auto* series = caliper_live_client_add_view(client.get(), &d);
+    if (!view || !series || !publish(view, 11) || !publish(series, 3, 4)) return 1;
+    char reply = '!';
+    char command;
+    if (!transfer(STDOUT_FILENO, &reply, true)) return 1;
+    while (transfer(STDIN_FILENO, &command, false)) {
+        if (command == 'q') return caliper_live_client_attached(client.get()) ? 1 : 0;
+        if (command == 'p' && (!caliper_live_client_attached(client.get()) || !publish(view, 22))) return 1;
+        if (command == 'r') {
+            caliper_live_segment_retain(view);
+            const auto old = info(view);
+            const bool ok = caliper_live_client_remove_view(client.get(), view) &&
+                            *region(old.host_ptr, old.slot_offset[old.published_slot]) == 22;
+            caliper_live_segment_release(view);
+            if (!ok) return 1;
+            d = points(3);
+            view = caliper_live_client_add_view(client.get(), &d);
+            if (!view || !publish(view, 33)) return 1;
+        }
+        if (!transfer(STDOUT_FILENO, &reply, true)) return 1;
+    }
+    return 1;
+}
+
+struct Producer {
+    explicit Producer(const Session& session) {
+        int channels[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, channels) == 0);
+        fd = channels[0];
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addclose(&actions, channels[0]);
+        posix_spawn_file_actions_adddup2(&actions, channels[1], STDIN_FILENO);
+        posix_spawn_file_actions_adddup2(&actions, channels[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&actions, channels[1]);
+        const char* args[] = {test_program, "--produce", session.root.c_str(), session.token.c_str(), nullptr};
+#ifdef __APPLE__
+        char** environment = *_NSGetEnviron();
+#else
+        char** environment = environ;
+#endif
+        const int rc = posix_spawnp(&pid, test_program, &actions, nullptr,
+                                    const_cast<char* const*>(args), environment);
+        posix_spawn_file_actions_destroy(&actions);
+        close(channels[1]);
+        if (rc != 0) close(fd);
+        REQUIRE(rc == 0);
+    }
+
+    ~Producer() {
+        if (pid > 0) {
+            kill(pid, SIGKILL);
+            finish();
+        }
+        close(fd);
+    }
+
+    void expect_reply() {
+        char reply = 0;
+        REQUIRE(transfer(fd, &reply, false));
+        REQUIRE(reply == '!');
+    }
+
+    void send(char command) { REQUIRE(transfer(fd, &command, true)); }
+
+    int finish() {
+        int status = 0;
+        pid_t reaped;
+        do { reaped = waitpid(pid, &status, 0); } while (reaped < 0 && errno == EINTR);
+        pid = -1;
+        return reaped < 0 ? -1 : status;
+    }
+
+    int fd = -1;
+    pid_t pid = -1;
+};
+
+std::shared_ptr<void> reader_device() {
+#ifdef __APPLE__
+    if (!caliper_test::force_no_gpu()) return retain_metal_device(nullptr);
+#endif
+    return {};
+}
+
+std::unique_ptr<Source> open_reader(const Session& test, void* device) {
+    std::string error;
+    auto reader = open_shm_source(test.token, device, &error, nullptr);
+    REQUIRE_MESSAGE(reader, error);
+    return reader;
+}
+
+bool shm_exists(const std::string& name) {
+    int fd = shm_open(name.c_str(), O_RDONLY, 0);
+    if (fd < 0) return false;
+    close(fd);
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("live/posix: discovery, snapshots and claims across processes") {
+    auto device = reader_device();
+#ifdef __APPLE__
+    if (!device) CALIPER_SKIP_NO_GPU("no Metal device for the live session reader");
+#endif
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    CaliperLiveSessionInfo found{};
+    found.struct_size = sizeof found;
+    REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &found, 1) == 1);
+    CHECK(found.pid == child.pid);
+    CHECK(found.alive == 1);
+    CHECK(found.view_count == 2);
+    CHECK(found.compatible == 1);
+    CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+    CHECK(found.start_unix_ms <= unix_ms());
+    SessionFile record;
+    REQUIRE(read_session_file(found.path, &record));
+    CHECK(record.proc_start_us == proc_start_us(child.pid));
+    CHECK(record.proc_start_us > 0);
+#ifdef __linux__
+    CHECK(record.boot == boot_id());
+#endif
+    auto reader = open_reader(test, device.get());
+    CHECK(reader->start_unix_ms() == found.start_unix_ms);
+    reader->heartbeat();
+    REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &found, 1) == 1);
+    CHECK(found.viewer_pid == getpid());
+    std::vector<SourceView> views;
+    REQUIRE(reader->sync(&views));
+    REQUIRE(views.size() == 2);
+    const auto points_key = views.at(0).key;
+    Snapshot series;
+    REQUIRE(reader->take(views.at(1).key, 0, &series));
+    CHECK(series.series_total == 4);
+    const auto* series_header = static_cast<const CaliperLiveSegmentHeader*>(series.host_base);
+    CHECK(load_seqcst(&series_header->viewer_reading_slot) == CALIPER_LIVE_SLOT_NONE);
+
+    Snapshot first;
+    REQUIRE(reader->take(points_key, 0, &first));
+    CHECK(first.seq == 1);
+    CHECK(first.stamp_ns > 0);
+    CHECK(first.stamp_ns <= caliper_live_now_ns());
+    CHECK(first.byte_offset % page_size() == 0);
+    CHECK(first.aux_offset % 256 == 0);
+    CHECK(*region(first.host_base, first.byte_offset) == 11);
+    CHECK(*region(first.host_base, first.aux_offset) == 12);
+    CHECK(first.stats[0] == 11);
+    auto* header = static_cast<const CaliperLiveSegmentHeader*>(first.host_base);
+    CHECK(load_seqcst(&header->viewer_reading_slot) == first.slot);
+
+    reader->heartbeat();
+    child.send('p');
+    child.expect_reply();
+    Snapshot next;
+    REQUIRE(reader->take(points_key, first.seq, &next));
+    CHECK(next.seq == 2);
+    CHECK(*region(next.host_base, next.byte_offset) == 22);
+    CHECK(load_seqcst(&header->viewer_prev_slot) == first.slot);
+    CHECK(*region(first.host_base, first.byte_offset) == 11);
+    reader->release_prev(points_key);
+    CHECK(load_seqcst(&header->viewer_prev_slot) == CALIPER_LIVE_SLOT_NONE);
+
+    child.send('r');
+    child.expect_reply();
+    CHECK_FALSE(shm_exists(seg_name(test.token, points_key)));
+    CHECK(*region(next.host_base, next.byte_offset) == 22);
+#ifdef __APPLE__
+    REQUIRE(next.mtl_buffer);
+    std::unique_ptr<const void, decltype(&CFRelease)> keep(CFRetain(next.mtl_buffer), CFRelease);
+#else
+    CHECK(next.mtl_buffer == nullptr);
+#endif
+    REQUIRE(reader->sync(&views));
+#ifdef __APPLE__
+    CHECK(*region(next.host_base, next.byte_offset) == 22);
+#endif
+    const auto replaced = std::find_if(views.begin(), views.end(), [](const auto& v) { return v.name == "points"; });
+    REQUIRE(replaced != views.end());
+    CHECK(replaced->key != points_key);
+    Snapshot newest;
+    REQUIRE(reader->take(replaced->key, 0, &newest));
+    CHECK(newest.shape[0] == 3);
+    CHECK(*region(newest.host_base, newest.byte_offset) == 33);
+
+    reader.reset();
+    child.send('q');
+    CHECK(child.finish() == 0);
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+}
+
+TEST_CASE("live/posix: owner death unlinks names and keeps a reader's mapping") {
+    auto device = reader_device();
+#ifdef __APPLE__
+    if (!device) CALIPER_SKIP_NO_GPU("no Metal device for the live session reader");
+#endif
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    auto reader = open_reader(test, device.get());
+    std::vector<SourceView> views;
+    REQUIRE(reader->sync(&views));
+    Snapshot held;
+    REQUIRE(reader->take(views.at(0).key, 0, &held));
+    const auto stale_pid = child.pid;
+    REQUIRE(kill(stale_pid, SIGKILL) == 0);
+    const int status = child.finish();
+    REQUIRE(status >= 0);
+    CHECK(WIFSIGNALED(status));
+    CHECK_FALSE(reader->producer_alive());
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, views.at(0).key)));
+    CHECK(*region(held.host_base, held.byte_offset) == 11);
+
+    auto replacement = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(replacement);
+    auto d = points(2);
+    REQUIRE(caliper_live_client_add_view(replacement.get(), &d));
+    SessionFile stale;
+    stale.pid = stale_pid;
+    stale.protocol = CALIPER_LIVE_PROTOCOL_VERSION;
+    stale.session = test.token;
+    stale.segments = {ctl_name(test.token), seg_name(test.token, 1)};
+    const auto path = sessions_dir(test.root) + "/" + std::to_string(stale_pid) + ".json";
+    REQUIRE(write_session_file(path, stale, nullptr));
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 1);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK(shm_exists(ctl_name(test.token)));
+    CHECK(shm_exists(seg_name(test.token, 1)));
+
+    const auto replacement_path = std::string(caliper_live_client_session_file(replacement.get()));
+    SessionFile reused;
+    REQUIRE(read_session_file(replacement_path, &reused));
+    ++reused.proc_start_us;
+    --reused.start_unix_ms;
+    const auto reused_path = sessions_dir(test.root) + "/reused.json";
+    REQUIRE(write_session_file(reused_path, reused, nullptr));
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 1);
+    CHECK_FALSE(std::filesystem::exists(reused_path));
+    CHECK(shm_exists(ctl_name(test.token)));
+
+    // The original client must leave a newer record at its old path alone.
+    REQUIRE(write_session_file(replacement_path, reused, nullptr));
+    replacement.reset();
+    CHECK(std::filesystem::exists(replacement_path));
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+}
+
+TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
+    auto device = reader_device();
+#ifdef __APPLE__
+    if (!device) CALIPER_SKIP_NO_GPU("no Metal device for the live session reader");
+#endif
+    Session test;
+    auto client = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(client);
+    auto d = points(2);
+    auto* segment = caliper_live_client_add_view(client.get(), &d);
+    REQUIRE(segment);
+    REQUIRE(publish(segment, 7));
+    auto* h = static_cast<CaliperLiveSegmentHeader*>(info(segment).host_ptr);
+    const uint64_t stats_offset = h->stats_offset[0];
+    const uint64_t payload_offset = h->slot_offset[0];
+    const int fd = shm_open(ctl_name(test.token).c_str(), O_RDWR, 0);
+    REQUIRE(fd >= 0);
+    void* ctl = mmap(nullptr, (size_t)ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    REQUIRE(ctl != MAP_FAILED);
+    auto control = own_mapping(ctl, (size_t)ctl_bytes());
+    auto& row = static_cast<CaliperLiveControl*>(control.get())->views[0];
+    SUBCASE("offset addition would wrap") { h->stats_offset[0] = UINT64_MAX - 255; }
+    SUBCASE("stats overlap the payload") { h->stats_offset[0] = payload_offset; }
+    SUBCASE("shape multiplication would wrap") { row.shape[0] = INT64_MAX; }
+    {
+        auto reader = open_reader(test, device.get());
+        std::vector<SourceView> views;
+        REQUIRE(reader->sync(&views));
+        CHECK(views.empty());
+        CHECK(load_seqcst(&h->viewer_reading_slot) == CALIPER_LIVE_SLOT_NONE);
+    }
+    row.shape[0] = d.shape[0];
+    h->stats_offset[0] = stats_offset;
+    h->slot_offset[0] = payload_offset;
+    auto reader = open_reader(test, device.get());
+    std::vector<SourceView> views;
+    REQUIRE(reader->sync(&views));
+    REQUIRE(views.size() == 1);
+    Snapshot snapshot;
+    REQUIRE(reader->take(views.front().key, 0, &snapshot));
+    CHECK(*region(snapshot.host_base, snapshot.byte_offset) == 7);
+}
+
+#ifdef __linux__
+TEST_CASE("live/posix: proc stat identity and allocation refusal") {
+    const auto stat = "32 (train ) ( test\n) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 253 24";
+    CHECK(proc_stat_start_ticks(stat) == 253);
+    CHECK(proc_start_us(getpid()) != 0);
+    CHECK(proc_start_unix_us(getpid()) / 1000 <= unix_ms());
+
+    Session test;
+    fail_reservation = true;
+    CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+    CHECK(std::string(caliper_live_last_error()).find(std::strerror(ENOSPC)) != std::string::npos);
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+
+    // An object with a length and holes has no page backing for the claims.
+    const std::string control_name = ctl_name(test.token);
+    const int fd = shm_open(control_name.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+    REQUIRE(fd >= 0);
+    const int sized = ftruncate(fd, (off_t)ctl_bytes());
+    close(fd);
+    std::string error;
+    const auto sparse = open_shm_source(test.token, nullptr, &error, nullptr);
+    shm_unlink(control_name.c_str());
+    REQUIRE(sized == 0);
+    CHECK_FALSE(sparse);
+    CHECK(error.find("backing") != std::string::npos);
+
+    auto client = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(client);
+    auto d = points(2);
+    fail_reservation = true;
+    CHECK(caliper_live_client_add_view(client.get(), &d) == nullptr);
+    CHECK(std::string(caliper_live_last_error()).find(std::strerror(ENOSPC)) != std::string::npos);
+    CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+    auto reader = open_reader(test, nullptr);
+    std::vector<SourceView> views;
+    REQUIRE(reader->sync(&views));
+    CHECK(views.empty());
+    REQUIRE(caliper_live_client_add_view(client.get(), &d));
+    REQUIRE(reader->sync(&views));
+    CHECK(views.size() == 1);
+}
+#endif
+
+REGISTER_LISTENER("caliper_case_counter", 0, caliper_test::CaseCounter);
+int main(int argc, char** argv) {
+    signal(SIGPIPE, SIG_IGN);
+    if (argc == 4 && std::strcmp(argv[1], "--produce") == 0) return producer(argv[2], argv[3]);
+    test_program = argv[0];
+    doctest::Context context(argc, argv);
+    const int result = context.run();
+    return context.shouldExit() ? result : caliper_test::finish(result);
+}

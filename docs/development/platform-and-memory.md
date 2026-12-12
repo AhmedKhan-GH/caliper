@@ -165,7 +165,7 @@ flowchart TB
 
 Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper C++ view part `data_dir`).
 
-The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names.
+The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names. On Linux, the process identity uses boot-relative time and the boot ID. Discovery uses a separate Unix timestamp.
 
 ### Shared Memory, Permissions, and Cleanup
 
@@ -213,6 +213,11 @@ Slot retention duration depends on how each view kind consumes payload memory.
 
 The live shared-memory protocol is version 2 in `include/caliper/live.h`, and embed typed views are version 1.3 in `include/caliper/live_views.h`. Shared structs are append-only, and readers reject mismatched magic, mismatched protocol version, or smaller `struct_size`. Dtype codes match `CaliperDType` in `sdk/include/caliper/tensor.h`.
 
+The session client and reader share one POSIX implementation on macOS and Linux.
+On Linux, the client reserves the backing for each mapping before it writes to the mapping or adds it to discovery.
+The Linux client gives callers the CPU address through `host_ptr`.
+On macOS, each Metal buffer keeps its mapping until the last reference to the buffer ends.
+
 Client calls run from one thread at a time per client and serialize under the Python GIL. `caliper_live_client_attached` and session list functions are thread-safe. Viewer calls (`caliper_core_live_*`) run on the frame thread only.
 
 | Component | Identifier | Source |
@@ -220,7 +225,7 @@ Client calls run from one thread at a time per client and serialize under the Py
 | Snapshot Ring | `SnapshotRing` | `python/caliper/_ring.py` |
 | Session Transport | `SessionTransport` | `python/caliper/live.py` |
 | Window Transport | `WindowTransport` | `python/caliper/_inproc.py` |
-| Session Reader | `ShmSource` | `src/host/live/live_session.mm`, `src/host/live/live_source.h` |
+| Session Reader | `ShmSource` | `src/host/live/live_session.cpp`, `src/host/live/live_source.h` |
 | Viewer Core | `live_core` | `src/host/live/live_core.cpp` |
 | Hosted Viewer | Hosted Caliper C++ view part | `src/host/live/live_attach.h` |
 | Caliper C++ | `caliper_core_live_apply()` | `include/caliper/live_views.h` |

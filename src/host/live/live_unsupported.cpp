@@ -1,9 +1,5 @@
-// live_unsupported.cpp: the live attach on platforms without a port. The
-// shared-memory client and session code are macOS-only so far (live_shm.h,
-// live_client.mm, live_session.mm); this file stands in for live_core.cpp and
-// live_attach.cpp so the host still builds and runs elsewhere. There are never
-// any sessions to attach to, and every attach fails with a reason. The typed
-// views (live_views.cpp) are portable and stay.
+// The host uses these renderer and attachment stubs on platforms that lack
+// live rendering. The POSIX client and reader have a separate headless target.
 #include "live/live_attach.h"
 
 #include "caliper/live.h"

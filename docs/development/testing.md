@@ -206,6 +206,10 @@ Caliper App uses the same mechanism with `--hidden` or `CALIPER_HIDDEN=1` ([Hidd
 
 `caliper_embed_tests` drives the Caliper C++ view part (`libcaliper`) as a third-party embedder would. It creates an offscreen core, loads the `hello_world` instrument, pumps frames, reads pixels back, shuts down, and checks the refusal gates.
 
+`caliper_live_posix_tests` starts a separate producer and uses the shared-memory reader on macOS and Linux.
+It checks discovery, slot claims, view replacement, detach and cleanup after producer death.
+It also checks malformed layouts and Linux allocation failure. On macOS the reader uses Metal without a window.
+
 `caliper_live_tests` and `caliper_live_views_tests` cover live streaming on macOS only, in one process over an offscreen core. See [Live Streaming](../python/live-streaming.md). Both check the copy counters of [Rendering](../instruments/rendering.md#copy-counters-and-frame-statistics) on every route:
 
 - An MPS-style heatmap through the shared-memory session, and `MTLBuffer` payloads of every kind, count no copy in their frames.

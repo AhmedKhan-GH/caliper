@@ -1,26 +1,24 @@
-// live_session.mm: the viewer-side shared-memory transport (a caliper_live::
+// live_session.cpp: the viewer-side shared-memory transport (a caliper_live::
 // Source) and session discovery (caliper_live_list_sessions).
 //
 // THE SOURCE maps another process's live session (caliper/live.h) and hands
-// live_core.cpp completed snapshots as "MTLBuffer + byte offsets". The viewer
+// live_core.cpp completed snapshots as a mapping and byte offsets. The viewer
 // never creates or unlinks a name. It maps the control segment and each view
 // segment read-write (it writes only the words that belong to it: the two
 // claims, viewer_seq, skipped_viewer, the heartbeat) and wraps each view
 // segment once as an MTLBuffer on the RENDERER's device, so the embed core's
 // import (which refuses a buffer from another device) takes it as is.
-// Unmapping is tied to the MTLBuffer's lifetime through its deallocator, so a
+// On Apple the MTLBuffer retains the mapping in its deallocator, so a
 // view removed while a GPU pass still reads it stays mapped until that command
 // buffer retires.
 //
-// DISCOVERY reads <root>/live/*.json (written by live_client.mm). A file whose
+// DISCOVERY reads <root>/live/*.json (written by live_client.cpp). A file whose
 // pid is gone, or runs with another start time (pid reuse), is stale: the
 // names it lists under its own "/<token>-" prefix (plus the active rows of its
 // control table) are unlinked and the file is removed. A token another live
 // client has since re-opened is left alone (only the stale file goes).
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-
 #include "caliper/live.h"
+#include "live/live_metal.h"
 #include "live/live_shm.h"
 #include "live/live_source.h"
 #include "net/json.h"
@@ -43,38 +41,47 @@
 namespace caliper_live {
 namespace {
 
-// Map an existing shm object read-write. len is what the caller expects; the
-// object must be at least that large.
-void* map_existing(const std::string& name, uint64_t len, std::string* why) {
-    int fd = shm_open(name.c_str(), O_RDWR, 0);
-    if (fd < 0) {
-        *why = "shm_open('" + name + "'): " + std::strerror(errno);
-        return nullptr;
-    }
+// An open descriptor remains tied to the original object even if the name
+// is removed or replaced. Writers do not resize an initialized segment.
+bool shm_size_ok(const struct stat& st, uint64_t len) {
+    if (!mapping_length_ok(len) || st.st_size < (off_t)len) return false;
+#ifdef __linux__
+    // A sized but unreserved tmpfs object is not a live writable segment.
+    if (st.st_size != (off_t)len || st.st_blocks < 0 ||
+        (uint64_t)st.st_blocks < len / 512) return false;
+#endif
+    return true;
+}
+
+std::shared_ptr<void> map_view_segment(const char* name, uint64_t len) {
+    const int fd = shm_open(name, O_RDWR, 0);
+    if (fd < 0) return {};
     struct stat st{};
-    if (fstat(fd, &st) != 0 || (uint64_t)st.st_size < len) {
-        close(fd);
-        *why = "shm '" + name + "' is smaller than its declared size";
-        return nullptr;
-    }
-    void* p = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    bool backed = fstat(fd, &st) == 0 && shm_size_ok(st, len);
+#ifdef __linux__
+    // The block count detects ordinary sparse files. An allocation on this
+    // descriptor checks the actual extent before the reader uses its pages.
+    if (backed) backed = posix_fallocate(fd, 0, (off_t)len) == 0;
+#endif
+    void* base = backed ? mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+                       : MAP_FAILED;
     close(fd);
-    if (p == MAP_FAILED) {
-        *why = "mmap('" + name + "'): " + std::strerror(errno);
-        return nullptr;
-    }
-    return p;
+    return base == MAP_FAILED ? std::shared_ptr<void>{} : own_mapping(base, (size_t)len);
 }
 
 std::string cstr(const char* p, size_t cap) { return std::string(p, strnlen(p, cap)); }
 
 class ShmSource final : public Source {
 public:
-    ShmSource(std::string session, CaliperLiveControl* ctl, uint64_t ctl_len, id<MTLDevice> dev)
-        : session_(std::move(session)), ctl_(ctl), ctl_len_(ctl_len), device_(dev) {
+    ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device)
+        : session_(std::move(session)), control_(std::move(control)),
+          ctl_(static_cast<CaliperLiveControl*>(control_.get())), device_(std::move(device)) {
         pid_ = ctl_->client_pid;
         script_ = cstr(ctl_->script, sizeof ctl_->script);
         start_ms_ = ctl_->start_unix_ms;
+#ifdef __linux__
+        proc_start_ = proc_start_us(pid_);
+#endif
     }
 
     ~ShmSource() override {
@@ -88,8 +95,6 @@ public:
             store_release(&ctl_->viewer_heartbeat_ns, (uint64_t)0);
             store_release(&ctl_->viewer_pid, (int32_t)0);
         }
-        maps_.clear();   // MTLBuffer deallocators unmap the view segments
-        munmap(ctl_, (size_t)ctl_len_);
     }
 
     std::string label() const override { return session_; }
@@ -99,7 +104,13 @@ public:
 
     bool producer_alive() override {
         if (load_acquire(&ctl_->state) == CALIPER_LIVE_SESSION_CLOSED) return false;
-        return pid_alive(pid_);
+        if (!pid_alive(pid_)) return false;
+#ifdef __linux__
+        const uint64_t identity = proc_start_ ? proc_start_us(pid_) : 0;
+        return !identity || identity == proc_start_;
+#else
+        return true;
+#endif
     }
 
     void heartbeat() override {
@@ -127,11 +138,14 @@ public:
             e.name[CALIPER_LIVE_NAME_MAX - 1] = '\0';
             e.segment[CALIPER_LIVE_SEGNAME_MAX - 1] = '\0';
             Mapped* have = find(e.view_id);
-            if (have) { next.push_back(std::move(*have)); continue; }
+            if (have) {
+                if (have->mapping) next.push_back(std::move(*have));
+                continue;
+            }
             Mapped m;
             if (map_view(e, &m)) next.push_back(std::move(m));
         }
-        maps_ = std::move(next);   // dropped Mapped entries release their buffers
+        maps_ = std::move(next);   // dropped entries release their mapping and buffer
 
         views->clear();
         for (const auto& m : maps_) views->push_back({m.key, m.name, m.kind});
@@ -145,7 +159,7 @@ public:
         uint64_t seq = load_acquire(&h->seq);
         if (seq == 0 || seq == after_seq) return false;
 
-        if (m->slot_count == 1) {
+        if (m->layout.slot_count == 1) {
             // SERIES: one never-claimed slot. Read its meta between two equal
             // seq loads (the client rewrites it on every publish).
             CaliperLiveSlotMeta meta{};
@@ -171,7 +185,7 @@ public:
         uint32_t s = CALIPER_LIVE_SLOT_NONE;
         for (int tries = 0; tries < 8; ++tries) {
             const uint32_t p = load_seqcst(&h->published_slot);
-            if (p >= m->slot_count) break;
+            if (p >= m->layout.slot_count) break;
             store_seqcst(&h->viewer_reading_slot, p);
             if (load_seqcst(&h->published_slot) == p) { s = p; break; }
         }
@@ -198,7 +212,7 @@ public:
 
     void unclaim(uint64_t key) override {
         Mapped* m = find(key);
-        if (!m || m->slot_count == 1) return;
+        if (!m || m->layout.slot_count == 1) return;
         restore(*m);
     }
 
@@ -223,13 +237,12 @@ private:
         int32_t     ndim = 0;
         int64_t     shape[4] = {};
         int64_t     aux_count = 0;
-        uint32_t    slot_count = CALIPER_LIVE_SLOTS;
         uint32_t    cur = CALIPER_LIVE_SLOT_NONE;    // our viewer_reading_slot
         uint32_t    prev = CALIPER_LIVE_SLOT_NONE;   // our viewer_prev_slot
-        void*       base = nullptr;
-        uint64_t    len = 0;
+        Layout      layout;
+        std::shared_ptr<void> mapping;
         CaliperLiveSegmentHeader* hdr = nullptr;
-        id<MTLBuffer> buffer = nil;   // its deallocator unmaps [base, base+len)
+        std::shared_ptr<void> buffer;
     };
 
     // Back to the claims before the last take(): the old current claim is what
@@ -242,11 +255,10 @@ private:
     }
 
     void fill(const Mapped& m, uint32_t s, const CaliperLiveSlotMeta& meta, Snapshot* out) {
-        const CaliperLiveSegmentHeader* h = m.hdr;
-        out->mtl_buffer = (__bridge void*)m.buffer;
-        out->host_base = m.base;
-        out->byte_offset = h->slot_offset[s];
-        out->aux_offset = m.aux_count ? h->aux_offset[s] : 0;
+        out->mtl_buffer = m.buffer.get();
+        out->host_base = m.mapping.get();
+        out->byte_offset = m.layout.slot_offset[s];
+        out->aux_offset = m.aux_count ? m.layout.aux_offset[s] : 0;
         out->aux_count = m.aux_count;
         out->kind = m.kind;
         out->dtype = m.dtype;
@@ -258,8 +270,8 @@ private:
         out->vmax = meta.vmax;
         // Written by the client's GPU work (aminmax, bbox, histogram range);
         // complete because the client publishes only after its event completed.
-        out->stats = (const float*)((const uint8_t*)m.base + h->stats_offset[s]);
-        const int32_t cap = (int32_t)(h->stats_bytes / sizeof(float));
+        out->stats = (const float*)((const uint8_t*)m.mapping.get() + m.layout.stats_offset[s]);
+        const int32_t cap = (int32_t)(m.layout.stats_bytes / sizeof(float));
         out->stats_count = std::max(0, std::min(meta.stats_count > 0 ? meta.stats_count : 2, cap));
         out->series_total = meta.series_total;
         out->points_dims = meta.points_dims;
@@ -276,38 +288,66 @@ private:
     }
 
     bool map_view(const CaliperLiveViewEntry& e, Mapped* m) {
-        // Only names of THIS session (a table is data from another process).
-        const std::string prefix = "/" + session_ + "-v";
-        if (std::strncmp(e.segment, prefix.c_str(), prefix.size()) != 0) return false;
-        if (e.kind < CALIPER_LIVE_KIND_HEATMAP || e.kind > CALIPER_LIVE_KIND_HISTOGRAM) return false;
-        if (e.ndim < 1 || e.ndim > 4) return false;
+        // Check the table before mapping and the immutable layout before use.
+        if (e.struct_size < sizeof(CaliperLiveViewEntry) || !e.view_id || e.view_id > kMaxViewId ||
+            e.segment != seg_name(session_, e.view_id))
+            return false;
+        if (e.kind < CALIPER_LIVE_KIND_HEATMAP || e.kind > CALIPER_LIVE_KIND_HISTOGRAM ||
+            e.ndim < 1 || e.ndim > 4 || e.slot_count != kind_slots(e.kind))
+            return false;
+        switch (e.kind) {
+            case CALIPER_LIVE_KIND_HEATMAP:
+                if (e.dtype != CALIPER_DT_F32 || e.ndim != 2) return false;
+                break;
+            case CALIPER_LIVE_KIND_IMAGE:
+                if (e.dtype != CALIPER_DT_U8 || e.ndim != 3 || e.shape[2] != 4) return false;
+                break;
+            case CALIPER_LIVE_KIND_POINTS:
+                if (e.dtype != CALIPER_DT_F32 || e.ndim != 2 || e.shape[1] != 3 ||
+                    (e.aux_count && e.aux_count != e.shape[0]))
+                    return false;
+                break;
+            default:  // Series and histogram.
+                if (e.dtype != CALIPER_DT_F32 || e.ndim != 1) return false;
+                break;
+        }
+        if (e.kind != CALIPER_LIVE_KIND_POINTS && (e.aux_count || e.aux_bytes)) return false;
         uint64_t want = dtype_bytes(e.dtype);
         for (uint32_t i = 0; i < e.ndim; ++i) {
-            if (e.shape[i] < 1) return false;
-            want *= (uint64_t)e.shape[i];
+            if (e.shape[i] < 1 || __builtin_mul_overflow(want, (uint64_t)e.shape[i], &want))
+                return false;
         }
-        if (want == 0 || want != e.slot_bytes) return false;
-        if (e.aux_count < 0 || (uint64_t)e.aux_count * sizeof(float) > e.aux_bytes) return false;
-        if (e.segment_bytes == 0 || e.segment_bytes % page_size() != 0) return false;
-        std::string why;
-        void* base = map_existing(e.segment, e.segment_bytes, &why);
-        if (!base) return false;   // removed before we got here: next generation drops it
-        auto* h = (CaliperLiveSegmentHeader*)base;
-        if (!header_ok(h, e.segment_bytes, &why) || h->view_id != e.view_id || h->kind != e.kind ||
-            h->payload_bytes != e.slot_bytes || h->aux_bytes != e.aux_bytes) {
-            munmap(base, (size_t)e.segment_bytes);
+        if (want == 0 || want != e.slot_bytes || e.aux_count < 0 ||
+            (uint64_t)e.aux_count > e.aux_bytes / sizeof(float) ||
+            e.segment_bytes < sizeof(CaliperLiveSegmentHeader) || e.segment_bytes % page_size())
             return false;
-        }
-        id<MTLBuffer> buf = [device_ newBufferWithBytesNoCopy:base
-                                                       length:(NSUInteger)e.segment_bytes
-                                                      options:MTLResourceStorageModeShared
-                                                  deallocator:^(void* ptr, NSUInteger n) {
-                                                      munmap(ptr, (size_t)n);
-                                                  }];
-        if (buf == nil) {
-            munmap(base, (size_t)e.segment_bytes);
+
+        m->mapping = map_view_segment(e.segment, e.segment_bytes);
+        if (!m->mapping) return false;   // removed before we got here
+        auto* h = static_cast<CaliperLiveSegmentHeader*>(m->mapping.get());
+        CaliperLiveSegmentHeader layout{};
+        layout.magic = h->magic;
+        layout.version = h->version;
+        layout.struct_size = h->struct_size;
+        layout.slot_count = h->slot_count;
+        layout.kind = h->kind;
+        layout.view_id = h->view_id;
+        layout.payload_bytes = h->payload_bytes;
+        layout.aux_bytes = h->aux_bytes;
+        layout.stats_bytes = h->stats_bytes;
+        layout.segment_bytes = h->segment_bytes;
+        std::copy_n(h->slot_offset, CALIPER_LIVE_SLOTS, layout.slot_offset);
+        std::copy_n(h->aux_offset, CALIPER_LIVE_SLOTS, layout.aux_offset);
+        std::copy_n(h->stats_offset, CALIPER_LIVE_SLOTS, layout.stats_offset);
+        if (h->writer_pid != pid_ || layout.view_id != e.view_id || layout.kind != e.kind ||
+            layout.slot_count != e.slot_count || layout.payload_bytes != e.slot_bytes ||
+            layout.segment_bytes != e.segment_bytes || layout.stats_bytes != e.stats_bytes ||
+            layout.aux_bytes != e.aux_bytes || !header_ok(&layout, e.segment_bytes, nullptr))
             return false;
-        }
+#ifdef __APPLE__
+        m->buffer = wrap_metal_mapping(device_.get(), m->mapping, (size_t)e.segment_bytes);
+        if (!m->buffer) return false;
+#endif
         // A fresh mapping: claims a previous (dead or detached) viewer left are
         // ours to clear; nothing of ours reads this segment yet.
         store_seqcst(&h->viewer_prev_slot, CALIPER_LIVE_SLOT_NONE);
@@ -319,95 +359,183 @@ private:
         m->ndim = (int32_t)e.ndim;
         for (int i = 0; i < 4; ++i) m->shape[i] = e.shape[i];
         m->aux_count = e.aux_count;
-        m->slot_count = h->slot_count;
-        m->base = base;
-        m->len = e.segment_bytes;
+        m->layout.slot_count = layout.slot_count;
+        m->layout.stats_bytes = layout.stats_bytes;
+        std::copy_n(layout.slot_offset, CALIPER_LIVE_SLOTS, m->layout.slot_offset);
+        std::copy_n(layout.aux_offset, CALIPER_LIVE_SLOTS, m->layout.aux_offset);
+        std::copy_n(layout.stats_offset, CALIPER_LIVE_SLOTS, m->layout.stats_offset);
         m->hdr = h;
-        m->buffer = buf;
         return true;
     }
 
     std::string         session_;
     std::string         script_;
     uint64_t            start_ms_ = 0;
+    std::shared_ptr<void> control_;
     CaliperLiveControl* ctl_ = nullptr;
-    uint64_t            ctl_len_ = 0;
-    id<MTLDevice>       device_ = nil;
+    std::shared_ptr<void> device_;
     int32_t             pid_ = 0;
+#ifdef __linux__
+    uint64_t            proc_start_ = 0;
+#endif
     uint64_t            gen_seen_ = UINT64_MAX;
     std::vector<Mapped> maps_;
 };
 
 // --- discovery -------------------------------------------------------------------
 
-// Read-only look at a session's control segment. false when absent/foreign.
+// Read-only look at a session's control segment.
 struct CtlPeek {
     bool     ok = false;
+    uint64_t magic = 0;
     int32_t  client_pid = 0;
+    uint64_t start_ms = 0;
     uint32_t state = 0;
     int32_t  views = 0;
     int32_t  viewer_pid = 0;
     uint64_t heartbeat_age_ns = UINT64_MAX;
-    std::vector<std::string> segments;   // active rows' names under the session prefix
+    std::vector<std::string> segments;
 };
 
-CtlPeek peek_ctl(const std::string& session) {
+CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
     CtlPeek r;
-    int fd = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
-    if (fd < 0) return r;
-    struct stat st{};
     const uint64_t len = ctl_bytes();
-    if (fstat(fd, &st) != 0 || (uint64_t)st.st_size < len) { close(fd); return r; }
+    if (!shm_size_ok(st, len)) return r;
     void* p = mmap(nullptr, (size_t)len, PROT_READ, MAP_SHARED, fd, 0);
-    close(fd);
     if (p == MAP_FAILED) return r;
-    const auto* c = (const CaliperLiveControl*)p;
-    if (load_acquire(&c->magic) == CALIPER_LIVE_CTL_MAGIC && c->version == CALIPER_LIVE_PROTOCOL_VERSION &&
-        c->struct_size >= sizeof(CaliperLiveControl)) {
+    const auto* c = static_cast<const CaliperLiveControl*>(p);
+    r.magic = load_acquire(&c->magic);
+    if (r.magic == CALIPER_LIVE_CTL_MAGIC && c->version == CALIPER_LIVE_PROTOCOL_VERSION &&
+        c->struct_size >= sizeof(CaliperLiveControl) && c->entry_size == sizeof(CaliperLiveViewEntry) &&
+        c->max_views == CALIPER_LIVE_MAX_VIEWS && c->client_pid > 0 &&
+        cstr(c->session, sizeof c->session) == session) {
         r.ok = true;
         r.client_pid = c->client_pid;
+        r.start_ms = c->start_unix_ms;
         r.state = load_acquire(&c->state);
         r.viewer_pid = load_acquire(&c->viewer_pid);
         const uint64_t hb = load_acquire(&c->viewer_heartbeat_ns);
         const uint64_t now = now_ns();
         r.heartbeat_age_ns = hb == 0 ? UINT64_MAX : (now > hb ? now - hb : 0);
-        const std::string prefix = seg_prefix(session);
         for (const auto& e : c->views) {
             if (e.state != CALIPER_LIVE_ENTRY_ACTIVE) continue;
-            ++r.views;
-            std::string n = cstr(e.segment, sizeof e.segment);
-            if (n.compare(0, prefix.size(), prefix) == 0) r.segments.push_back(n);
+            const std::string name = cstr(e.segment, sizeof e.segment);
+            if (e.view_id > 0 && e.view_id <= kMaxViewId && name == seg_name(session, e.view_id))
+                r.segments.push_back(name);
         }
+        r.views = (int32_t)r.segments.size();
     }
     munmap(p, (size_t)len);
     return r;
 }
 
+CtlPeek peek_ctl(const std::string& session) {
+    const int fd = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
+    if (fd < 0) return {};
+    struct stat st{};
+    CtlPeek result;
+    if (fstat(fd, &st) == 0) result = peek_ctl(fd, st, session);
+    close(fd);
+    return result;
+}
+
 bool same_process(const SessionFile& f) {
+#ifdef __linux__
+    if (!f.boot.empty() && !boot_id().empty() && f.boot != boot_id()) return false;
+#endif
     if (!pid_alive(f.pid)) return false;
     if (!f.proc_start_us) return true;
     const uint64_t now = proc_start_us(f.pid);
     return now == 0 || now == f.proc_start_us;
 }
 
-void reclaim(const std::string& path, const SessionFile& f) {
-    const CtlPeek c = peek_ctl(f.session);
-    const bool reused = c.ok && c.client_pid != f.pid && pid_alive(c.client_pid);
-    if (!reused) {
-        const std::string prefix = seg_prefix(f.session);
-        std::vector<std::string> names = f.segments;
-        names.insert(names.end(), c.segments.begin(), c.segments.end());
-        names.push_back(ctl_name(f.session));
-        std::sort(names.begin(), names.end());
-        names.erase(std::unique(names.begin(), names.end()), names.end());
-        for (const auto& n : names)
-            if (n.compare(0, prefix.size(), prefix) == 0 && n.size() < CALIPER_LIVE_SEGNAME_MAX)
-                shm_unlink(n.c_str());
+void reclaim(const std::string& path, const SessionFile& f, const struct stat& identity) {
+    const SessionDirectoryLock lock(path);
+    if (!lock || !session_file_matches(path, identity)) return;
+    reclaim_shm_session(f.session, &f);
+    if (session_file_matches(path, identity)) unlink(path.c_str());
+}
+
+void remove_stale_temp(const std::string& path, const std::string& name, size_t suffix) {
+    const char* first = name.data() + suffix;
+    const char* last = name.data() + name.size();
+    int32_t writer = 0;
+    const auto parsed = std::from_chars(first, last, writer);
+    if (parsed.ec != std::errc{} || parsed.ptr != last || writer <= 0) return;
+    const SessionDirectoryLock lock(path);
+    struct stat st{};
+    if (lock && lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
+        !pid_alive(writer) && session_file_matches(path, st))
+        unlink(path.c_str());
+}
+
+bool view_segment_name(const std::string& session, const std::string& name) {
+    const std::string prefix = seg_prefix(session) + "v";
+    if (name.compare(0, prefix.size(), prefix) != 0) return false;
+    uint64_t id = 0;
+    const char* end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data() + prefix.size(), end, id);
+    return parsed.ec == std::errc{} && parsed.ptr == end && id > 0 && id <= kMaxViewId &&
+           name == seg_name(session, id);
+}
+
+bool control_is_current(const std::string& session, const struct stat& identity,
+                        const CtlPeek& before) {
+    const int fd = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
+    if (fd < 0) return false;
+    struct stat current{};
+    bool matches = fstat(fd, &current) == 0 && same_file(identity, current);
+#ifdef __APPLE__
+    // Darwin returns inode zero for POSIX shm. Check the control owner again.
+    if (matches) {
+        const CtlPeek now = peek_ctl(fd, current, session);
+        matches = current.st_size == identity.st_size && now.magic == before.magic &&
+                  now.ok == before.ok && now.client_pid == before.client_pid && now.start_ms == before.start_ms;
     }
-    unlink(path.c_str());
+#else
+    (void)before;
+#endif
+    close(fd);
+    return matches;
 }
 
 }  // namespace
+
+bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
+    const std::string name = ctl_name(session);
+    const int fd = shm_open(name.c_str(), O_RDONLY, 0);
+    if (fd < 0) return false;
+#ifdef __linux__
+    // The producer holds this lock for its lifetime. Keep it until all old
+    // names are gone. A second reclaimer must also check the named inode.
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) { close(fd); return false; }
+#endif
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_uid != getuid()) { close(fd); return false; }
+    const CtlPeek ctl = peek_ctl(fd, st, session);
+    const bool same_owner = stale && ctl.client_pid == stale->pid && ctl.start_ms == stale->start_unix_ms;
+    // A stale record proves death or reuse only for the owner that wrote it.
+    // Without a record, absence of the original PID is the proof.
+    const bool dead = ctl.ok && (stale ? same_owner : !pid_alive(ctl.client_pid));
+#ifdef __APPLE__
+    // Existing Darwin clients can replace an uninitialized name.
+    const bool reclaimable = dead || (!ctl.ok && ctl.magic == 0);
+#else
+    // The Linux producer takes the lock before allocating any backing. A
+    // backed and uninitialized object without a lock has lost its creator.
+    const bool reclaimable = dead || (!ctl.ok && ctl.magic == 0 && shm_size_ok(st, ctl_bytes()));
+#endif
+    if (!reclaimable || !control_is_current(session, st, ctl)) { close(fd); return false; }
+
+    if (stale) {
+        for (const auto& segment : stale->segments)
+            if (view_segment_name(session, segment)) shm_unlink(segment.c_str());
+    }
+    for (const auto& segment : ctl.segments) shm_unlink(segment.c_str());
+    const bool removed = shm_unlink(name.c_str()) == 0;
+    close(fd);
+    return removed;
+}
 
 std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_device,
                                         std::string* err, OpenFail* fail) {
@@ -418,10 +546,16 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
         *err = "session must be 1..20 chars of [A-Za-z0-9._-]";
         return nullptr;
     }
+    std::shared_ptr<void> device;
+#ifdef __APPLE__
     if (!mtl_device) {
         *err = "no Metal device";
         return nullptr;
     }
+    device = retain_metal_device(mtl_device);
+#else
+    (void)mtl_device;
+#endif
     const std::string name = ctl_name(session);
     int fd = shm_open(name.c_str(), O_RDWR, 0);
     if (fd < 0) {
@@ -432,20 +566,30 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
     }
     struct stat st{};
     const uint64_t len = ctl_bytes();
-    if (fstat(fd, &st) != 0 || (uint64_t)st.st_size < len) {
+    const bool stat_ok = fstat(fd, &st) == 0;
+    if (!stat_ok || !shm_size_ok(st, len)) {
         close(fd);
-        // ftruncate not done yet (still starting) or an older, smaller layout.
-        if (st.st_size == 0) f = OpenFail::Starting;
-        *err = "session '" + session + "': control segment is too small (another protocol version?)";
+        if (stat_ok && st.st_size == 0) f = OpenFail::Starting;
+        *err = "session '" + session + "': control segment size or backing is invalid";
         return nullptr;
     }
+#ifdef __linux__
+    const int reserve_error = posix_fallocate(fd, 0, (off_t)len);
+    if (reserve_error) {
+        close(fd);
+        *err = std::string("control backing: ") + std::strerror(reserve_error);
+        return nullptr;
+    }
+#endif
     void* p = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    const int map_error = errno;
     close(fd);
     if (p == MAP_FAILED) {
-        *err = std::string("mmap(control): ") + std::strerror(errno);
+        *err = std::string("mmap(control): ") + std::strerror(map_error);
         return nullptr;
     }
-    auto* ctl = (CaliperLiveControl*)p;
+    auto control = own_mapping(p, (size_t)len);
+    auto* ctl = static_cast<CaliperLiveControl*>(control.get());
     std::string why;
     const uint64_t magic = load_acquire(&ctl->magic);
     if (magic == 0) {
@@ -457,8 +601,9 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
         why = "protocol version mismatch (session v" + std::to_string(ctl->version) + ", viewer v" +
               std::to_string(CALIPER_LIVE_PROTOCOL_VERSION) + ")";
     } else if (ctl->struct_size < sizeof(CaliperLiveControl) ||
-               ctl->entry_size < sizeof(CaliperLiveViewEntry) ||
-               ctl->max_views != CALIPER_LIVE_MAX_VIEWS) {
+               ctl->entry_size != sizeof(CaliperLiveViewEntry) ||
+               ctl->max_views != CALIPER_LIVE_MAX_VIEWS || ctl->client_pid <= 0 ||
+               cstr(ctl->session, sizeof ctl->session) != session) {
         why = "control layout mismatch";
     } else {
         // One viewer per session: the claims are single-reader words.
@@ -470,12 +615,11 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
             why = "session is being viewed by pid " + std::to_string(vp) + " (one viewer per session)";
     }
     if (!why.empty()) {
-        munmap(p, (size_t)len);
         *err = "session '" + session + "': " + why;
         return nullptr;
     }
     f = OpenFail::None;
-    return std::make_unique<ShmSource>(session, ctl, len, (__bridge id<MTLDevice>)mtl_device);
+    return std::make_unique<ShmSource>(session, std::move(control), std::move(device));
 }
 
 bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std::string* err) {
@@ -494,15 +638,15 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
         const std::string path = dir + "/" + n;
         const size_t tmp = n.find(".json.tmp.");
         if (tmp != std::string::npos) {   // an interrupted atomic write
-            const int32_t writer = (int32_t)std::atoi(n.c_str() + tmp + 10);
-            if (!pid_alive(writer)) unlink(path.c_str());
+            remove_stale_temp(path, n, tmp + 10);
             continue;
         }
         if (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0) continue;
         SessionFile f;
-        if (!read_session_file(path, &f)) continue;   // not ours / unreadable: leave it
+        struct stat identity{};
+        if (!read_session_file(path, &f, &identity)) continue;
         if (!same_process(f)) {
-            reclaim(path, f);
+            reclaim(path, f, identity);
             continue;
         }
         SessionEntry e;
@@ -516,10 +660,12 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
         e.views = f.views;
         if (f.protocol == (int32_t)CALIPER_LIVE_PROTOCOL_VERSION) {
             const CtlPeek c = peek_ctl(f.session);
-            e.alive = c.ok && c.client_pid == f.pid && c.state == CALIPER_LIVE_SESSION_OPEN;
+            const bool owned = c.ok && c.client_pid == f.pid &&
+                               (!f.start_unix_ms || c.start_ms == f.start_unix_ms);
+            e.alive = owned && c.state == CALIPER_LIVE_SESSION_OPEN;
             e.starting = !c.ok;   // absent or not initialised yet
-            if (c.ok) e.view_count = c.views;
-            if (c.ok && c.viewer_pid > 0 && c.heartbeat_age_ns < CALIPER_LIVE_ATTACH_WINDOW_NS &&
+            if (owned) e.view_count = c.views;
+            if (owned && c.viewer_pid > 0 && c.heartbeat_age_ns < CALIPER_LIVE_ATTACH_WINDOW_NS &&
                 pid_alive(c.viewer_pid))
                 e.viewer_pid = c.viewer_pid;
         } else {
@@ -538,7 +684,8 @@ namespace {
 // One stream file read by the rules of list_streams; false when it is not
 // listed. *reclaim is set when the file is stale (its process has gone, or
 // the pid was reused) and may be removed.
-bool read_stream_file(const std::string& path, const std::string& host, SessionEntry* e, bool* reclaim) {
+bool read_stream_file(const std::string& path, const std::string& host, SessionEntry* e,
+                      bool* reclaim, struct stat* identity) {
     *reclaim = false;
     constexpr off_t kMaxBytes = 64 * 1024;
     // A regular file of this user that no one else can read: the stream URL in
@@ -591,8 +738,10 @@ bool read_stream_file(const std::string& path, const std::string& host, SessionE
     // Its process runs, and started before the file was written (a pid
     // reused by a later process makes the file stale).
     const uint64_t start_ms = u64("start_unix_ms");
-    const uint64_t proc_us = proc_start_us((int32_t)pid);
-    if (!pid_alive((int32_t)pid) || (proc_us && start_ms && proc_us > start_ms * 1000ull + 1000000ull)) {
+    const uint64_t proc_us = proc_start_unix_us((int32_t)pid);
+    if (!pid_alive((int32_t)pid) || (start_ms && proc_us > 1000000ull &&
+                                    (proc_us - 1000001ull) / 1000ull >= start_ms)) {
+        *identity = st;
         *reclaim = true;
         return false;
     }
@@ -634,16 +783,15 @@ bool list_streams(const std::string& root, std::vector<SessionEntry>* out, std::
         const std::string path = dir + "/" + n;
         const size_t tmp = n.find(".json.tmp.");
         if (tmp != std::string::npos) {   // an interrupted atomic write
-            const int32_t writer = (int32_t)std::atoi(n.c_str() + tmp + 10);
-            struct stat st{};
-            if (!pid_alive(writer) && lstat(path.c_str(), &st) == 0 && st.st_uid == getuid()) unlink(path.c_str());
+            remove_stale_temp(path, n, tmp + 10);
             continue;
         }
         if (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0) continue;
         SessionEntry e;
         bool reclaim = false;
-        if (read_stream_file(path, host, &e, &reclaim)) out->push_back(std::move(e));
-        else if (reclaim) unlink(path.c_str());
+        struct stat identity{};
+        if (read_stream_file(path, host, &e, &reclaim, &identity)) out->push_back(std::move(e));
+        else if (reclaim && session_file_matches(path, identity)) unlink(path.c_str());
     }
     std::sort(out->begin(), out->end(), [](const SessionEntry& a, const SessionEntry& b) {
         return a.start_unix_ms != b.start_unix_ms ? a.start_unix_ms > b.start_unix_ms : a.pid > b.pid;

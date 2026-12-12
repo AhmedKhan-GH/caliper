@@ -1,4 +1,4 @@
-// live_client.mm: the CLIENT half of the live protocol (caliper/live.h), used
+// live_client.cpp: the CLIENT half of the live protocol (caliper/live.h), used
 // by the training process through python/src/_live.mm.
 //
 // A client owns one session: the control segment "/<session>-ctl", one segment
@@ -15,10 +15,8 @@
 // already mapped it keeps its own mapping), and the pages go away when the last
 // reference drops. The MTLBuffer's deallocator does the munmap, so pages that a
 // still-running GPU command buffer references outlive the segment object.
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-
 #include "caliper/live.h"
+#include "live/live_metal.h"
 #include "live/live_shm.h"
 
 #include <algorithm>
@@ -47,25 +45,41 @@ template <typename R> R fail(R r, std::string why) {
     return r;
 }
 
-// Create, size and map a NEW shm object (O_EXCL: never adopt a live name).
-// The fd is closed right away; the mapping keeps the object alive.
-void* create_shm(const std::string& name, uint64_t len, int* err_no) {
-    int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) { *err_no = errno; return nullptr; }
-    if (ftruncate(fd, (off_t)len) != 0) {
-        *err_no = errno;
-        close(fd);
-        shm_unlink(name.c_str());
-        return nullptr;
+// Create a new object. Linux reserves tmpfs backing before any writer can
+// touch it. ftruncate alone can leave writes subject to SIGBUS at capacity.
+std::shared_ptr<void> create_shm(const std::string& name, uint64_t len, int* error,
+                                 int* owner_fd = nullptr) {
+    if (!mapping_length_ok(len)) { *error = EOVERFLOW; return {}; }
+    const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) { *error = errno; return {}; }
+    *error = 0;
+#ifdef __linux__
+    if (owner_fd) {
+        int rc;
+        do { rc = flock(fd, LOCK_EX); } while (rc < 0 && errno == EINTR);
+        if (rc < 0) *error = errno;
     }
-    void* p = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (!*error) *error = posix_fallocate(fd, 0, (off_t)len);
+#else
+    (void)owner_fd;
+    if (ftruncate(fd, (off_t)len) != 0) *error = errno;
+#endif
+    if (!*error) {
+        void* base = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (base != MAP_FAILED) {
+            auto mapping = own_mapping(base, (size_t)len);
+#ifdef __linux__
+            if (owner_fd) *owner_fd = fd;
+            else
+#endif
+                close(fd);
+            return mapping;
+        }
+        *error = errno;
+    }
+    shm_unlink(name.c_str());
     close(fd);
-    if (p == MAP_FAILED) {
-        *err_no = errno;
-        shm_unlink(name.c_str());
-        return nullptr;
-    }
-    return p;
+    return {};
 }
 
 // Session-file paths held by open clients of THIS process: a second concurrent
@@ -74,9 +88,25 @@ std::mutex& files_mu() { static std::mutex m; return m; }
 std::set<std::string>& files_open() { static std::set<std::string> s; return s; }
 
 std::string default_token() {
+#ifdef __APPLE__
+    const uint32_t random = arc4random_uniform(0x1000000u);
+#else
+    uint32_t random = 0;
+    if (getentropy(&random, sizeof random) != 0) return {};
+    random &= 0xffffffu;
+#endif
     char b[24];
-    std::snprintf(b, sizeof b, "clp-%d-%06x", (int)getpid(), arc4random_uniform(0x1000000u));
+    std::snprintf(b, sizeof b, "clp-%d-%06x", (int)getpid(), random);
     return b;
+}
+
+const char* program_name() {
+#ifdef __APPLE__
+    const char* name = getprogname();
+#else
+    const char* name = program_invocation_short_name;
+#endif
+    return name ? name : "caliper";
 }
 
 }  // namespace
@@ -85,22 +115,15 @@ struct CaliperLiveSegment {
     std::atomic<int> refs{1};
     std::string      name;               // shm name, "/<session>-v<id>"
     std::string      view_name;
-    void*            base = nullptr;     // this process's mapping
-    uint64_t         len = 0;
+    std::shared_ptr<void> mapping;       // this process's mapping
     CaliperLiveSegmentHeader* hdr = nullptr;
-    // MTLBuffer over [base, base+len). Its deallocator munmaps; nil on a
-    // device-less machine (then the destructor munmaps).
-    id<MTLBuffer>    buffer = nil;
+    std::shared_ptr<void> buffer;        // the Apple buffer also retains the mapping
     Layout           layout;
     uint32_t         kind = 0;
     int              table_index = -1;   // control-table row, -1 once removed
     uint32_t         inflight = 0;       // client-local: acquired, unpublished slots
     bool             removed = false;
 
-    ~CaliperLiveSegment() {
-        if (buffer != nil) buffer = nil;           // pages freed by the deallocator
-        else if (base) munmap(base, (size_t)len);
-    }
 };
 
 struct CaliperLiveClient {
@@ -109,8 +132,9 @@ struct CaliperLiveClient {
     std::string          file;               // session file path, "" without one
     SessionFile          meta;               // what the file says (views/segments refreshed)
     CaliperLiveControl*  ctl = nullptr;
-    uint64_t             ctl_len = 0;
-    id<MTLDevice>        device = nil;
+    std::shared_ptr<void> control;
+    std::shared_ptr<void> device;
+    int                   ctl_fd = -1;      // Linux owner lock, held until unlink
     CaliperLiveSegment*  rows[CALIPER_LIVE_MAX_VIEWS] = {};
     uint64_t             next_view_id = 1;
 
@@ -154,6 +178,8 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     const uint32_t cflags = desc->flags;
 
     std::string session = desc->session && desc->session[0] ? std::string(desc->session) : default_token();
+    if (session.empty())
+        return fail<CaliperLiveClient*>(nullptr, "live_client_open: cannot generate a session token");
     if (!valid_session(session.c_str()))
         return fail<CaliperLiveClient*>(nullptr,
             "live_client_open: session must be 1..20 chars of [A-Za-z0-9._-]; got '" + session + "'");
@@ -161,51 +187,23 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     const std::string ctl_shm = ctl_name(session);
     const uint64_t len = ctl_bytes();
     int err_no = 0;
-    void* p = create_shm(ctl_shm, len, &err_no);
-    if (!p && err_no == EEXIST) {
-        // A leftover name. Adopt it only if its owner is gone (a crashed client
-        // never unlinked); a live owner keeps its session.
-        int fd = shm_open(ctl_shm.c_str(), O_RDONLY, 0);
-        int32_t owner = 0;
-        uint32_t state = 0;
-        std::vector<std::string> stale;   // segment names the dead owner never unlinked
-        if (fd >= 0) {
-            struct stat st{};
-            const bool big = fstat(fd, &st) == 0 && (uint64_t)st.st_size >= len;
-            void* q = big ? mmap(nullptr, (size_t)len, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
-            close(fd);
-            if (q != MAP_FAILED) {
-                auto* old = (const CaliperLiveControl*)q;
-                if (old->magic == CALIPER_LIVE_CTL_MAGIC && old->struct_size >= sizeof(CaliperLiveControl)) {
-                    owner = old->client_pid;
-                    state = load_acquire(&old->state);
-                    const std::string prefix = "/" + session + "-v";
-                    for (const auto& e : old->views) {
-                        if (e.state != CALIPER_LIVE_ENTRY_ACTIVE) continue;
-                        std::string n(e.segment, strnlen(e.segment, sizeof e.segment));
-                        if (n.compare(0, prefix.size(), prefix) == 0) stale.push_back(n);
-                    }
-                }
-                munmap(q, (size_t)len);
-            }
-        }
-        if (pid_alive(owner) && state != CALIPER_LIVE_SESSION_CLOSED)
-            return fail<CaliperLiveClient*>(nullptr, "live_client_open: session '" + session +
-                                                         "' is in use by pid " + std::to_string(owner));
-        for (const auto& n : stale) shm_unlink(n.c_str());
-        shm_unlink(ctl_shm.c_str());
-        p = create_shm(ctl_shm, len, &err_no);
+    auto owner = std::make_unique<CaliperLiveClient>();
+    owner->session = session;
+    owner->ctl_shm = ctl_shm;
+    owner->control = create_shm(ctl_shm, len, &err_no, &owner->ctl_fd);
+    if (!owner->control && err_no == EEXIST) {
+        if (reclaim_shm_session(session))
+            owner->control = create_shm(ctl_shm, len, &err_no, &owner->ctl_fd);
+        if (!owner->control && err_no == EEXIST)
+            return fail<CaliperLiveClient*>(nullptr, "live_client_open: session '" + session + "' is in use");
     }
-    if (!p)
-        return fail<CaliperLiveClient*>(nullptr, "live_client_open: shm_open('" + ctl_shm +
-                                                     "') failed: " + std::strerror(err_no));
+    if (!owner->control)
+        return fail<CaliperLiveClient*>(nullptr, "live_client_open: cannot allocate shm '" + ctl_shm +
+                                                     "': " + std::strerror(err_no));
 
-    auto* c = new CaliperLiveClient();
-    c->session = session;
-    c->ctl_shm = ctl_shm;
-    c->ctl = (CaliperLiveControl*)p;
-    c->ctl_len = len;
-    std::memset(p, 0, (size_t)len);
+    auto* c = owner.release();
+    c->ctl = static_cast<CaliperLiveControl*>(c->control.get());
+    std::memset(c->ctl, 0, (size_t)len);
     CaliperLiveControl* ctl = c->ctl;
     ctl->version = CALIPER_LIVE_PROTOCOL_VERSION;
     ctl->struct_size = sizeof(CaliperLiveControl);
@@ -214,12 +212,13 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     ctl->client_pid = (int32_t)getpid();
     ctl->start_unix_ms = unix_ms();
     std::snprintf(ctl->session, sizeof ctl->session, "%s", session.c_str());
-    std::snprintf(ctl->script, sizeof ctl->script, "%s", script && script[0] ? script : getprogname());
+    std::snprintf(ctl->script, sizeof ctl->script, "%s", script && script[0] ? script : program_name());
     store_release(&ctl->state, (uint32_t)CALIPER_LIVE_SESSION_OPEN);
     store_release(&ctl->magic, (uint64_t)CALIPER_LIVE_CTL_MAGIC);   // last: "initialised"
 
-    c->device = desc->mtl_device ? (__bridge id<MTLDevice>)desc->mtl_device
-                                 : MTLCreateSystemDefaultDevice();
+#ifdef __APPLE__
+    c->device = retain_metal_device(desc->mtl_device);
+#endif
 
     if (!(cflags & CALIPER_LIVE_CLIENT_NO_SESSION_FILE)) {
         const std::string dir = sessions_dir(data_root(droot));
@@ -240,6 +239,9 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
         f.protocol = (int32_t)CALIPER_LIVE_PROTOCOL_VERSION;
         f.pid = ctl->client_pid;
         f.proc_start_us = proc_start_us(f.pid);
+#ifdef __linux__
+        f.boot = boot_id();
+#endif
         f.session = session;
         f.script = ctl->script;
         f.start_unix_ms = ctl->start_unix_ms;
@@ -346,26 +348,27 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     for (int i = 0; i < d->ndim; ++i) payload *= (uint64_t)d->shape[i];
     const uint64_t aux = (uint64_t)aux_count * sizeof(float);
     const Layout L = make_layout(payload, aux, slots);
+    if (!L.segment_bytes) return vfail("view layout is too large");
     const uint64_t id = c->next_view_id++;
     const std::string shm = seg_name(c->session, id);
 
-    int err_no = 0;
-    void* base = create_shm(shm, L.segment_bytes, &err_no);
-    if (!base && err_no == EEXIST) {   // leaked by a crashed owner of this session
-        shm_unlink(shm.c_str());
-        base = create_shm(shm, L.segment_bytes, &err_no);
-    }
-    if (!base) return vfail("shm_open('" + shm + "') failed: " + std::strerror(err_no));
-
-    auto* s = new CaliperLiveSegment();
+    auto s = std::make_unique<CaliperLiveSegment>();
     s->name = shm;
     s->view_name = name;
-    s->base = base;
-    s->len = L.segment_bytes;
+    int err_no = 0;
+    s->mapping = create_shm(shm, L.segment_bytes, &err_no);
+#ifdef __APPLE__
+    if (!s->mapping && err_no == EEXIST) {   // leaked by a crashed owner of this session
+        shm_unlink(shm.c_str());
+        s->mapping = create_shm(shm, L.segment_bytes, &err_no);
+    }
+#endif
+    if (!s->mapping) return vfail("cannot allocate shm '" + shm + "': " + std::strerror(err_no));
+
     s->layout = L;
     s->kind = d->kind;
-    s->hdr = (CaliperLiveSegmentHeader*)base;
-    std::memset(base, 0, (size_t)L.header_bytes);   // ftruncate zero-fills the rest
+    s->hdr = static_cast<CaliperLiveSegmentHeader*>(s->mapping.get());
+    std::memset(s->hdr, 0, (size_t)L.header_bytes);   // new backing is zero-filled
     CaliperLiveSegmentHeader* h = s->hdr;
     h->magic = CALIPER_LIVE_SEG_MAGIC;
     h->version = CALIPER_LIVE_PROTOCOL_VERSION;
@@ -387,23 +390,15 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     h->viewer_prev_slot = CALIPER_LIVE_SLOT_NONE;
     store_release(&h->viewer_reading_slot, CALIPER_LIVE_SLOT_NONE);
 
-    if (c->device != nil) {
-        // One MTLBuffer over the whole mapping (page-aligned pointer and length,
-        // as newBufferWithBytesNoCopy requires). No copy: torch writes the
-        // shared pages through it. The deallocator unmaps once Metal (and every
-        // command buffer that referenced the buffer) has let go.
-        s->buffer = [c->device newBufferWithBytesNoCopy:base
-                                                 length:(NSUInteger)L.segment_bytes
-                                                options:MTLResourceStorageModeShared
-                                            deallocator:^(void* ptr, NSUInteger n) {
-                                                munmap(ptr, (size_t)n);
-                                            }];
-        if (s->buffer == nil) {
+#ifdef __APPLE__
+    if (c->device) {
+        s->buffer = wrap_metal_mapping(c->device.get(), s->mapping, (size_t)L.segment_bytes);
+        if (!s->buffer) {
             shm_unlink(shm.c_str());
-            delete s;   // buffer nil -> the destructor unmaps
             return vfail("newBufferWithBytesNoCopy over the shm mapping failed");
         }
     }
+#endif
 
     c->table_begin();
     CaliperLiveViewEntry& e = c->ctl->views[row];
@@ -426,10 +421,10 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     c->table_end();
 
     s->table_index = row;
-    c->rows[row] = s;
+    c->rows[row] = s.release();
     c->write_file();
     live_err().clear();
-    return s;
+    return c->rows[row];
 }
 
 static void unlink_row(CaliperLiveClient* c, int row) {
@@ -460,7 +455,7 @@ void caliper_live_client_close(CaliperLiveClient* c) {
     if (!c) return;
     // The file goes first: a lister never sees a closing session as live.
     if (!c->file.empty()) {
-        unlink(c->file.c_str());
+        remove_session_file(c->file, c->meta);
         std::lock_guard<std::mutex> lk(files_mu());
         files_open().erase(c->file);
     }
@@ -471,7 +466,7 @@ void caliper_live_client_close(CaliperLiveClient* c) {
     c->table_end();
     for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i) unlink_row(c, i);
     shm_unlink(c->ctl_shm.c_str());
-    munmap(c->ctl, (size_t)c->ctl_len);
+    if (c->ctl_fd >= 0) close(c->ctl_fd);
     delete c;
 }
 
@@ -488,9 +483,9 @@ int caliper_live_segment_info(CaliperLiveSegment* s, CaliperLiveSegmentInfo* o) 
     if (!s || !o || o->struct_size < sizeof(I))
         return fail(0, "live_segment_info: null segment or null/short CaliperLiveSegmentInfo");
     const CaliperLiveSegmentHeader* h = s->hdr;
-    o->mtl_buffer = (__bridge void*)s->buffer;
-    o->host_ptr = s->base;
-    o->segment_bytes = s->len;
+    o->mtl_buffer = s->buffer.get();
+    o->host_ptr = s->mapping.get();
+    o->segment_bytes = s->layout.segment_bytes;
     o->payload_bytes = s->layout.payload_bytes;
     o->stats_bytes = s->layout.stats_bytes;
     for (int i = 0; i < CALIPER_LIVE_SLOTS; ++i) {
@@ -593,7 +588,7 @@ int caliper_live_segment_publish_slot(CaliperLiveSegment* s, int slot, const Cal
 }
 
 void caliper_live_segment_abandon(CaliperLiveSegment* s, int slot) {
-    if (s && slot >= 0 && slot < CALIPER_LIVE_SLOTS) s->inflight &= ~(1u << slot);
+    if (s && slot >= 0 && slot < (int)s->layout.slot_count) s->inflight &= ~(1u << slot);
 }
 
 }  // extern "C"
