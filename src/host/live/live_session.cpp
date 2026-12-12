@@ -386,6 +386,7 @@ private:
 
 // Read-only look at a session's control segment.
 struct CtlPeek {
+    bool     inspected = false;
     bool     ok = false;
     uint64_t magic = 0;
     int32_t  client_pid = 0;
@@ -404,6 +405,7 @@ CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
     void* p = mmap(nullptr, (size_t)len, PROT_READ, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) return r;
     const auto* c = static_cast<const CaliperLiveControl*>(p);
+    r.inspected = true;
     r.magic = load_acquire(&c->magic);
     if (r.magic == CALIPER_LIVE_CTL_MAGIC && c->version == CALIPER_LIVE_PROTOCOL_VERSION &&
         c->struct_size >= sizeof(CaliperLiveControl) && c->entry_size == sizeof(CaliperLiveViewEntry) &&
@@ -489,8 +491,8 @@ bool control_is_current(const std::string& session, const struct stat& identity,
     // Darwin returns inode zero for POSIX shm. Check the control owner again.
     if (matches) {
         const CtlPeek now = peek_ctl(fd, current, session);
-        matches = current.st_size == identity.st_size && now.magic == before.magic &&
-                  now.ok == before.ok && now.client_pid == before.client_pid && now.start_ms == before.start_ms;
+        matches = current.st_size == identity.st_size && now.inspected == before.inspected &&
+                  now.magic == before.magic && now.ok == before.ok && now.client_pid == before.client_pid && now.start_ms == before.start_ms;
     }
 #else
     (void)before;
@@ -518,12 +520,16 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     // Without a record, absence of the original PID is the proof.
     const bool dead = ctl.ok && (stale ? same_owner : !pid_alive(ctl.client_pid));
 #ifdef __APPLE__
-    // Existing Darwin clients can replace an uninitialized name.
-    const bool reclaimable = dead || (!ctl.ok && ctl.magic == 0);
+    // Existing Darwin clients can replace an uninitialized name. A stale
+    // record can also name a control too small to hold the current header.
+    const bool short_control = stale && st.st_size >= 0 &&
+                               (uint64_t)st.st_size < sizeof(CaliperLiveControl);
+    const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) ||
+                             st.st_size == 0 || short_control;
 #else
     // The Linux producer takes the lock before allocating any backing. A
     // backed and uninitialized object without a lock has lost its creator.
-    const bool reclaimable = dead || (!ctl.ok && ctl.magic == 0 && shm_size_ok(st, ctl_bytes()));
+    const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0);
 #endif
     if (!reclaimable || !control_is_current(session, st, ctl)) { close(fd); return false; }
 
