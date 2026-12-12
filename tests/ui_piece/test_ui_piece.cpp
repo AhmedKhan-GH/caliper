@@ -6471,6 +6471,9 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"stroke_evidence", "1"},
         {"digit_draw_pad", "5"},
         {"stroke_evidence", "2"},
+        {"conv_layer_maps", "3"},
+        {"pool_and_channel_detail", "3"},
+        {"dense_layer_response", "3"},
     };
     for (const LintPiece& piece : kGoodPieces) {
         const char* name = piece.name;
