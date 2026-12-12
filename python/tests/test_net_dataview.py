@@ -7,6 +7,7 @@ update(), and the default data view set from Python. MPS cases skip without
 an MPS device."""
 from __future__ import annotations
 
+import os
 import time
 
 import numpy as np
@@ -34,6 +35,14 @@ def server(monkeypatch):
     yield s
     s.close()
     dv.REGISTRY.clear()
+
+
+@pytest.fixture
+def named_points_server(server, request):
+    mode = os.environ.get("CALIPER_NETIO")
+    if request.node.get_closest_marker("gpu") and mode in ("0", "1"):
+        assert (type(server).__name__ == "NativeServer") == (mode == "1"), f"CALIPER_NETIO={mode}"
+    return server
 
 
 def arr(s):
@@ -268,7 +277,7 @@ def test_budgets_and_zoom(server, device):
         pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
     )),
 ])
-def test_named_points_label_devices(server, point_device, label_device):
+def test_named_points_label_devices(named_points_server, point_device, label_device):
     coords = torch.arange(12, dtype=torch.float32).reshape(4, 3)
     labels = torch.tensor([2, 0, 1, 2])
     z, y = coords.to(point_device), labels.to(label_device)
@@ -277,7 +286,7 @@ def test_named_points_label_devices(server, point_device, label_device):
         caliper.points(z, y, "emb", classes=3, rate=0, dims=("point",))
 
     async def go():
-        async with Client(server) as c:
+        async with Client(named_points_server) as c:
             await c.subscribe(1, "emb", {"index": {"point": [1, 4]}}, pump=step)
             s = await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 1)
             assert s.points_dims == 3 and s.label_count == 3
@@ -293,7 +302,7 @@ def test_named_points_label_devices(server, point_device, label_device):
     pytest.param("cuda:0", "cuda:1", marks=pytest.mark.skipif(
         torch.cuda.device_count() < 2, reason="requires two CUDA devices")),
 ])
-def test_named_points_reject_foreign_labels(server, point_device, label_device):
+def test_named_points_reject_foreign_labels(named_points_server, point_device, label_device):
     z = torch.arange(9, dtype=torch.float32, device=point_device).reshape(3, 3)
     y = torch.tensor([2, 0, 1], device=label_device)
 
@@ -304,7 +313,7 @@ def test_named_points_reject_foreign_labels(server, point_device, label_device):
     cpu_labels = y.cpu()
 
     async def go():
-        async with Client(server) as c:
+        async with Client(named_points_server) as c:
             points(cpu_labels)
             reply = await c.subscribe(1, "emb")
             assert reply.error is None, reply.error
