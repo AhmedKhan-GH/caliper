@@ -444,7 +444,7 @@ end }
     const auto typed = draw(at_field, false);
     REQUIRE(typed.state_writes.size() == 1);
     CHECK(typed.state_writes[0].id == "name");
-    CHECK(typed.state_writes[0].value == u8"é");
+    CHECK(typed.state_writes[0].value == u8"\u00e9");
     REQUIRE_FALSE(surface.ime_requests.empty());
     CHECK(surface.ime_requests.back().WantTextInput);
 
@@ -503,7 +503,7 @@ end }
     const auto typed = draw();
     REQUIRE(typed.state_writes.size() == 1);
     CHECK(typed.state_writes.front().id == "name");
-    CHECK(typed.state_writes.front().value == u8"é");
+    CHECK(typed.state_writes.front().value == u8"\u00e9");
 
     press(ImGuiKey_Escape);
     press(ImGuiKey_Escape);
