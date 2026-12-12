@@ -1551,6 +1551,8 @@ TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps
                 add_view(1, "loss", CALIPER_NET_KIND_SERIES);
                 add_view(2, "lora_norms", CALIPER_NET_KIND_HEATMAP);
                 add_view(3, "sample", CALIPER_NET_KIND_IMAGE);
+                add_view(4, "probe.class_separation.logits_history.512.0", CALIPER_NET_KIND_SERIES);
+                add_view(5, "probe.class_separation.logits_history.summary", CALIPER_NET_KIND_SERIES);
 
                 caliper_net::Json timelines = caliper_net::Json::array();
                 caliper_net::Json t0 = caliper_net::Json::object();
@@ -1585,7 +1587,9 @@ TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps
         until([&] { return pong == nonce; });
     };
 
-    until([&] { return subs.size() == 3; });
+    until([&] { return subs.count("probe.class_separation.logits_history.summary") != 0; });
+    CHECK(subs.size() == 4);
+    CHECK(subs.count("probe.class_separation.logits_history.512.0") == 0);
     CHECK(hello_has_timelines);
     REQUIRE(subs.count("loss") == 1);
     REQUIRE(subs.count("lora_norms") == 1);
