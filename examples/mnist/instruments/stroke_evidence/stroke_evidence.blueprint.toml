@@ -169,19 +169,19 @@ panel = "draw_pad"
 [[program]]
 id = "conv_layers_ui"
 title = "Convolutional Layers"
-piece = { from = "workspace", hash = "sha256:ab917c298cc1850f9841fa096762106e6ba64fa8ac7bb6326b5c075da58802e2", name = "conv_layer_maps", version = 2 }
+piece = { from = "workspace", hash = "sha256:2362be22c5d8812d6f03286a1826da03a8c12cad67f1c5b5224783a85306953a", name = "conv_layer_maps", version = 3 }
 panel = "conv_layers"
 
 [[program]]
 id = "pool_inspector_ui"
 title = "MaxPool & Channel Detail"
-piece = { from = "workspace", hash = "sha256:c82a074ee71f5fdb38cf31b47950028759544743234b7aaa779712ba57926ff8", name = "pool_and_channel_detail", version = 2 }
+piece = { from = "workspace", hash = "sha256:7b0c287021ebf40d1469e69916238d15bc6f0bf9bb974c3520d1f7b80efb1aa9", name = "pool_and_channel_detail", version = 3 }
 panel = "pool_inspector"
 
 [[program]]
 id = "dense_layers_ui"
 title = "Dense Layers & Profile"
-piece = { from = "workspace", hash = "sha256:8484652ef337f61b01f7023dd087f0d5f981a23270cf7d87af4b46893a775be6", name = "dense_layer_response", version = 2 }
+piece = { from = "workspace", hash = "sha256:e749ec405f77f426e09265d191b871253cff25eed6942ee183dd46e4ecb9f924", name = "dense_layer_response", version = 3 }
 panel = "dense_layers"
 
 [[program]]

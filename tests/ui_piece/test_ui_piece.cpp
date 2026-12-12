@@ -7854,6 +7854,109 @@ TEST_CASE("ui_piece: dense_layer_response resets fc2 flow card to p 0% after Cle
     CHECK(shows("p 0%"));
 }
 
+TEST_CASE("ui_piece: dense_layer_response keeps the complete evaluation until all new sources arrive") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/dense_layer_response/3/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+
+    struct FlowBackend final : RecordingBackend {
+        std::vector<std::string> labels;
+        void text(std::string_view t, bool, bool) override { labels.emplace_back(t); }
+        void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.width = 900;
+    input.height = 500;
+    std::vector<double> row(795, 0.0);
+    for (int i = 1; i <= 784; ++i) row[i] = (i % 7) * 0.1 - 0.1307;
+    input.tensors["eval_result"] = {{1, 795}, "f32", row};
+    input.tensors["eval_conv1"] = {{21632}, "f32", std::vector<double>(21632, 0.5)};
+    input.tensors["eval_conv2"] = {{36864}, "f32", std::vector<double>(36864, 0.5)};
+    input.tensors["eval_pool1"] = {{9216}, "f32", std::vector<double>(9216, 0.5)};
+    input.tensors["eval_fc1"] = {{128}, "f32", std::vector<double>(128, 0.5)};
+    input.tensors["eval_fc1_pre"] = {{128}, "f32", std::vector<double>(128, 0.5)};
+    input.tensors["eval_fc2"] = {{10}, "f32", {-1.0, 0.2, 0.5, 3.1, -0.4, 0.1, -0.8, 0.7, -0.2, 0.0}};
+    input.tensors["eval_probs"] = {{10}, "f32", {0.02, 0.03, 0.05, 0.34, 0.04, 0.06, 0.02, 0.20, 0.12, 0.12}};
+
+    auto frame = [&]() {
+        backend.labels.clear();
+        ++input.frame;
+        auto out = vm.frame(input, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+    };
+    auto shows = [&](std::string_view exact) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label == exact; });
+    };
+
+    const std::string accepted(32, 'a');
+    input.states["draw_evaluation"] = accepted;
+    for (const auto& [slot, _] : input.tensors) set_evaluation_id(input, slot, accepted);
+    frame();
+    CHECK(shows("p 34%"));
+
+    // A new prediction arrives before its activations. The old complete set stays visible.
+    const std::string newer(32, 'b');
+    input.states["draw_evaluation"] = newer;
+    input.tensors["eval_probs"].values = {0.02, 0.03, 0.05, 0.74, 0.04, 0.06, 0.02, 0.00, 0.02, 0.02};
+    set_evaluation_id(input, "eval_probs", newer);
+    frame();
+    CHECK(shows("p 34%"));
+    CHECK_FALSE(shows("p 74%"));
+
+    for (const auto& [slot, _] : input.tensors) set_evaluation_id(input, slot, newer);
+    frame();
+    CHECK_FALSE(shows("p 34%"));
+    CHECK(shows("p 74%"));
+
+    // Clear empties draw_evaluation and removes the complete set.
+    input.states["draw_evaluation"] = "";
+    frame();
+    CHECK_FALSE(shows("p 74%"));
+    CHECK(shows("p 0%"));
+}
+
+TEST_CASE("ui_piece: activation panels keep complete maps while the next evaluation arrives") {
+    const auto root = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces";
+    for (const auto* piece : {"conv_layer_maps/3/ui.luau", "pool_and_channel_detail/3/ui.luau"}) {
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(read_text_file(root / piece)), vm.diagnostic().message);
+        struct ImageBackend final : RecordingBackend {
+            int images = 0;
+            void canvas_image(float, float, float, float, int, int, const std::uint32_t*, bool) override { ++images; }
+        } backend;
+        caliper_ui::UiFrameInput input;
+        input.width = 900;
+        input.height = 620;
+        input.cursor.live = true;
+        input.tensors["eval_conv1"] = {{21632}, "f32", std::vector<double>(21632, 0.5)};
+        input.tensors["eval_conv2"] = {{36864}, "f32", std::vector<double>(36864, 0.5)};
+        input.tensors["eval_pool1"] = {{9216}, "f32", std::vector<double>(9216, 0.5)};
+        input.tensors["eval_probs"] = {{10}, "f32", std::vector<double>(10, 0.1)};
+        const std::string first(32, 'a'), second(32, 'b');
+        input.states["draw_evaluation"] = first;
+        for (const auto& [slot, _] : input.tensors) set_evaluation_id(input, slot, first);
+        auto frame = [&]() {
+            backend.images = 0;
+            ++input.frame;
+            auto out = vm.frame(input, backend);
+            REQUIRE_MESSAGE(out.ok(), out.error.message);
+            return backend.images;
+        };
+        const int complete_images = frame();
+        REQUIRE(complete_images > 0);
+        input.states["draw_evaluation"] = second;
+        set_evaluation_id(input, "eval_probs", second);
+        CHECK(frame() == complete_images);
+        for (const auto& [slot, _] : input.tensors) set_evaluation_id(input, slot, second);
+        CHECK(frame() == complete_images);
+        input.states["draw_evaluation"] = "";
+        CHECK(frame() < complete_images);
+    }
+}
+
 TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canvas at 1 px") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/stroke_evidence/1/ui.luau";
