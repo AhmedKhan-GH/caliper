@@ -58,6 +58,7 @@ def drive(args):
     actions = ["setup dismiss", f"patience {args.limit_s:g}", "click section:demos", "click demo:mnist",
                "click demo-launch:mnist", "page blueprint", "tab class_separation", "cards 0",
                "click tab:stroke_evidence", "tab stroke_evidence", f"touch {markers / 'booted'}"]
+    # Repeat the same two-leg gesture as the recorded P9 baseline measurement.
     for phase in ("live", "finished"):
         actions += [f"wait-file {markers / (phase + '_go')}", f"touch {markers / (phase + '_start')}",
                     "drag panel:draw_pad 0.24 0.14 to panel:draw_pad 0.78 0.14 then panel:draw_pad 0.44 0.38 steps 45 hold",
@@ -138,7 +139,7 @@ def drive(args):
                                              "eval_fc1_pre", "eval_fc2", "eval_probs")}
                 return (all(source(record, panel, slot).get("evaluation_id") == accepted
                             for panel, slots in required.items() for slot in slots)
-                        and source(record, "evidence", "eval_reply").get("parent_evaluation") == accepted)
+                        and source(record, "evidence", "eval_reply").get("evaluation_id") == accepted)
 
             def stroke(phase):
                 (markers / (phase + "_go")).touch()
@@ -206,7 +207,7 @@ def drive(args):
                 if len(conv_ids) < 2:
                     raise Fail(f"{phase}: correlated activations did not change during the stroke: {conv_ids}")
                 evidence = {source(x, "evidence", "eval_reply").get("evaluation_id") for x in observations
-                            if source(x, "evidence", "eval_reply").get("parent_evaluation")}
+                            if source(x, "evidence", "eval_reply").get("evaluation_id") == identity(x)}
                 evidence.discard(None)
                 evidence.discard("")
                 if len(evidence) < 2:

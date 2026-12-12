@@ -6474,6 +6474,9 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"conv_layer_maps", "3"},
         {"pool_and_channel_detail", "3"},
         {"dense_layer_response", "3"},
+        {"digit_draw_pad", "6"},
+        {"stroke_evidence", "3"},
+        {"pool_and_channel_detail", "4"},
     };
     for (const LintPiece& piece : kGoodPieces) {
         const char* name = piece.name;
@@ -7960,6 +7963,47 @@ TEST_CASE("ui_piece: activation panels keep complete maps while the next evaluat
     }
 }
 
+TEST_CASE("ui_piece: pool mosaic rebuilds for each complete evaluation") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/pool_and_channel_detail/4/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct Backend final : RecordingBackend {
+        std::vector<std::vector<std::uint32_t>> images;
+        void canvas_image(float, float, float, float, int w, int h, const std::uint32_t* rgba, bool) override {
+            if (rgba && w > 0 && h > 0) images.emplace_back(rgba, rgba + w * h);
+        }
+    } backend;
+    caliper_ui::UiFrameInput in;
+    in.width = 900;
+    in.height = 620;
+    in.cursor.live = true;
+    in.tensors["eval_conv1"] = {{21632}, "f32", std::vector<double>(21632, 0.5)};
+    in.tensors["eval_conv2"] = {{36864}, "f32", std::vector<double>(36864, 0.5)};
+    in.tensors["eval_pool1"] = {{9216}, "f32", std::vector<double>(9216, 0.0)};
+    in.tensors["eval_probs"] = {{10}, "f32", std::vector<double>(10, 0.1)};
+    in.tensors["eval_pool1"].values[0] = 1.0;
+    auto frame = [&]() {
+        backend.images.clear();
+        ++in.frame;
+        auto out = vm.frame(in, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        return backend.images;
+    };
+    const std::string first(32, 'a'), second(32, 'b');
+    in.states["draw_evaluation"] = first;
+    for (const auto& [slot, _] : in.tensors) set_evaluation_id(in, slot, first);
+    auto before = frame();
+    REQUIRE_FALSE(before.empty());
+    in.tensors["eval_pool1"].values[0] = 0.0;
+    in.tensors["eval_pool1"].values[1] = 1.0;
+    in.states["draw_evaluation"] = second;
+    for (const auto& [slot, _] : in.tensors) set_evaluation_id(in, slot, second);
+    auto after = frame();
+    REQUIRE(before.size() == after.size());
+    CHECK(before != after);
+}
+
 TEST_CASE("ui_piece: Stroke Evidence clamps colour-bar labels inside scale canvas at 1 px") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
         / "examples/mnist/pieces/stroke_evidence/1/ui.luau";
@@ -8377,6 +8421,97 @@ TEST_CASE("ui_piece: digit_draw_pad@5 streams replies during continuous drag and
     CHECK(frame().commands.empty());
     CHECK(input.states.at("draw_evaluation") == "");
     CHECK_FALSE(displays("89.0%"));
+}
+
+TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and queues size changes") {
+    const auto root = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces";
+    caliper_ui::UiVm pad;
+    REQUIRE_MESSAGE(pad.load(read_text_file(root / "digit_draw_pad/6/ui.luau")), pad.diagnostic().message);
+    RecordingBackend backend;
+    caliper_ui::UiFrameInput in;
+    in.width = 480;
+    in.height = 620;
+    in.cursor.live = true;
+    in.states["square_size"] = 6;
+    in.states["stamp_digit"] = 3;
+    auto frame = [&]() {
+        ++in.frame;
+        auto out = pad.frame(in, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) in.states[write.id] = write.value;
+        return out;
+    };
+    auto first = frame();
+    REQUIRE(first.commands.size() == 1);
+    CHECK(first.commands.front().args.at("expand").at("occlude").at("size") == 6);
+    in.tensors["eval_result"] = mnist_classification_reply(first, 12, 3, 0.9, 1);
+    set_evaluation_id(in, "eval_result", first);
+    CHECK(frame().commands.empty());
+    CHECK(in.states.value("draw_evaluation", "") == "");
+    in.tensors["eval_reply"] = scores_reply_for(first.commands.front(), 12, 3, 1);
+    set_evaluation_id(in, "eval_reply", std::string(32, 'f'));
+    CHECK(frame().commands.empty());
+    CHECK(in.states.value("draw_evaluation", "") == "");
+    in.states["square_size"] = 3;
+    set_evaluation_id(in, "eval_reply", first);
+    auto second = frame();
+    REQUIRE(second.commands.size() == 1);
+    CHECK(second.commands.front().args.at("expand").at("occlude").at("size") == 3);
+    CHECK(in.states.value("draw_evaluation", "") == first.commands.front().evaluation_id);
+    in.tensors["eval_result"] = mnist_classification_reply(second, 13, 3, 0.8, 2);
+    set_evaluation_id(in, "eval_result", second);
+    in.tensors["eval_reply"] = scores_reply_for(second.commands.front(), 13, 3, 2);
+    set_evaluation_id(in, "eval_reply", second);
+    CHECK(frame().commands.empty());
+    CHECK(in.states.value("draw_evaluation", "") == second.commands.front().evaluation_id);
+}
+
+TEST_CASE("ui_piece: paired stroke evidence only displays matching evaluation tensors") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/stroke_evidence/3/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    struct Backend final : RecordingBackend {
+        std::vector<std::string> labels;
+        void canvas_text(float, float, std::string_view t, std::uint32_t, bool) override { labels.emplace_back(t); }
+    } backend;
+    caliper_ui::UiFrameInput in;
+    in.width = 480;
+    in.height = 620;
+    in.cursor.live = true;
+    const std::string first(32, 'a'), second(32, 'b');
+    caliper_ui::UiCommandCall req;
+    req.args = {{"tag", 0}, {"expand", {{"occlude", {{"size", 6}}}}}};
+    std::vector<double> row(795, 0.0);
+    in.tensors["eval_result"] = {{1, 795}, "f32", row};
+    in.tensors["eval_reply"] = scores_reply_for(req, 12, 3, 1);
+    in.states["draw_evaluation"] = first;
+    set_evaluation_id(in, "eval_result", first);
+    set_evaluation_id(in, "eval_reply", first);
+    auto frame = [&]() {
+        backend.labels.clear();
+        ++in.frame;
+        auto out = vm.frame(in, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        CHECK(out.commands.empty());
+    };
+    auto shows = [&](std::string_view text) {
+        return std::any_of(backend.labels.begin(), backend.labels.end(),
+                           [&](const std::string& label) { return label.find(text) != std::string::npos; });
+    };
+    frame();
+    CHECK(shows("Step 12"));
+    in.states["draw_evaluation"] = second;
+    set_evaluation_id(in, "eval_result", second);
+    frame();
+    CHECK(shows("Step 12"));
+    in.tensors["eval_reply"] = scores_reply_for(req, 13, 4, 2);
+    set_evaluation_id(in, "eval_reply", second);
+    frame();
+    CHECK(shows("Step 13"));
+    in.states["draw_evaluation"] = "";
+    frame();
+    CHECK(shows("Draw a digit"));
 }
 
 TEST_CASE("ui_piece: stroke_evidence@2 accepts replies during moving strokes and keeps map across square changes") {

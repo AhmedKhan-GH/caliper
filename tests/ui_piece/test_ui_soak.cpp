@@ -392,6 +392,28 @@ void service_synthetic_eval(const caliper_ui::UiPanelDrawOutput& out, caliper_ui
         in.tensors["eval_probs"] = std::move(probabilities);
         in.tensors["eval_output"] = make_logits_tensor(batch, 4);
         in.tensors["eval_fc1"] = make_synthetic_tensor({static_cast<std::int64_t>(batch), 128}, 1.0, 0.3);
+        if (cmd.args.contains("expand") && cmd.args.at("expand").contains("occlude")) {
+            const int size = cmd.args.at("expand").at("occlude").at("size").get<int>();
+            const int side = 29 - size;
+            const int rows = 1 + side * side;
+            caliper_ui::UiTensorData reply{{rows, 12}, "f32", std::vector<double>(rows * 12, 0.0)};
+            for (int r = 0; r < rows; ++r) {
+                reply.values[r * 12] = cmd.args.value("tag", 0);
+                reply.values[r * 12 + 1] = static_cast<double>(in.step.value_or(-1));
+                for (int c = 0; c < 10; ++c)
+                    reply.values[r * 12 + 2 + c] = std::log(c == 4 ? 0.8 : 0.2 / 9.0);
+            }
+            reply.generation = in.tensors["eval_reply"].generation + 1;
+            in.tensors["eval_reply"] = std::move(reply);
+            for (const auto* slot : {"eval_result", "eval_reply"}) {
+                auto it = std::find_if(in.bound_sources.begin(), in.bound_sources.end(),
+                                       [&](const auto& source) { return source.slot == slot; });
+                if (it != in.bound_sources.end()) {
+                    it->evaluation_id = cmd.evaluation_id;
+                    it->parent_evaluation.clear();
+                }
+            }
+        }
     }
 }
 
@@ -1763,6 +1785,120 @@ TEST_CASE("ui_piece soak: 2,000 frames on digit_draw_pad@5 and stroke_evidence@2
             if (f == 1500) heap_1500 = host.collect_garbage();
         }
 
+        const std::size_t final_heap = host.collect_garbage();
+        const std::size_t peak_heap = host.peak_memory_bytes();
+        const std::size_t samples[4] = {heap_500, heap_1000, heap_1500, final_heap};
+        std::size_t min_heap = samples[0];
+        std::size_t max_heap = samples[0];
+        for (std::size_t s : samples) {
+            if (s < min_heap) min_heap = s;
+            if (s > max_heap) max_heap = s;
+        }
+        const std::size_t heap_range = max_heap - min_heap;
+        const std::int64_t growth =
+            static_cast<std::int64_t>(final_heap) - static_cast<std::int64_t>(warmup_heap);
+        const std::int64_t steady_growth =
+            static_cast<std::int64_t>(final_heap) - static_cast<std::int64_t>(heap_500);
+
+        CHECK_MESSAGE(heap_range <= kLiveHeapDriftBytes,
+                      name << " post-GC heap span " << heap_range << " B exceeded the 2 KiB live-heap allowance");
+        CHECK_MESSAGE(steady_growth <= static_cast<std::int64_t>(kLiveHeapDriftBytes),
+                      name << " steady post-GC heap (500->2000) grew by " << steady_growth << " bytes");
+        CHECK_MESSAGE(growth <= static_cast<std::int64_t>(kLiveHeapDriftBytes),
+                      name << " post-GC heap grew by " << growth << " bytes over " << kSoakFrames << " frames");
+        CHECK(peak_heap < caliper_ui::limits::kMemoryBytesMax);
+    }
+
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece soak: paired stroke pieces process repeated input without refusal" * doctest::test_suite("nightly")) {
+    const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
+    struct VersionedPiece {
+        const char* name;
+        const char* version;
+    };
+    const VersionedPiece kPieces[] = {
+        {"digit_draw_pad", "6"},
+        {"stroke_evidence", "3"},
+    };
+
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    constexpr int kWarmupFrames = 20;
+    constexpr int kSoakFrames = 2000;
+    constexpr std::size_t kLiveHeapDriftBytes = 2u * 1024u;
+
+    for (const VersionedPiece& piece : kPieces) {
+        const std::string name = std::string(piece.name) + "@" + piece.version;
+        CAPTURE(name);
+        const std::filesystem::path path =
+            root / "examples" / "mnist" / "pieces" / piece.name / piece.version / "ui.luau";
+        const std::string src = read_file_text(path);
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("soak_" + name, "sha256:soak_" + name, src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(),
+                        name << ": " << host.diagnostic().code << ": " << host.diagnostic().message);
+
+        caliper_ui::UiFrameInput in = make_exemplar_input(piece.name);
+        in.can_evaluate = true;
+        if (std::string_view(piece.name) == "digit_draw_pad") in.states["stamp_digit"] = 3;
+        if (std::string_view(piece.name) == "stroke_evidence") {
+            for (auto& source : in.bound_sources)
+                if (source.slot == "eval_reply") {
+                    source.evaluation_id = std::string(32, 'a');
+                    source.parent_evaluation.clear();
+                }
+        }
+        int commands = 0;
+        for (int f = 1; f <= kWarmupFrames; ++f) {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(800.0f, 640.0f));
+            ImGui::Begin(("Soak " + name).c_str());
+            in.frame = static_cast<std::uint64_t>(f);
+            const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(768.0f, 608.0f), in, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(),
+                            name << " warmup frame " << f << ": " << out.error.code << ": " << out.error.message);
+            REQUIRE_FALSE(out.error_card);
+            REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
+            commands += static_cast<int>(out.commands.size());
+            service_synthetic_eval(out, in);
+        }
+
+        const std::size_t warmup_heap = host.collect_garbage();
+        std::size_t heap_500 = 0;
+        std::size_t heap_1000 = 0;
+        std::size_t heap_1500 = 0;
+
+        for (int f = 1; f <= kSoakFrames; ++f) {
+            if (std::string_view(piece.name) == "digit_draw_pad" && f % 500 == 0)
+                in.states["stamp_digit"] = (f / 500) % 10;
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(800.0f, 640.0f));
+            ImGui::Begin(("Soak " + name).c_str());
+            in.frame = static_cast<std::uint64_t>(kWarmupFrames + f);
+            const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(768.0f, 608.0f), in, look);
+            ImGui::End();
+            ui.end_frame();
+            if (!out.error.ok() || out.error_card) {
+                FAIL_CHECK(name << " soak frame " << f << ": " << out.error.code << ": " << out.error.message);
+                break;
+            }
+            commands += static_cast<int>(out.commands.size());
+            service_synthetic_eval(out, in);
+            if (f == 500) heap_500 = host.collect_garbage();
+            if (f == 1000) heap_1000 = host.collect_garbage();
+            if (f == 1500) heap_1500 = host.collect_garbage();
+        }
+
+        if (std::string_view(piece.name) == "digit_draw_pad") CHECK(commands > 0);
         const std::size_t final_heap = host.collect_garbage();
         const std::size_t peak_heap = host.peak_memory_bytes();
         const std::size_t samples[4] = {heap_500, heap_1000, heap_1500, final_heap};
