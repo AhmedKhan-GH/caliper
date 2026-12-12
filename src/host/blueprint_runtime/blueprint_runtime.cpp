@@ -112,21 +112,33 @@ void draw_hint(const std::string& label_in, const std::string& hint_in, const Im
 // The held mark in a panel's title strip, right aligned after the title: a wait dot, the step of the
 // frame that the panel keeps, and the current stage. A narrow strip drops the stage's counts first,
 // then the stage, and never the step. It covers the strip's info while the hold lasts.
-void draw_held_title_mark(const ImRect& header, const std::string& title, std::int64_t step,
+void draw_held_title_mark(const ImRect& header, const std::string& title, std::optional<std::int64_t> step,
                           const caliper::LoadStage& stage, const BlueprintLook& L) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float s = L.text_scale, pad = std::round(8.0f * s), dot = std::round(3.0f * s);
     const float title_w = text_size(L.ui, L.ui_size, fit_text(L.ui, L.ui_size, title, header.GetWidth() - 2.0f * pad)).x;
     const float left = header.Min.x + pad + title_w + std::round(14.0f * s), right = header.Max.x - pad;
-    const std::string head = "Step " + std::to_string(step);
-    const std::string dot_gap = "  \xC2\xB7  ";
     std::string text;
-    for (const std::string& candidate : {head + dot_gap + stage.description(), head + dot_gap + stage.label, head}) {
-        if (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left || candidate == head) {
-            text = candidate;
-            break;
+    if (step) {
+        const std::string head = "Step " + std::to_string(*step);
+        const std::string dot_gap = "  \xC2\xB7  ";
+        for (const std::string& candidate : {head + dot_gap + stage.description(), head + dot_gap + stage.label, head}) {
+            if (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left || candidate == head) {
+                text = candidate;
+                break;
+            }
+        }
+    } else {
+        const std::string desc = stage.description();
+        for (const std::string& candidate : {desc, stage.label}) {
+            if (!candidate.empty() &&
+                (text_size(L.mono, L.mono_size, candidate).x + 2.0f * dot + pad <= right - left || candidate == stage.label)) {
+                text = candidate;
+                break;
+            }
         }
     }
+    if (text.empty()) return;
     const ImVec2 ts = text_size(L.mono, L.mono_size, text);
     const float x = std::max(left, right - ts.x);
     const float y = header.Min.y + (header.GetHeight() - ts.y) * 0.5f;
@@ -4129,8 +4141,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             ui_states_->drawn_notices[lp.id] = f.notice;
             // The held mark takes the strip's info place only while the strip shows no notice.
             if (e.view.data.primitive == blueprint::Primitive::ui && f.header.GetHeight() > 0.0f && f.notice.empty())
-                if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark && uo->shown_step)
-                    draw_held_title_mark(f.header, e.view.data.title, *uo->shown_step, uo->held_stage, L);
+                if (const auto uo = ui_panel_output(lp.id); uo && uo->held_mark)
+                    draw_held_title_mark(f.header, e.view.data.title, uo->shown_step, uo->held_stage, L);
             if (stock) ui_states_->scene_host.set_key_spaces(nullptr);
             e.view.key_spaces = nullptr;
             e.view.scene_provider = nullptr;

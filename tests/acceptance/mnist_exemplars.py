@@ -55,13 +55,13 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
     atlas = decode_values(data["tensors"]["bank"]["values"]).reshape(10, 28, 8, 28)
     left, right = (atlas[slot // 8, :, slot % 8, :] for slot in (state["digit_a"], state["digit_b"]))
 
-    def matching_scores(alpha):
+    def matching_scores(alpha, target_right=right):
         result = panel()["tensors"].get("eval_result")
         if not result or result["truncated"] or result["shape"] != [1, 795]:
             return None
         row = decode_values(result["values"])
         # The classification row echoes the normalized float32 image before its ten scores.
-        expected = ((1 - alpha) * left + alpha * right - .1307) / .3081
+        expected = ((1 - alpha) * left + alpha * target_right - .1307) / .3081
         if np.allclose(row[1:785], expected.ravel(), rtol=0, atol=1e-6):
             return row[0], row[785:]
 
@@ -76,13 +76,13 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         # These 32 rows hold the chart in the paused 1280 by 800 capture.
         return pixels[685:717, columns]
 
-    def capture(name, alpha):
+    def capture(name, alpha, target_right=right):
         pixels = capture_pixels(name)
         # Sample the 28 texel centers measured in the paused app capture.
         centers = (np.arange(28) + .5) * 86 / 28
         digit = pixels[(190 + centers).astype(int)[:, None], (538 + centers).astype(int), 0]
         # Two 8-bit levels cover greyscale quantization and raster rounding.
-        np.testing.assert_allclose(digit, ((1 - alpha) * left + alpha * right) * 255, atol=2, rtol=0)
+        np.testing.assert_allclose(digit, ((1 - alpha) * left + alpha * target_right) * 255, atol=2, rtol=0)
         return chart_pixels(pixels)
 
     def check_bars(bars, expected):
@@ -117,19 +117,108 @@ def check_morph_scores(s: Session, ws: Path, paused_step: int) -> None:
         previous_bars = capture(f"decision-boundary-{name}-settled", alpha)
         fill = check_bars(previous_bars, scores)
 
+    next_slot_b = (state["digit_b"] + 1) % 80
+    new_right = atlas[next_slot_b // 8, :, next_slot_b % 8, :]
     os.kill(pid, signal.SIGSTOP)
     try:
         s.until("MNIST child stopped", lambda: subprocess.check_output(
             ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
-        s.call("state_set", {"id": "digit_b", "value": (state["digit_b"] + 1) % 80})
-        s.until("Decision Boundary pair reset", lambda: panel()["states"].get("flip_alpha") == -1.0, 30)
-        bars = chart_pixels(capture_pixels("decision-boundary-pair-pending"))
-        # The progress bar can use these rows after a reset. The old class colors must clear.
-        assert np.any(fill) and not np.any(np.all(bars[fill] == previous_bars[fill], axis=-1)), (
-            "Old scores remain after the pair change"
+        s.call("state_set", {"id": "digit_b", "value": next_slot_b})
+        s.until("Decision Boundary pair state update", lambda: panel()["states"].get("digit_b") == next_slot_b, 30)
+        s.pace(2)
+        assert matching_scores(alpha, new_right) is None
+        assert panel()["states"].get("flip_alpha", -1.0) >= -0.25
+        bars = capture("decision-boundary-pair-pending", alpha, new_right)
+        # Recompute without blanking: the blended input updates to the new target digit while the
+        # previous complete probability bars and flip result remain on screen until the new sweep finishes.
+        np.testing.assert_array_equal(bars, previous_bars)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    reply_step, pair_scores = s.until("Decision Boundary new pair scores", lambda: matching_scores(alpha, new_right), 30)
+    assert reply_step == paused_step
+    settled_pair_bars = capture("decision-boundary-pair-settled", alpha, new_right)
+    check_bars(settled_pair_bars, pair_scores)
+    # Restore digit_b so subsequent checks see the configured default pair.
+    s.call("state_set", {"id": "digit_b", "value": state["digit_b"]})
+    s.until("Decision Boundary restored pair scores", lambda: matching_scores(alpha, right), 30)
+
+
+def check_probe_recompute(s: Session, ws: Path, name: str, panel: str, scan_complete) -> None:
+    """Verify Spatial Robustness and Digit Occlusion keep their previous complete map and scores
+    on screen with a thin recompute bar while probe_digit recomputes on the real MNIST model,
+    then replace the map once the new scan completes."""
+    work = ws.parent
+    app_pid = json.loads((work / "data/api.json").read_text())["pid"]
+    pid, = (p for p in pids_of(ws / "mnist.py")
+            if subprocess.check_output(["ps", "-o", "ppid=", "-p", str(p)], text=True).strip() == str(app_pid))
+
+    def capture_rgb(tag: str) -> np.ndarray:
+        file = s.capture(tag)
+        with Image.open(file) as shot:
+            return np.asarray(shot.convert("RGB").resize((1280, 800), Image.Resampling.NEAREST))
+
+    def crop(img: np.ndarray, box: tuple[float, float, float, float]) -> np.ndarray:
+        h, w, _ = img.shape
+        return img[int(h * box[1]):int(h * box[3]), int(w * box[0]):int(w * box[2])]
+
+    if name == "spatial_robustness":
+        left_box = (0.03, 0.32, 0.20, 0.56)
+        map_box = (0.31, 0.34, 0.59, 0.55)
+        bar_box = (0.24, 0.20, 0.62, 0.34)
+    else:
+        left_box = (0.03, 0.37, 0.25, 0.70)
+        map_box = (0.35, 0.39, 0.58, 0.70)
+        bar_box = (0.31, 0.24, 0.64, 0.39)
+
+    s.pace(2)
+    before = capture_rgb(f"{name}-recompute-before")
+    before_map = crop(before, map_box)
+    assert np.unique(before_map.reshape(-1, 3), axis=0).shape[0] > 1, f"{name} initial map capture is blank"
+
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        s.until("MNIST child stopped", lambda: subprocess.check_output(
+            ["ps", "-o", "state=", "-p", str(pid)], text=True).strip().startswith("T"), 10)
+        s.call("state_set", {"id": "probe_digit", "value": 511})
+        if name == "spatial_robustness":
+            s.until("Spatial Robustness pending digit change", lambda: (
+                (d := s.call("panel_data", {"panel": panel})["data"]["states"]).get("probe_digit") == 511
+                and d.get("sr_land_done") == 0
+            ), 30)
+            s.pace(3)
+            states = s.call("panel_data", {"panel": panel})["data"]["states"]
+            assert states.get("sr_digit") == 0 and states.get("sr_wrong", -1) >= 0
+            assert all(states.get(f"sr_score_{c}", -1.0) >= 0.0 for c in range(10))
+        else:
+            s.until("Digit Occlusion pending digit change", lambda: (
+                (d := s.call("panel_data", {"panel": panel})["data"]["states"]).get("probe_digit") == 511
+                and d.get("completed") == 0
+            ), 30)
+            s.pace(3)
+            states = s.call("panel_data", {"panel": panel})["data"]["states"]
+            assert states.get("retained") is True and states.get("score_step", -1) >= 0
+            assert all(states.get(f"score_{c}", -1.0) >= 0.0 for c in range(10))
+
+        pending = capture_rgb(f"{name}-recompute-pending")
+        assert not np.array_equal(crop(pending, left_box), crop(before, left_box)), (
+            f"{name} input digit preview did not update to digit 511"
+        )
+        np.testing.assert_array_equal(
+            crop(pending, map_box), before_map,
+            err_msg=f"{name} map blanked or changed partially before recompute completed",
+        )
+        assert not np.array_equal(crop(pending, bar_box), crop(before, bar_box)), (
+            f"{name} did not show a recompute progress indicator above the retained map"
         )
     finally:
         os.kill(pid, signal.SIGCONT)
+
+    s.until("last probe digit", lambda: scan_complete(511), 120)
+    s.pace(2)
+    settled = capture_rgb(f"{name}-recompute-settled")
+    assert not np.array_equal(crop(settled, map_box), before_map), (
+        f"{name} did not replace digit 0 map with digit 511 map after recompute completed"
+    )
 
 
 def check_morph_frames(s: Session, replay: list[dict]) -> dict:
@@ -253,10 +342,8 @@ def drive(s: Session, data_dir: Path, ws: Path, pids: set[int]) -> dict:
                                 and got["sr_scan_digits"] == got["sr_scan_total"] == 512)
                     return s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == expected
                 s.until("complete probe scan", scan_complete, 120)
-                # Exercise the last digit through the same serialized source pages.
-                s.call("state_set", {"id": "probe_digit", "value": 511})
-                s.pace(1)
-                s.until("last probe digit", lambda: scan_complete(511), 120)
+                # Exercise the last digit through the same serialized source pages and prove non-blanking recompute.
+                check_probe_recompute(s, ws, name, panel, scan_complete)
             if name == "decision_boundary":
                 def decision_boundary_ready():
                     data = s.call("panel_data", {"panel": panel}).get("data") or {}

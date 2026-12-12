@@ -37,7 +37,7 @@ function(caliper_interp_piece_targets)
         add_test(NAME caliper_interp_piece_gpu COMMAND caliper_interp_piece_gpu)
         # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
         set_tests_properties(caliper_interp_piece_gpu PROPERTIES LABELS "gfx;pieces;interp" SKIP_RETURN_CODE 77 TIMEOUT 180
-            RESOURCE_LOCK gpu)
+            RUN_SERIAL TRUE RESOURCE_LOCK gpu)
     endif()
 endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL caliper_interp_piece_targets)

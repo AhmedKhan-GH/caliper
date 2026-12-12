@@ -144,7 +144,7 @@ Spatial Robustness shows a test digit, its loss landscape, scores and measures, 
 
 The landscape follows [Engstrom, Tran, Tsipras, Schmidt and Madry, ICML 2019](https://arxiv.org/abs/1712.02779). The paper's MNIST grid has five shifts on each axis and 31 rotations. Thus it contains 775 transformed digits. The natural digit is separate. The transform uses black fill. The implementation follows `MadryLab/adversarial_spatial`, commit `a1c9e36`, `resnet.py` lines 40 to 49. It pads the digit by half its size, then rotates, translates, and crops it. Rotation and translation each use bilinear resampling. The loss is the true-label cross-entropy. The paper reports 99.31 percent natural accuracy and 26.02 percent grid accuracy for its standard MNIST model.
 
-The landscape uses two keyed scores requests to cover its larger grid. It holds the last complete result while a new result arrives. Its label shows the range of model steps in that result. The selected digit changes the request. A new digit clears the old result until its scores arrive. The count of wrong grid points uses the 775 points from the paper. The extra shifts support the cursor and the one-pixel measures.
+The landscape uses two keyed scores requests to cover its larger grid. It holds the last complete result while a new result arrives. Its label shows the range of model steps in that result. The selected digit changes the request. While a new digit scans, the previous complete map stays on screen beside a thin progress bar. When the scan finishes, the new map replaces the previous map in one frame. The count of wrong grid points uses the 775 points from the paper. The extra shifts support the cursor and the one-pixel measures.
 
 The circles show the random draws across all vertical shifts. If the step numbers differ, the landscape gives the draw step separately. During training, the evaluation can use weights before a model update. The draws use weights after the update, even when the step numbers agree.
 
@@ -167,7 +167,7 @@ One additional part in `examples/mnist/instruments/`, **Stroke Evidence** (`exam
 
 ## Decision Boundary
 
-**Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@3` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@4` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
+**Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`) selects two digits from the 80-digit probe bank with `morph_digit_selector@3` and the WGSL programs `probe_digit_bank` and `probe_digit_meta`. The `morph_boundary_stage@5` piece blends the digits. It estimates each class crossing by interpolating the logit difference between adjacent samples with different predictions.
 
 The linear mode uses the input interpolation formula from mixup, `x = lambda * x_i + (1 - lambda) * x_j`, with `lambda = 1 - alpha`. [Zhang, Cisse, Dauphin, and Lopez-Paz, ICLR 2018](https://arxiv.org/abs/1710.09412)
 The sharp mode multiplies the linear blend by `1 + 0.55 * 4 * alpha * (1 - alpha)`. It clips the result to the pixel range.
@@ -175,7 +175,7 @@ The aligned mode shifts both centers of mass to a common, alpha-weighted positio
 
 The stage evaluates the curve through read-only `run.eval` with no review cards. The coarse request has 16 rows. A coarse reply with no crossing ends the sweep. The first and second refinement requests have 28 and 39 rows. Each refinement includes the previous sweep samples. The stage restarts the sweep if a saved bracket no longer contains a change in sampled predictions. Each reply uses one model step, and the status line shows that step.
 
-The stage accepts a reply when every echoed input row equals the row that it sent. A new digit pair, a new mode, or a rescan removes every result of the old input at once. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
+The stage accepts a reply when every echoed input row equals the row that it sent. While a new digit pair, mode, or rescan runs, the previous complete curve, filmstrip, and bars stay on screen beside a thin progress bar. When the sweep finishes, the new result replaces the previous result in one frame. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
 
 ## Execution Modes
 
@@ -272,7 +272,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `class_projection` | `mnist_class_axes@5` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Stroke Evidence | `digit_draw_pad@4`, `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, `stroke_evidence@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, `fc2`, class probabilities, and occlusion evidence live. |
-| Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@4` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
+| Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@5` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
 ## Training Script Source
 
