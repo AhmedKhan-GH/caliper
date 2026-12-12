@@ -2655,7 +2655,8 @@ UiPanelDrawOutput UiPanelHost::draw(
     piece_look.ui_font = impl_->context.fonts.remap(look.ui_font);
     piece_look.mono_font = impl_->context.fonts.remap(look.mono_font);
     ImFont* const table_font = impl_->context.fonts.remap(sternbild::fonts().ui);
-    impl_->input.begin(*parent.imgui, *impl_->context.imgui);
+    if (impl_->input.begin(*parent.imgui, *impl_->context.imgui))
+        impl_->last_good_frame.dismiss_popups();
     impl_->context.imgui->IO.DisplaySize = viewport.Size;
     if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
         impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;

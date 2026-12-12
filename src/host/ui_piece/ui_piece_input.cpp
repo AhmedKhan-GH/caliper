@@ -1349,7 +1349,7 @@ void UiPieceInput::Host::finish_upload_hold(State& state) {
     }
 }
 
-void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
+bool UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
     auto& router = Host::get(host);
     state.upload_hold_piece = nullptr;
@@ -1455,6 +1455,7 @@ void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
         hook.Callback = Host::retire_camera_motion;
         ImGui::AddContextHook(&piece, &hook);
     }
+    return dismiss_popup;
 }
 
 void UiPieceInput::prepare_body(ImGuiContext& piece, ImGuiWindow& child) {

@@ -125,6 +125,7 @@ return { draw = function(_ctx: UiContext)
     local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
         "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
     if changed then state.set("mode", mode) end
+    if state.get("scan") then ui.scan_progress(1, 2) end
 end }
 )luau");
     sibling.set_piece("sibling", "sibling", R"luau(
@@ -140,10 +141,13 @@ end }
     caliper_ui::UiFrameInput input;
     float host_scroll = 0.0f;
     float popup_scroll = 0.0f;
+    bool scanning = false;
     auto draw = [&](ImVec2 pointer, bool down, bool with_scroll = false, bool hold_clipped = false) {
         surface.begin(pointer, down);
         ++input.frame;
         auto opener_input = input;
+        if (scanning)
+            opener_input.states["scan"] = true;
         if (hold_clipped) {
             opener_input.bound_sources = {{"slot", "input", caliper::SourceState::pending, {}}};
             ImGui::PushClipRect({0, boundary}, ImGui::GetIO().DisplaySize, true);
@@ -213,6 +217,51 @@ end }
         CHECK_FALSE(wrote(pressed[0], "mode"));
         CHECK_FALSE(wrote(released[0], "mode"));
         CHECK(wrote(released[1], "clicked"));
+    }
+    SUBCASE("a scan retires an outside-dismissed popup while the body stays held") {
+        REQUIRE_FALSE(initial[1].widgets.empty());
+        const auto& rect = initial[1].widgets.front().rect;
+        const ImRect sibling_button({rect[0], rect[1]}, {rect[0] + rect[2], rect[1] + rect[3]});
+        const ImVec2 outside((clip.Max.x + sibling_button.Max.x) / 2.0f, at_option.y);
+        REQUIRE(sibling_button.Contains(outside));
+        REQUIRE_FALSE(clip.Contains(outside));
+        REQUIRE(sibling_button.Contains(at_option));
+
+        auto& destination = *ImGui::GetCurrentContext();
+        using Input = caliper_ui::UiPieceInput;
+        const auto* popup_owner = Input::popup_owner(destination);
+        REQUIRE(popup_owner != nullptr);
+        const auto check_scan = [](const caliper_ui::UiPanelDrawOutput& out) {
+            REQUIRE(out.loading);
+            REQUIRE(out.kept_last_good_frame);
+            CHECK(out.held_mark);
+        };
+
+        scanning = true;
+        check_scan(draw(outside, false)[0]);
+        REQUIRE(popup_clip().Contains(at_option));
+        REQUIRE(Input::popup_owner(destination) == popup_owner);
+
+        const auto dismissed = draw(outside, true);
+        check_scan(dismissed[0]);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(dismissed[1], "clicked"));
+
+        const auto released = draw(outside, false);
+        check_scan(released[0]);
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK_FALSE(wrote(released[1], "clicked"));
+
+        check_scan(draw(at_option, false)[0]);
+        const auto next_press = draw(at_option, true);
+        check_scan(next_press[0]);
+        CHECK_FALSE(wrote(next_press[1], "clicked"));
+        const auto next_release = draw(at_option, false);
+        check_scan(next_release[0]);
+        CHECK(wrote(next_release[1], "clicked"));
+        CHECK(popup_clip().GetHeight() <= 0.0f);
     }
 }
 

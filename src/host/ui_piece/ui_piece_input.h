@@ -28,11 +28,11 @@ public:
     // Mark a no-script upload frame and report an outside popup dismissal.
     bool collect_upload_hold(ImGuiContext& host, ImGuiContext& piece);
 
-    // Call before private NewFrame, then after private Render with the host current.
-    // Pass publish=false when the result is not ready for display.
-    void begin(ImGuiContext& host, ImGuiContext& piece);
+    // Report a popup dismissal before private NewFrame.
+    bool begin(ImGuiContext& host, ImGuiContext& piece);
     // Call with the private context current, after BeginChild and before its widgets.
     void prepare_body(ImGuiContext& piece, ImGuiWindow& child);
+    // Call after private Render with the host current. Pass publish=false for an undisplayed result.
     void finish(ImGuiContext& host, ImGuiContext& piece, bool publish = true);
 
     // Publish only the popup rectangles from the accepted replay. Tooltips pass input through.
