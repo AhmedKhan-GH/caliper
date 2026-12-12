@@ -1514,7 +1514,7 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     entry.set("name", probe);
     p.views.push(entry);
     entry.set("id", 7);
-    entry.set("name", "probe.class_separation.logits_history_extra");
+    entry.set("name", "probe.class_separation.logits_history.summary");
     p.views.push(entry);
     Json step = Json::object();
     step.set("name", "step");
@@ -1529,8 +1529,8 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     CHECK(caliper_core_live_view_count(core) == 6);
     CHECK(std::string(view_status(core, probe).name).empty());
     CHECK(std::string(view_status(core, "loss").name) == "loss");
-    CHECK(std::string(view_status(core, "probe.class_separation.logits_history_extra").name) ==
-          "probe.class_separation.logits_history_extra");
+    CHECK(std::string(view_status(core, "probe.class_separation.logits_history.summary").name) ==
+          "probe.class_separation.logits_history.summary");
     p.call([&](FakeProducer& f) {
         const float value = 3.5f;
         const int64_t stamp = 7;

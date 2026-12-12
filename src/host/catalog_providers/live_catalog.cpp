@@ -19,7 +19,6 @@
 #include "live/live_views_state.h"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -225,21 +224,8 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
 // Match SERIES_RETAIN, the producer's per-series wire sample capacity.
 constexpr std::size_t kMaxRetainedSeries = std::size_t{1} << 20;
 
-constexpr std::string_view kProbeHistoryPrefix = "probe.class_separation.logits_history.";
 constexpr const char* kProbeLogitsView = "probe.class_separation.logits";
 const std::vector<std::string> kProbeAxes{"digit", "class"};
-
-bool probe_history_column(std::string_view name, std::size_t* rows, std::size_t* column) {
-    if (name.substr(0, kProbeHistoryPrefix.size()) != kProbeHistoryPrefix) return false;
-    name.remove_prefix(kProbeHistoryPrefix.size());
-    const auto dot = name.find('.');
-    if (dot == std::string_view::npos) return false;
-    const char* split = name.data() + dot;
-    const char* end = name.data() + name.size();
-    const auto r = std::from_chars(name.data(), split, *rows);
-    const auto c = std::from_chars(split + 1, end, *column);
-    return r.ec == std::errc{} && r.ptr == split && c.ec == std::errc{} && c.ptr == end;
-}
 
 struct EpochTail {
     std::size_t epoch_offset = 0;
@@ -513,9 +499,8 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
     {
         std::lock_guard<std::mutex> lock(mutex_);
         select_retained_session(wire_session);
-        std::size_t rows = 0, column = 0;
-        if (probe_history_column(name, &rows, &column)) {
-            receive_probe_series(rows, column, start, total, values, steps);
+        if (const auto column = caliper_live::probe_history_column(name)) {
+            receive_probe_series(column->rows, column->column, start, total, values, steps);
             if (!account_replay_archive()) {
                 probe_history_ = {};
                 account_replay_archive();
@@ -576,7 +561,7 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
 void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std::uint64_t start,
                                       std::uint64_t total, const std::vector<float>& values,
                                       const std::vector<std::int64_t>& steps) {
-    if (!options_.history || rows == 0 || rows > CALIPER_NET_LIMIT_MAX_EXTENT || column >= kProbeClasses) return;
+    if (!options_.history) return;
     auto& history = probe_history_;
     if (history.rows != 0 && history.rows != rows) return;
     history.rows = rows;
@@ -858,6 +843,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                         LivePublicationState state) {
     std::unique_lock<std::mutex> hlock(history_append_mutex_);
     const std::uint64_t t = now();
+    const bool under_pressure = options_.history && options_.history->refills_suspended();
     std::vector<const ViewFrame*> to_copy;
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
     std::vector<SeriesKeepWork> series_work;
@@ -916,9 +902,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         }
         std::set<std::string> checked_retained;
         for (const ViewFrame& f : views) {
-            std::size_t probe_rows = 0, probe_column = 0;
-            if (probe_history_column(f.name, &probe_rows, &probe_column)) continue;
-            if (f.name == kProbeLogitsView && probe_history_.active && views_.count(f.name)) continue;
+            if (f.kind == CALIPER_LIVE_KIND_SERIES && caliper_live::probe_history_column(f.name)) continue;
+            if (f.name == kProbeLogitsView && probe_history_.active && views_.count(f.name)) {
+                // Keep the live projection current while the history window waits.
+                if (!under_pressure || !f.step || f.step < probe_history_.applied_step) continue;
+            }
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
             const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
@@ -1102,7 +1090,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         ++copies_;
         bumped.insert(f->name);
     }
-    if (probe_changed || probe_history_.active) publish_probe_view(probe_changed);
+    if (!under_pressure && (probe_changed || probe_history_.active)) publish_probe_view(probe_changed);
     for (const SeriesKeepWork& work : series_work) {
         if (!bumped.insert(work.name).second) continue;
         const auto it = views_.find(work.name);

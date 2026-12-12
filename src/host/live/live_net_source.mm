@@ -7,6 +7,7 @@
 #include "../../builder/load_log.h"
 #include "live/live_net_source.h"
 #include "live/live_series_ring.h"
+#include "live/probe_history_series.h"
 #include "live/scene_piece_form.h"
 #include "live/scene_queue.h"
 
@@ -279,8 +280,7 @@ public:
         views->clear();
         for (const auto& v : frame_views_) {
             // These series carry probe history to Retention, not Live plots.
-            if (v->kind == CALIPER_LIVE_KIND_SERIES &&
-                v->name.rfind("probe.class_separation.logits_history.", 0) == 0)
+            if (v->kind == CALIPER_LIVE_KIND_SERIES && probe_history_column(v->name))
                 continue;
             views->push_back({v->key, v->name, v->kind});
         }

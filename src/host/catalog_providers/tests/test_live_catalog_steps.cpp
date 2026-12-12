@@ -1080,15 +1080,27 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
 
     history.shrink_for_pressure();
     CHECK(history.window("probe", 0, 4).empty());
+    std::vector<float> latest(20, 60.0f);
+    auto live = frame(name, 2, latest, 6);
+    live.shape = {2, 10};
+    live.dims = {"digit", "class"};
+    live.retained = true;
+    catalog.apply(true, "stream", {live});
+    CHECK(catalog.read(key, {}).step == 6);
+    CHECK(catalog.read(key, {}).tensor.element(0) == 60.0f);
+    for (int c = 0; c < 10; ++c)
+        send_column(c, 6, 8, {static_cast<float>(c + 60), static_cast<float>(c + 70)}, {6, 6});
     catalog.update(nullptr, {}, {false, true, {}});
     CHECK(history.window("probe", 0, 4).empty());
     CHECK(history.at("probe", 4));
     history.resume_after_pressure();
     catalog.update(nullptr, {}, {false, true, {}});
-    const auto refilled = history.window("probe", 0, 4);
-    REQUIRE(refilled.size() == 3);
+    const auto refilled = history.window("probe", 0, 6);
+    REQUIRE(refilled.size() == 4);
     CHECK(refilled.front().first == 0);
-    CHECK(refilled.back().second.element(19) == 59.0);
+    CHECK(refilled[2].second.element(19) == 59.0);
+    CHECK(refilled.back().first == 6);
+    CHECK(refilled.back().second.element(19) == 79.0);
 }
 
 TEST_CASE("subscription replay refills the same run without rewinding and isolates a new wire session") {
@@ -1144,17 +1156,22 @@ TEST_CASE("probe replay retains complete frames past the old 1024-step depth") {
     Fixture f("history = 65536\n[[source]]\nid = 'probe'\n"
               "catalog = 'live:probe.class_separation.logits'\nhistory = 65536\n");
     constexpr std::size_t frames = 1026;   // Initial probe, first batch, and 1,024 even steps.
-    std::vector<std::int64_t> steps(frames * 2);
+    constexpr std::size_t rows = 512;      // The default MNIST probe size.
+    std::vector<std::int64_t> steps(frames * rows);
     for (std::size_t i = 0; i < frames; ++i) {
         const std::int64_t step = i < 2 ? i : 2 * (i - 1);
-        steps[2 * i] = steps[2 * i + 1] = step;
+        std::fill_n(steps.begin() + i * rows, rows, step);
     }
     for (int col = 0; col < 10; ++col) {
-        std::vector<float> samples(steps.size());
-        for (std::size_t i = 0; i < samples.size(); ++i)
-            samples[i] = static_cast<float>(col + steps[i]);
-        f.catalog->retain_series("stream", "probe.class_separation.logits_history.2." + std::to_string(col),
-                                 0, samples, steps, steps.size());
+        const std::string name = "probe.class_separation.logits_history." + std::to_string(rows) + "." +
+                                 std::to_string(col);
+        for (std::size_t start = 0; start < steps.size(); start += CALIPER_NET_SERIES_MAX_VALUES) {
+            const auto count = std::min<std::size_t>(CALIPER_NET_SERIES_MAX_VALUES, steps.size() - start);
+            std::vector<float> samples(count);
+            for (std::size_t i = 0; i < count; ++i) samples[i] = static_cast<float>(col + steps[start + i]);
+            f.catalog->retain_series("stream", name, start, samples,
+                                     {steps.begin() + start, steps.begin() + start + count}, steps.size());
+        }
     }
     LiveCatalog::ViewFrame announced;
     announced.name = "probe.class_separation.logits";
@@ -1162,9 +1179,9 @@ TEST_CASE("probe replay retains complete frames past the old 1024-step depth") {
     f.catalog->apply(true, "stream", {announced});
     const auto kept = f.history.window("probe", 0, 2048);
     REQUIRE(kept.size() == frames);
-    for (std::size_t i = 0; i < frames; ++i) CHECK(kept[i].first == steps[2 * i]);
-    CHECK(kept.front().second.element(19) == 9);
-    CHECK(kept.back().second.element(19) == 2057);
+    for (std::size_t i = 0; i < frames; ++i) CHECK(kept[i].first == steps[rows * i]);
+    CHECK(kept.front().second.element(rows * 10 - 1) == 9);
+    CHECK(kept.back().second.element(rows * 10 - 1) == 2057);
 }
 
 TEST_CASE("same-session replay replaces a fork without discarding matching history") {

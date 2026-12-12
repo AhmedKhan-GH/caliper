@@ -52,6 +52,8 @@
 // Thread-safe (update() from one thread at a time).
 #pragma once
 
+#include "live/probe_history_series.h"
+
 #include <array>
 
 #include <caliper_builder/catalog/catalog.h>
@@ -251,8 +253,7 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
-    // The ten model classes each carry a column of a probe via stamped SERIES.
-    static constexpr std::size_t kProbeClasses = 10;
+    static constexpr std::size_t kProbeClasses = caliper_live::kProbeClasses;
     struct ProbeFrame {
         std::int64_t step;
         caliper_builder::TensorData logits;
