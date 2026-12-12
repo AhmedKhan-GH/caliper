@@ -1166,10 +1166,12 @@ jobs:
 
   windows:
     needs: scope
+    # Report missing or non-native PR scope even when the run is canceled.
     if: >-
-      ${{ !cancelled() && github.event.pull_request.draft != true &&
-          (github.event_name == 'pull_request' || github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch' || inputs.nightly) }}
+      ${{ github.event.pull_request.draft != true &&
+          ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.native != 'true')) ||
+           (!cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push' ||
+                            github.event_name == 'workflow_dispatch' || inputs.nightly))) }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU
     # zip, and Vulkan through volk (no SDK) with glslang fetched and built
@@ -1297,7 +1299,7 @@ jobs:
     # Report the native result or the reason the build is unnecessary.
     name: ${{ github.event_name == 'pull_request' && 'macos' || 'macos-report' }}
     needs: [scope, macos-build]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     env:
       SCOPE_RESULT: ${{ needs.scope.result }}
