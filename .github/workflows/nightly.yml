@@ -3,11 +3,6 @@ on:
   schedule:
     - cron: '23 9 * * *'
   workflow_dispatch:
-    inputs:
-      windows_only:
-        description: Run the scheduled Windows lane
-        type: boolean
-        default: false
 permissions: {}
 jobs:
   guard:
@@ -41,90 +36,25 @@ jobs:
           fi
 
   native:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_only
+    needs: guard
+    if: ${{ !cancelled() && needs.guard.outputs.unchanged != 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/build.yml
     with:
       nightly: true
   browser:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_only
+    needs: guard
+    if: ${{ !cancelled() && needs.guard.outputs.unchanged != 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/web.yml
     with:
       nightly: true
 
-  # The Build workflow runs macOS jobs as well. Use its Windows nightly steps on their own here.
-  windows:
-    needs: guard
-    if: >-
-      ${{ !cancelled() && (inputs.windows_only ||
-          (github.event_name == 'schedule' && needs.guard.outputs.unchanged != 'true')) }}
-    runs-on: windows-latest
-    permissions:
-      contents: read
-    timeout-minutes: 150
-    defaults:
-      run:
-        shell: bash
-    env:
-      LIBTORCH_VERSION: 2.5.1
-      SCCACHE_GHA_ENABLED: 'true'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/source-cache
-        with:
-          mode: restore
-      - uses: ilammy/msvc-dev-cmd@v1
-      - run: choco install ninja -y --no-progress
-      - uses: ./.github/actions/submodule-cache
-        with:
-          mode: restore
-      - run: ./init-submodules.sh
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/caliper/libtorch
-          key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
-      - uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.19.0
-      - run: >-
-          cmake --preset release
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
-          -DCALIPER_SDK_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/sdk-probe"
-          -DCALIPER_EMBED_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/embed-probe"
-          -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
-      - run: cmake --build cmake-build-release --parallel
-      - name: Run CTest Lane
-        run: >-
-          ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0
-          --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure
-          --timeout 600 -L '^nightly$' --no-tests=error
-      - if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-ctest-log
-          path: cmake-build-release/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore
-      - if: always()
-        name: CTest summary
-        run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
-      - if: always()
-        run: sccache --show-stats
-      - if: ${{ !cancelled() }}
-        uses: ./.github/actions/source-cache
-        with:
-          mode: save
-      - if: ${{ !cancelled() }}
-        uses: ./.github/actions/submodule-cache
-        with:
-          mode: save
-
   report:
     name: Report nightly failure
-    needs: [guard, native, browser, windows]
+    needs: [guard, native, browser]
     if: >-
       ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
