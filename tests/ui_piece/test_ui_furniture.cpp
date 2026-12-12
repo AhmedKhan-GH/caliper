@@ -12,6 +12,7 @@
 #include <imgui_internal.h>
 #include <implot.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -440,6 +441,7 @@ return {
     const float trunc_y = w_slider_int->rect[1] + w_slider_int->rect[3] * 0.5f;
     ImGui::GetIO().AddMousePosEvent(24.0f, trunc_y);
     bool tooltip_shown = false;
+    bool tooltip_replayed = false;
     for (int f = 2; f <= 3; ++f) {
         ui.new_frame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -447,12 +449,24 @@ return {
         ImGui::Begin("##field_test", nullptr, ImGuiWindowFlags_NoDecoration);
         input.frame = static_cast<std::uint64_t>(f);
         host.draw(ImVec2(0, 0), ImVec2(480, 320), input, look);
-        ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
-        tooltip_shown = (tip != nullptr && tip->Active);
+        bool tooltip_paints = false;
+        {
+            caliper_ui::UiPieceContextScope piece(host);
+            ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
+            tooltip_shown = (tip != nullptr && tip->Active);
+            tooltip_paints = tooltip_shown && !tip->Hidden && !tip->DrawList->IdxBuffer.empty();
+        }
         ImGui::End();
         ImGui::Render();
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        tooltip_replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
+            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
+                !list->IdxBuffer.empty();
+        });
+        CHECK(tooltip_replayed == tooltip_paints);
     }
     CHECK(tooltip_shown);
+    CHECK(tooltip_replayed);
 }
 
 TEST_CASE("furniture: ImPlot plot_begin applies Sternbild token colors and house UI font") {
@@ -952,11 +966,14 @@ return {
     cur_s = 1.5;
     run_frame(sx0, sy, false, true);
     run_frame(sx0, sy, true, true);
-    ImGuiContext* g = ImGui::GetCurrentContext();
-    REQUIRE(g != nullptr);
-    const ImGuiInputTextState* its = ImGui::GetInputTextState(g->ActiveId);
-    REQUIRE(its != nullptr);
-    CHECK(std::string(its->TextA.Data) == "1.50");
+    {
+        caliper_ui::UiPieceContextScope piece(host);
+        ImGuiContext* g = ImGui::GetCurrentContext();
+        REQUIRE(g != nullptr);
+        const ImGuiInputTextState* its = ImGui::GetInputTextState(g->ActiveId);
+        REQUIRE(its != nullptr);
+        CHECK(std::string(its->TextA.Data) == "1.50");
+    }
     run_frame(sx0, sy, false, false);
 }
 

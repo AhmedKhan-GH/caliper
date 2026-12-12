@@ -2,6 +2,7 @@
 
 #include "caliper_codes.gen.h"
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vm.h"
 
@@ -105,14 +106,18 @@ PanelStepResult run_panel_frame(
     PanelStepResult res;
     res.out = host.draw(ImVec2(0.0f, 0.0f), ImVec2(w, h), input, look);
 
-    // Inspect ##ui_piece_body ScrollMax before ending the host window.
-    ImGuiContext* g = ImGui::GetCurrentContext();
-    for (int i = 0; i < g->Windows.Size; ++i) {
-        ImGuiWindow* win = g->Windows[i];
-        if (win && win->Name && std::string_view(win->Name).find("##ui_piece_body") != std::string_view::npos) {
-            res.body_scroll_max = win->ScrollMax;
-            break;
+    {
+        caliper_ui::UiPieceContextScope piece(host);
+        // Inspect ##ui_piece_body ScrollMax before ending the host window.
+        ImGuiContext* g = ImGui::GetCurrentContext();
+        for (int i = 0; i < g->Windows.Size; ++i) {
+            ImGuiWindow* win = g->Windows[i];
+            if (win && win->Name && std::string_view(win->Name).find("##ui_piece_body") != std::string_view::npos) {
+                res.body_scroll_max = win->ScrollMax;
+                break;
+            }
         }
+
     }
 
     ImGui::End();

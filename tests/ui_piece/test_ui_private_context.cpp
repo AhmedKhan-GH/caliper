@@ -1,0 +1,704 @@
+#include <doctest/doctest.h>
+
+#include "caliper_codes.gen.h"
+#include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
+
+#include <imgui_internal.h>
+#include <implot.h>
+#include <implot3d.h>
+
+#include <array>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+struct PanelSurface {
+    std::vector<ImGuiPlatformImeData> ime_requests;
+
+    explicit PanelSurface(bool renderer_has_textures = true) {
+        ImGui::CreateContext();
+        ImPlot::CreateContext();
+        ImPlot3D::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {520, 320};
+        io.DeltaTime = 1.0f / 60.0f;
+        if (renderer_has_textures) {
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+        } else {
+            unsigned char* pixels = nullptr;
+            int width = 0, height = 0;
+            io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+            io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+        }
+        ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+        platform.Platform_ImeUserData = this;
+        platform.Platform_SetImeDataFn = [](ImGuiContext* context, ImGuiViewport*, ImGuiPlatformImeData* data) {
+            auto* surface = static_cast<PanelSurface*>(context->PlatformIO.Platform_ImeUserData);
+            surface->ime_requests.push_back(*data);
+        };
+    }
+
+    ~PanelSurface() {
+        ImPlot3D::DestroyContext();
+        ImPlot::DestroyContext();
+        ImGui::DestroyContext();
+    }
+
+    void begin(ImVec2 pointer, bool down) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(pointer.x, pointer.y);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        ImGui::Begin("##piece_test_surface", nullptr,
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    }
+
+    void end(bool upload = true) {
+        ImGui::End();
+        ImGui::PopStyleVar();
+        ImGui::Render();
+        if (!upload) return;
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+};
+
+bool wrote(const caliper_ui::UiPanelDrawOutput& out, std::string_view id) {
+    for (const auto& write : out.state_writes)
+        if (write.id == id) return true;
+    return false;
+}
+
+bool drew_color(ImU32 color) {
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+        for (const auto& vertex : list->VtxBuffer)
+            if (vertex.col == color) return true;
+    return false;
+}
+
+ImRect popup_clip() {
+    ImRect clip;
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists) {
+        if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##Combo_") == std::string_view::npos)
+            continue;
+        for (const auto& command : list->CmdBuffer) {
+            if (command.ElemCount == 0) continue;
+            ImRect region(command.ClipRect);
+            if (region.Min.x == viewport->Pos.x && region.Min.y == viewport->Pos.y &&
+                region.GetWidth() == viewport->Size.x && region.GetHeight() == viewport->Size.y)
+                continue;
+            if (region.GetHeight() > clip.GetHeight()) clip = region;
+        }
+    }
+    return clip;
+}
+
+} // namespace
+
+TEST_CASE("ui_piece: popup replay takes input above a neighboring piece") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost opener, sibling;
+    opener.set_piece("popup", "popup", R"luau(
+return { draw = function(_ctx: UiContext)
+    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
+        "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
+    if changed then state.set("mode", mode) end
+end }
+)luau");
+    sibling.set_piece("sibling", "sibling", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Mode", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(opener.diagnostic().ok(), opener.diagnostic().message);
+    REQUIRE_MESSAGE(sibling.diagnostic().ok(), sibling.diagnostic().message);
+
+    constexpr float boundary = 66;
+    caliper_ui::UiFrameInput input;
+    float host_scroll = 0.0f;
+    float popup_scroll = 0.0f;
+    auto draw = [&](ImVec2 pointer, bool down, bool with_scroll = false, bool hold_clipped = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        auto opener_input = input;
+        if (hold_clipped) {
+            opener_input.bound_sources = {{"slot", "input", caliper::SourceState::pending, {}}};
+            ImGui::PushClipRect({0, boundary}, ImGui::GetIO().DisplaySize, true);
+        }
+        auto first = opener.draw({12, 12}, {260, boundary}, opener_input, {});
+        if (hold_clipped)
+            ImGui::PopClipRect();
+        auto second = sibling.draw({12, boundary}, {300, 280}, input, {});
+        if (with_scroll) {
+            ImGui::SetCursorScreenPos({12, boundary});
+            ImGui::SetNextWindowContentSize({0, 500});
+            ImGui::BeginChild("Scrollable host", {288, 214});
+            host_scroll = ImGui::GetScrollY();
+            ImGui::EndChild();
+            caliper_ui::UiPieceContextScope current;
+            current.select(opener);
+            for (const auto* window : ImGui::GetCurrentContext()->Windows)
+                if (window->Active && (window->Flags & ImGuiWindowFlags_Popup))
+                    popup_scroll = window->Scroll.y;
+        }
+        surface.end();
+        REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        REQUIRE_MESSAGE(second.error.ok(), second.error.message);
+        return std::array{first, second};
+    };
+
+    const auto initial = draw({3, 3}, false);
+    REQUIRE(initial[0].widgets.size() == 1);
+    const auto& combo = initial[0].widgets.front().rect;
+    const ImVec2 at_combo(combo[0] + combo[2] * 0.25f, combo[1] + combo[3] * 0.5f);
+    draw(at_combo, false);
+    draw(at_combo, true);
+    draw(at_combo, false);
+    // Dear ImGui measures a new combo popup for one frame before it paints it.
+    draw(at_combo, false);
+    const ImRect clip = popup_clip();
+    REQUIRE(clip.Max.y > boundary);
+    CHECK(clip.Max.y <= ImGui::GetMainViewport()->Size.y);
+    const ImVec2 at_option(clip.GetCenter().x, clip.GetCenter().y);
+    REQUIRE(at_option.y > boundary);
+    draw(at_option, false);
+    SUBCASE("click selects above the neighboring piece") {
+        const auto pressed = draw(at_option, true);
+        const auto released = draw(at_option, false);
+        CHECK((wrote(pressed[0], "mode") || wrote(released[0], "mode")));
+        CHECK_FALSE(wrote(pressed[1], "clicked"));
+        CHECK_FALSE(wrote(released[1], "clicked"));
+    }
+    SUBCASE("wheel scrolls the popup above a scrollable host") {
+        draw(at_option, false, true);
+        draw(at_option, false, true);
+        CHECK(host_scroll == 0.0f);
+        CHECK(popup_scroll == 0.0f);
+        ImGui::GetIO().AddMouseWheelEvent(0, -1);
+        draw(at_option, false, true);
+        CHECK(host_scroll == 0.0f);
+        CHECK(popup_scroll > 0.0f);
+    }
+    SUBCASE("a held popup gives up input when its replay anchor is clipped") {
+        const auto held = draw(at_option, false, false, true);
+        CHECK(held[0].loading);
+        CHECK_FALSE(held[0].kept_last_good_frame);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+
+        const auto pressed = draw(at_option, true, false, true);
+        const auto released = draw(at_option, false, false, true);
+        CHECK_FALSE(wrote(pressed[0], "mode"));
+        CHECK_FALSE(wrote(released[0], "mode"));
+        CHECK(wrote(released[1], "clicked"));
+    }
+}
+
+TEST_CASE("ui_piece: a body wheel event selects one scrolling window") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("scroll", "scroll", R"luau(
+return { draw = function(_ctx: UiContext)
+    local count = if state.get("scrollable") then 24 else 1
+    for i = 1, count do ui.text("Line " .. tostring(i)) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const auto verify = [&](bool private_scrollable) {
+        input.states["scrollable"] = private_scrollable;
+        const auto draw = [&] {
+            surface.begin({140, 100}, false);
+            ImGui::SetCursorScreenPos({8, 8});
+            ImGui::SetNextWindowContentSize({0, 500});
+            ImGui::BeginChild("Scrollable host", {330, 235});
+            const float host_scroll = ImGui::GetScrollY();
+            ++input.frame;
+            const auto out = host.draw({12, 12}, {310, 190}, input, {});
+            float piece_scroll = 0.0f;
+            float piece_scroll_max = 0.0f;
+            {
+                caliper_ui::UiPieceContextScope piece(host);
+                for (const auto* window : ImGui::GetCurrentContext()->Windows) {
+                    if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos) {
+                        piece_scroll = window->Scroll.y;
+                        piece_scroll_max = window->ScrollMax.y;
+                    }
+                }
+            }
+            ImGui::EndChild();
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return std::array{host_scroll, piece_scroll, piece_scroll_max};
+        };
+        draw();
+        const auto initial = draw();
+        CHECK(initial[0] == 0.0f);
+        CHECK(initial[1] == 0.0f);
+        CHECK((initial[2] > 0.0f) == private_scrollable);
+        ImGui::GetIO().AddMouseWheelEvent(0, -1);
+        const auto scrolled = draw();
+        CHECK((scrolled[0] > 0.0f) == !private_scrollable);
+        CHECK((scrolled[1] > 0.0f) == private_scrollable);
+    };
+    SUBCASE("scrollable private body") { verify(true); }
+    SUBCASE("host fallback") { verify(false); }
+}
+
+TEST_CASE("ui_piece: empty and failed private frames preserve neighboring output") {
+    PanelSurface surface;
+    auto* const host_imgui = ImGui::GetCurrentContext();
+    auto* const host_plot = ImPlot::GetCurrentContext();
+    auto* const host_plot3d = ImPlot3D::GetCurrentContext();
+    caliper_ui::UiPanelHost first, second;
+    const std::string first_source = R"luau(
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 2 then return end
+    ui.area("part", 0, 0, 1, 1, function()
+        canvas.begin("ink", 90, 90)
+        canvas.rect_filled(0, 0, 60, 60, 0xFF228844)
+        if ctx.frame == 3 then error("private draw failed") end
+        canvas.finish()
+    end)
+end }
+)luau";
+    first.set_piece("first", "first", first_source);
+    second.set_piece("second", "second", R"luau(
+return { draw = function(_ctx: UiContext)
+    canvas.begin("ink", 90, 90)
+    canvas.rect_filled(0, 0, 60, 60, 0xFF4455AA)
+    canvas.finish()
+end }
+)luau");
+    REQUIRE_MESSAGE(first.diagnostic().ok(), first.diagnostic().message);
+    REQUIRE_MESSAGE(second.diagnostic().ok(), second.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    for (input.frame = 1; input.frame <= 5; ++input.frame) {
+        // Script errors latch. A replacement source can publish a new frame.
+        if (input.frame == 5)
+            first.set_piece("first", "first-replacement", first_source);
+        surface.begin({3, 3}, false);
+        const auto left = first.draw({12, 12}, {220, 220}, input, {});
+        CHECK(ImGui::GetCurrentContext() == host_imgui);
+        CHECK(ImPlot::GetCurrentContext() == host_plot);
+        CHECK(ImPlot3D::GetCurrentContext() == host_plot3d);
+        const auto right = second.draw({240, 12}, {480, 220}, input, {});
+        surface.end();
+        CHECK(right.error.ok());
+        CHECK(left.error_card == (input.frame == 3 || input.frame == 4));
+        CHECK(drew_color(0xFF228844u) == (input.frame == 1 || input.frame == 5));
+        CHECK(drew_color(0xFF4455AAu));
+    }
+}
+
+TEST_CASE("ui_piece: an empty private frame permits the same-frame guard retry") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_steps = 5000;
+    host.set_piece("guard", "guard", R"luau(
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 1 then return end
+    while true do end
+end }
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {240, 220}, input, {});
+        surface.end();
+        return out;
+    };
+    const auto empty = draw();
+    REQUIRE_MESSAGE(empty.error.ok(), empty.error.message);
+    CHECK_FALSE(empty.loading);
+    CHECK_FALSE(empty.partial_frame);
+    const auto failed = draw();
+    CHECK(failed.error.code == caliper_codes::kProgramUiOverSteps);
+    CHECK(failed.retried_after_gc);
+    CHECK_FALSE(failed.kept_last_good_frame);
+    CHECK(failed.error_card);
+}
+
+TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_steps = 5000;
+    host.set_piece("retry", "retry", R"luau(
+local attempts = 0
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 4 then
+        attempts += 1
+        if attempts == 2 then
+            canvas.begin("recovered", 100, 60)
+            canvas.rect_filled(0, 0, 48, 48, 0xFF228844)
+            canvas.finish()
+            return
+        end
+    end
+    ui.button("Target", 100, 40)
+    ui.tooltip("Discard this tooltip")
+    if ctx.frame == 4 then
+        if plot.begin("Checkpoint", { width = 120, height = 80 }) then plot.finish() end
+        while true do end
+    end
+end }
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    bool failed_attempt_painted_tooltip = false;
+    input.plot_overlay_hook = [&] {
+        const auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
+        failed_attempt_painted_tooltip = tooltip && tooltip->Active && !tooltip->Hidden &&
+            !tooltip->DrawList->IdxBuffer.empty();
+    };
+    const auto draw = [&](ImVec2 pointer) {
+        surface.begin(pointer, false);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {310, 285}, input, {});
+        surface.end();
+        return out;
+    };
+    const auto initial = draw({3, 3});
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& button = initial.widgets.front().rect;
+    const ImVec2 at_button(button[0] + button[2] / 2, button[1] + button[3] / 2);
+    draw(at_button);
+    draw(at_button);
+    host.reset_frames();
+
+    const auto recovered = draw(at_button);
+    CHECK(failed_attempt_painted_tooltip);
+    CHECK(recovered.retried_after_gc);
+    CHECK(recovered.recovered_after_gc);
+    CHECK(drew_color(0xFF228844u));
+    for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+        if (list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00")
+            CHECK(list->IdxBuffer.empty());
+    }
+}
+
+TEST_CASE("ui_piece: a pending image frame rebuilds when its destination closes") {
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"input", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+    const auto draw = [&](PanelSurface& surface, bool upload) {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {310, 300}, input, {});
+        surface.end(upload);
+        return out;
+    };
+    {
+        PanelSurface previous;
+        host.set_piece("pending", "pending", R"luau(
+return { draw = function(ctx: UiContext)
+    local image = sources.tensor("image")
+    if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    state.set("frame", ctx.frame)
+end }
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        CHECK(draw(previous, false).loading);
+    }
+    PanelSurface current;
+    CHECK(draw(current, true).loading);
+    const auto rebuilt = draw(current, true);
+    REQUIRE_MESSAGE(rebuilt.error.ok(), rebuilt.error.message);
+    CHECK_FALSE(rebuilt.loading);
+    REQUIRE(rebuilt.state_writes.size() == 1);
+    CHECK(rebuilt.state_writes.front().value == 2);
+}
+
+
+TEST_CASE("ui_piece: an error card releases text and IME capture") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("editor", "editor", R"luau(
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 5 then error("private editor failed") end
+    local text, changed = ui.input_text("Name", "")
+    if changed then state.set("name", text) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    auto draw = [&](ImVec2 pointer, bool down) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {480, 260}, input, {});
+        surface.end();
+        return out;
+    };
+
+    const auto initial = draw({3, 3}, false);
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& field = initial.widgets.front().rect;
+    const ImVec2 at_field(field[0] + field[2] / 4, field[1] + field[3] / 2);
+    draw(at_field, false);
+    draw(at_field, true);
+    ImGui::GetIO().AddInputCharacter(0x00e9);
+    const auto typed = draw(at_field, false);
+    REQUIRE(typed.state_writes.size() == 1);
+    CHECK(typed.state_writes[0].id == "name");
+    CHECK(typed.state_writes[0].value == u8"\u00e9");
+    REQUIRE_FALSE(surface.ime_requests.empty());
+    CHECK(surface.ime_requests.back().WantTextInput);
+
+    const auto failed = draw(at_field, false);
+    REQUIRE(failed.error_card);
+    CHECK_FALSE(ImGui::GetIO().WantTextInput);
+    CHECK_FALSE(surface.ime_requests.back().WantTextInput);
+    CHECK_FALSE(surface.ime_requests.back().WantVisible);
+}
+
+TEST_CASE("ui_piece: keyboard navigation enters and leaves the piece body") {
+    PanelSurface surface;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("keyboard", "keyboard", R"luau(
+return { draw = function(_ctx: UiContext)
+    local text, changed = ui.input_text("Name", "")
+    if changed then state.set("name", text) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    ImGuiID before = 0, body = 0, after = 0;
+    const auto draw = [&](bool focus_before = false) {
+        surface.begin({-FLT_MAX, -FLT_MAX}, false);
+        if (focus_before)
+            ImGui::SetKeyboardFocusHere();
+        ImGui::Button("Before");
+        before = ImGui::GetItemID();
+        ++input.frame;
+        const auto out = host.draw({12, 50}, {350, 230}, input, {});
+        body = ImGui::GetItemID();
+        ImGui::SetCursorScreenPos({12, 242});
+        ImGui::Button("After");
+        after = ImGui::GetItemID();
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto press = [&](ImGuiKey key) {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        draw();
+        ImGui::GetIO().AddKeyEvent(key, false);
+        draw();
+    };
+    draw(true);
+    draw();
+    REQUIRE(ImGui::GetCurrentContext()->NavId == before);
+    ImGui::SetNavCursorVisible(true);
+    press(ImGuiKey_Tab);
+    REQUIRE(ImGui::GetCurrentContext()->NavId == body);
+    press(ImGuiKey_Enter);
+    press(ImGuiKey_Enter);
+
+    ImGui::GetIO().AddInputCharacter(0x00e9);
+    const auto typed = draw();
+    REQUIRE(typed.state_writes.size() == 1);
+    CHECK(typed.state_writes.front().id == "name");
+    CHECK(typed.state_writes.front().value == u8"\u00e9");
+
+    press(ImGuiKey_Escape);
+    press(ImGuiKey_Escape);
+    CHECK(ImGui::GetCurrentContext()->NavId == body);
+    press(ImGuiKey_Tab);
+    CHECK(ImGui::GetCurrentContext()->NavId == after);
+}
+
+TEST_CASE("ui_piece: the first press reaches a new body or its covering host item") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost first, second;
+    first.set_piece("first", "first", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Existing panel") end }
+)luau");
+    second.set_piece("second", "second", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Press", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(first.diagnostic().ok(), first.diagnostic().message);
+    REQUIRE_MESSAGE(second.diagnostic().ok(), second.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    bool chrome_clicked = false;
+    const ImVec2 pointer{320, 80};
+    auto draw = [&](bool show_second, bool down, bool cover) {
+        surface.begin(pointer, down);
+        if (cover) {
+            ImGui::SetCursorScreenPos({260, 20});
+            chrome_clicked |= ImGui::InvisibleButton("Host action", {180, 140}, ImGuiButtonFlags_PressedOnClick);
+        }
+        ++input.frame;
+        const auto left = first.draw({12, 12}, {230, 220}, input, {});
+        CHECK(left.error.ok());
+        caliper_ui::UiPanelDrawOutput right;
+        if (show_second) right = second.draw({250, 12}, {500, 220}, input, {});
+        surface.end();
+        CHECK(right.error.ok());
+        return right;
+    };
+
+    SUBCASE("body owns the first press through its release") {
+        draw(false, false, false);
+        draw(true, true, false);
+        const auto released = draw(true, false, false);
+        CHECK(wrote(released, "clicked"));
+    }
+
+    SUBCASE("host chrome over the body owns the first press") {
+        draw(false, false, true);
+        const auto pressed = draw(true, true, true);
+        const auto released = draw(true, false, true);
+        CHECK(chrome_clicked);
+        CHECK_FALSE(wrote(pressed, "clicked"));
+        CHECK_FALSE(wrote(released, "clicked"));
+    }
+}
+
+TEST_CASE("ui_piece: the first piece does not receive a press that began in host chrome") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost piece;
+    piece.set_piece("first", "first", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Press", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(piece.diagnostic().ok(), piece.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    const auto chrome = [] {
+        ImGui::SetCursorScreenPos({12, 12});
+        ImGui::InvisibleButton("Host drag", {160, 140});
+    };
+    const ImVec2 chrome_point{52, 72};
+    const ImVec2 piece_point{320, 72};
+    surface.begin(chrome_point, false);
+    chrome();
+    surface.end();
+    surface.begin(chrome_point, true);
+    chrome();
+    CHECK(ImGui::IsItemActive());
+    surface.end();
+
+    const auto draw = [&](bool down) {
+        surface.begin(piece_point, down);
+        chrome();
+        ++input.frame;
+        const auto result = piece.draw({250, 12}, {500, 220}, input, {});
+        surface.end();
+        CHECK(result.error.ok());
+        return result;
+    };
+    const auto held = draw(true);
+    CHECK_FALSE(wrote(held, "clicked"));
+    const auto released = draw(false);
+    CHECK_FALSE(wrote(released, "clicked"));
+    const auto pressed = draw(true);
+    CHECK_FALSE(wrote(pressed, "clicked"));
+    CHECK(wrote(draw(false), "clicked"));
+}
+
+TEST_CASE("ui_piece: keyboard activation follows a piece button click") {
+    PanelSurface surface;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("focus", "focus", R"luau(
+return { draw = function(_ctx: UiContext)
+    if ui.button("Piece action", 120, 30) then state.set("piece", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    ImGuiID host_button = 0, body = 0;
+    int host_clicks = 0;
+    const auto draw = [&](ImVec2 pointer, bool down, bool focus_host = false) {
+        surface.begin(pointer, down);
+        if (focus_host)
+            ImGui::SetKeyboardFocusHere();
+        host_clicks += ImGui::Button("Host action");
+        host_button = ImGui::GetItemID();
+        ++input.frame;
+        const auto out = host.draw({12, 50}, {350, 230}, input, {});
+        body = ImGui::GetItemID();
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto initial = draw({-FLT_MAX, -FLT_MAX}, false, true);
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& button = initial.widgets.front().rect;
+    const ImVec2 at_button(button[0] + button[2] / 2, button[1] + button[3] / 2);
+    draw(at_button, false);
+    REQUIRE(ImGui::GetCurrentContext()->NavId == host_button);
+    host_clicks = 0;
+    draw(at_button, true);
+    CHECK(wrote(draw(at_button, false), "piece"));
+    REQUIRE(ImGui::GetCurrentContext()->NavWindow != nullptr);
+    CHECK(ImGui::GetCurrentContext()->NavWindow->ChildId == body);
+    {
+        caliper_ui::UiPieceContextScope piece(host);
+        ImGui::SetNavCursorVisible(true);
+    }
+    ImGui::SetNavCursorVisible(true);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+    const auto activated = draw(at_button, false);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+    const auto released = draw(at_button, false);
+    CHECK((wrote(activated, "piece") || wrote(released, "piece")));
+    CHECK(host_clicks == 0);
+}
+
+
+TEST_CASE("ui_piece: renderer-free replay resolves atlas references") {
+    PanelSurface surface(false);
+    caliper_ui::UiPanelHost host;
+    host.set_piece("text", "text", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Private atlas") end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    surface.begin({3, 3}, false);
+    const auto out = host.draw({12, 12}, {240, 220}, {}, {});
+    surface.end();
+    REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+
+    const ImTextureData* atlas = nullptr;
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists) {
+        if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##ui_piece_body") == std::string_view::npos)
+            continue;
+        for (const auto& command : list->CmdBuffer)
+            if (command.ElemCount > 0 && command.TexRef._TexData) atlas = command.TexRef._TexData;
+    }
+    REQUIRE(atlas != nullptr);
+    CHECK(atlas->Status == ImTextureStatus_OK);
+    CHECK(atlas->GetTexID() != ImTextureID_Invalid);
+    CHECK(atlas->Pixels != nullptr);
+}

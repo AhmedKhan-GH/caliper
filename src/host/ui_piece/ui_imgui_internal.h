@@ -21,6 +21,24 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
+// Select the piece's three contexts together and restore the caller on exit.
+class UiPieceContextScope {
+public:
+    UiPieceContextScope() = default;
+    explicit UiPieceContextScope(const UiPanelHost& host) { select(host); }
+    ~UiPieceContextScope() { restore(); }
+
+    UiPieceContextScope(const UiPieceContextScope&) = delete;
+    UiPieceContextScope& operator=(const UiPieceContextScope&) = delete;
+
+    void select(const UiPanelHost& host) const;
+    void restore() const;
+
+    ImGuiContext* const imgui = ImGui::GetCurrentContext();
+    ImPlotContext* const implot = ImPlot::GetCurrentContext();
+    ImPlot3DContext* const implot3d = ImPlot3D::GetCurrentContext();
+};
+
 // Images up to 16,384 px (e.g. 128x128 feature maps and 28x28 digits) draw via
 // crisp pixel-exact merged rects; larger images (such as 256x256 maps) upload
 // through ImTextureData so draw lists stay compact.
@@ -34,6 +52,7 @@ public:
     UiImageTexturePool(const UiImageTexturePool&) = delete;
     UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
 
+    void prepare(ImGuiContext* destination);
     void begin_frame();
     ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
@@ -78,6 +97,21 @@ struct UiPlot3DStore {
     ~UiPlot3DStore() { if (context) ImPlot3D::DestroyContext(context); }
 };
 
+struct UiPlotItemAppearance {
+    ImGuiID id;
+    ImU32 color;
+    ImPlotMarker marker;
+    bool show;
+};
+
+struct UiPlotAppearance {
+    int colormap_index = 0;
+    int marker_index = 0;
+    std::vector<UiPlotItemAppearance> items;
+};
+
+using UiPlotAppearanceHistory = std::map<std::pair<ImGuiID, ImGuiID>, UiPlotAppearance>;
+
 class ImGuiUiBackend final : public UiBackend {
 public:
     ImGuiUiBackend(
@@ -109,6 +143,10 @@ public:
         return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
     }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
+    void set_plot_appearance_history(UiPlotAppearanceHistory& history, ImGuiID body) {
+        plot_appearance_history_ = &history;
+        plot_body_id_ = body;
+    }
     void set_scene_delegate_hook(const std::function<bool(float, float, float, float)>* hook) {
         scene_delegate_hook_ = hook;
     }
@@ -131,6 +169,7 @@ public:
     // In the control chrome, a disabled block draws with the chrome's own disabled tokens (label faint, border
     // rule_faint, no fill), as sternbild::key_button does, and not with the style alpha. Other pieces keep the alpha.
     void set_control_chrome(bool on) { control_chrome_ = on; }
+    void set_table_font(ImFont* font) { table_font_ = font; }
     void disabled_begin(bool disabled) override;
     void disabled_end() override;
     void set_cursor_pos(float x, float y) override;
@@ -858,6 +897,7 @@ public:
     void draw_field_value_column(ImVec2 origin, float value_w, float row_h, std::string_view value_text);
 
     const UiLookColors& look_;
+    ImFont* table_font_ = nullptr;
     bool control_chrome_ = false;
     // One entry for each open disabled block: whether it pushed the chrome's tokens, and so must pop them.
     std::vector<bool> disabled_tokens_;
@@ -889,6 +929,8 @@ public:
 
     std::string active_plot_title_;
     bool plot_style_active_ = false;
+    UiPlotAppearanceHistory* plot_appearance_history_ = nullptr;
+    ImGuiID plot_body_id_ = 0;
     bool plot_no_inputs_ = false;
     bool plot_pushed_font_ = false;
     bool plot_pushed_colormap_ = false;
