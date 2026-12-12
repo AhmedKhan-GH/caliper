@@ -142,7 +142,7 @@ Use Caliper App and Caliper CLI from a build of current `main` for these demos.
 
 ### MNIST
 
-On Home, select **Demos**, then select **MNIST**. With the private Python environment, select **Install Examples** if it appears and wait for setup to finish. Select **Launch** in the Inspector. Caliper App opens Class Separation in the demo workspace and starts the unchanged bundled script. If the app reopens the demo at startup, select **Launch** on Home to start a run.
+On Home, select **Demos**, then select **MNIST**. With the private Python environment, select **Install Examples** if it appears and wait for setup to finish. Select **Launch** in the Inspector. Caliper App opens Class Separation in the demo workspace and starts the unchanged bundled script. If the app reopens the demo at startup, select **Launch** on Home to start a run. After the run finishes, select **Run Again** in the instrument header to start a new run.
 
 For a source build, use a Python environment with Caliper Py from current `main` and the `caliper[examples]` dependencies. Set `CALIPER_RUN_PYTHON` to that interpreter when you start Caliper App from the repository root. See [Caliper Py Extensions and Caliper Viewer](docs/development/setup-and-build.md#caliper-py-extensions-and-caliper-viewer).
 
@@ -159,7 +159,7 @@ Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Gran
 Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the digit's path across steps. Select a cell in the confusion matrix to inspect digits with the corresponding true and predicted classes. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
 
 <p align="center">
-  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400. The selected class 2 axis rotates the projection. The inspector shows test digit 259, a 6 that the model predicts as 0.">
+  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400 during a class 3 axis drag. The inspector shows test digit 259, a 6 that the model predicts as 0.">
 </p>
 
 #### Stroke Evidence
@@ -191,6 +191,10 @@ Decision Boundary shows how the model prediction changes when you blend two digi
 #### Digit Occlusion
 
 Digit Occlusion scans a gray cover across a test digit to show which regions affect the prediction. The cover uses the MNIST training mean (`0.1307`). Select the 3-, 5-, or 6-pixel preset, or set the width and height from 1 to 27 pixels. Drag the cover to move it, or drag its corner to change its size. Pause the run or wait for it to finish to see a complete map at one model step. **True-Class P** shows the probability of the true class at each position. **Top Class** uses a separate color for each predicted class.
+
+<p align="center">
+  <img src="docs/assets/readme/digit-occlusion.webp" width="100%" alt="Digit Occlusion at step 400. A 12 by 6 pixel cover lies over a 3. The Top Class map shows predictions of 3 and 5.">
+</p>
 
 ### Stable Diffusion
 

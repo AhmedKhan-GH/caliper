@@ -34,9 +34,17 @@ When the `examples` Python feature is absent, Caliper offers its installation th
 
 The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Decision Boundary, Digit Occlusion, and Spatial Robustness.
 
+After the run finishes, select **Run Again** in the instrument header. Caliper starts a new run and keeps the earlier run in the workspace.
+
+![The Run Again button at the end of the MNIST run.](../assets/readme/mnist-run-again.webp)
+
+The [next run](../assets/readme/mnist-run-again-live.webp) opens in the same instrument.
+
 ## Class Separation
 
 Class Separation is the first part of the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It projects 10-D softmax outputs of 512 MNIST test digits onto a 2-D orthonormal plane across optimizer steps. The instrument uses the MNIST script in Caliper App and Caliper Web.
+
+![Class Separation during a class 3 axis drag at step 400.](../assets/readme/class-separation.webp)
 
 ### Projection Method
 
@@ -138,6 +146,10 @@ The **Top Class** map is categorical and shows no color bar, as in Figure 7 of Z
 
 Open `instruments/digit_occlusion/digit_occlusion.blueprint.toml` in the MNIST workspace. Pause the run for a complete map at one model step. A new model step, digit, or cover size starts a new scan. While a new scan runs, the previous complete map stays on screen beside a small progress indicator. When the new scan finishes, the full map replaces the previous map in one frame without blank frames or partial maps. The score panel updates the selected cursor position immediately and marks older scores as retained before that position arrives.
 
+![The Top Class map keeps class 7 while Digit Occlusion computes the map for probe 437.](../assets/readme/digit-occlusion-refresh.webp)
+
+The [complete map for probe 437](../assets/readme/digit-occlusion.webp) shows classes 3 and 5.
+
 ## Spatial Robustness
 
 Spatial Robustness shows a test digit, its loss landscape, scores and measures, and accuracy over training. Select a probe digit and drag the digit to change its shift. Drag the ring handle to change its rotation. The landscape shows loss across 13 horizontal shifts and 31 rotations for the selected vertical shift. The strip selects one of 13 vertical shifts. Shifts span minus 3 to plus 3 pixels in half-pixel steps. Rotations span minus 30 to plus 30 degrees in 2-degree steps.
@@ -176,6 +188,8 @@ The aligned mode shifts both centers of mass to a common, alpha-weighted positio
 The stage evaluates the curve through read-only `run.eval` with no review cards. The coarse request has 16 rows. A coarse reply with no crossing ends the sweep. The first and second refinement requests have 28 and 39 rows. Each refinement includes the previous sweep samples. The stage restarts the sweep if a saved bracket no longer contains a change in sampled predictions. Each reply uses one model step, and the status line shows that step.
 
 The stage accepts a reply when every echoed input row equals the row that it sent. While a new digit pair, mode, or rescan runs, the previous complete curve, filmstrip, and bars stay on screen beside a thin progress bar. When the sweep finishes, the new result replaces the previous result in one frame. A change of alpha keeps the last scored prediction and bars until the next score replaces them. A read-only view and a held cursor send no request. They show the stored replies that match the input.
+
+![Decision Boundary shows the blend of 4 and 9 and the class crossing at step 400.](../assets/readme/decision-boundary.webp)
 
 ## Execution Modes
 
