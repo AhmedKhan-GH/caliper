@@ -601,6 +601,12 @@ public:
 
     std::string frame_session() const override { return frame_session_; }
 
+    std::optional<std::uint64_t> frame_series_id(const std::string& name) const override {
+        for (const auto& v : frame_views_)
+            if (v->kind == CALIPER_LIVE_KIND_SERIES && v->name == name) return v->view_id;
+        return std::nullopt;
+    }
+
     bool series_steps(const std::string& name, uint64_t first, size_t count, std::vector<int64_t>* out) override {
         if (!out) return false;
         NetView* v = nullptr;
@@ -1532,20 +1538,22 @@ private:
         }
         if (!views_session_.empty() && views_session_ != *v.session) forget_session_state();
         session_id_ = *v.session;
-        // Retention needs the probe offer before subscriptions can deliver snapshots.
+        // Retention needs the series identities before the frame or subscription can use them.
         if (retention_) {
             std::optional<std::size_t> probe_rows;
-            if (timelines_listed_) {
-                std::map<std::size_t, std::bitset<kProbeClasses>> columns;
-                for (const auto& view : v.list) {
-                    if (view.kind != CALIPER_NET_KIND_SERIES) continue;
+            std::map<std::string, std::uint64_t> series_ids;
+            std::map<std::size_t, std::bitset<kProbeClasses>> columns;
+            for (const auto& view : v.list) {
+                if (view.kind != CALIPER_NET_KIND_SERIES) continue;
+                series_ids.emplace(view.name, view.id);
+                if (timelines_listed_) {
                     const auto column = probe_history_column(view.name);
                     if (column && columns[column->rows].set(column->column).all())
                         probe_rows = column->rows;
                 }
             }
             std::lock_guard<std::mutex> lock(retention_->mutex);
-            if (retention_->session) retention_->session(session_id_, probe_rows);
+            if (retention_->session) retention_->session(session_id_, probe_rows, series_ids);
         }
         note_session_caps();
         session_seen_on_connection_ = true;
@@ -1816,7 +1824,8 @@ private:
         }
         if (retention_ && !delta.steps.empty()) {
             std::lock_guard<std::mutex> lock(retention_->mutex);
-            if (retention_->series) retention_->series(session_id_, v.name, delta.start, s.total, delta.values, delta.steps);
+            if (retention_->series)
+                retention_->series(session_id_, v.name, v.view_id, delta.start, s.total, delta.values, delta.steps);
         }
         const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);

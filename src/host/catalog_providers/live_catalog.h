@@ -116,12 +116,13 @@ public:
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
-    // Receive thread: select the wire session and announce the row count of the probe archive.
-    void set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows = std::nullopt);
+    // Receive thread: select the wire session and announce the offered series and probe row count.
+    void set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows = std::nullopt,
+                              const std::map<std::string, std::uint64_t>* series_ids = nullptr);
     // Receive thread: retain stamped series chunks before the display ring drops older samples.
     void retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
                        const std::vector<float>& values, const std::vector<std::int64_t>& steps,
-                       std::uint64_t total = 0);
+                       std::uint64_t total = 0, std::optional<std::uint64_t> view_id = std::nullopt);
     void retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
                        const std::vector<std::int64_t>& steps);
     // Clears retained series state before attaching a new stream.
@@ -205,6 +206,7 @@ public:
         // step stamps when the producer sent `stamps` (INT64_MIN where absent).
         std::uint64_t series_total = 0;
         std::vector<std::int64_t> series_steps;
+        std::optional<std::uint64_t> wire_series_id;
         // Why the view updates less often than it asks: the script's shared
         // cadence of its snapshots thinned it (cadence_note()); empty otherwise.
         std::string note;
@@ -298,6 +300,7 @@ private:
     };
     bool account_replay_archive() const;
     void select_retained_session(const std::string& wire_session);
+    void record_wire_series(const std::string& name, std::uint64_t id);
     static void merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
                                       const std::int64_t* stps, std::size_t count, bool full_window,
                                       caliper_builder::SeriesCorrections* corrections, std::size_t* new_tail_offset);
@@ -318,6 +321,13 @@ private:
     std::map<std::string, View> views_;   // by name
     std::map<std::string, RetainedSeries> retained_series_;   // by name
     ProbeHistory probe_history_;
+    struct WireSeriesView {
+        std::uint64_t id;
+        bool offered;
+    };
+    // Keep the last ID after removal so re-creation also replaces the kept steps.
+    std::map<std::string, WireSeriesView> wire_series_views_;
+    bool wire_series_offers_ = false;
     std::string retained_session_;
     bool fresh_retention_ = false;
     bool attached_ = false;

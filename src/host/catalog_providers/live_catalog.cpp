@@ -444,6 +444,8 @@ void LiveCatalog::reset_retained_series() {
     probe_history_ = {};
     account_replay_archive();
     retained_session_.clear();
+    wire_series_views_.clear();
+    wire_series_offers_ = false;
     fresh_retention_ = true;
 }
 
@@ -459,11 +461,22 @@ bool LiveCatalog::account_replay_archive() const {
     return options_.history->set_replay_archive_bytes(bytes);
 }
 
-void LiveCatalog::set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows) {
+void LiveCatalog::set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows,
+                                       const std::map<std::string, std::uint64_t>* series_ids) {
     if (wire_session.empty()) return;
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     select_retained_session(wire_session);
+    if (series_ids) {
+        wire_series_offers_ = true;
+        bool removed = false;
+        for (auto& [name, view] : wire_series_views_) {
+            view.offered = series_ids->count(name) != 0;
+            if (!view.offered && retained_series_.erase(name)) removed = true;
+        }
+        if (removed) account_replay_archive();
+        for (const auto& [name, id] : *series_ids) record_wire_series(name, id);
+    }
     if (options_.history && probe_rows && !probe_history_.announced && !probe_history_.active) {
         if (probe_history_.rows != *probe_rows) {
             probe_history_ = {};
@@ -480,11 +493,31 @@ void LiveCatalog::select_retained_session(const std::string& wire_session) {
     if (changed || (retained_session_.empty() && !fresh_retention_)) {
         retained_series_.clear();
         probe_history_ = {};
+        wire_series_views_.clear();
+        wire_series_offers_ = false;
         account_replay_archive();
     }
     if (changed && options_.history) options_.history->clear_active();
     retained_session_ = wire_session;
     fresh_retention_ = false;
+}
+
+void LiveCatalog::record_wire_series(const std::string& name, std::uint64_t id) {
+    auto [it, fresh] = wire_series_views_.try_emplace(name, WireSeriesView{id, true});
+    if (!fresh && it->second.id != id) {
+        if (caliper_live::probe_history_column(name)) {
+            probe_history_ = {};
+            account_replay_archive();
+        } else {
+            if (retained_series_.erase(name)) account_replay_archive();
+            if (views_.erase(name)) {
+                ++revision_;
+                ++served_version_;
+            }
+            if (options_.history) options_.history->clear_view(make_catalog_id(CatalogKind::live, name));
+        }
+    }
+    it->second = {id, true};
 }
 
 void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
@@ -494,7 +527,7 @@ void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, co
 
 void LiveCatalog::retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
                                 const std::vector<float>& values, const std::vector<std::int64_t>& steps,
-                                std::uint64_t total) {
+                                std::uint64_t total, std::optional<std::uint64_t> view_id) {
     const std::size_t count = std::min(values.size(), steps.size());
     if (count == 0) return;
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
@@ -507,6 +540,12 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
     {
         std::lock_guard<std::mutex> lock(mutex_);
         select_retained_session(wire_session);
+        if (view_id) {
+            const auto it = wire_series_views_.find(name);
+            if (wire_series_offers_ &&
+                (it == wire_series_views_.end() || !it->second.offered || it->second.id != *view_id)) return;
+            if (!wire_series_offers_) record_wire_series(name, *view_id);
+        }
         if (const auto column = caliper_live::probe_history_column(name)) {
             receive_probe_series(column->rows, column->column, start, total, values, steps);
             if (!account_replay_archive()) {
@@ -844,12 +883,15 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
             for (auto& f : frames)
                 f.retained = f.step.has_value() && f.kind != CALIPER_LIVE_KIND_SERIES &&
                              f.kind != CALIPER_LIVE_KIND_HISTOGRAM;
-        for (auto& f : frames)
-            if (f.kind == CALIPER_LIVE_KIND_SERIES && f.has_payload && !f.shape.empty() && f.shape[0] > 0) {
+        for (auto& f : frames) {
+            if (f.kind != CALIPER_LIVE_KIND_SERIES) continue;
+            f.wire_series_id = src->frame_series_id(f.name);
+            if (f.has_payload && !f.shape.empty() && f.shape[0] > 0) {
                 const std::size_t count = static_cast<std::size_t>(f.shape[0]);
                 const std::uint64_t total = f.series_total >= count ? f.series_total : count;
                 src->series_steps(f.name, total - count, count, &f.series_steps);
             }
+        }
         const std::map<std::string, std::string> cadences = src->view_cadences();
         if (!cadences.empty())
             for (ViewFrame& f : frames)
@@ -893,6 +935,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             probe_history_ = {};
             account_replay_archive();
             retained_session_.clear();
+            wire_series_views_.clear();
+            wire_series_offers_ = false;
             fresh_retention_ = false;
             attached_ = false;
             session_.clear();
@@ -901,6 +945,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
         if (new_attachment) {
+            if (retained_session_.empty()) wire_series_views_.clear();
             if (retained_session_.empty() && !fresh_retention_ && attached_ && !session_.empty() &&
                 session_ != session) {
                 retained_series_.clear();
@@ -920,7 +965,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         for (const ViewFrame& f : views) names.insert(f.name);
         for (auto it = views_.begin(); it != views_.end();) {
             if (!names.count(it->first) && !(publication_.ended && it->second.copy.valid())) {
-                if (retained_series_.erase(it->first)) account_replay_archive();
+                const auto wire_view = wire_series_views_.find(it->first);
+                const bool still_offered = wire_series_offers_ && wire_view != wire_series_views_.end() &&
+                                           wire_view->second.offered;
+                if (!still_offered && retained_series_.erase(it->first)) account_replay_archive();
                 it = views_.erase(it);
                 ++revision_;
                 ++served_version_;
@@ -930,7 +978,17 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         }
         std::set<std::string> checked_retained;
         for (const ViewFrame& f : views) {
-            if (f.kind == CALIPER_LIVE_KIND_SERIES && caliper_live::probe_history_column(f.name)) continue;
+            if (f.kind == CALIPER_LIVE_KIND_SERIES) {
+                if (caliper_live::probe_history_column(f.name)) continue;
+                if (f.wire_series_id) {
+                    // The frame can still hold the previous ID after receive-side retention starts.
+                    const auto it = wire_series_views_.find(f.name);
+                    if (wire_series_offers_ &&
+                        (it == wire_series_views_.end() || !it->second.offered || it->second.id != *f.wire_series_id))
+                        continue;
+                    if (!wire_series_offers_) record_wire_series(f.name, *f.wire_series_id);
+                }
+            }
             const bool probe_replay = f.name == kProbeLogitsView && (probe_history_.announced || probe_history_.active);
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;

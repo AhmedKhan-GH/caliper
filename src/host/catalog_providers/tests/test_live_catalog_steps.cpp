@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <random>
 #include <optional>
 #include <string>
@@ -1027,6 +1028,118 @@ TEST_CASE("a frame from the previous session cannot supply a retained prefix for
     CHECK(kept.back().second.element(0) == doctest::Approx(0.8f));
 }
 
+TEST_CASE("a new wire ID replaces a series without clearing other histories") {
+    Fixture f("history = 64\n");
+    const std::vector<float> old_values{10, 11, 12};
+    const std::vector<std::int64_t> old_steps{10, 11, 12};
+    auto old_frame = stamped_series("act", 1, old_values, old_steps);
+    old_frame.wire_series_id = 4;
+    const std::vector<float> other_values{7, 8};
+    const auto other = frame("other", 1, other_values, 24);
+    const std::map<std::string, std::uint64_t> old_ids{{"act", 4}};
+    const std::map<std::string, std::uint64_t> no_ids;
+    const std::map<std::string, std::uint64_t> new_ids{{"act", 9}};
+
+    f.history.select_run("inactive");
+    const std::vector<float> inactive_values{30};
+    f.catalog->apply(true, "prior", {frame("act", 1, inactive_values, 30)});
+    f.history.select_run("run");
+    f.catalog->set_retained_session("stream", std::nullopt, &old_ids);
+    f.catalog->retain_series("stream", "act", 0, old_values, old_steps, old_values.size(), 4);
+    f.catalog->apply(true, "stream", {old_frame, other});
+    REQUIRE(f.history.window("act", 0, 24).size() == 3);
+    const auto other_generation = f.catalog->generation("live:other");
+
+    std::uint64_t start = 0;
+    std::int64_t new_step = 0;
+    SUBCASE("one VIEWS update announces the replacement") {}
+    SUBCASE("a stale frame can offer an old absolute prefix") {
+        f.catalog->set_retained_session("stream", std::nullopt, &no_ids);
+        start = 1;
+        new_step = 20;
+    }
+    f.catalog->set_retained_session("stream", std::nullopt, &new_ids);
+    const std::vector<float> new_values{42};
+    const std::vector<std::int64_t> new_steps{new_step};
+    f.catalog->retain_series("stream", "act", start, new_values, new_steps, start + new_values.size(), 9);
+
+    // The stale frame must neither publish its copy nor merge the old prefix.
+    f.catalog->retain_series("stream", "act", 0, old_values, old_steps, old_values.size(), 4);
+    f.catalog->apply(true, "stream", {old_frame, other});
+    CHECK(f.catalog->read("live:act", {}).error);
+    auto new_frame = stamped_series("act", 1, new_values, new_steps);
+    new_frame.wire_series_id = 9;
+    new_frame.series_total = start + new_values.size();
+    f.catalog->apply(true, "stream", {new_frame, other});
+
+    const auto kept = f.history.window("act", 0, 24);
+    REQUIRE(kept.size() == 1);
+    CHECK(kept.front().first == new_step);
+    CHECK(kept.front().second.element(0) == 42);
+    const auto served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.tensor.shape() == std::vector<std::int64_t>{1});
+    CHECK(served.tensor.element(0) == 42);
+    CHECK(f.catalog->generation("live:other") == other_generation);
+    CHECK(f.history.window("live:other", 24, 24).size() == 1);
+    CHECK(f.history.cursor().latest == 24);
+
+    f.history.select_run("inactive");
+    const auto inactive = f.history.at("live:act", 30);
+    REQUIRE(inactive);
+    CHECK(inactive->second.element(0) == 30);
+}
+
+TEST_CASE("run restore keeps the latest unstamped value and the stamped scalar history") {
+    Fixture f("history = 64\n");
+    f.history.select_run("original");
+    const std::vector<float> first_values{1, 2}, latest_values{1, 2, 3};
+    auto first = frame("act", 1, first_values, std::nullopt);
+    first.kind = CALIPER_LIVE_KIND_SERIES;
+    auto latest = frame("act", 2, latest_values, std::nullopt);
+    latest.kind = CALIPER_LIVE_KIND_SERIES;
+    const std::vector<float> stamped_values{5, 6}, snapshot_values{7, 8};
+    const auto stamped = stamped_series("stamped", 1, stamped_values, {0, 3});
+    const auto snapshot = frame("snapshot", 1, snapshot_values, 4);
+    f.run_step = 1;
+    f.catalog->apply(true, "stream", {first});
+    f.run_step = 2;
+    f.catalog->apply(true, "stream", {latest, stamped, snapshot});
+
+    const auto scalars = f.history.window("act", 0, 4);
+    REQUIRE(scalars.size() == 2);
+    CHECK(scalars.front().second.rank() == 0);
+    CHECK(scalars.front().second.element(0) == 2);
+    CHECK(scalars.back().second.element(0) == 3);
+
+    f.history.select_run("next");
+    f.catalog->restore();
+    CHECK(f.catalog->read("live:act", {}).error);
+    f.history.select_run("original");
+    f.catalog->restore();
+
+    const auto restored = f.catalog->read("live:act", {});
+    REQUIRE(restored.error.ok());
+    CHECK(restored.step == 2);
+    REQUIRE(restored.tensor.rank() == 0);
+    CHECK(restored.tensor.element(0) == 3);
+    const auto restored_views = f.history.latest_views();
+    CHECK(restored_views.at("live:act").series_steps.empty());
+    CHECK(restored_views.at("live:stamped").series_steps == std::vector<std::int64_t>{0, 3});
+    const auto stamped_copy = f.catalog->read("live:stamped", {});
+    REQUIRE(stamped_copy.error.ok());
+    CHECK(stamped_copy.step == 3);
+    REQUIRE(stamped_copy.tensor.shape() == std::vector<std::int64_t>{2});
+    CHECK(stamped_copy.tensor.element(0) == 5);
+    CHECK(stamped_copy.tensor.element(1) == 6);
+    const auto snapshot_copy = f.catalog->read("live:snapshot", {});
+    REQUIRE(snapshot_copy.error.ok());
+    CHECK(snapshot_copy.step == 4);
+    REQUIRE(snapshot_copy.tensor.shape() == std::vector<std::int64_t>{2});
+    CHECK(snapshot_copy.tensor.element(0) == 7);
+    CHECK(snapshot_copy.tensor.element(1) == 8);
+}
+
 TEST_CASE("a late Class Separation viewer receives the complete probe replay before the live view") {
     const std::string name = "probe.class_separation.logits";
     const std::string key = "live:" + name;
@@ -1110,7 +1223,19 @@ TEST_CASE("a late Class Separation viewer receives the complete probe replay bef
     REQUIRE(history.window("probe", 0, 4).size() == 3);
     CHECK(catalog.read(key, {}).step == 4);
 
+    std::weak_ptr<const void> old_snapshot_storage;
+    {
+        auto old = TensorData::allocate(DType::f32, {2, 2});
+        auto latest = TensorData::allocate(DType::f32, {2, 2});
+        REQUIRE_FALSE(old.error);
+        REQUIRE_FALSE(latest.error);
+        old_snapshot_storage = old.tensor.storage_owner();
+        history.append_view("live:disposable", 0, old.tensor, false, CALIPER_LIVE_KIND_HEATMAP);
+        history.append_view("live:disposable", 4, latest.tensor, false, CALIPER_LIVE_KIND_HEATMAP);
+    }
+    REQUIRE_FALSE(old_snapshot_storage.expired());
     history.shrink_for_pressure();
+    CHECK(old_snapshot_storage.expired());
     CHECK(history.window("probe", 0, 4).empty());
     std::vector<float> latest(20, 60.0f);
     auto live = receive_snapshot(latest, 6, 2);

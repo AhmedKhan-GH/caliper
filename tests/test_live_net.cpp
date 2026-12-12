@@ -1506,14 +1506,21 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     std::vector<int64_t> retained_steps;
     std::string announced_session;
     std::optional<std::size_t> announced_rows;
+    std::map<std::string, std::uint64_t> announced_series;
+    std::optional<std::uint64_t> retained_id;
     CoreGuard guard(core);
-    retention->session = [&](const std::string& session, std::optional<std::size_t> rows) {
+    retention->session = [&](const std::string& session, std::optional<std::size_t> rows,
+                             const std::map<std::string, std::uint64_t>& series_ids) {
         announced_session = session;
         announced_rows = rows;
+        announced_series = series_ids;
     };
-    retention->series = [&](const std::string&, const std::string& name, uint64_t, uint64_t,
+    retention->series = [&](const std::string&, const std::string& name, uint64_t view_id, uint64_t, uint64_t,
                             const std::vector<float>& values, const std::vector<int64_t>& steps) {
-        if (name == probe) { retained = values; retained_steps = steps; }
+        if (name != probe) return;
+        retained = values;
+        retained_steps = steps;
+        retained_id = view_id;
     };
     core->live_retention = retention;
     FakeProducer p;
@@ -1546,9 +1553,15 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     {
         std::lock_guard<std::mutex> lock(retention->mutex);
         CHECK(announced_session == p.id.id);
+        REQUIRE(announced_series.count(probe) == 1);
+        CHECK(announced_series.at(probe) == 6);
         if (complete) CHECK(announced_rows == 128);
         else CHECK_FALSE(announced_rows);
     }
+    REQUIRE(poll_until(core, [&] {
+        const auto* stream = caliper_live_stream(core);
+        return stream && stream->frame_series_id("loss") == 4;
+    }));
     CHECK(caliper_core_live_view_count(core) == 6);
     CHECK(std::string(view_status(core, probe).name).empty());
     CHECK(std::string(view_status(core, "loss").name) == "loss");
@@ -1575,6 +1588,7 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
         std::lock_guard<std::mutex> lock(retention->mutex);
         CHECK(retained == std::vector<float>{3.5f});
         CHECK(retained_steps == std::vector<int64_t>{7});
+        CHECK(retained_id == 6);
     }
     caliper_core_live_detach(core);
     guard.close();

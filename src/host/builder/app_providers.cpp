@@ -58,17 +58,18 @@ void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
     impl_->providers.live->reset_retained_series();
     impl_->session->history().select_run(run);
     impl_->retention = std::make_shared<caliper_live::Retention>();
-    impl_->retention->session = [catalog = impl_->providers.live](const auto& wire_session, auto probe_rows) {
-        catalog->set_retained_session(wire_session, probe_rows);
+    impl_->retention->session = [catalog = impl_->providers.live](const auto& wire_session, auto probe_rows,
+                                                                  const auto& series_ids) {
+        catalog->set_retained_session(wire_session, probe_rows, &series_ids);
     };
     impl_->retention->snapshot = [catalog = impl_->providers.live](const auto& name, const auto& snapshot) {
         catalog->retain_snapshot(name, snapshot);
     };
     impl_->retention->series = [catalog = impl_->providers.live](const auto& wire_session, const auto& name,
-                                                                 std::uint64_t start, std::uint64_t total,
-                                                                 const auto& values,
+                                                                 std::uint64_t view_id, std::uint64_t start,
+                                                                 std::uint64_t total, const auto& values,
                                                                  const auto& steps) {
-        catalog->retain_series(wire_session, name, start, values, steps, total);
+        catalog->retain_series(wire_session, name, start, values, steps, total, view_id);
     };
     refresh_retention(programs);
     live.set_retention(impl_->retention);

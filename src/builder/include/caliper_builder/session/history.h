@@ -233,6 +233,8 @@ public:
                                     std::int64_t last_step, bool open_instrument_only = false) const;
     // Clear the active wire session without discarding other managed runs.
     void clear_active();
+    // Forget the replaced view and its source rings in the active run.
+    void clear_view(const std::string& catalog_id);
     // Clear the active run and all inactive runs.
     void clear();
 

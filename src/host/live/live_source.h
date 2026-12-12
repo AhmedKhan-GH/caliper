@@ -180,10 +180,11 @@ struct ReceivedResource {
 // the receive thread. The host clears callbacks under this lock before teardown.
 struct Retention {
     std::mutex mutex;
-    // VIEWS announces the session and the row count of a complete probe column set.
-    std::function<void(const std::string&, std::optional<std::size_t>)> session;
+    // VIEWS announces the wire series IDs and the row count of a complete probe column set.
+    std::function<void(const std::string&, std::optional<std::size_t>,
+                       const std::map<std::string, std::uint64_t>&)> session;
     std::function<void(const std::string&, const Snapshot&)> snapshot;
-    std::function<void(const std::string&, const std::string&, std::uint64_t, std::uint64_t,
+    std::function<void(const std::string&, const std::string&, std::uint64_t, std::uint64_t, std::uint64_t,
                        const std::vector<float>&,
                        const std::vector<std::int64_t>&)> series;
     std::function<void(const ReceivedResource&)> resource;
@@ -340,6 +341,11 @@ public:
     // ---- wire protocol 3.2 draft: series step stamps (frame thread) --------------
     // The wire session that supplied the view list from the last sync.
     virtual std::string frame_session() const { return {}; }
+    // The wire ID from the same view list that supplied the frame.
+    virtual std::optional<std::uint64_t> frame_series_id(const std::string& name) const {
+        (void)name;
+        return std::nullopt;
+    }
     // The step stamp of each value in [first, first + count) of series view `name`
     // (INT64_MIN where a value has no stamp or sits in a gap); false when the
     // view is not a series or received no stamps.

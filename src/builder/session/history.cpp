@@ -1068,7 +1068,7 @@ std::map<std::string, StepHistory::RetainedView> StepHistory::latest_views() con
     std::map<std::string, RetainedView> out;
     for (const auto& [id, ring] : impl_->rings) {
         if (!ring.raw_view || ring.values.empty()) continue;
-        if (ring.series) {
+        if (ring.series && ring.replayable) {
             const std::size_t n = ring.values.size();
             TensorResult packed = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(n)});
             if (packed.error) continue;
@@ -1124,6 +1124,23 @@ std::size_t StepHistory::series_refill_steps(const std::string& catalog_id, std:
 void StepHistory::clear_active() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->reset();
+}
+
+void StepHistory::clear_view(const std::string& catalog_id) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->newest.erase(catalog_id);
+    const auto clear_view_rings = [&](auto& rings) {
+        for (auto& [id, ring] : rings) {
+            if (ring.plan.catalog != catalog_id) continue;
+            ring.values.clear();
+            ring.bytes = 0;
+        }
+    };
+    clear_view_rings(impl_->rings);
+    for (auto& [instrument, saved] : impl_->saved_instruments)
+        clear_view_rings(saved);
+    impl_->apply_budget();
+    impl_->bounds();
 }
 
 void StepHistory::clear() {
