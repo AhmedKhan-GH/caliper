@@ -968,8 +968,8 @@ def render_markdown(parsed: dict) -> str:
         "%s (%s)" % (md_code(cmd), md_code(target)) for cmd, target in sorted(py["scripts"].items())
     )
     py_interfaces = (
-        "Linux has `caliper._netio`. "
-        "macOS has `caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, and `caliper-viewer`."
+        "Linux (`caliper._netio`), "
+        "macOS (`caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`)"
     )
     if scripts_entries:
         scripts_sentence = (
@@ -977,7 +977,7 @@ def render_markdown(parsed: dict) -> str:
             % (scripts_entries, py_name)
         )
         script_names = ", ".join(md_code(cmd) for cmd in sorted(py["scripts"]))
-        py_interfaces += " Both have %s." % script_names
+        py_interfaces += ", %s (both platforms)" % script_names
     else:
         scripts_sentence = "The package declares no console entry points in `[project.scripts]`."
 
@@ -1023,7 +1023,7 @@ def render_markdown(parsed: dict) -> str:
         "| Deliverable | Package or Artifact | Version or Pin | Primary Interface |",
         "|---|---|---|---|",
         "| Caliper App | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
-        "| Python Package | %s wheels with Python modules, the MNIST example, Caliper JS bundles, and agent JSON files. Both include WebAssembly views when the files are present at build time. | %s (Python %s) | %s |"
+        "| Python Package | %s wheels (Linux and macOS) | %s (Python %s) | %s |"
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
         "| Caliper JS | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
