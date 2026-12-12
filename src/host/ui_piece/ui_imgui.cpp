@@ -2408,7 +2408,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         for (const auto& overlay : overlays)
             if ((overlay.flags & ImGuiWindowFlags_Popup) && !(overlay.flags & ImGuiWindowFlags_NoMouseInputs))
                 popup_rects.push_back({overlay.rect.Min, overlay.rect.Max});
-        impl_->input.accept_hits(popup_rects, !popup_rects.empty());
+        impl_->input.accept_hits(popup_rects, frame.popup_open());
     };
 
     const std::optional<std::int64_t> held_step = input.cursor.live ? std::nullopt : std::optional(input.cursor.step);
@@ -2647,6 +2647,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGui::PushID(impl_->program_id.c_str());
     begin_piece_body(size, active_input->flush_padding, false);
     ImGuiWindow* const child_win = ImGui::GetCurrentWindow();
+    impl_->input.prepare_body(*impl_->context.imgui, *child_win);
     const DrawListMark child_dl_mark = mark_draw_list(child_win->DrawList);
     const SavedWindowLayout saved_layout = save_window_layout(child_win);
     const caliper_host::UiCheckpoint inner_cp = caliper_host::UiCheckpoint::store();

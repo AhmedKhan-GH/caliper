@@ -1186,6 +1186,7 @@ void draw_panel_component(
         const bool popup_press = caliper_ui::UiPieceInput::popup_owns_pointer(context);
         const auto& router = host->piece_input();
         const bool first_body = !router.has_body(context) && !owner &&
+            !caliper_ui::UiPieceInput::host_owns_pointer(context) &&
             context.OpenPopupStack.empty() && !caliper_ui::UiPieceInput::popup_owner(context);
         const bool hovered = hit && (first_body || router.body_hovered(context));
         const bool pressed = first_body ? hovered : router.owns_body_button(context, ImGuiMouseButton_Left);

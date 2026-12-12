@@ -28,6 +28,8 @@ public:
     // Call before private NewFrame, then after private Render with the host current.
     // Pass publish=false when the result is not ready for display.
     void begin(ImGuiContext& host, ImGuiContext& piece);
+    // Call with the private context current, after BeginChild and before its widgets.
+    void prepare_body(ImGuiContext& piece, ImGuiWindow& child);
     void finish(ImGuiContext& host, ImGuiContext& piece, bool publish = true);
 
     // Publish only the popup rectangles from the accepted replay. Tooltips pass input through.
@@ -41,6 +43,7 @@ public:
     bool body_hovered(ImGuiContext& host) const;
     bool owns_body_button(ImGuiContext& host, ImGuiMouseButton button) const;
     static const UiPieceInput* pointer_owner(ImGuiContext& host);
+    static bool host_owns_pointer(ImGuiContext& host);
     static const UiPieceInput* popup_owner(ImGuiContext& host);
     static bool popup_owns_pointer(ImGuiContext& host);
     static bool keyboard_captured(ImGuiContext& host);

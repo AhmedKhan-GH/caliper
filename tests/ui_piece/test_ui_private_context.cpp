@@ -15,7 +15,7 @@ namespace {
 struct PanelSurface {
     std::vector<ImGuiPlatformImeData> ime_requests;
 
-    PanelSurface() {
+    explicit PanelSurface(bool renderer_has_textures = true) {
         ImGui::CreateContext();
         ImPlot::CreateContext();
         ImPlot3D::CreateContext();
@@ -23,7 +23,14 @@ struct PanelSurface {
         io.IniFilename = nullptr;
         io.DisplaySize = {520, 320};
         io.DeltaTime = 1.0f / 60.0f;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+        if (renderer_has_textures) {
+            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+        } else {
+            unsigned char* pixels = nullptr;
+            int width = 0, height = 0;
+            io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+            io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+        }
         ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
         platform.Platform_ImeUserData = this;
         platform.Platform_SetImeDataFn = [](ImGuiContext* context, ImGuiViewport*, ImGuiPlatformImeData* data) {
@@ -237,4 +244,82 @@ end }
     CHECK_FALSE(ImGui::GetIO().WantTextInput);
     CHECK_FALSE(surface.ime_requests.back().WantTextInput);
     CHECK_FALSE(surface.ime_requests.back().WantVisible);
+}
+
+TEST_CASE("ui_piece: the first press reaches a new body or its covering host item") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost first, second;
+    first.set_piece("first", "first", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Existing panel") end }
+)luau");
+    second.set_piece("second", "second", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Press", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(first.diagnostic().ok(), first.diagnostic().message);
+    REQUIRE_MESSAGE(second.diagnostic().ok(), second.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    bool chrome_clicked = false;
+    const ImVec2 pointer{320, 80};
+    auto draw = [&](bool show_second, bool down, bool cover) {
+        surface.begin(pointer, down);
+        if (cover) {
+            ImGui::SetCursorScreenPos({260, 20});
+            chrome_clicked |= ImGui::InvisibleButton("Host action", {180, 140}, ImGuiButtonFlags_PressedOnClick);
+        }
+        ++input.frame;
+        const auto left = first.draw({12, 12}, {230, 220}, input, {});
+        CHECK(left.error.ok());
+        caliper_ui::UiPanelDrawOutput right;
+        if (show_second) right = second.draw({250, 12}, {500, 220}, input, {});
+        surface.end();
+        CHECK(right.error.ok());
+        return right;
+    };
+
+    SUBCASE("body owns the first press through its release") {
+        draw(false, false, false);
+        draw(true, true, false);
+        const auto released = draw(true, false, false);
+        CHECK(wrote(released, "clicked"));
+    }
+
+    SUBCASE("host chrome over the body owns the first press") {
+        draw(false, false, true);
+        const auto pressed = draw(true, true, true);
+        const auto released = draw(true, false, true);
+        CHECK(chrome_clicked);
+        CHECK_FALSE(wrote(pressed, "clicked"));
+        CHECK_FALSE(wrote(released, "clicked"));
+    }
+}
+
+
+TEST_CASE("ui_piece: renderer-free replay resolves atlas references") {
+    PanelSurface surface(false);
+    caliper_ui::UiPanelHost host;
+    host.set_piece("text", "text", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Private atlas") end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    surface.begin({3, 3}, false);
+    const auto out = host.draw({12, 12}, {240, 220}, {}, {});
+    surface.end();
+    REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+
+    const ImTextureData* atlas = nullptr;
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists) {
+        if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##ui_piece_body") == std::string_view::npos)
+            continue;
+        for (const auto& command : list->CmdBuffer)
+            if (command.ElemCount > 0 && command.TexRef._TexData) atlas = command.TexRef._TexData;
+    }
+    REQUIRE(atlas != nullptr);
+    CHECK(atlas->Status == ImTextureStatus_OK);
+    CHECK(atlas->GetTexID() != ImTextureID_Invalid);
+    CHECK(atlas->Pixels != nullptr);
 }
