@@ -2182,11 +2182,33 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
     win->DC.IsSetPos = s.is_set_pos;
 }
 
+using PlotHistoryOwner = std::shared_ptr<UiPlotAppearanceHistory>;
+
+void release_plot_history(ImGuiContext*, ImGuiContextHook* hook) {
+    delete static_cast<PlotHistoryOwner*>(hook->UserData);
+}
+
+PlotHistoryOwner destination_plot_history(ImGuiContext& destination) {
+    for (const ImGuiContextHook& hook : destination.Hooks)
+        if (hook.Callback == release_plot_history)
+            return *static_cast<PlotHistoryOwner*>(hook.UserData);
+
+    auto* owner = new PlotHistoryOwner(std::make_shared<UiPlotAppearanceHistory>());
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_Shutdown;
+    hook.Callback = release_plot_history;
+    hook.UserData = owner;
+    ImGui::AddContextHook(&destination, &hook);
+    return *owner;
+}
+
 struct PieceContext {
     ImGuiContext* imgui = nullptr;
     ImPlotContext* implot = nullptr;
     UiPlot3DStore plots3d;
     UiPieceFonts fonts;
+    std::weak_ptr<UiPlotAppearanceHistory> plot_history;
+    ImGuiID plot_body_id = 0;
 
     ~PieceContext() {
         if (!imgui) return;
@@ -2213,6 +2235,15 @@ struct PieceContext {
         ImGui::SetCurrentContext(imgui);
         ImPlot::SetCurrentContext(implot);
         ImPlot3D::SetCurrentContext(plots3d.context);
+    }
+
+    void bind_plot_history(const PlotHistoryOwner& history, ImGuiID body) {
+        if (plot_history.lock() == history && plot_body_id == body)
+            return;
+        // A different destination or body has its own plot identities.
+        ImPlot::BustPlotCache();
+        plot_history = history;
+        plot_body_id = body;
     }
 
     void prepare(const UiPieceContextScope& parent) {
@@ -2509,6 +2540,14 @@ UiPanelDrawOutput UiPanelHost::draw(
                 popup_rects.push_back({overlay.rect.Min, overlay.rect.Max});
         impl_->input.accept_hits(popup_rects, frame.popup_open());
     };
+    auto present = [&](const UiPieceReplay& frame) {
+        if (replay(frame)) {
+            accept_hits(frame);
+            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+        } else {
+            impl_->input.release();
+        }
+    };
 
     const std::optional<std::int64_t> held_step = input.cursor.live ? std::nullopt : std::optional(input.cursor.step);
     const auto after_cursor = [&](std::optional<std::int64_t> step) {
@@ -2545,7 +2584,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (out.source_gate.unavailable) {
             impl_->scan_writes.clear();
             impl_->last_good_frame.clear();
-            impl_->input.release();
             impl_->shown_input.reset();
             impl_->shown_scene_sources.reset();
             impl_->shown_step.reset();
@@ -2553,7 +2591,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (out.kept_last_good_frame)
             accept_hits(impl_->last_good_frame);
         else
-            impl_->input.discard_hits();
+            impl_->input.release();
         out.widgets.clear();
         out.state_writes.clear();
         out.pick_write.reset();
@@ -2618,9 +2656,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
-            replay(impl_->last_good_frame);
-            accept_hits(impl_->last_good_frame);
-            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+            present(impl_->last_good_frame);
             if (!impl_->last_good_frame.cacheable()) impl_->last_good_frame.clear();
             finish_child_scope();
             out.frames = ++impl_->frames;
@@ -2703,7 +2739,9 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->context.imgui->IO.DisplaySize = viewport.Size;
     if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
         impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;
+    auto plot_history = destination_plot_history(*parent.imgui);
     parent.select(*this);
+    impl_->context.bind_plot_history(plot_history, host_child->ID);
     caliper_host::UiCheckpoint::SceneScope scene_scope;
     ImGui::NewFrame();
 
@@ -2851,6 +2889,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             /*include_overlays=*/true);
         backend_out->defer_key_mask_commit = true;
         backend_out->set_control_chrome(active_input->control_chrome);
+        backend_out->set_plot_appearance_history(*plot_history, host_child->ID);
         if (active_input->plot_overlay_hook)
             backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
         if (active_input->scene_delegate_hook)
@@ -3086,9 +3125,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
-    replay(candidate);
-    accept_hits(candidate);
-    impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+    present(candidate);
     const bool cacheable = candidate.cacheable();
     if (cacheable)
         impl_->last_good_frame = std::move(candidate);

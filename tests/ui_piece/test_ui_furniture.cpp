@@ -3,6 +3,8 @@
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_vm.h"
 
+#include "test_tooltip_output.h"
+
 #include "caliper_codes.gen.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -459,10 +461,7 @@ return {
         ImGui::End();
         ImGui::Render();
         const auto& lists = ImGui::GetDrawData()->CmdLists;
-        tooltip_replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
-            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
-                !list->IdxBuffer.empty();
-        });
+        tooltip_replayed = std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
         CHECK(tooltip_replayed == tooltip_paints);
     }
     CHECK(tooltip_shown);
