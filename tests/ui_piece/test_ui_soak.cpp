@@ -1845,7 +1845,13 @@ TEST_CASE("ui_piece soak: paired stroke pieces process repeated input without re
 
         caliper_ui::UiFrameInput in = make_exemplar_input(piece.name);
         in.can_evaluate = true;
-        if (std::string_view(piece.name) == "digit_draw_pad") in.states["stamp_digit"] = 3;
+        if (std::string_view(piece.name) == "digit_draw_pad") {
+            in.states["stamp_digit"] = 3;
+            auto evidence = make_exemplar_input("stroke_evidence");
+            in.tensors["eval_reply"] = evidence.tensors.at("eval_reply");
+            in.bound_sources.push_back({"eval_reply", "eval_reply", caliper::SourceState::ready, 100,
+                                        true, false, std::string(32, 'a'), {}});
+        }
         if (std::string_view(piece.name) == "stroke_evidence") {
             for (auto& source : in.bound_sources)
                 if (source.slot == "eval_reply") {
